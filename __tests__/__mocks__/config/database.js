@@ -66,7 +66,8 @@ function defaultCommentRules(sql, params) {
   const rows = classIds.flatMap((classId, i) =>
     kinds.map((kind) => ({
       ord: i + 1, class_id: classId, school: 'ALHAADIACADEMY', grade: '5', term_id: null, kind,
-      locked: false, lock_scope: null, min_words: null, max_words: null,
+      locked: false, lock_scope: null, min_words: null, max_words: null, require_complete: false,
+      progress_comments_only: false,
     })));
   return { rows, rowCount: rows.length };
 }

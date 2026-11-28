@@ -32,7 +32,7 @@ const CLASS_LOCKED = `
 const reportCommentsQueries = {
   //  $1 = school
   selectLimits: `
-    SELECT kind, min_words, max_words
+    SELECT kind, min_words, max_words, require_complete
     FROM report_comment_limits
     WHERE school = $1
   `,
@@ -48,6 +48,18 @@ const reportCommentsQueries = {
       updated_at = NOW()
   `,
 
+  // Whether a document's feedback saves only with every field filled in
+  // (read for progress_report only). A new row takes no word limits.
+  //  $1 school, $2 kind, $3 require_complete, $4 updated_by
+  upsertRequireComplete: `
+    INSERT INTO report_comment_limits (school, kind, require_complete, updated_by, updated_at)
+    VALUES ($1, $2, $3, $4, NOW())
+    ON CONFLICT (school, kind) DO UPDATE SET
+      require_complete = EXCLUDED.require_complete,
+      updated_by       = EXCLUDED.updated_by,
+      updated_at       = NOW()
+  `,
+
   // The rules of each class for each document: one row per id sent and kind.
   // `ord` is the id's place in $1, so a caller matches rows to what it sent by
   // position and never by comparing id text (Postgres reads a uuid in several
@@ -58,7 +70,10 @@ const reportCommentsQueries = {
            ${CLASS_LOCKED} AS locked,
            CASE WHEN c.grade::text NOT IN ('JK', 'SK') AND cl.locked IS NOT NULL THEN 'class'
                 WHEN tl.term_id IS NOT NULL THEN 'term' END AS lock_scope,
-           l.min_words, l.max_words
+           l.min_words, l.max_words,
+           -- No row: on, as the column's default.
+           COALESCE(l.require_complete, TRUE) AS require_complete,
+           c.progress_comments_only
     FROM unnest($1::uuid[]) WITH ORDINALITY AS r(class_id, ord)
     JOIN classes c ON c.class_id = r.class_id
     CROSS JOIN unnest($2::text[]) AS k(kind)
