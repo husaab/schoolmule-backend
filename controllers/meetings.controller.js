@@ -224,6 +224,15 @@ const closeTeacherTimes = handle(async (req, res) => {
   return ok(res, { breakId }, 201);
 });
 
+/** The office reopens a teacher's times (only those, even inside a longer closed block). */
+const openTeacherTimes = handle(async (req, res) => {
+  const reopened = await setup.openTeacherTimes({
+    school: req.user.school, eventId: req.params.eventId, dayId: req.body?.dayId, teacherId: req.params.teacherId,
+    body: breakBody(req.body), userId: req.user.userId,
+  });
+  return ok(res, { reopened });
+});
+
 const getBoard = handle(async (req, res) => {
   const { state, people } = await readEvent(req);
   return ok(res, V.boardView(state, people, req.query.dayId));
@@ -359,7 +368,7 @@ const parentCancel = handle(async (req, res) => {
 module.exports = {
   uuidParam,
   listEvents, createEvent, getEvent, updateEvent, deleteEvent, scheduleEvent, unscheduleEvent,
-  addDay, updateDay, deleteDay, addBreak, deleteBreak, setTeacher, closeTeacherTimes,
+  addDay, updateDay, deleteDay, addBreak, deleteBreak, setTeacher, closeTeacherTimes, openTeacherTimes,
   getBoard, getFamilies, officeBook, officeMove, officeCancel, sendLastCall,
   myMeetings, setMyHours, closeMyTimes, reopenMyTimes, printMyDay,
   parentMeetings, parentBook, parentMove, parentCancel,

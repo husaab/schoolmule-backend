@@ -38,6 +38,7 @@ router.post('/events/:eventId/days/:dayId/breaks', office, c.addBreak);
 router.delete('/events/:eventId/breaks/:breakId', office, c.deleteBreak);
 router.put('/events/:eventId/teachers/:teacherId', office, c.setTeacher);
 router.post('/events/:eventId/teachers/:teacherId/closed', office, c.closeTeacherTimes);
+router.post('/events/:eventId/teachers/:teacherId/open', office, c.openTeacherTimes);
 router.get('/events/:eventId/board', office, c.getBoard);
 router.get('/events/:eventId/families', office, c.getFamilies);
 router.post('/events/:eventId/bookings', office, c.officeBook);

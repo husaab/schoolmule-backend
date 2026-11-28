@@ -236,6 +236,44 @@ describe('Integration: parent–teacher meetings', () => {
     expect((await asTeacher(FAROUK, 'get', `/events/${eventId}`)).status).toBe(403);
   });
 
+  it('the office opens and closes a teacher\'s times from the Board, one time at a time', async () => {
+    const { eventId, mon } = await createEvent();
+    await office('post', `/events/${eventId}/schedule`).send({});
+    const cellsOf = async () => Object.fromEntries((await office('get', `/events/${eventId}/board?dayId=${mon}`)).body.data
+      .columns.find((c) => c.teacherId === SALEH).cells.map((c) => [c.start, c.kind]));
+
+    // The teacher closed 3:30–4:00 in one go; the office reopens only 3:40.
+    expect((await asTeacher(SALEH, 'post', `/events/${eventId}/my-closed`).send({ dayId: mon, start: H(15, 30), end: H(16), label: 'Prep' })).status).toBe(201);
+    let cells = await cellsOf();
+    expect([cells[H(15, 30)], cells[H(15, 40)], cells[H(15, 50)]]).toEqual(['closed', 'closed', 'closed']);
+    const opened = await office('post', `/events/${eventId}/teachers/${SALEH}/open`).send({ dayId: mon, start: H(15, 40), end: H(15, 50) });
+    expect(opened.status).toBe(200);
+    expect(opened.body.data.reopened).toBe(1);
+    cells = await cellsOf();
+    expect([cells[H(15, 30)], cells[H(15, 40)], cells[H(15, 50)]]).toEqual(['closed', 'open', 'closed']);
+    // The rest of her block keeps its label, and she still sees it as hers to reopen.
+    const monday = (await asTeacher(SALEH, 'get', '/mine')).body.data.events[0].days.find((d) => d.dayId === mon);
+    expect(monday.slots.find((x) => x.start === H(15, 50))).toMatchObject({ closed: true, closedLabel: 'Prep' });
+    expect(monday.slots.find((x) => x.start === H(15, 40)).closed).toBe(false);
+    // Reopening a time that's already open changes nothing.
+    expect((await office('post', `/events/${eventId}/teachers/${SALEH}/open`).send({ dayId: mon, start: H(17), end: H(17, 10) })).body.data.reopened).toBe(0);
+
+    // The office closes an open time: families can't book it.
+    expect((await office('post', `/events/${eventId}/teachers/${SALEH}/closed`).send({ dayId: mon, start: H(16, 30), end: H(16, 40) })).status).toBe(201);
+    expect((await cellsOf())[H(16, 30)]).toBe('closed');
+    const refused = await asParent(AMAL, 'post', `/meetings/${eventId}/bookings`).send({ teacherId: SALEH, dayId: mon, startMin: H(16, 30), studentIds: [adam] });
+    expect(refused.status).toBeGreaterThanOrEqual(400);
+
+    // A booked time can't be closed, a teacher with no families can't be touched, and teachers can't use the office's switch.
+    expect((await asParent(AMAL, 'post', `/meetings/${eventId}/bookings`).send({ teacherId: SALEH, dayId: mon, startMin: H(17), studentIds: [adam] })).status).toBe(201);
+    const booked = await office('post', `/events/${eventId}/teachers/${SALEH}/closed`).send({ dayId: mon, start: H(17), end: H(17, 10) });
+    expect(booked.status).toBe(409);
+    expect(booked.body.code).toBe('BOOKED_TIMES');
+    expect((await office('post', `/events/${eventId}/teachers/${SALAAT_ONLY}/closed`).send({ dayId: mon, start: H(16), end: H(16, 10) })).status).toBe(404);
+    expect((await office('post', `/events/${eventId}/teachers/${SALAAT_ONLY}/open`).send({ dayId: mon, start: H(16), end: H(16, 10) })).status).toBe(404);
+    expect((await asTeacher(SALEH, 'post', `/events/${eventId}/teachers/${SALEH}/open`).send({ dayId: mon, start: H(15, 30), end: H(15, 40) })).status).toBe(403);
+  });
+
   it('the office books for a family, moves and cancels; the family is told each time', async () => {
     const { eventId, mon, tue } = await createEvent();
     await office('post', `/events/${eventId}/schedule`).send({});

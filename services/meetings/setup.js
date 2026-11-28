@@ -194,8 +194,9 @@ function deleteDay({ school, eventId, dayId }) {
 }
 
 function addBreak({ school, eventId, dayId, teacherId = null, body, userId, kind = 'break' }) {
-  return guarded(school, eventId, async ({ client, state }) => {
+  return guarded(school, eventId, async ({ client, state, people }) => {
     if (!state.days.some((d) => d.day_id === dayId)) throw new MeetingError(404, 'DAY_NOT_FOUND', 'That day was not found');
+    if (teacherId && !people.teachers.has(teacherId)) throw new MeetingError(404, 'TEACHER_NOT_FOUND', "This teacher has no students' families to meet");
     checkWindow(body.start, body.end, kind === 'closed' ? 'times' : 'break');
     if (kind === 'closed') {
       const hit = state.bookings.find((b) => b.teacher_id === teacherId && b.day_id === dayId && b.start_min < body.end && body.start < b.end_min);
@@ -205,6 +206,27 @@ function addBreak({ school, eventId, dayId, teacherId = null, body, userId, kind
     }
     const { rows: [row] } = await client.query(q.insertBreak, [dayId, teacherId, body.start, body.end, cleanLabel(body.label), kind, userId]);
     return row.break_id;
+  });
+}
+
+/**
+ * The office reopens a teacher's times from start to end on a day. A closed
+ * block reaching past them is cut back, so only those times open (a teacher
+ * may have closed 9:30–11:00 at once). Returns how many times were closed there.
+ */
+function openTeacherTimes({ school, eventId, dayId, teacherId, body, userId }) {
+  return withEvent(school, eventId, async ({ client, state, people }) => {
+    if (!state.days.some((d) => d.day_id === dayId)) throw new MeetingError(404, 'DAY_NOT_FOUND', 'That day was not found');
+    if (!people.teachers.has(teacherId)) throw new MeetingError(404, 'TEACHER_NOT_FOUND', "This teacher has no students' families to meet");
+    checkWindow(body.start, body.end, 'times');
+    const blocks = state.breaks.filter((b) => b.day_id === dayId && b.teacher_id === teacherId && b.kind === 'closed'
+      && b.start_min < body.end && body.start < b.end_min);
+    for (const b of blocks) {
+      await client.query(q.deleteBreak, [b.break_id]);
+      const keep = [[b.start_min, body.start], [body.end, b.end_min]].filter(([s, e]) => s < e);
+      for (const [s, e] of keep) await client.query(q.insertBreak, [dayId, teacherId, s, e, b.label, 'closed', userId]);
+    }
+    return blocks.length;
   });
 }
 
@@ -280,5 +302,5 @@ function deleteEvent({ school, eventId, userId }) {
 }
 
 module.exports = {
-  createEvent, updateSettings, addDay, updateDay, deleteDay, addBreak, deleteBreak, setTeacher, deleteEvent, guarded,
+  createEvent, updateSettings, addDay, updateDay, deleteDay, addBreak, deleteBreak, setTeacher, openTeacherTimes, deleteEvent, guarded,
 };
