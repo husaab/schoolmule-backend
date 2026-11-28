@@ -188,3 +188,158 @@ describe('comment guards: the maximum words', () => {
     expect(wrote()).toBe(false);
   });
 });
+
+describe('comment guards: every field on progress report feedback', () => {
+  const progress = (over = {}) => rule({ kind: 'progress_report', require_complete: true, ...over });
+  const full = { coreStandards: 'Meeting Common Core Standards', workHabit: 'G', behavior: 'E', comment: 'A steady term.' };
+  const wroteProgress = () => db.query.mock.calls.some(([sql]) => /INSERT INTO progress_report_feedback/.test(sql));
+
+  it('refuses a bulk save with some fields blank, naming the students, and writes nothing', async () => {
+    mockGradebookGuard();
+    mockRules(progress({ ord: 1 }), progress({ ord: 2 }));
+
+    const res = await request(app)
+      .post('/api/progress-reports/feedback/bulk')
+      .set(auth(mockTeacherUser()))
+      .send({ feedbackEntries: [
+        { studentId: S1, classId: CLASS_ID, ...full },
+        { studentId: S2, classId: CLASS_ID, ...full, behavior: '', comment: '' },
+      ] });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({ status: 'failed', code: 'FEEDBACK_INCOMPLETE', studentIds: [S2] });
+    expect(res.body.message).toMatch(/Core Standards, Work Habits, Behavior and the comment/);
+    expect(wroteProgress()).toBe(false);
+  });
+
+  it('refuses the one-student save with a field left out, for a reviewer too', async () => {
+    mockGradebookGuard();
+    mockRules(progress());
+
+    const res = await request(app)
+      .put(`/api/progress-reports/feedback/student/${S1}/class/${CLASS_ID}`)
+      .set(auth(mockAdminUser()))
+      .send({ coreStandards: full.coreStandards, workHabit: 'G', behavior: 'E' });
+
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('FEEDBACK_INCOMPLETE');
+    expect(wroteProgress()).toBe(false);
+  });
+
+  it('saves feedback with every field filled in', async () => {
+    mockGradebookGuard();
+    mockRules(progress());
+    mockQueryResponse([{ term: 'Term 1' }]); // resolveClassTerm
+    mockQueryResponse([{ id: 'f1', student_id: S1, class_id: CLASS_ID, term: 'Term 1' }]); // the upsert
+
+    const res = await request(app)
+      .put(`/api/progress-reports/feedback/student/${S1}/class/${CLASS_ID}`)
+      .set(auth(mockTeacherUser()))
+      .send(full);
+
+    expect(res.status).toBe(200);
+    expect(wroteProgress()).toBe(true);
+  });
+
+  it('saves an entry with every field cleared', async () => {
+    mockGradebookGuard();
+    mockRules(progress());
+    mockQueryResponse([{ term: 'Term 1' }]); // resolveClassTerm
+
+    const res = await request(app)
+      .post('/api/progress-reports/feedback/bulk')
+      .set(auth(mockTeacherUser()))
+      .send({ feedbackEntries: [{ studentId: S1, classId: CLASS_ID, coreStandards: '', workHabit: '', behavior: '', comment: '' }] });
+
+    expect(res.status).toBe(200);
+    expect(wroteProgress()).toBe(true);
+  });
+
+  it('asks a goals-and-comment class only for its rating and the comment', async () => {
+    mockGradebookGuard();
+    mockRules(progress({ progress_comments_only: true }));
+    mockQueryResponse([{ term: 'Term 1' }]); // resolveClassTerm
+
+    const ok = await request(app)
+      .post('/api/progress-reports/feedback/bulk')
+      .set(auth(mockTeacherUser()))
+      .send({ feedbackEntries: [{ studentId: S1, classId: CLASS_ID, workHabit: 'E', comment: 'Prays on time.' }] });
+    expect(ok.status).toBe(200);
+
+    db._reset();
+    mockGradebookGuard();
+    mockRules(progress({ progress_comments_only: true }));
+    const partial = await request(app)
+      .post('/api/progress-reports/feedback/bulk')
+      .set(auth(mockTeacherUser()))
+      .send({ feedbackEntries: [{ studentId: S1, classId: CLASS_ID, workHabit: 'E', comment: '' }] });
+    expect(partial.status).toBe(400);
+    expect(partial.body.message).toMatch(/rating and write the comment/);
+  });
+
+  it('lets partial feedback save when the school has turned the rule off', async () => {
+    mockGradebookGuard();
+    mockRules(progress({ require_complete: false }));
+    mockQueryResponse([{ term: 'Term 1' }]); // resolveClassTerm
+
+    const res = await request(app)
+      .post('/api/progress-reports/feedback/bulk')
+      .set(auth(mockTeacherUser()))
+      .send({ feedbackEntries: [{ studentId: S1, classId: CLASS_ID, workHabit: 'G' }] });
+
+    expect(res.status).toBe(200);
+    expect(wroteProgress()).toBe(true);
+  });
+
+  it('reads the rule as on for a school that has no row yet', async () => {
+    mockGradebookGuard();
+    mockRules(progress({ require_complete: undefined }));
+
+    const res = await request(app)
+      .post('/api/progress-reports/feedback/bulk')
+      .set(auth(mockTeacherUser()))
+      .send({ feedbackEntries: [{ studentId: S1, classId: CLASS_ID, workHabit: 'G' }] });
+
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('FEEDBACK_INCOMPLETE');
+  });
+
+  it('never applies to report card comments', async () => {
+    mockGradebookGuard();
+    mockRules(rule({ require_complete: true }));
+    mockQueryResponse([{ term: 'Term 1' }]); // resolveClassTerm
+
+    const res = await request(app)
+      .post('/api/report-cards/feedback/bulk')
+      .set(auth(mockTeacherUser()))
+      .send({ feedbackEntries: [{ studentId: S1, classId: CLASS_ID, workHabits: 'G' }] });
+
+    expect(res.status).toBe(200);
+  });
+
+  it('never applies to JK or SK classes', async () => {
+    mockGradebookGuard();
+    mockRules(progress({ grade: 'SK' }));
+    mockQueryResponse([{ term: 'Term 1' }]); // resolveClassTerm
+
+    const res = await request(app)
+      .post('/api/progress-reports/feedback/bulk')
+      .set(auth(mockTeacherUser()))
+      .send({ feedbackEntries: [{ studentId: S1, classId: CLASS_ID, workHabit: 'G' }] });
+
+    expect(res.status).toBe(200);
+  });
+
+  it('lets a delete through', async () => {
+    mockGradebookGuard();
+    mockRules(progress());
+    mockQueryResponse([{ term: 'Term 1' }]); // resolveClassTerm
+
+    const res = await request(app)
+      .delete(`/api/progress-reports/feedback/student/${S1}/class/${CLASS_ID}`)
+      .set(auth(mockTeacherUser()))
+      .query({ term: 'Term 1' });
+
+    expect(res.body.code).not.toBe('FEEDBACK_INCOMPLETE');
+  });
+});

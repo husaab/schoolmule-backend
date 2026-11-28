@@ -8,6 +8,8 @@
                         still edit while it is
   GET /overview         the review page (school_setup)
   PUT /limits           the school's limits (school_setup)
+  PUT /required         whether progress report feedback saves only with
+                        every field filled in (school_setup)
   PUT /locks/term       lock or reopen a whole term for a document (school_setup)
   PUT /locks/class      lock or reopen one class for a document (school_setup)
 */
@@ -61,6 +63,19 @@ const putLimits = async (req, res) => {
   }
 };
 
+// PUT /api/report-comments/required  { progressReport: boolean }
+const putRequired = async (req, res) => {
+  const checked = rules.validateRequired(req.body);
+  if (checked.error) return bad(res, checked.error);
+  try {
+    const saved = await rules.saveRequired(req.user.school, checked.value, req.user.userId);
+    return res.status(200).json({ status: 'success', data: saved });
+  } catch (err) {
+    logger.error({ err }, 'Failed to save the required fields setting');
+    return res.status(500).json({ status: 'failed', message: 'Error saving the setting' });
+  }
+};
+
 const readLock = (body) => {
   const { kind, locked } = body || {};
   if (!rules.isKind(kind)) return { error: 'kind must be report_card or progress_report' };
@@ -109,4 +124,4 @@ const putClassLock = async (req, res) => {
   }
 };
 
-module.exports = { getClassRules, getOverview, putLimits, putTermLock, putClassLock };
+module.exports = { getClassRules, getOverview, putLimits, putRequired, putTermLock, putClassLock };

@@ -3,20 +3,23 @@
 // Guards for the routes that write report card and progress report comments
 // (services/reportComments/rules.js). They run after the route's access guard.
 //
-//   guardClassComments(kind, entriesOf)   grades 1-8: the class's lock, then
-//                                         the school's maximum words
+//   guardClassComments(kind, entriesOf)   grades 1-8: the class's lock, the
+//                                         school's maximum words, then (progress
+//                                         reports) every field filled in
 //   guardKindergartenComments(kinds, source)  JK and SK: the term's lock, for
 //                                         a comment that would change
 //
-// A locked write is a 409 COMMENTS_LOCKED and a comment over the maximum a
-// 400 COMMENT_TOO_LONG, so the web and the app can say why nothing saved.
-// Holders of school_setup pass a lock (they review); the maximum applies to
-// everyone.
+// A locked write is a 409 COMMENTS_LOCKED, a comment over the maximum a 400
+// COMMENT_TOO_LONG, and progress report feedback with only some of its fields
+// filled in a 400 FEEDBACK_INCOMPLETE, so the web and the app can say why
+// nothing saved. Holders of school_setup pass a lock (they review); the
+// maximum and the fields apply to everyone.
 
 const logger = require('../logger');
 const { withAccess } = require('./access');
 const { countWords } = require('../utils/wordCount');
 const rules = require('../services/reportComments/rules');
+const complete = require('../services/reportComments/complete');
 
 const LOCKED_MESSAGE = {
   report_card: 'Report card comments are locked while the school reviews them, so this change was not saved.',
@@ -37,8 +40,9 @@ const failed = (res, err) => {
 };
 
 /**
- * entriesOf(req) → [{ classId, studentId, comment }] for what the request
- * would write (comment undefined when it writes none, e.g. a delete).
+ * entriesOf(req) → [{ classId, studentId, comment, ...ratings }] for what the
+ * request would write: the whole entry, since the saves store every field
+ * (comment undefined when it writes none). A delete sends `removed: true`.
  * Entries without a class are left to the controller's own validation.
  */
 const guardClassComments = (kind, entriesOf) => withAccess(async (req, res, next) => {
@@ -82,6 +86,18 @@ const guardClassComments = (kind, entriesOf) => withAccess(async (req, res, next
           studentIds: [...new Set(changed.map((e) => e.studentId).filter(Boolean))],
         });
       }
+    }
+
+    // Progress reports: every field, or none (clearing the student's feedback).
+    const partial = checked.filter((e, i) => e.rule.requireComplete && !e.removed && complete.incomplete(e, found[i].commentsOnly));
+    if (partial.length > 0) {
+      const commentsOnly = found[checked.indexOf(partial[0])].commentsOnly;
+      return res.status(400).json({
+        status: 'failed',
+        code: 'FEEDBACK_INCOMPLETE',
+        message: complete.incompleteMessage(commentsOnly),
+        studentIds: [...new Set(partial.map((e) => e.studentId).filter(Boolean))],
+      });
     }
     return next();
   } catch (err) {

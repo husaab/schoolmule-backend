@@ -19,10 +19,14 @@ const ownStudents = requireStudentAccess({
 const classFeedback = (classIdsOf) => requireGradebookAccess({ keys: ['report_cards'], classIds: classIdsOf });
 const paramClass = classFeedback((req) => [req.params.classId]);
 const entriesClasses = (req) => ((req.body && req.body.feedbackEntries) || []).map((e) => e && e.classId);
-// Saving or deleting comments also answers to the school's review lock and word limit.
+// Saving or deleting comments also answers to the school's review lock, word
+// limit and (when it asks for them) every field. A save stores the whole entry.
 const commentRules = (entriesOf) => guardClassComments('progress_report', entriesOf);
-const paramEntry = (req) => [{ classId: req.params.classId, studentId: req.params.studentId, comment: req.body && req.body.comment }];
-const paramEntryRemoved = (req) => [{ classId: req.params.classId, studentId: req.params.studentId }];
+const paramEntry = (req) => {
+  const { coreStandards, workHabit, behavior, comment } = req.body || {};
+  return [{ classId: req.params.classId, studentId: req.params.studentId, coreStandards, workHabit, behavior, comment }];
+};
+const paramEntryRemoved = (req) => [{ classId: req.params.classId, studentId: req.params.studentId, removed: true }];
 const bodyEntries = (req) => (Array.isArray(req.body && req.body.feedbackEntries) ? req.body.feedbackEntries : []);
 const progressReportsController = require('../controllers/progressReports.controller');
 

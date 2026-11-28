@@ -8,6 +8,10 @@
 // Lock: the whole term for a document, with a class's exception either way.
 // While locked, only holders of school_setup can change the comments. JK and
 // SK comments are not stored by class, so they follow the term's lock.
+//
+// Every field (progress reports, grades 1-8): on unless the school turns it
+// off, a student's feedback saves only with every field filled in
+// (services/reportComments/complete.js).
 
 const db = require('../../config/database');
 const queries = require('../../queries/reportComments.queries');
@@ -81,10 +85,34 @@ async function saveLimits(school, value, userId) {
 }
 
 /**
+ * Which documents save only with every field filled in: { progressReport }.
+ * Progress reports only; a school without a row has it on.
+ */
+async function getRequired(school) {
+  const { rows } = await db.query(queries.selectLimits, [school]);
+  const row = rows.find((r) => r.kind === 'progress_report');
+  return { progressReport: row ? row.require_complete !== false : true };
+}
+
+/** A PUT /required body, checked: { value: { progressReport } } or { error }. */
+function validateRequired(body) {
+  if (typeof body !== 'object' || body === null || Array.isArray(body) || typeof body.progressReport !== 'boolean') {
+    return { error: 'Send progressReport as true or false.' };
+  }
+  return { value: { progressReport: body.progressReport } };
+}
+
+async function saveRequired(school, value, userId) {
+  await db.query(queries.upsertRequireComplete, [school, 'progress_report', value.progressReport, userId]);
+  return getRequired(school);
+}
+
+/**
  * The rules of each class id for the given documents, in the order the ids
- * were given: [{ school, grade, kindergarten, termId, rules: Record<kind,
- * { locked, lockScope, minWords, maxWords }> } | null]. Null where the id
- * names no class. Matched by position: the database alone reads the ids.
+ * were given: [{ school, grade, kindergarten, termId, commentsOnly, rules:
+ * Record<kind, { locked, lockScope, minWords, maxWords, requireComplete }> }
+ * | null]. Null where the id names no class. Matched by position: the
+ * database alone reads the ids. `commentsOnly` is a goals-and-comment class.
  */
 async function classRules(classIds, kinds = KINDS) {
   const found = classIds.map(() => null);
@@ -94,15 +122,23 @@ async function classRules(classIds, kinds = KINDS) {
     const at = row.ord - 1;
     if (at < 0 || at >= found.length) continue;
     if (!found[at]) {
-      found[at] = { school: row.school, grade: row.grade, kindergarten: isKindergarten(row.grade), termId: row.term_id, rules: {} };
+      found[at] = {
+        school: row.school,
+        grade: row.grade,
+        kindergarten: isKindergarten(row.grade),
+        termId: row.term_id,
+        commentsOnly: row.progress_comments_only === true,
+        rules: {},
+      };
     }
     const cls = found[at];
-    // JK and SK comments are not limited.
+    // JK and SK comments are not limited, and their documents have other fields.
     cls.rules[row.kind] = {
       locked: Boolean(row.locked),
       lockScope: row.lock_scope || null,
       minWords: cls.kindergarten ? null : row.min_words,
       maxWords: cls.kindergarten ? null : row.max_words,
+      requireComplete: row.kind === 'progress_report' && !cls.kindergarten && row.require_complete !== false,
     };
   }
   return found;
@@ -168,8 +204,9 @@ const personName = (row) => [row.first_name, row.last_name].filter(Boolean).join
  */
 async function overview(school, term) {
   const limits = await getLimits(school);
+  const required = await getRequired(school);
   const termLocks = { reportCard: { locked: false, lockedAt: null, lockedBy: null }, progressReport: { locked: false, lockedAt: null, lockedBy: null } };
-  if (!term) return { limits, term: null, termLocks, classes: [] };
+  if (!term) return { limits, required, term: null, termLocks, classes: [] };
 
   const { rows: lockRows } = await db.query(queries.selectTermLocks, [term.termId]);
   for (const row of lockRows) {
@@ -210,7 +247,7 @@ async function overview(school, term) {
       }
     }
   }
-  return { limits, term, termLocks, classes: [...classes.values()] };
+  return { limits, required, term, termLocks, classes: [...classes.values()] };
 }
 
 /** Lock or reopen the whole term for a document; the term's class exceptions are cleared. */
@@ -243,6 +280,9 @@ module.exports = {
   getLimits,
   validateLimits,
   saveLimits,
+  getRequired,
+  validateRequired,
+  saveRequired,
   classRules,
   savedComments,
   lockedTermNames,

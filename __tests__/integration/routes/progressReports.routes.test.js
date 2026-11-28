@@ -115,11 +115,11 @@ describe('Integration: Progress Reports Routes (Feedback CRUD)', () => {
 
       // First call
       await authenticatedRequest('post', `/api/progress-reports/feedback/student/${studentId}/class/${classId}`)
-        .send({ term: 'Term 1 2025-2026', coreStandards: 'Initial', workHabit: 'Initial' });
+        .send({ term: 'Term 1 2025-2026', coreStandards: 'Initial', workHabit: 'Initial', behavior: 'G', comment: 'First.' });
 
       // Second call (upsert)
       const res = await authenticatedRequest('post', `/api/progress-reports/feedback/student/${studentId}/class/${classId}`)
-        .send({ term: 'Term 1 2025-2026', coreStandards: 'Updated', workHabit: 'Updated' });
+        .send({ term: 'Term 1 2025-2026', coreStandards: 'Updated', workHabit: 'Updated', behavior: 'E', comment: 'Second.' });
 
       expect(res.status).toBe(200);
       expect(res.body.data.coreStandards).toBe('Updated');

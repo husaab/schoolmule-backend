@@ -2387,6 +2387,7 @@ CREATE TABLE IF NOT EXISTS report_comment_limits (
   kind       TEXT NOT NULL CHECK (kind IN ('report_card', 'progress_report')),
   min_words  INTEGER CHECK (min_words IS NULL OR min_words BETWEEN 1 AND 2000),
   max_words  INTEGER CHECK (max_words IS NULL OR max_words BETWEEN 1 AND 2000),
+  require_complete BOOLEAN NOT NULL DEFAULT TRUE,
   updated_by UUID REFERENCES users(user_id) ON DELETE SET NULL,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (school, kind),

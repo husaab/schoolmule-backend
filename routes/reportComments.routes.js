@@ -16,6 +16,7 @@ const classComments = requireGradebookAccess({ keys: ['report_cards'], classIds:
 router.get('/class/:classId', classComments, controller.getClassRules);
 router.get('/overview', review, controller.getOverview);
 router.put('/limits', review, controller.putLimits);
+router.put('/required', review, controller.putRequired);
 router.put('/locks/term', review, controller.putTermLock);
 router.put('/locks/class', review, controller.putClassLock);
 

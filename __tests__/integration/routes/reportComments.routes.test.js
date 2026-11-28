@@ -69,8 +69,10 @@ describe('Integration: report comment rules', () => {
   const setLimits = (reportCard, progressReport = {}) => asAdmin('put', '/api/report-comments/limits').send({ reportCard, progressReport });
   const saveReportCard = (as, id, comment, student = studentId) =>
     as('post', '/api/report-cards/feedback/bulk').send({ feedbackEntries: [{ studentId: student, classId: id, workHabits: 'G', behavior: 'G', comment }] });
+  // Every field filled in, as the school requires by default.
+  const PROGRESS_RATINGS = { coreStandards: 'Meeting Common Core Standards', workHabit: 'G', behavior: 'G' };
   const saveProgress = (as, id, comment, student = studentId) =>
-    as('post', '/api/progress-reports/feedback/bulk').send({ feedbackEntries: [{ studentId: student, classId: id, workHabit: 'G', comment }] });
+    as('post', '/api/progress-reports/feedback/bulk').send({ feedbackEntries: [{ studentId: student, classId: id, ...PROGRESS_RATINGS, comment }] });
   const savedReportCard = async (id = classId, student = studentId) =>
     (await pool.query('SELECT comment FROM report_card_feedback WHERE class_id = $1 AND student_id = $2', [id, student])).rows[0]?.comment ?? null;
   const savedProgress = async (id = classId, student = studentId) =>
@@ -380,11 +382,61 @@ describe('Integration: report comment rules', () => {
       await setLimits({ minWords: 5, maxWords: 10 });
       await lockTerm('report_card');
       const rules = await classRules(asTeacher, jkClassId);
-      expect(rules.reportCard).toEqual({ locked: true, lockScope: 'term', minWords: null, maxWords: null });
+      expect(rules.reportCard).toEqual({ locked: true, lockScope: 'term', minWords: null, maxWords: null, requireComplete: false });
+      expect(rules.progressReport.requireComplete).toBe(false);
 
       const res = await lockClass(jkClassId, 'report_card', false);
       expect([res.status, res.body.code]).toEqual([400, 'KINDERGARTEN_FOLLOWS_TERM']);
       expect((await classRules(asTeacher, jkClassId)).reportCard.locked).toBe(true);
+    });
+  });
+
+  describe('every field on progress report feedback', () => {
+    const progressEntry = (fields) =>
+      asTeacher('post', '/api/progress-reports/feedback/bulk').send({ feedbackEntries: [{ studentId, classId, ...fields }] });
+    const setRequired = (progressReport, as = asAdmin) => as('put', '/api/report-comments/required').send({ progressReport });
+
+    it('is on for a school that never set it, and the class page says so', async () => {
+      expect((await classRules()).progressReport.requireComplete).toBe(true);
+      expect((await classRules()).reportCard.requireComplete).toBe(false);
+    });
+
+    it('refuses feedback with a field left blank and saves it once every field is filled in', async () => {
+      const partial = await progressEntry({ ...PROGRESS_RATINGS, behavior: '', comment: 'Works hard.' });
+      expect(partial.status).toBe(400);
+      expect(partial.body).toMatchObject({ code: 'FEEDBACK_INCOMPLETE', studentIds: [studentId] });
+      expect(await savedProgress()).toBe(null);
+
+      expect((await progressEntry({ ...PROGRESS_RATINGS, comment: 'Works hard.' })).status).toBe(200);
+      expect(await savedProgress()).toBe('Works hard.');
+    });
+
+    it('lets a teacher clear every field', async () => {
+      await saveProgress(asTeacher, classId, 'To be cleared.');
+      expect((await progressEntry({ coreStandards: '', workHabit: '', behavior: '', comment: '' })).status).toBe(200);
+      expect(await savedProgress()).toBe(null);
+    });
+
+    it('asks a goals-and-comment class for its rating and the comment only', async () => {
+      await pool.query('UPDATE classes SET progress_comments_only = TRUE WHERE class_id = $1', [classId]);
+      expect((await progressEntry({ workHabit: 'E', comment: '' })).status).toBe(400);
+      expect((await progressEntry({ workHabit: 'E', comment: 'Prays on time.' })).status).toBe(200);
+    });
+
+    it('can be turned off and on again by school setup only', async () => {
+      expect((await setRequired(false, asTeacher)).status).toBe(403);
+      expect((await asAdmin('put', '/api/report-comments/required').send({ progressReport: 'no' })).status).toBe(400);
+
+      const off = await setRequired(false);
+      expect([off.status, off.body.data]).toEqual([200, { progressReport: false }]);
+      expect((await classRules()).progressReport.requireComplete).toBe(false);
+      expect((await progressEntry({ workHabit: 'G' })).status).toBe(200);
+
+      // Turning it off keeps the word limits, and on again refuses a partial entry.
+      await setLimits({}, { minWords: 5, maxWords: 10 });
+      expect((await setRequired(true)).body.data).toEqual({ progressReport: true });
+      expect((await asAdmin('get', '/api/report-comments/overview')).body.data.limits.progressReport).toEqual({ minWords: 5, maxWords: 10 });
+      expect((await progressEntry({ workHabit: 'S' })).status).toBe(400);
     });
   });
 
@@ -402,8 +454,9 @@ describe('Integration: report comment rules', () => {
 
       const res = await asAdmin('get', '/api/report-comments/overview');
       expect(res.status).toBe(200);
-      const { limits, term, termLocks, classes } = res.body.data;
+      const { limits, required, term, termLocks, classes } = res.body.data;
       expect(limits.reportCard).toEqual({ minWords: 5, maxWords: 10 });
+      expect(required).toEqual({ progressReport: true });
       expect(term).toMatchObject({ termId, name: 'Term 1', isActive: true });
       expect(termLocks.reportCard).toMatchObject({ locked: true, lockedBy: 'Ada Admin' });
       expect(termLocks.progressReport).toEqual({ locked: false, lockedAt: null, lockedBy: null });
