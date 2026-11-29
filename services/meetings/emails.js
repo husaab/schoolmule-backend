@@ -109,6 +109,8 @@ function subjectFor(teacher, studentIds) {
 }
 
 const kidNames = (people, ids) => joinNames(ids.map((id) => people.students.get(id)?.firstName).filter(Boolean));
+/** A meeting's children a guardian's email names: only their own (`childIds`). */
+const ownKidNames = (people, ids, childIds) => kidNames(people, ids.filter((id) => childIds.has(id)));
 
 /** The family's meetings now, by day: [{ day, label, bookings, items }]. */
 function familyDays(state, people, childIds) {
@@ -122,11 +124,11 @@ function familyDays(state, people, childIds) {
         bookings,
         items: bookings.map((b) => {
           const teacher = people.teachers.get(b.teacher_id);
-          const subject = teacher ? subjectFor(teacher, b.student_ids) : '';
+          const subject = teacher ? subjectFor(teacher, b.student_ids.filter((id) => childIds.has(id))) : '';
           return {
             time: timeLabel(b.start_min),
             title: [teacher?.name || 'Teacher', subject].filter(Boolean).join(' · '),
-            sub: [kidNames(people, b.student_ids), S.familyPlaceFor(state, people, b)].filter(Boolean).join(' · '),
+            sub: [ownKidNames(people, b.student_ids, childIds), S.familyPlaceFor(state, people, b)].filter(Boolean).join(' · '),
             byPhone: S.isPhone(b),
           };
         }),
@@ -252,7 +254,7 @@ function callLine(people, b) {
 }
 
 /** The current meetings as calendar events, and a cancel file for any cancelled since. */
-function calendarAttachments(state, people, days, changes, schoolName, now) {
+function calendarAttachments(state, people, days, changes, schoolName, now, childIds) {
   const attachments = [];
   const current = days.flatMap((d) => d.bookings.map((b) => ({
     uid: b.booking_id,
@@ -260,7 +262,7 @@ function calendarAttachments(state, people, days, changes, schoolName, now) {
     date: d.day.day_date,
     start: b.start_min,
     end: b.end_min,
-    summary: `${S.isPhone(b) ? 'Phone call' : 'Meeting'} with ${people.teachers.get(b.teacher_id)?.name || 'a teacher'} (${kidNames(people, b.student_ids)})`,
+    summary: `${S.isPhone(b) ? 'Phone call' : 'Meeting'} with ${people.teachers.get(b.teacher_id)?.name || 'a teacher'} (${ownKidNames(people, b.student_ids, childIds)})`,
     location: S.isPhone(b) ? S.familyPlaceFor(state, people, b) : [S.roomFor(state, people, b.teacher_id, b.student_ids), schoolName].filter(Boolean).join(', '),
     description: S.isPhone(b) ? callLine(people, b) : undefined,
   })));
@@ -358,7 +360,7 @@ const familyUpdateHandler = {
       : (count === 0 ? 'cancelled' : 'booked');
     const lines = mode === 'booked' ? changes.filter((c) => c.type === 'cancelled').map(changeLine) : changes.map(changeLine);
     const link = await parentLink(guardian, [...childIds][0], PARENT_PATH);
-    const attachments = calendarAttachments(state, people, days, changes, schoolInfo?.name || schoolName, now);
+    const attachments = calendarAttachments(state, people, days, changes, schoolInfo?.name || schoolName, now, childIds);
     const email = tpl.familyUpdateEmail({
       firstName: guardian.firstName,
       mode,

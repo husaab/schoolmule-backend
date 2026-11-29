@@ -224,11 +224,12 @@ function familyPlaceFor(state, people, b) {
 
 /**
  * The number to suggest for a phone call. A parent: the number they gave
- * last, else their own on file, else the one the family gave last. The
- * office (userId null): the family's last, else any guardian's on file.
+ * last, else their own on file, else the last one given for their own
+ * children (`studentIds`; never a sibling joined through another guardian).
+ * The office (userId null): the family's last, else any guardian's on file.
  */
 function phoneFor(state, people, studentIds, userId = null) {
-  const family = new Set(familyStudents(people, studentIds));
+  const family = new Set(userId ? studentIds : familyStudents(people, studentIds));
   const given = state.bookings
     .filter((b) => isPhone(b) && b.phone && b.student_ids.some((id) => family.has(id)))
     .sort((a, b) => new Date(b.updated_at || 0) - new Date(a.updated_at || 0));

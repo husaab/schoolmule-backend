@@ -67,8 +67,9 @@ function parentView(state, people, userId, now = new Date()) {
   const kids = [...childIds].map((id) => people.students.get(id))
     .filter((s) => teachers.some((t) => t.studentIds.includes(s.id)))
     .sort((a, b) => S.gradeRank(b.grade) - S.gradeRank(a.grade) || a.name.localeCompare(b.name));
-  const family = new Set([...S.familyStudents(people, [...childIds]), ...childIds]);
-  const bookings = state.bookings.filter((b) => b.student_ids.some((id) => family.has(id)));
+  // Only meetings about their own children: a sibling joined through another
+  // guardian (familyStudents) isn't theirs to see.
+  const bookings = state.bookings.filter((b) => b.student_ids.some((id) => childIds.has(id)));
   // A day only for some teachers shows when one of theirs meets on it (or they are booked on it).
   const theirDays = new Set([
     ...familyDayList(state, state.days, teachers).map((d) => d.day_id), ...bookings.map((b) => b.day_id),
@@ -113,7 +114,7 @@ function parentView(state, people, userId, now = new Date()) {
           dayId: b.day_id,
           start: b.start_min,
           end: b.end_min,
-          studentIds: b.student_ids,
+          studentIds: b.student_ids.filter((id) => childIds.has(id)),
           ...howView(state, people, b),
           canChange: now < T.cutoffAt(state.event, day),
           byOffice: b.by_office,

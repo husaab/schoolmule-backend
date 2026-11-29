@@ -21,8 +21,8 @@
 //   Parents choose a phone call only while the office allows them
 //   (allow_phone); the office can always book one.
 //
-// Each change queues the family's update email (outbox kind
-// ptm_family_update) inside the same transaction.
+// Each change queues an update email (outbox kind ptm_family_update) to the
+// guardians of the children it is about, inside the same transaction.
 
 const crypto = require('crypto');
 const db = require('../../config/database');
@@ -159,6 +159,8 @@ function changeOf(state, people, type, b, { from = null } = {}) {
     sequence: b.sequence ?? 0,
     teacherId: b.teacher_id,
     teacherName: people.teachers.get(b.teacher_id)?.name || 'A teacher',
+    // Who it's about: queueFamilyUpdate keeps each guardian's own children only.
+    studentIds: b.student_ids,
     studentNames: joinNames(b.student_ids.map((id) => people.students.get(id)?.firstName).filter(Boolean)),
     day: day?.day_date || null,
     start: b.start_min,
@@ -174,17 +176,28 @@ function changeOf(state, people, type, b, { from = null } = {}) {
   };
 }
 
-/** Queue the update email to every guardian account in the families these children belong to. */
+/**
+ * Queue the update email to every guardian account of these children, each
+ * with only the changes about their own children, named for those children.
+ * A sibling joined through another guardian (familyStudents) can be another
+ * household's child: never theirs to hear about.
+ */
 async function queueFamilyUpdate(client, { state, people, studentIds, changes, byOffice, actorId }) {
   if (!changes.length) return 0;
-  const family = S.familyStudents(people, studentIds);
   const seen = new Set();
   const rows = [];
   const actionId = crypto.randomUUID();
-  for (const id of family) {
+  const firstNames = (ids) => joinNames(ids.map((id) => people.students.get(id)?.firstName).filter(Boolean));
+  for (const id of unique(studentIds)) {
+    if (!people.students.has(id)) continue;
     for (const g of people.students.get(id).guardians) {
       if (!g.userId || !g.email || seen.has(g.userId)) continue;
       seen.add(g.userId);
+      const own = childrenOf(people, g.userId);
+      const theirs = changes
+        .filter((c) => c.studentIds.some((x) => own.has(x)))
+        .map((c) => ({ ...c, studentIds: c.studentIds.filter((x) => own.has(x)), studentNames: firstNames(c.studentIds.filter((x) => own.has(x))) }));
+      if (!theirs.length) continue;
       rows.push({
         kind: FAMILY_UPDATE,
         school: state.event.school,
@@ -195,7 +208,7 @@ async function queueFamilyUpdate(client, { state, people, studentIds, changes, b
         studentId: id,
         dedupeKey: `update:${actionId}`,
         coalesceKey: `ptm:${state.event.event_id}`,
-        payload: { eventId: state.event.event_id, byOffice: Boolean(byOffice), changes },
+        payload: { eventId: state.event.event_id, byOffice: Boolean(byOffice), changes: theirs },
         priority: 4,
         delaySeconds: byOffice ? OFFICE_HOLD_SECONDS : PARENT_HOLD_SECONDS,
         createdBy: actorId,

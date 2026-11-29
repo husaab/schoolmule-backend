@@ -24,6 +24,7 @@ const KHALIL = '770e8400-e29b-41d4-a716-446655440003';
 const SALAAT_ONLY = '770e8400-e29b-41d4-a716-446655440004';
 const AMAL = '770e8400-e29b-41d4-a716-446655440005';
 const RASHA = '770e8400-e29b-41d4-a716-446655440006';
+const RELATIVE = '770e8400-e29b-41d4-a716-446655440007';
 
 const MON = '2027-02-01';
 const TUE = '2027-02-02';
@@ -37,7 +38,7 @@ describe('Integration: parent–teacher meetings', () => {
     userId: id, role: 'TEACHER', email: `${id}@example.com`, username: 'Teacher',
   });
   const asParent = (id, method, url) => authenticatedRequest(method, `/api/parent-portal${url}`, {
-    userId: id, role: 'PARENT', email: id === AMAL ? 'amal.parent@example.com' : 'rasha.parent@example.com', username: 'Parent',
+    userId: id, role: 'PARENT', email: { [AMAL]: 'amal.parent@example.com', [RELATIVE]: 'relative.parent@example.com' }[id] || 'rasha.parent@example.com', username: 'Parent',
   });
 
   const user = (id, email, first, last, role, { password = 'hashed', honorific = null } = {}) => pool.query(
@@ -304,6 +305,43 @@ describe('Integration: parent–teacher meetings', () => {
     const cancelled = sent().find((m) => m.to[0] === 'amal.parent@example.com');
     expect(cancelled.subject).toBe('Your parent–teacher meetings were cancelled');
     expect(cancelled.attachments.map((a) => a.filename)).toEqual(['cancelled.ics']);
+  });
+
+  it('a parent sees and is told only about meetings for their own children, even when one account links two families', async () => {
+    // A relative's account on file for Adam (Haddad) and Kareem (Nasser) joins the
+    // two families through a shared guardian. Rasha and Amal still share no child.
+    await user(RELATIVE, 'relative.parent@example.com', 'Sam', 'Relative', 'PARENT');
+    await link(RELATIVE, adam, 'Sam Relative', 'relative.parent@example.com');
+    await link(RELATIVE, kareem, 'Sam Relative', 'relative.parent@example.com');
+    const { eventId, mon } = await createEvent();
+    await office('post', `/events/${eventId}/schedule`).send({});
+    await deliverQueuedEmails(pool);
+    getResend().emails.send.mockClear();
+
+    const booked = await asParent(AMAL, 'post', `/meetings/${eventId}/bookings`).send({
+      items: [
+        { teacherId: FAROUK, dayId: mon, startMin: H(15, 30), studentIds: [adam, lina] },
+        { teacherId: KHALIL, dayId: mon, startMin: H(15, 50), studentIds: [lina], mode: 'phone', phone: '416-555-0100' },
+      ],
+    });
+    expect(booked.status).toBe(201);
+
+    // The relative is Adam's guardian: Adam's meeting, named for Adam alone; never Lina's own.
+    const [theirs] = (await asParent(RELATIVE, 'get', '/meetings')).body.data.events;
+    expect(theirs.bookings.map((b) => [b.teacherId, b.studentIds])).toEqual([[FAROUK, [adam]]]);
+    // Rasha: nothing of the Haddads' meetings, nor the number Amal gave.
+    const [rashas] = (await asParent(RASHA, 'get', '/meetings')).body.data.events;
+    expect(rashas.bookings).toEqual([]);
+    expect(rashas.phone).toBeNull();
+
+    await deliverQueuedEmails(pool);
+    expect(sent().map((m) => m.to[0]).sort()).toEqual(['amal.parent@example.com', 'relative.parent@example.com']);
+    const toRelative = sent().find((m) => m.to[0] === 'relative.parent@example.com');
+    expect(toRelative.subject).toBe('Booked: 1 parent–teacher meeting');
+    expect(toRelative.html).toContain('Mr. Omar Farouk');
+    expect(toRelative.html).not.toContain('Lina');
+    expect(toRelative.html).not.toContain('Ms. Noor Khalil');
+    expect(toRelative.attachments[0].content.toString()).not.toContain('Lina');
   });
 
   it('a family can choose a phone call: the number is kept, the teacher sees it, and switching keeps the time', async () => {
