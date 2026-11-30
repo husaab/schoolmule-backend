@@ -16,8 +16,7 @@
 //
 // Every page, booking and email reads the whole school, so the big reads go
 // through readRows: Postgres sends a short hash, and the rows only when they
-// changed (about 0.6 MB a read otherwise). Still exact inside a transaction.
-
+// changed. Still exact inside a transaction.
 
 const q = require('../../queries/meetings.queries');
 const { readRows } = require('../rowCache');

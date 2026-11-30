@@ -2,7 +2,7 @@
 // seen, and a transaction sees its own writes and never leaves a rolled-back
 // copy in use.
 const pool = require('../../../config/database');
-const { readRows, _cache } = require('../../../services/rowCache');
+const { readRows, isFingerprint, _cache } = require('../../../services/rowCache');
 
 const SQL = 'SELECT id, label, tags, at FROM row_cache_probe WHERE grp = $1 ORDER BY id';
 
@@ -11,7 +11,7 @@ function counting(client) {
   return {
     texts,
     query: (text, params) => {
-      texts.push(text.includes('rowCache:fingerprint') ? 'hash' : 'rows');
+      texts.push(isFingerprint(text) ? 'hash' : 'rows');
       return client.query(text, params);
     },
   };
@@ -39,7 +39,7 @@ it('returns what a plain query returns, then only the hash while nothing changed
   const plain = (await pool.query(SQL, ['a'])).rows;
   const first = counting(pool);
   expect((await readRows(first, SQL, ['a'])).rows).toEqual(plain);
-  expect(first.texts).toEqual(['hash', 'rows']);
+  expect(first.texts).toEqual(['rows']);
 
   const second = counting(pool);
   expect((await readRows(second, SQL, ['a'])).rows).toEqual(plain);
@@ -61,6 +61,15 @@ it('reads again after any change to the rows', async () => {
     expect(c.texts).toEqual(['hash', 'rows']);
     expect(rows).toEqual((await pool.query(SQL, ['a'])).rows);
   }
+});
+
+it('keeps an empty result, and reads again once it has rows', async () => {
+  expect((await readRows(pool, SQL, ['none'])).rows).toEqual([]);
+  const c = counting(pool);
+  expect((await readRows(c, SQL, ['none'])).rows).toEqual([]);
+  expect(c.texts).toEqual(['hash']);
+  await pool.query("INSERT INTO row_cache_probe VALUES (5, 'none', 'five', NULL, NULL)");
+  expect((await readRows(pool, SQL, ['none'])).rows.map((r) => r.id)).toEqual([5]);
 });
 
 it('ignores changes to rows outside the query', async () => {
