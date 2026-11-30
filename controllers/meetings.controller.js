@@ -233,9 +233,12 @@ const openTeacherTimes = handle(async (req, res) => {
   return ok(res, { reopened });
 });
 
+// ?all=1 adds every day's board (`boards`), so the Board loads in one request.
 const getBoard = handle(async (req, res) => {
   const { state, people } = await readEvent(req);
-  return ok(res, V.boardView(state, people, req.query.dayId));
+  const board = V.boardView(state, people, req.query.dayId);
+  if (req.query.all !== '1') return ok(res, board);
+  return ok(res, { ...board, boards: state.days.map((d) => V.boardView(state, people, d.day_id)) });
 });
 
 const getFamilies = handle(async (req, res) => {

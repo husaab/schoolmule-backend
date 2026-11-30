@@ -252,6 +252,12 @@ describe('Integration: parent–teacher meetings', () => {
     expect(opened.body.data.reopened).toBe(1);
     cells = await cellsOf();
     expect([cells[H(15, 30)], cells[H(15, 40)], cells[H(15, 50)]]).toEqual(['closed', 'open', 'closed']);
+    // ?all=1: every day's board in one request, each the same as asking for that day.
+    const all = (await office('get', `/events/${eventId}/board?all=1`)).body.data;
+    expect(all.boards.map((b) => b.day.dayId)).toEqual(all.days.map((d) => d.dayId));
+    const monBoard = (await office('get', `/events/${eventId}/board?dayId=${mon}`)).body.data;
+    expect(all.boards.find((b) => b.day.dayId === mon).columns).toEqual(monBoard.columns);
+    expect((await office('get', `/events/${eventId}/board?dayId=${mon}`)).body.data.boards).toBeUndefined();
     // The rest of her block keeps its label, and she still sees it as hers to reopen.
     const monday = (await asTeacher(SALEH, 'get', '/mine')).body.data.events[0].days.find((d) => d.dayId === mon);
     expect(monday.slots.find((x) => x.start === H(15, 50))).toMatchObject({ closed: true, closedLabel: 'Prep' });
