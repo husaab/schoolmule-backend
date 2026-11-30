@@ -250,6 +250,8 @@ describe('the site guide', () => {
       // A parent page is in the parent portal, or is the Settings page parents share with staff.
       if (entry.needs === 'parent') expect(entry.path).toMatch(/^(?:\/parent\/.+|\/settings)$/);
       if (entry.classPath) expect(entry.classPath).toContain(':classId');
+      // A button names the page it opens.
+      for (const label of [entry.button, entry.classButton].filter(Boolean)) expect(label).toMatch(/^Open [A-Za-z]/);
       if ('own' in entry) expect(entry.own).toBe(true);
       expect(`${entry.title} ${entry.steps.join(' ')}`).not.toMatch(/School Mule/);
     }

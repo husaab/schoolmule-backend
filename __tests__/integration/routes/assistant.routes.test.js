@@ -362,7 +362,7 @@ describe('Muley: turns, tools and who it answers', () => {
     it('opens the class\'s own page from the guide, without telling the model the id', async () => {
       const fake = script([[toolCall('find_feature', { query: 'omit a student from the class average', class: 'c1' })], [text('Steps.')]]);
       const { of } = await turn({ message: 'how do I omit a student from class average?', pageContext: { classId } });
-      expect(of('card')[0].card).toEqual({ type: 'link', label: 'Open Leave a student out of the class average', href: `/classes/${classId}` });
+      expect(of('card')[0].card).toEqual({ type: 'link', label: 'Open the class', href: `/classes/${classId}` });
       expect(fake.seen()).not.toContain(classId);
       expect(JSON.parse(fake.calls.at(-1).messages.at(-1).content).results[0].steps[1]).toContain('Who counts in the class average');
     });

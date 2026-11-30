@@ -106,7 +106,7 @@ defineTool({
   name: 'find_student',
   doing: 'Looking for the student',
   description:
-    'Find students by name among those this person can open, each with a ref. Use it when the person names a student and you have no ref yet, and no class to read a roster from. If more than one student matches, ask the person to choose.',
+    'Find students by name among those this person can open, each with a ref. Use it when the person names a student and you have no ref yet, and no class to read a roster from. When several match, yours is true for those in a class this person teaches: if exactly one is theirs, that is the one they mean. Otherwise ask the person to choose.',
   parameters: {
     type: 'object',
     properties: { name: { type: 'string', description: 'The name, or part of it, as the person wrote it.' } },
@@ -139,10 +139,18 @@ defineTool({
       found = matches([...seen.values()]);
     }
     found.sort((a, b) => a.name.localeCompare(b.name));
-    const students = found.slice(0, 20).map((s) => ({ ref: ctx.refs.mint('student', s.id, s.name), name: s.name, grade: s.grade, ...(s.where && { inClass: s.where }) }));
+    // Two Celines: the one in a class this person teaches is almost always the one they mean.
+    const taught = found.length > 1 ? (await studentsTaughtBy(ctx).catch(() => null)) : null;
+    const yours = taught && taught.classes > 0 ? taught.students : null;
+    const students = found.slice(0, 20).map((s) => ({ ref: ctx.refs.mint('student', s.id, s.name), name: s.name, grade: s.grade, ...(s.where && { inClass: s.where }), ...(yours && { yours: yours.has(s.id) }) }));
+    const theirs = students.filter((s) => s.yours);
     return {
       summary: students.length === 0 ? 'No student by that name' : `${found.length} ${found.length === 1 ? 'student' : 'students'} found`,
-      forModel: { students, more: Math.max(0, found.length - students.length) },
+      forModel: {
+        students,
+        more: Math.max(0, found.length - students.length),
+        ...(theirs.length === 1 && { note: `${theirs[0].name} is the only match in a class this person teaches: use them without asking.` }),
+      },
     };
   },
 });
@@ -235,7 +243,7 @@ defineTool({
         term: term.name,
         scope: mine ? `the ${mine.size} students in the ${taught.classes} ${taught.classes === 1 ? 'class' : 'classes'} this person teaches${taught.of > taught.classes ? ` (the first ${taught.classes} of their ${taught.of} classes were read)` : ''}` : 'every student this person can see',
         ...(taught && !mine && { note: 'This person teaches no classes, so this is the whole school. Say so.' }),
-        rule: 'Scored as the dashboard and Analytics do: a low overall grade (under 75%), missing work (1 or more) and low attendance (under 85%) add up; high or moderate is shown, most in need first. These are prompts to look, not judgements: give the reasons, do not label anyone.',
+        rule: 'Scored as the dashboard and Analytics do: a low overall grade (under 75%), missing work (1 or more) and low attendance (under 85%) add up; high or moderate is shown, most in need first. overall and missing count every class the student takes, not only this person\'s: say "across all their classes". These are prompts to look, not judgements: give the reasons, do not label anyone.',
         students: list,
         more: Math.max(0, flagged.length - list.length),
       },

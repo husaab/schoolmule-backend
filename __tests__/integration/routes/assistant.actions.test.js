@@ -206,7 +206,7 @@ describe('Muley: preparing, applying and undoing changes', () => {
         { student: 's1', score: 19, status: 'graded' },
         { student: 's2', score: null, status: 'excused' },
         { student: 's3', score: 15.5, status: 'graded' },
-      ] }, 'prop')],
+      ], said_out_of: 20 }, 'prop')],
       [text('Ready.')],
     ]);
     const { of } = await turn({ message: 'quiz: Sara 19, Yusuf S 15.5, excuse Yusuf R' });
@@ -232,13 +232,16 @@ describe('Muley: preparing, applying and undoing changes', () => {
     const fake = script([
       [toolCall('list_classes', { scope: 'all', grade: null, subject: null })],
       [toolCall('get_gradebook', { class: 'c1', assessment: null }), toolCall('get_class_roster', { class: 'c1' })],
-      [toolCall('propose_scores', { class: 'c1', assessment: 'a1', entries: [{ student: 's1', score: 25, status: 'graded' }] }, 'high'),
+      [toolCall('propose_scores', { class: 'c1', assessment: 'a1', entries: [{ student: 's1', score: 25, status: 'graded' }], said_out_of: null }, 'high'),
+        toolCall('propose_scores', { class: 'c1', assessment: 'a1', entries: [{ student: 's1', score: 18, status: 'graded' }], said_out_of: 25 }, 'scale'),
         toolCall('propose_class_attendance', { class: 'c1', date: '2999-01-01', marks: [], everyone_else: 'PRESENT', overwrite: false }, 'future')],
       [text('Sorry.')],
     ]);
     await turn({ message: 'try bad things' });
     const answerOf = (id) => JSON.parse(fake.calls.at(-1).messages.find((m) => m.toolCallId === id).content);
     expect(answerOf('high').error).toMatchObject({ code: 'INVALID_SCORE', message: expect.stringContaining('out of 20') });
+    // "18/25" on a quiz out of 20: never moved onto the quiz's scale without asking.
+    expect(answerOf('scale').error).toMatchObject({ code: 'OUT_OF_MISMATCH', message: expect.stringContaining('marked out of 20') });
     expect(answerOf('future').error.code).toBe('FUTURE_DATE');
     expect((await pool.query(`SELECT count(*)::int AS n FROM assistant_actions`)).rows[0].n).toBe(0);
   });

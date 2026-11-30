@@ -161,6 +161,16 @@ describe('Muley: how a class and a student are doing', () => {
     expect(of('card').find((c) => c.id === 'mine').card.title).toBe('Your students to look at · Term 1');
   });
 
+  it('of two students with the same name, points to the one in a class this person teaches', async () => {
+    const { rows: [mine] } = await pool.query('SELECT school_year_id FROM classes WHERE class_id = $1', [classId]);
+    await pool.query(`INSERT INTO students (name, grade, school, school_year_id) VALUES ('Yusuf Kareem', '4', 'ALHAADIACADEMY', $1)`, [mine.school_year_id]);
+    const fake = script([[toolCall('find_student', { name: 'yusuf' }, 'find')], [text('Yusuf Rahman.')]]);
+    await turn({ message: 'what did yusuf get on the fractions quiz?' });
+    const answer = answerOf(fake, 'find');
+    expect(answer.students.map((s) => [s.name, s.yours])).toEqual([['Yusuf Kareem', false], ['Yusuf Rahman', true]]);
+    expect(answer.note).toBe('Yusuf Rahman is the only match in a class this person teaches: use them without asking.');
+  });
+
   it('gives someone who teaches no classes the whole school for "my students", and says so', async () => {
     const NONE = { userId: '550e8400-e29b-41d4-a716-446655440083', role: 'TEACHER', email: 'insights-c@test.com' };
     await pool.query(

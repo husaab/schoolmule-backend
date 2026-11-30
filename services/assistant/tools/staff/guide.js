@@ -50,15 +50,17 @@ defineTool({
         whoCan: allowed ? null : guide.whoCan(entry),
         muleyCanHelpWith: [].concat(entry.muley || []).find((tool) => ctx.offers && ctx.offers(tool)) || null,
         path: allowed ? guide.pathFor(entry, cls ? cls.id : null) : null,
+        // A task's entry names the page its button opens ("Open the gradebook", not "Open Create an assessment").
+        button: (cls && entry.classButton) || entry.button || `Open ${entry.title}`,
       };
     });
     const best = results[0];
     return {
       summary: `Found "${best.title}"`,
       // The path is for the button, not for the model to read out: it can hold an id.
-      forModel: { results: results.map(({ path, ...rest }) => rest), note: 'A button that opens the first result is already shown when the person can open it. Give the steps in your reply.' },
+      forModel: { results: results.map(({ path, button, ...rest }) => rest), note: 'A button that opens the first result is already shown when the person can open it. Give the steps in your reply.' },
       // A button only for a clear match: when two pages fit as well, the reply names both instead.
-      card: best.canOpen && guide.isClear(hits) ? { type: 'link', label: `Open ${best.title}`, href: best.path } : null,
+      card: best.canOpen && guide.isClear(hits) ? { type: 'link', label: best.button, href: best.path } : null,
     };
   },
 });

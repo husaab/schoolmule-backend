@@ -133,7 +133,7 @@ defineTool({
   doing: 'Preparing marks',
   writes: true,
   description:
-    'Prepare marks for one assessment of one class, for the person to apply. Each entry is a student\'s ref with a score (a number up to what the assessment is out of) and a status: "graded" for a score, "missing" (counts as zero, no score), or "excused" (never counts; the score is left as it is). Use get_gradebook first for the class, the assessment refs and what each is out of. Only name the students the person gave you.',
+    'Prepare marks for one assessment of one class, for the person to apply. Each entry is a student\'s ref with a score (a number up to what the assessment is out of) and a status: "graded" for a score, "missing" (counts as zero, no score), or "excused" (never counts; the score is left as it is). Use get_gradebook first for the class, the assessment refs and what each is out of. Only name the students the person gave you. said_out_of is the total the person gave their marks out of ("18/20" is 20), or null when they gave none: the scores are never converted.',
   parameters: {
     type: 'object',
     properties: {
@@ -154,8 +154,9 @@ defineTool({
           additionalProperties: false,
         },
       },
+      said_out_of: { type: ['number', 'null'], description: 'The total the person wrote their marks out of ("18/20": 20), or null if they gave only scores.' },
     },
-    required: ['class', 'assessment', 'entries'],
+    required: ['class', 'assessment', 'entries', 'said_out_of'],
     additionalProperties: false,
   },
   views: STAFF,
@@ -174,6 +175,10 @@ defineTool({
       throw new ToolError('FROM_CLASSWORK', `${assessment.name} is filled from an assignment or quiz in Classwork, so its marks are entered there, not in the gradebook. Use find_feature to show the person where.`);
     }
     const outOf = assessment.maxScore === null || assessment.maxScore === undefined ? 100 : Number(assessment.maxScore);
+    // "40/45" for a test out of 50: the person's numbers are not moved onto another scale behind their back.
+    if (args.said_out_of !== null && args.said_out_of !== undefined && Number(args.said_out_of) !== outOf) {
+      throw new ToolError('OUT_OF_MISMATCH', `They gave marks out of ${args.said_out_of}, but ${assessment.name} is marked out of ${outOf}. Nothing was prepared. Ask whether they mean the same numbers out of ${outOf}, or the same share of ${outOf}; there is no page to show them.`);
+    }
     const kindArgs = { classId: cls.id, assessmentId: assessment.assessmentId, outOf, assessmentName: assessment.name, className: cls.label };
     const current = await KINDS.scores.read(ctx.read, kindArgs);
 

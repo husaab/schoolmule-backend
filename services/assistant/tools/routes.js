@@ -29,6 +29,7 @@ const ROUTES = Object.freeze({
   analyticsClass: { method: 'GET', path: '/api/analytics/class/:classId' },            // the Analytics page's class detail
   analyticsStudent: { method: 'GET', path: '/api/analytics/student/:studentId' },      // ?termId=
   analyticsSnapshot: { method: 'GET', path: '/api/analytics/snapshot' },               // ?termId=, one record per student
+  schoolCalendar: { method: 'GET', path: '/api/calendar-events' },                      // ?from=&to=, the school's calendar (every role reads it)
   schoolAssets: { method: 'GET', path: '/api/school-assets/school-code/:schoolCode', params: { schoolCode: SCHOOL_CODE } },
   reportCardFeedback: { method: 'GET', path: '/api/report-cards/feedback/class/:classId' }, // a class's report card comments and learning skills
   reportCommentRules: { method: 'GET', path: '/api/report-comments/class/:classId' },      // the school's word limits and the review lock

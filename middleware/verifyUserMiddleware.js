@@ -59,7 +59,7 @@ const createVerifier = ({ requireVerified }) => (req, res, next) => {
         success: false,
         status: 'failed',
         code: 'IMPERSONATION_READ_ONLY',
-        message: "You're previewing School Mule as another user, so changes are turned off. Exit the preview to make changes.",
+        message: "You're previewing SchoolMule as another user, so changes are turned off. Exit the preview to make changes.",
       });
     }
 

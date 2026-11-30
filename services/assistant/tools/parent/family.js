@@ -171,7 +171,7 @@ defineTool({
   name: 'get_school_calendar',
   doing: 'Reading the school calendar',
   description:
-    'School events between two days: holidays, PA days, closures and other events on the school calendar. Use it for "is there school on Friday", "when is the next PA day" or "what\'s on this month". from and to are YYYY-MM-DD; for "next" questions look about three months ahead.',
+    'School events between two days: holidays, PA days, closures and other events on the school calendar. Use it for "is there school on Friday", "when is winter break", "when is the next PA day" or "what\'s on this month". from and to are YYYY-MM-DD; for "next" questions look about three months ahead.',
   parameters: {
     type: 'object',
     properties: {
@@ -181,17 +181,21 @@ defineTool({
     required: ['from', 'to'],
     additionalProperties: false,
   },
-  views: PARENT,
+  // Staff read the same calendar as families, through the school calendar's own route.
+  views: ['ADMIN', 'TEACHER', 'PARENT'],
   handler: async (args, ctx) => {
     const ISO = /^\d{4}-\d{2}-\d{2}$/;
     if (!ISO.test(args.from) || !ISO.test(args.to) || args.from > args.to) throw new ToolError('INVALID_ARGUMENTS', 'from and to must be days written YYYY-MM-DD, from first.');
-    const { data } = await ctx.read('parentCalendar', { query: { from: args.from, to: args.to } });
+    const staff = !ctx.access || ctx.access.view !== 'PARENT';
+    const { data } = await ctx.read(staff ? 'schoolCalendar' : 'parentCalendar', { query: { from: args.from, to: args.to } });
     const events = (data || []).slice(0, 60).map((e) => ({
       title: e.title,
       category: e.category || null,
       from: dayOf(e.startDate),
       to: dayOf(e.endDate),
       schoolClosed: Boolean(e.isSchoolClosed),
+      // Whether staff work on a closed day (a PA day is "work"), for staff only.
+      ...(staff && e.isSchoolClosed && e.staffDay ? { staff: e.staffDay === 'work' ? 'staff work' : e.staffDay === 'paid' ? 'paid day off for staff' : 'staff off' } : {}),
       notes: e.notes ? String(e.notes).slice(0, 200) : null,
     }));
     return {

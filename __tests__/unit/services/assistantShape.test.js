@@ -188,3 +188,86 @@ describe('a table shown to the person', () => {
     expect(result.forModel.shownAsTable).toMatch(/already sees these 4 rows/);
   });
 });
+
+describe("a teacher's everyday questions", () => {
+  const registry = require('../../../services/assistant/tools');
+  const { Refs } = require('../../../services/assistant/refs');
+  const run = (name, args, ctx, view = 'TEACHER') => registry.run({ name, argsJson: JSON.stringify(args), view, ctx: { today: '2026-11-30', user: { userId: 't1' }, access: { view, isStaffView: view !== 'PARENT' }, ...ctx } });
+
+  it('"who hasn\'t handed in Homework 7": the gradebook says where each Classwork submission stands', async () => {
+    const refs = new Refs();
+    refs.mint('class', 'cls-1', 'Math · Grade 5');
+    const score = (student, name, assessment, title, value = null, status = null) => ({ student_id: student, student_name: name, assessment_id: assessment, assessment_name: title, max_score: 10, is_parent: false, score: value, status });
+    const read = async (route) => {
+      if (route === 'classScores') {
+        return { data: [score('s-a', 'Adam', 'hw7', 'Homework 7'), score('s-b', 'Batool', 'hw7', 'Homework 7'), score('s-c', 'Celine', 'hw7', 'Homework 7', 9), score('s-a', 'Adam', 'quiz', 'Quiz 4', 8)] };
+      }
+      if (route === 'gridOverlay') {
+        return { status: 'success', data: { items: [{ assessmentId: 'hw7', itemId: 'i1', kind: 'assignment' }], cells: [{ studentId: 's-b', assessmentId: 'hw7', state: 'turned_in', isLate: true }] } };
+      }
+      throw new Error(`unexpected ${route}`);
+    };
+    const result = await run('get_gradebook', { class: 'c1', assessment: null }, { refs, read });
+    const hw7 = result.forModel.assessments.find((a) => a.name === 'Homework 7');
+    expect(hw7).toMatchObject({ classwork: true });
+    expect(result.forModel.assessments.find((a) => a.name === 'Quiz 4').classwork).toBeUndefined();
+    const byName = Object.fromEntries(result.forModel.students.map((s) => [s.name, s]));
+    expect(byName.Adam.work).toEqual({ [hw7.ref]: 'not turned in' }); // no mark, nothing turned in: said outright
+    expect(byName.Celine.work).toBeUndefined(); // marked: nothing to add
+    expect(byName.Batool.work[hw7.ref]).toBe('turned in, not graded yet (late)');
+    expect(byName.Celine.marks[hw7.ref]).toBe(9);
+  });
+
+  it("a gradebook the person can't read the Classwork side of still answers with its marks", async () => {
+    const refs = new Refs();
+    refs.mint('class', 'cls-1', 'Math · Grade 5');
+    const read = async (route) => {
+      if (route === 'gridOverlay') throw Object.assign(new Error('no'), { code: 'FORBIDDEN' });
+      return { data: [{ student_id: 's-a', student_name: 'Adam', assessment_id: 'q', assessment_name: 'Quiz', max_score: 10, is_parent: false, score: 7, status: null }] };
+    };
+    const result = await run('get_gradebook', { class: 'c1', assessment: null }, { refs, read });
+    expect(result.ok).toBe(true);
+    expect(result.forModel.students[0].marks).toEqual({ a1: 7 });
+  });
+
+  it('a teacher reads the school calendar ("when is winter break"), with whether staff work on a closed day', async () => {
+    const seen = [];
+    const read = async (route, { query }) => {
+      seen.push([route, query]);
+      return { data: [
+        { title: 'Winter break', startDate: '2026-12-21', endDate: '2027-01-01', isSchoolClosed: true, staffDay: 'off' },
+        { title: 'PA day', startDate: '2027-01-15', endDate: '2027-01-15', isSchoolClosed: true, staffDay: 'work' },
+      ] };
+    };
+    const result = await run('get_school_calendar', { from: '2026-11-30', to: '2027-02-28' }, { refs: new Refs(), read });
+    expect(seen).toEqual([['schoolCalendar', { from: '2026-11-30', to: '2027-02-28' }]]);
+    expect(result.forModel.events.map((e) => [e.title, e.staff])).toEqual([['Winter break', 'staff off'], ['PA day', 'staff work']]);
+    expect(result.card.columns[0]).toMatchObject({ key: 'when', format: 'daterange' });
+  });
+
+  it('a parent still reads it through the parent portal, without the staff line', async () => {
+    const seen = [];
+    const read = async (route) => { seen.push(route); return { data: [{ title: 'PA day', startDate: '2027-01-15', endDate: '2027-01-15', isSchoolClosed: true, staffDay: 'work' }] }; };
+    const result = await run('get_school_calendar', { from: '2026-11-30', to: '2027-02-28' }, { refs: new Refs(), read }, 'PARENT');
+    expect(seen).toEqual(['parentCalendar']);
+    expect(result.forModel.events[0]).not.toHaveProperty('staff');
+  });
+});
+
+describe('the button under a guide answer', () => {
+  const registry = require('../../../services/assistant/tools');
+  const { Refs } = require('../../../services/assistant/refs');
+  const ask = async (query, cls = null) => {
+    const refs = new Refs();
+    if (cls) refs.mint('class', 'cls-1', 'Math · Grade 5');
+    const result = await registry.run({ name: 'find_feature', argsJson: JSON.stringify({ query, class: cls }), view: 'TEACHER', ctx: { refs, access: { view: 'TEACHER', isStaffView: true, isFullAdmin: false, permissions: new Set() }, offers: () => false } });
+    return result.card;
+  };
+
+  it('names the page a task opens, not the task', async () => {
+    expect(await ask('add a new assignment')).toMatchObject({ label: 'Open Classes', href: '/classes' });
+    expect(await ask('add a new assignment', 'c1')).toMatchObject({ label: 'Open the class', href: '/classes/cls-1' });
+    expect(await ask('create an assessment')).toMatchObject({ label: 'Open the gradebook' });
+    expect(await ask('change my password')).toMatchObject({ label: 'Open Settings', href: '/settings' });
+  });
+});

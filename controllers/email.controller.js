@@ -23,7 +23,7 @@ async function sendContactEmail(req, res) {
       ...platformSender('contact', { replyTo: email }),
       to: CONTACT_INBOX,
       bcc: copy && copy.toLowerCase() !== CONTACT_INBOX ? copy : undefined,
-      subject: `School Mule Contact Form: ${name}`,
+      subject: `SchoolMule Contact Form: ${name}`,
       html
     });
   } catch (error) {

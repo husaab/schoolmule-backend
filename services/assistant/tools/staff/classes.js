@@ -14,6 +14,8 @@ const REF = { type: 'string', description: 'A ref from an earlier tool result, s
 
 const classLabel = (c) => `${c.subject} · Grade ${c.grade}`;
 const STATUS_LABEL = { PRESENT: 'Present', ABSENT: 'Absent', LATE: 'Late', EXCUSED: 'Excused' };
+// Where a student's Classwork submission stands, as the gradebook shows it (the grid overlay).
+const WORK_LABEL = { turned_in: 'turned in, not graded yet', draft: 'graded, not published yet', missing_derived: 'past due, not turned in' };
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 /** A calendar day from what the model sent: 'today', or YYYY-MM-DD that is a real date. */
@@ -148,7 +150,7 @@ defineTool({
   name: 'get_gradebook',
   doing: 'Reading the gradebook',
   description:
-    'The marks of one class: its assessments (each with a ref and what it is out of) and each student\'s mark in each. A mark is a number, "missing" (counts as zero), "excused" (never counts) or null (not graded yet, carries no weight). An assessment with category true is a category that groups others and holds no marks: never offer one for entering marks. Pass assessment to get one column only, which is right for a large class.',
+    'The marks of one class: its assessments (each with a ref and what it is out of) and each student\'s mark in each. A mark is a number, "missing" (counts as zero), "excused" (never counts) or null (not graded yet, carries no weight). An assessment with category true is a category that groups others and holds no marks: never offer one for entering marks. An assessment with classwork true is handed in through Classwork: each student\'s work says where their submission stands (not turned in, turned in but not graded, past due). Use it for "who hasn\'t handed in Homework 7". Pass assessment to get one column only, which is right for a large class.',
   parameters: {
     type: 'object',
     properties: { class: REF, assessment: { type: ['string', 'null'], description: 'An assessment ref to return that column only, or null for every column.' } },
@@ -159,8 +161,14 @@ defineTool({
   handler: async (args, ctx) => {
     const cls = ctx.refs.resolve(args.class, 'class');
     const only = args.assessment ? ctx.refs.resolve(args.assessment, 'assessment').id : null;
-    const { data } = await ctx.read('classScores', { params: { classId: cls.id } });
+    const [{ data }, overlay] = await Promise.all([
+      ctx.read('classScores', { params: { classId: cls.id } }),
+      // Where Classwork submissions stand (turned in, past due); only a class's own teachers may read it.
+      ctx.read('gridOverlay', { params: { classId: cls.id } }).then(({ data: o }) => o).catch(() => null),
+    ]);
     const rows = data || [];
+    const fromClasswork = new Set(((overlay && overlay.items) || []).map((item) => item.assessmentId));
+    const workOf = new Map(((overlay && overlay.cells) || []).filter((c) => WORK_LABEL[c.state]).map((c) => [`${c.studentId}:${c.assessmentId}`, c.isLate && c.state !== 'missing_derived' ? `${WORK_LABEL[c.state]} (late)` : WORK_LABEL[c.state]]));
 
     const assessments = new Map();
     const students = new Map();
@@ -179,10 +187,16 @@ defineTool({
       }
       if (r.is_parent || (only && r.assessment_id !== only)) continue;
       const mark = r.status === 'missing' || r.status === 'excused' ? r.status : r.score === null || r.score === undefined ? null : Number(r.score);
-      students.get(r.student_id).marks[assessments.get(r.assessment_id).ref] = mark;
+      const student = students.get(r.student_id);
+      const ref = assessments.get(r.assessment_id).ref;
+      student.marks[ref] = mark;
+      // Handed in through Classwork: no mark and nothing turned in is said outright, not left to be worked out.
+      const work = workOf.get(`${r.student_id}:${r.assessment_id}`) || (fromClasswork.has(r.assessment_id) && mark === null ? 'not turned in' : null);
+      if (work) (student.work || (student.work = {}))[ref] = work;
     }
 
-    const columns = [...assessments.values()].filter((a) => !only || a.id === only).map(({ ref, name, outOf, category }) => ({ ref, name, outOf, category }));
+    const columns = [...assessments.values()].filter((a) => !only || a.id === only)
+      .map(({ id, ref, name, outOf, category }) => ({ ref, name, outOf, category, ...(fromClasswork.has(id) && { classwork: true }) }));
     const list = [...students.values()].sort((a, b) => a.name.localeCompare(b.name));
     const marked = columns.filter((c) => !c.category).length;
     return {
