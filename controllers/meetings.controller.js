@@ -17,7 +17,7 @@ const V = require('../services/meetings/views');
 const booking = require('../services/meetings/booking');
 const setup = require('../services/meetings/setup');
 const scheduler = require('../services/meetings/scheduler');
-const { printDay } = require('../services/meetings/printDay');
+const { printDay, printOfficeDay } = require('../services/meetings/printDay');
 const { torontoParts, addDays } = require('../services/classroom/classroomDigest');
 const { can } = require('../services/access/access');
 const outbox = require('../services/email/outbox');
@@ -327,11 +327,24 @@ const printMyDay = handle(async (req, res) => {
     throw new MeetingError(404, 'NOT_FOUND', 'No meetings that day');
   }
   const { pdf, filename } = await printDay({ school: req.user.school, eventId: req.params.eventId, teacherId, dayId: req.query.dayId });
+  return sendPdf(res, pdf, filename);
+});
+
+/** Download a day (the office): every meeting on a day; ?phones=1 prints the numbers. */
+const printDaySheet = handle(async (req, res) => {
+  if (!UUID.test(String(req.query.dayId || ''))) throw new MeetingError(404, 'NOT_FOUND', 'No meetings that day');
+  const { pdf, filename } = await printOfficeDay({
+    school: req.user.school, eventId: req.params.eventId, dayId: req.query.dayId, phones: req.query.phones === '1',
+  });
+  return sendPdf(res, pdf, filename);
+});
+
+function sendPdf(res, pdf, filename) {
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
   res.setHeader('Content-Length', pdf.length);
   return res.send(pdf);
-});
+}
 
 // ── Parent ───────────────────────────────────────────────────
 
@@ -373,6 +386,6 @@ module.exports = {
   listEvents, createEvent, getEvent, updateEvent, deleteEvent, scheduleEvent, unscheduleEvent,
   addDay, updateDay, deleteDay, addBreak, deleteBreak, setTeacher, closeTeacherTimes, openTeacherTimes,
   getBoard, getFamilies, officeBook, officeMove, officeCancel, sendLastCall,
-  myMeetings, setMyHours, closeMyTimes, reopenMyTimes, printMyDay,
+  myMeetings, setMyHours, closeMyTimes, reopenMyTimes, printMyDay, printDaySheet,
   parentMeetings, parentBook, parentMove, parentCancel,
 };

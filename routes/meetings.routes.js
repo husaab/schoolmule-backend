@@ -2,7 +2,7 @@
 //
 // /api/meetings: parent–teacher meetings for staff. A teacher's own
 // (My Meetings, their hours, closed times, Print my day) needs any staff
-// account; setting the meetings up, the board and booking for families need
+// account; setting the meetings up, the board, Download a day and booking for families need
 // `scheduling` (Admin Panel → Planning). Parents book through
 // /api/parent-portal/meetings.
 
@@ -41,6 +41,7 @@ router.post('/events/:eventId/teachers/:teacherId/closed', office, c.closeTeache
 router.post('/events/:eventId/teachers/:teacherId/open', office, c.openTeacherTimes);
 router.get('/events/:eventId/board', office, c.getBoard);
 router.get('/events/:eventId/families', office, c.getFamilies);
+router.post('/events/:eventId/print-day', office, c.printDaySheet);
 router.post('/events/:eventId/bookings', office, c.officeBook);
 router.patch('/events/:eventId/bookings/:bookingId', office, c.officeMove);
 router.delete('/events/:eventId/bookings/:bookingId', office, c.officeCancel);

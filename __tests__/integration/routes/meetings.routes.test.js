@@ -8,6 +8,11 @@
 jest.mock('resend', () => ({
   Resend: jest.fn(() => ({ emails: { send: jest.fn().mockResolvedValue({ data: { id: 'email-1' } }) } })),
 }));
+// Download a day's PDF comes back as its HTML, so a test can read what it prints.
+jest.mock('../../../utils/pdfGenerator', () => ({
+  ...jest.requireActual('../../../utils/pdfGenerator'),
+  createPDFBuffer: jest.fn(async (html) => Buffer.from(html, 'utf8')),
+}));
 
 const { getApp, authenticatedRequest } = require('../setup/integrationApp');
 const { getTestPool } = require('../setup/setupTestDB');
@@ -16,6 +21,8 @@ const { deliverQueuedEmails } = require('../../helpers/emailOutbox');
 const booking = require('../../../services/meetings/booking');
 const scheduler = require('../../../services/meetings/scheduler');
 const { torontoAt } = require('../../../services/meetings/time');
+const S = require('../../../services/meetings/state');
+const { teacherRows } = require('../../../services/meetings/printDay');
 
 const ADMIN_ID = '550e8400-e29b-41d4-a716-446655440000';
 const SALEH = '770e8400-e29b-41d4-a716-446655440001';
@@ -534,6 +541,54 @@ describe('Integration: parent–teacher meetings', () => {
     setup = (await office('get', `/events/${eventId}`)).body.data;
     expect([KHALIL, SALEH, FAROUK].map((id) => works(setup, id))).toEqual([true, false, false]);
     expect((await pageFor(RASHA)).days.map((d) => d.date)).toEqual([MON, TUE]);
+  });
+
+  it('Download a day: every family A to Z, then each teacher; numbers only when asked; teachers always see them', async () => {
+    const { eventId, mon } = await createEvent();
+    await office('post', `/events/${eventId}/schedule`).send({});
+    await office('post', `/events/${eventId}/bookings`).send({ teacherId: FAROUK, dayId: mon, startMin: H(15, 30), studentIds: [adam, lina] });
+    await office('post', `/events/${eventId}/bookings`).send({ teacherId: SALEH, dayId: mon, startMin: H(15, 40), studentIds: [kareem], mode: 'phone', phone: '416-555-0199' });
+    await pool.query("UPDATE parent_students SET parent_number = '905-555-0123' WHERE parent_id = $1", [AMAL]);
+    const sheet = async (query, who = office) => {
+      const res = await who('post', `/events/${eventId}/print-day${query}`)
+        .buffer(true).parse((r, cb) => { let d = ''; r.on('data', (c) => { d += c; }); r.on('end', () => cb(null, d)); });
+      return res;
+    };
+
+    const plain = await sheet(`?dayId=${mon}`);
+    expect(plain.status).toBe(200);
+    expect(plain.headers['content-type']).toBe('application/pdf');
+    expect(plain.headers['content-disposition']).toBe('attachment; filename="Meetings_2027-02-01_All_teachers.pdf"');
+    const html = plain.body;
+    expect(html).toContain('2 meetings · 2 families · 2 teachers');
+    expect(html.indexOf('Haddad family')).toBeLessThan(html.indexOf('Nasser family'));
+    expect(html).toContain('Adam (Grade 5) &amp; Lina (Grade 2)');
+    expect(html).toContain('Parent: Amal Haddad');
+    // Each teacher gets a page of their own.
+    expect(html.match(/class="page"/g)).toHaveLength(2);
+    expect(html).toContain('<h2>Mr. Omar Farouk</h2>');
+    expect(html).toContain('Phone call');
+    expect(html).not.toContain('416-555-0199');
+    expect(html).not.toContain('905-555-0123');
+
+    const withPhones = (await sheet(`?dayId=${mon}&phones=1`)).body;
+    expect(withPhones).toContain('416-555-0199');
+    expect(withPhones).toContain('905-555-0123');
+
+    // The office's only: a teacher can't download the whole day.
+    expect((await sheet(`?dayId=${mon}`, (m, u) => asTeacher(SALEH, m, u))).status).toBe(403);
+    expect((await sheet('?dayId=nope')).status).toBe(404);
+
+    // Print my day's schedule gives the teacher every family's number: the phone call's, else the one on file.
+    const state = await S.loadEvent(pool, eventId, 'ALHAADIACADEMY');
+    const people = await S.loadPeople(pool, state.event);
+    const day = state.days.find((d) => d.day_id === mon);
+    expect(teacherRows(state, people, SALEH, day, { phones: true }).filter((r) => !r.muted)).toEqual([
+      expect.objectContaining({ title: 'Kareem Nasser', where: 'Phone call', phone: '416-555-0199' }),
+    ]);
+    const [haddads] = teacherRows(state, people, FAROUK, day, { phones: true });
+    expect(haddads).toMatchObject({ title: 'Adam Haddad & Lina Haddad', sub: 'Amal Haddad', phone: '905-555-0123' });
+    expect(haddads.where).not.toBe('Phone call');
   });
 
   it('deleting the meetings cancels every booking and tells each family', async () => {
