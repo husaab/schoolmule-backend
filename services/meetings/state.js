@@ -13,9 +13,14 @@
 //   accepts.
 // - phoneFor: the number to suggest for a phone call meeting. The teacher
 //   calls the family at it; a teacher's own number is never asked for or shown.
+//
+// Every page, booking and email reads the whole school, so the big reads go
+// through readRows: Postgres sends a short hash, and the rows only when they
+// changed (about 0.6 MB a read otherwise). Still exact inside a transaction.
 
 
 const q = require('../../queries/meetings.queries');
+const { readRows } = require('../rowCache');
 const { selectCurrentTerm } = require('../../queries/termScope');
 const { teacherDayPlan, orphanedBookings, overlaps } = require('./slots');
 
@@ -36,8 +41,8 @@ async function loadEvent(client, eventId, school) {
     client.query(q.selectDays, [eventId]),
     client.query(q.selectTeacherSettings, [eventId]),
     client.query(q.selectTeacherDays, [eventId]),
-    client.query(q.selectBreaks, [eventId]),
-    client.query(q.selectBookings, [eventId]),
+    readRows(client, q.selectBreaks, [eventId]),
+    readRows(client, q.selectBookings, [eventId]),
   ]);
   return {
     event,
@@ -91,13 +96,16 @@ async function loadPeople(client, event) {
   const { school, school_year_id: yearId } = event;
   const { rows: [term] } = await client.query(selectCurrentTerm, [school, yearId]);
   const [links, students, guardianRows] = await Promise.all([
-    client.query(q.selectLinks, [school, yearId, term?.term_id ?? null, term?.name ?? null]),
-    client.query(q.selectStudents, [school, yearId]),
-    client.query(q.selectGuardianRows, [school, yearId]),
+    readRows(client, q.selectLinks, [school, yearId, term?.term_id ?? null, term?.name ?? null]),
+    readRows(client, q.selectStudents, [school, yearId]),
+    readRows(client, q.selectGuardianRows, [school, yearId]),
   ]);
-  const teacherIds = [...new Set(links.rows.map((l) => l.teacher_id))];
-  const parentIds = [...new Set(guardianRows.rows.map((g) => g.parent_id).filter(Boolean))];
-  const { rows: users } = await client.query(q.selectUsers, [[...teacherIds, ...parentIds]]);
+  // Sorted, so the same people always make the same cache key.
+  const userIds = [...new Set([
+    ...links.rows.map((l) => l.teacher_id),
+    ...guardianRows.rows.map((g) => g.parent_id).filter(Boolean),
+  ])].sort();
+  const { rows: users } = await readRows(client, q.selectUsers, [userIds]);
   const userById = new Map(users.map((u) => [u.user_id, u]));
 
   const studentMap = new Map(students.rows.map((s) => [s.student_id, {
