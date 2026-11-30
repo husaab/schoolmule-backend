@@ -45,6 +45,8 @@ const financePublicRoutes = require("./routes/financePublic.routes")
 const financeRoutes = require("./routes/finance.routes")
 const paymentsRoutes = require("./routes/payments.routes")
 const paymentsWebhookRoutes = require("./routes/paymentsWebhook.routes")
+const shopRoutes = require("./routes/shop.routes")
+const shopLocalImagesRoutes = require("./routes/shopLocalImages.routes")
 const schedulePublicRoutes = require("./routes/schedulePublic.routes")
 const studentViewRoutes = require("./routes/studentView.routes")
 const analyticsRoutes = require("./routes/analytics.routes")
@@ -143,6 +145,10 @@ app.use("/api/finance/qbo", financePublicRoutes);
 app.use("/api/schedule/public", schedulePublicRoutes);
 // Stripe's webhook: no JWT, the request is proven by its signature.
 app.use("/api/payments/stripe/webhook", paymentsWebhookRoutes);
+// Shop product photos kept on local disk (local development and tests only):
+// public, like the Supabase bucket they stand in for. Never mounted in
+// production, where SHOP_IMAGES_LOCAL_DIR is unset.
+if (process.env.SHOP_IMAGES_LOCAL_DIR) app.use("/api/shop/local-images", shopLocalImagesRoutes);
 // Any signed-in browser may report its own errors, verified or not: an
 // unverified or pending account is exactly the one stuck in a redirect loop.
 // So it sits ahead of the global guard with a token-only check (bad tokens
@@ -225,6 +231,7 @@ app.use("/api/student", studentPortalRoutes);
 app.use("/api/profile", profileRoutes);
 app.use("/api/finance", financeRoutes);
 app.use("/api/payments", paymentsRoutes);
+app.use("/api/shop", shopRoutes);
 app.use("/api/report-templates", reportTemplateRoutes);
 
 // Global error handler — must be after all routes
