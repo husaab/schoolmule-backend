@@ -123,7 +123,8 @@ describe('Muley: how a class and a student are doing', () => {
     const answer = answerOf(fake, 'risk');
     expect(answer.students.map((s) => s.name)).toEqual(['Yusuf Rahman']);
     expect(answer.students[0].why).toEqual(['overall 20%']);
-    expect(answer.rule).toMatch(/under 60%/);
+    expect(answer.rule).toMatch(/as the dashboard and Analytics do/);
+    expect(answer.students[0]).toMatchObject({ level: 'moderate' }); // 20% overall: as the dashboard's "Students to check in on" scores it
   });
 
   it('"my students" are the students in the classes they teach, not the whole school', async () => {
@@ -142,6 +143,10 @@ describe('Muley: how a class and a student are doing', () => {
     const lab = (await pool.query(
       `INSERT INTO assessments (class_id, name, weight_percent, is_parent, max_score, weight_points) VALUES ($1, 'Lab', 100, false, 20, 100) RETURNING assessment_id`, [otherClass])).rows[0].assessment_id;
     await pool.query(`INSERT INTO student_assessments (student_id, assessment_id, score, status) VALUES ($1, $2, 4, 'graded')`, [kid.student_id, lab]);
+    // A low grade and a missing lab: moderate, as the dashboard scores it.
+    const lab2 = (await pool.query(
+      `INSERT INTO assessments (class_id, name, weight_percent, is_parent, max_score, weight_points) VALUES ($1, 'Lab 2', 100, false, 20, 100) RETURNING assessment_id`, [otherClass])).rows[0].assessment_id;
+    await pool.query(`INSERT INTO student_assessments (student_id, assessment_id, score, status) VALUES ($1, $2, NULL, 'missing')`, [kid.student_id, lab2]);
 
     const fake = script([
       [toolCall('get_students_needing_attention', { scope: 'school', grade: null }, 'school')],

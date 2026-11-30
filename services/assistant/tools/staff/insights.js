@@ -10,6 +10,7 @@
 const { defineTool } = require('../registry');
 const { ToolError } = require('../../errors');
 const { teaches, gradeKey } = require('./classes');
+const { atRisk } = require('../shape/atRisk');
 
 const STAFF = ['ADMIN', 'TEACHER'];
 const REF = { type: 'string', description: 'A ref from an earlier tool result, such as "c1".' };
@@ -194,7 +195,7 @@ defineTool({
   name: 'get_students_needing_attention',
   doing: 'Looking for students who need attention',
   description:
-    'Students who may need attention this term: a low overall average, missing work, or low attendance, with their weakest subject. Use it for "who is struggling", "who is at risk" or "who has the most missing work". scope "mine" is the students in the classes this person teaches (what "my students" means); "school" is every student they can see. Optional grade filter.',
+    'Students who may need attention this term, as the dashboard\'s "Students to check in on" and Analytics\' at-risk watchlist count it (a score from the overall grade, missing work and attendance; high or moderate), most in need first, with their weakest subject. Use it for "who is struggling", "who is at risk" or "who has the most missing work". scope "mine" is the students in the classes this person teaches (what "my students" means); "school" is every student they can see. Optional grade filter.',
   parameters: {
     type: 'object',
     properties: {
@@ -217,23 +218,24 @@ defineTool({
     for (const s of (data && data.students) || []) {
       if (mine && !mine.has(s.studentId)) continue;
       if (args.grade && gradeKey(s.gradeLevel) !== gradeKey(args.grade)) continue;
+      const risk = atRisk({ gradePercent: s.overallAvg, attendancePercent: s.attendancePct, missingWorkCount: s.missingCount });
+      if (risk.tier === 'low') continue;
       const reasons = [];
-      if (s.overallAvg !== null && s.overallAvg < 60) reasons.push(`overall ${pct(s.overallAvg)}%`);
-      if (s.missingCount >= 3) reasons.push(`${s.missingCount} missing`);
-      if (s.attendancePct !== null && s.attendancePct < 90) reasons.push(`attendance ${pct(s.attendancePct)}%`);
-      if (reasons.length === 0) continue;
-      flagged.push({ id: s.studentId, name: s.studentName, grade: s.gradeLevel, overall: pct(s.overallAvg), missing: s.missingCount, attendance: pct(s.attendancePct), weakest: s.lowestSubject ? `${s.lowestSubject} (${pct(s.lowestPct)}%)` : null, reasons });
+      if (risk.flags.includes('grade')) reasons.push(`overall ${pct(s.overallAvg)}%`);
+      if (risk.flags.includes('missing')) reasons.push(`${s.missingCount} missing`);
+      if (risk.flags.includes('attendance')) reasons.push(`attendance ${pct(s.attendancePct)}%`);
+      flagged.push({ id: s.studentId, name: s.studentName, grade: s.gradeLevel, level: risk.tier, score: risk.score, overall: pct(s.overallAvg), missing: s.missingCount, attendance: pct(s.attendancePct), weakest: s.lowestSubject ? `${s.lowestSubject} (${pct(s.lowestPct)}%)` : null, reasons });
     }
-    // Lowest overall first; no grades at all sorts after the rest.
-    flagged.sort((a, b) => (a.overall ?? 101) - (b.overall ?? 101) || b.missing - a.missing || a.name.localeCompare(b.name));
-    const list = flagged.slice(0, 30).map((s) => ({ ref: ctx.refs.mint('student', s.id, s.name), name: s.name, grade: s.grade, overall: s.overall, missing: s.missing, attendance: s.attendance, weakestSubject: s.weakest, why: s.reasons }));
+    // Most in need first, as the dashboard orders them; then the lower grade.
+    flagged.sort((a, b) => b.score - a.score || (a.overall ?? 101) - (b.overall ?? 101) || a.name.localeCompare(b.name));
+    const list = flagged.slice(0, 30).map((s) => ({ ref: ctx.refs.mint('student', s.id, s.name), name: s.name, grade: s.grade, level: s.level, overall: s.overall, missing: s.missing, attendance: s.attendance, weakestSubject: s.weakest, why: s.reasons }));
     return {
       summary: list.length === 0 ? `Nobody flagged in ${term.name}` : `${flagged.length} ${mine ? 'of your ' : ''}${flagged.length === 1 ? 'student' : 'students'} to look at`,
       forModel: {
         term: term.name,
         scope: mine ? `the ${mine.size} students in the ${taught.classes} ${taught.classes === 1 ? 'class' : 'classes'} this person teaches${taught.of > taught.classes ? ` (the first ${taught.classes} of their ${taught.of} classes were read)` : ''}` : 'every student this person can see',
         ...(taught && !mine && { note: 'This person teaches no classes, so this is the whole school. Say so.' }),
-        rule: 'Flagged when the overall average is under 60%, 3 or more pieces of work are missing, or attendance is under 90%. These are prompts to look, not judgements: give the reasons, do not label anyone.',
+        rule: 'Scored as the dashboard and Analytics do: a low overall grade (under 75%), missing work (1 or more) and low attendance (under 85%) add up; high or moderate is shown, most in need first. These are prompts to look, not judgements: give the reasons, do not label anyone.',
         students: list,
         more: Math.max(0, flagged.length - list.length),
       },
@@ -241,15 +243,16 @@ defineTool({
         ? {
             type: 'table',
             title: `${mine ? 'Your students' : 'Students'} to look at · ${term.name}`,
-            subtitle: 'Under 60% overall, 3+ missing, or attendance under 90%',
+            subtitle: 'From grades, attendance and missing work, as the dashboard counts them',
             tier: 'read',
             columns: [
               { key: 'name', label: 'Student' },
+              { key: 'level', label: 'Level' },
               { key: 'overall', label: 'Overall', align: 'right', format: 'percent' },
               { key: 'missing', label: 'Missing', align: 'right' },
               { key: 'attendance', label: 'Attend.', align: 'right', format: 'percent' },
             ],
-            rows: list.slice(0, MAX_ROWS_SHOWN).map((s) => ({ name: s.name, overall: shown(s.overall), missing: s.missing, attendance: shown(s.attendance) })),
+            rows: list.slice(0, MAX_ROWS_SHOWN).map((s) => ({ name: s.name, level: s.level === 'high' ? 'High' : 'Moderate', overall: shown(s.overall), missing: s.missing, attendance: shown(s.attendance) })),
           }
         : null,
     };

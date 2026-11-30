@@ -148,7 +148,7 @@ defineTool({
   name: 'get_gradebook',
   doing: 'Reading the gradebook',
   description:
-    'The marks of one class: its assessments (each with a ref and what it is out of) and each student\'s mark in each. A mark is a number, "missing" (counts as zero), "excused" (never counts) or null (not graded yet, carries no weight). Pass assessment to get one column only, which is right for a large class.',
+    'The marks of one class: its assessments (each with a ref and what it is out of) and each student\'s mark in each. A mark is a number, "missing" (counts as zero), "excused" (never counts) or null (not graded yet, carries no weight). An assessment with category true is a category that groups others and holds no marks: never offer one for entering marks. Pass assessment to get one column only, which is right for a large class.',
   parameters: {
     type: 'object',
     properties: { class: REF, assessment: { type: ['string', 'null'], description: 'An assessment ref to return that column only, or null for every column.' } },

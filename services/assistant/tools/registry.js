@@ -114,7 +114,10 @@ async function run({ name, argsJson, view, ctx, logger, allowWrites = false }) {
 
   try {
     const result = await tool.handler(args, ctx);
-    const forModel = fitToLimit(scrubResult({ ok: true, ...result.forModel }), config.caps().toolResultChars);
+    // A table the person can read for themselves is not to be read out to them again.
+    const rows = result.card && result.card.type === 'table' && Array.isArray(result.card.rows) ? result.card.rows.length : 0;
+    const shown = rows > 3 ? { shownAsTable: `The person already sees these ${rows} rows in a table. Do not list them again: say what stands out (two or three at most) and why.` } : {};
+    const forModel = fitToLimit(scrubResult({ ok: true, ...result.forModel, ...shown }), config.caps().toolResultChars);
     if (forModel.truncated && !forModel.summary) forModel.summary = result.summary || null;
     return {
       ok: true,

@@ -163,3 +163,28 @@ describe('asking the person to choose', () => {
     expect(result.forModel.error).toMatchObject({ code: 'ONE_CHILD', message: expect.stringContaining('Adam Haddad') });
   });
 });
+
+describe('who may need attention', () => {
+  const { atRisk } = require('../../../services/assistant/tools/shape/atRisk');
+
+  it('scores like the web (lib/analyticsUtils computeAtRiskScore): grade, attendance and missing work add up', () => {
+    expect(atRisk({ gradePercent: 20, attendancePercent: 100, missingWorkCount: 1 })).toEqual({ score: 30, tier: 'moderate', flags: ['grade'] });
+    expect(atRisk({ gradePercent: 62.6, attendancePercent: 96.5, missingWorkCount: 5 })).toMatchObject({ score: 39, tier: 'moderate' });
+    expect(atRisk({ gradePercent: 45, attendancePercent: 72, missingWorkCount: 6 })).toMatchObject({ score: 70, tier: 'high', flags: ['grade', 'attendance', 'missing'] });
+    expect(atRisk({ gradePercent: 79, attendancePercent: 98, missingWorkCount: 3 })).toMatchObject({ score: 18, tier: 'low' }); // 3 missing alone is not enough
+    expect(atRisk({ gradePercent: null, attendancePercent: null, missingWorkCount: 0 })).toEqual({ score: 0, tier: 'low', flags: [] });
+  });
+});
+
+describe('a table shown to the person', () => {
+  it('is not read out to them again', async () => {
+    const registry = require('../../../services/assistant/tools');
+    const { Refs } = require('../../../services/assistant/refs');
+    const student = (name) => ({ studentId: name, name, grade: '5', homeroomTeacherId: null });
+    const ctx = { refs: new Refs(), today: '2026-11-30', user: { userId: 't1' }, access: { isStaffView: true },
+      read: async (route) => (route === 'students' ? { data: ['A', 'B', 'C', 'D', 'E'].map(student) } : { data: ['A', 'B', 'C', 'D'].map((s) => ({ studentId: s, name: s, date: '2026-11-30', status: 'ABSENT' })) }) };
+    const result = await registry.run({ name: 'get_attendance_summary', argsJson: JSON.stringify({ class: null, period: 'today', from: null, to: null }), view: 'ADMIN', ctx });
+    expect(result.card.rows).toHaveLength(4);
+    expect(result.forModel.shownAsTable).toMatch(/already sees these 4 rows/);
+  });
+});
