@@ -57,3 +57,7 @@ In Stripe, create one endpoint at that URL listening to **events on connected ac
 stripe listen --events account.updated,account.application.deauthorized,checkout.session.completed,checkout.session.expired,checkout.session.async_payment_succeeded,checkout.session.async_payment_failed,charge.refunded,charge.refund.updated,charge.dispute.created,charge.dispute.closed \
   --forward-to http://localhost:4000/api/payments/stripe/webhook --forward-connect-to http://localhost:4000/api/payments/stripe/webhook
 ```
+
+## Shop
+
+The School Shop's catalogue (`services/shop`, `/api/shop`): shop settings, categories, products with photos, sizes, prices, tax and stock. Every route needs the `shop` permission (full admins hold it; it is not in the teacher default). Apply `database/migrations/shop_catalogue_migration.sql`. Product photos go to the public Supabase Storage bucket `shop-products` (create it before the first upload), as two WebP copies per photo at `<school>/<productId>/<imageId>.webp` and `<imageId>-thumb.webp`. For local development and tests, set `SHOP_IMAGES_LOCAL_DIR` to a folder: photos are then written there instead of the bucket and served without a token at `GET /api/shop/local-images/<path>` (with `BACKEND_URL` in front of the URLs). Never set it in production.

@@ -72,6 +72,10 @@ const PERMISSIONS = [
     description: 'Every form, including registration, all submissions, statuses, imports and linked sheets. Anyone can still build their own forms.',
   },
   {
+    key: 'shop', group: 'operations', label: 'Shop',
+    description: 'The school shop: its products, photos, sizes, prices and stock, and the shop settings.',
+  },
+  {
     key: 'scheduling', group: 'operations', label: 'Scheduling and agendas',
     description: 'The schedule planner and the agenda editor.',
   },
