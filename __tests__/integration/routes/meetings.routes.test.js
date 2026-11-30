@@ -544,7 +544,7 @@ describe('Integration: parent–teacher meetings', () => {
   });
 
   it('Download a day: every family A to Z, then each teacher; numbers only when asked; teachers always see them', async () => {
-    const { eventId, mon } = await createEvent();
+    const { eventId, mon, tue } = await createEvent();
     await office('post', `/events/${eventId}/schedule`).send({});
     await office('post', `/events/${eventId}/bookings`).send({ teacherId: FAROUK, dayId: mon, startMin: H(15, 30), studentIds: [adam, lina] });
     await office('post', `/events/${eventId}/bookings`).send({ teacherId: SALEH, dayId: mon, startMin: H(15, 40), studentIds: [kareem], mode: 'phone', phone: '416-555-0199' });
@@ -576,12 +576,23 @@ describe('Integration: parent–teacher meetings', () => {
     expect(withPhones).toContain('905-555-0123');
 
     // The office's only: a teacher can't download the whole day.
+    // All days: each day with a meeting, in order, every day on a new page.
+    await office('post', `/events/${eventId}/bookings`).send({ teacherId: FAROUK, dayId: tue, startMin: H(9), studentIds: [kareem] });
+    const all = await sheet('?dayId=all');
+    expect(all.headers['content-disposition']).toBe('attachment; filename="Meetings_All_days_All_teachers.pdf"');
+    expect(all.body.indexOf('Parent–teacher meetings · Monday, February 1')).toBeGreaterThan(-1);
+    expect(all.body.indexOf('Parent–teacher meetings · Tuesday, February 2')).toBeGreaterThan(all.body.indexOf('Monday, February 1'));
+    expect(all.body).toMatch(/<section class="page">\s*<h1>Parent–teacher meetings · Tuesday/);
+    expect(all.body).toContain('1 meeting · 1 family · 1 teacher');
+
     expect((await sheet(`?dayId=${mon}`, (m, u) => asTeacher(SALEH, m, u))).status).toBe(403);
+    expect((await sheet('?dayId=all', (m, u) => asTeacher(SALEH, m, u))).status).toBe(403);
     expect((await sheet('?dayId=nope')).status).toBe(404);
 
     // Print my day's schedule gives the teacher every family's number: the phone call's, else the one on file.
     const state = await S.loadEvent(pool, eventId, 'ALHAADIACADEMY');
     const people = await S.loadPeople(pool, state.event);
+    S.orderBookings(state, people); // as printDay does: the older child first
     const day = state.days.find((d) => d.day_id === mon);
     expect(teacherRows(state, people, SALEH, day, { phones: true }).filter((r) => !r.muted)).toEqual([
       expect.objectContaining({ title: 'Kareem Nasser', where: 'Phone call', phone: '416-555-0199' }),

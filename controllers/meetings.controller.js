@@ -330,9 +330,9 @@ const printMyDay = handle(async (req, res) => {
   return sendPdf(res, pdf, filename);
 });
 
-/** Download a day (the office): every meeting on a day; ?phones=1 prints the numbers. */
+/** Download a day (the office): every meeting on a day, or ?dayId=all for every day; ?phones=1 prints the numbers. */
 const printDaySheet = handle(async (req, res) => {
-  if (!UUID.test(String(req.query.dayId || ''))) throw new MeetingError(404, 'NOT_FOUND', 'No meetings that day');
+  if (req.query.dayId !== 'all' && !UUID.test(String(req.query.dayId || ''))) throw new MeetingError(404, 'NOT_FOUND', 'No meetings that day');
   const { pdf, filename } = await printOfficeDay({
     school: req.user.school, eventId: req.params.eventId, dayId: req.query.dayId, phones: req.query.phones === '1',
   });

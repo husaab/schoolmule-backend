@@ -13,6 +13,7 @@
 // every family A to Z with its meetings (the front desk's list), then each
 // teacher's schedule on its own page, the same table "Print my day" starts
 // with. No Student summaries. Phone numbers only when the office asks.
+// "All days" is each day's sheet in turn, every day on a new page.
 
 const db = require('../../config/database');
 const { PDFDocument } = require('pdf-lib');
@@ -89,7 +90,19 @@ function scheduleHtml({ schoolName, teacherName, dayLabel, rows }) {
 }
 
 /** Download a day: every family A to Z, then a page per teacher. */
-function daySheetHtml(state, people, day, { schoolName, phones }) {
+function daySheetHtml(state, people, day, opts) {
+  return doc(daySheetBody(state, people, day, opts));
+}
+
+/** Download all days: each day with a meeting, in date order, every day on a new page. */
+function allDaysSheetHtml(state, people, opts) {
+  const days = [...state.days].sort((a, b) => String(a.day_date).localeCompare(String(b.day_date)))
+    .filter((d) => state.bookings.some((b) => b.day_id === d.day_id));
+  if (!days.length) return doc(`<h1>Parent–teacher meetings</h1><p class="sub">${esc(opts.schoolName)}</p><p>No meetings yet.</p>`);
+  return doc(days.map((d, i) => `<section${i ? ' class="page"' : ''}>${daySheetBody(state, people, d, opts)}</section>`).join(''));
+}
+
+function daySheetBody(state, people, day, { schoolName, phones }) {
   const dayBookings = state.bookings.filter((b) => b.day_id === day.day_id).sort((a, b) => a.start_min - b.start_min);
   const teacherIds = unique(dayBookings.map((b) => b.teacher_id)).filter((id) => people.teachers.has(id))
     .sort((a, b) => people.teachers.get(a).name.localeCompare(people.teachers.get(b).name));
@@ -136,7 +149,7 @@ function daySheetHtml(state, people, day, { schoolName, phones }) {
     </section>`;
   }).join('');
 
-  return doc(`
+  return (`
     <h1>Parent–teacher meetings · ${esc(T.longDay(day.day_date))}</h1>
     <p class="sub">${esc(schoolName)} · ${n} ${n === 1 ? 'meeting' : 'meetings'} · ${families.size} ${families.size === 1 ? 'family' : 'families'} · ${teacherIds.length} ${teacherIds.length === 1 ? 'teacher' : 'teachers'}</p>
     ${n ? `<h2 style="margin-bottom:10px">Families, A to Z</h2>${familyTable}` : '<p>No meetings this day.</p>'}
@@ -219,17 +232,18 @@ async function printDay({ school, eventId, teacherId, dayId }) {
   }
 }
 
-/** Download a day (the office). @returns {Promise<{ pdf: Buffer, filename: string }>} */
+/** Download a day (the office); dayId 'all' is every day. @returns {Promise<{ pdf: Buffer, filename: string }>} */
 async function printOfficeDay({ school, eventId, dayId, phones = false }) {
   const state = await S.loadEvent(db, eventId, school);
   if (!state) throw new MeetingError(404, 'NOT_FOUND', 'These meetings were not found');
-  const day = state.days.find((d) => d.day_id === dayId);
-  if (!day) throw new MeetingError(404, 'NOT_FOUND', 'No meetings that day');
+  const day = dayId === 'all' ? null : state.days.find((d) => d.day_id === dayId);
+  if (dayId !== 'all' && !day) throw new MeetingError(404, 'NOT_FOUND', 'No meetings that day');
   const people = await S.loadPeople(db, state.event);
   S.orderBookings(state, people);
   const { rows: [schoolInfo] } = await db.query(reportsQueries.getSchoolInfoByCode, [school]);
-  const pdf = await createPDFBuffer(daySheetHtml(state, people, day, { schoolName: schoolInfo?.name || school, phones }));
-  return { pdf: Buffer.from(pdf), filename: `Meetings_${safe(day.day_date)}_All_teachers.pdf` };
+  const opts = { schoolName: schoolInfo?.name || school, phones };
+  const pdf = await createPDFBuffer(day ? daySheetHtml(state, people, day, opts) : allDaysSheetHtml(state, people, opts));
+  return { pdf: Buffer.from(pdf), filename: `Meetings_${day ? safe(day.day_date) : 'All_days'}_All_teachers.pdf` };
 }
 
-module.exports = { printDay, printOfficeDay, scheduleHtml, daySheetHtml, teacherRows };
+module.exports = { printDay, printOfficeDay, scheduleHtml, daySheetHtml, allDaysSheetHtml, teacherRows };
