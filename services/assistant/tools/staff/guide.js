@@ -1,13 +1,16 @@
 // services/assistant/tools/staff/guide.js
 //
-// find_feature: where something lives in School Mule and how to get there
+// find_feature: where something lives in SchoolMule and how to get there
 // (services/assistant/guide). The answer is the steps to follow by hand, a
 // link to the page, and whether Muley can do it for the person.
 //
 // ask_user_to_choose: put a short question to the person with a few options
-// to tap, instead of guessing between two students called Yusuf.
+// to tap, instead of guessing between two students called Yusuf. Only real
+// candidates: options a tool returned (each with its ref), never one made up
+// to fill the list, and never "which child" to a parent who has one.
 
 const { defineTool } = require('../registry');
+const { ToolError } = require('../../errors');
 const guide = require('../../guide/find');
 
 const STAFF = ['ADMIN', 'TEACHER'];
@@ -17,7 +20,7 @@ defineTool({
   name: 'find_feature',
   doing: 'Checking where that is',
   description:
-    'Find where something is in School Mule and how to do it: a page ("report templates", "school stamp") or a task ("leave a student out of the class average", "publish grades"). Returns the steps to follow, whether this person can open it, and shows them a button that opens the page. Use it whenever the person asks where something is or how to do something. Pass the class ref when the question is about one class.',
+    'Find where something is in SchoolMule and how to do it: a page ("report templates", "school stamp") or a task ("leave a student out of the class average", "publish grades", "change my password"). Returns the steps to follow, whether this person can open it, and shows them a button that opens the page. Use it only when the person asks where something is in the app or how to do something in it. Never use it to answer a question about the school\'s own data (how many students, who is in a class, marks, averages, attendance, absences): read that with the other tools instead. Keep "my" in the query when they say it ("my signature", "my pay"). Pass the class ref when the question is about one class.',
   parameters: {
     type: 'object',
     properties: {
@@ -30,7 +33,11 @@ defineTool({
   views: EVERYONE,
   handler: async (args, ctx) => {
     const cls = args.class ? ctx.refs.resolve(args.class, 'class') : null;
-    const hits = guide.find(String(args.query).slice(0, 200), { parent: Boolean(ctx.access && ctx.access.view === 'PARENT') });
+    // A page this person can open ranks ahead of one they can't that fits as well.
+    const hits = guide.find(String(args.query).slice(0, 200), {
+      parent: Boolean(ctx.access && ctx.access.view === 'PARENT'),
+      canOpen: (entry) => guide.canOpen(entry, ctx.access),
+    });
     if (hits.length === 0) {
       return { summary: 'Nothing in the guide matched', forModel: { results: [], note: 'Nothing in the site guide matched. Say so plainly; do not guess where it is.' } };
     }
@@ -60,7 +67,7 @@ defineTool({
   name: 'ask_user_to_choose',
   doing: 'Asking you to choose',
   description:
-    'Ask the person to pick between two to six options they can tap. Use it when what they said matches more than one student, class or assessment, or when you need one fact to go on. After calling it, stop: their choice arrives as their next message.',
+    'Ask the person to pick between two to six options they can tap. Use it when what they said matches more than one student, class or assessment a tool returned: give each of those as an option with its ref. For a plain fact you need (which day, which term), every option has ref null. Never mix the two, never add an "another one" or "something else" option (the person can always type), and never ask when only one thing matches. After calling it, stop: their choice arrives as their next message.',
   parameters: {
     type: 'object',
     properties: {
@@ -73,7 +80,7 @@ defineTool({
           type: 'object',
           properties: {
             label: { type: 'string', description: 'What the option says.' },
-            ref: { type: ['string', 'null'], description: 'The ref this option stands for, or null.' },
+            ref: { type: ['string', 'null'], description: 'The ref a tool gave for this option, or null when every option is a plain answer rather than a student, class or assessment.' },
           },
           required: ['label', 'ref'],
           additionalProperties: false,
@@ -86,11 +93,28 @@ defineTool({
   views: EVERYONE,
   terminal: true,
   handler: async (args, ctx) => {
+    const withRef = args.options.filter((option) => option.ref);
+    // "Grade 5 Math / Another class": an option with nothing behind it beside real ones is filler.
+    if (withRef.length > 0 && withRef.length < args.options.length) {
+      throw new ToolError('INVALID_OPTIONS', 'Every option must be something a tool returned, with its ref. Leave out options like "another one" or "something else": the person can always type.');
+    }
+    const seen = new Set();
     const options = args.options.map((option, index) => {
+      const label = String(option.label).trim().slice(0, 80);
+      const same = option.ref || label.toLowerCase();
+      if (seen.has(same)) throw new ToolError('INVALID_OPTIONS', 'Two options are the same. Offer each one once.');
+      seen.add(same);
       // An option may only stand for something this conversation has read.
       if (option.ref) ctx.refs.resolve(option.ref);
-      return { id: `o${index + 1}`, label: String(option.label).slice(0, 80), ref: option.ref || null };
+      return { id: `o${index + 1}`, label, ref: option.ref || null };
     });
+    // A parent's students are their own children: with one, there is nothing to ask.
+    if (ctx.access && ctx.access.view === 'PARENT' && withRef.length > 0) {
+      const children = Object.values(ctx.refs.byRef).filter((entry) => entry.kind === 'student');
+      if (children.length < 2) {
+        throw new ToolError('ONE_CHILD', `This family has one child${children[0] && children[0].label ? `, ${children[0].label}` : ''}: that is the one they mean. Answer without asking.`);
+      }
+    }
     return {
       summary: null,
       forModel: { presented: true, note: 'The options are shown. Wait for the person to choose.' },

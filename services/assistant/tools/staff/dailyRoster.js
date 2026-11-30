@@ -9,17 +9,25 @@ const { ToolError } = require('../../errors');
 
 const SCOPES = ['homeroom', 'grade', 'school'];
 
-/** -> { students: [{ id, name, grade }] in grade then name order, label } */
+/**
+ * -> { students: [{ id, name, grade }] in grade then name order, label, titleLabel }
+ * label is said to the person ("Your homeroom"); titleLabel names the same
+ * students for anyone ("Grade 5 homeroom"), for a change's stored title.
+ */
 async function dailyRoster(ctx, { scope, grade }) {
   if (!SCOPES.includes(scope)) throw new ToolError('INVALID_ARGUMENTS', 'who must be "homeroom", "grade" or "school".');
   if (scope === 'grade' && !grade) throw new ToolError('INVALID_ARGUMENTS', 'Name the grade, such as "6".');
   const { data } = await ctx.read('students');
   let students = (data || []).map((s) => ({ id: s.studentId, name: s.name, grade: s.grade == null ? null : String(s.grade), homeroom: s.homeroomTeacherId || null }));
   let label = 'Whole school';
+  let titleLabel = null;
   if (scope === 'homeroom') {
     students = students.filter((s) => s.homeroom === ctx.user.userId);
     label = 'Your homeroom';
     if (students.length === 0) throw new ToolError('NO_HOMEROOM', 'No students have this person as their homeroom teacher. Ask which grade to take attendance for, or whether they mean the whole school.');
+    const grades = new Set(students.map((s) => s.grade));
+    const only = grades.size === 1 ? [...grades][0] : null;
+    titleLabel = only ? `${/^\d+$/.test(only) ? `Grade ${only}` : only} homeroom` : 'Homeroom';
   } else if (scope === 'grade') {
     students = students.filter((s) => s.grade === String(grade));
     label = `Grade ${grade}`;
@@ -27,7 +35,7 @@ async function dailyRoster(ctx, { scope, grade }) {
   }
   const rank = (g) => (g === 'JK' ? -2 : g === 'SK' ? -1 : Number(g) || 99);
   students.sort((a, b) => rank(a.grade) - rank(b.grade) || a.name.localeCompare(b.name));
-  return { students: students.map(({ id, name, grade: g }) => ({ id, name, grade: g })), label };
+  return { students: students.map(({ id, name, grade: g }) => ({ id, name, grade: g })), label, titleLabel: titleLabel || label };
 }
 
 const WHO = {

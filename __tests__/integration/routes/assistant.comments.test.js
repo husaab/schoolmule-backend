@@ -79,7 +79,7 @@ describe('Muley: report card comments', () => {
     `SELECT s.name, f.work_habits, f.behavior, f.comment, f.comment_details FROM report_card_feedback f JOIN students s ON s.student_id = f.student_id WHERE f.class_id = $1`, [classId])).rows
     .map((r) => [r.name, { workHabits: r.work_habits, behavior: r.behavior, comment: r.comment, details: r.comment_details }]));
   const prepare = (entries) => script([
-    [toolCall('list_classes', {})],
+    [toolCall('list_classes', { scope: 'all', grade: null, subject: null })],
     [toolCall('get_report_card_comments', { class: 'c1' }, 'read')],
     [toolCall('propose_report_card_comments', { class: 'c1', entries }, 'write')],
     [text('Here are the comments: read them and press Save.')],
@@ -154,7 +154,7 @@ describe('Muley: report card comments', () => {
 
   it('leaves JK and SK comments to the kindergarten pages', async () => {
     await pool.query(`UPDATE classes SET grade = 'SK' WHERE class_id = $1`, [classId]);
-    const fake = script([[toolCall('list_classes', {})], [toolCall('get_report_card_comments', { class: 'c1' }, 'read')], [text('Kindergarten pages.')]]);
+    const fake = script([[toolCall('list_classes', { scope: 'all', grade: null, subject: null })], [toolCall('get_report_card_comments', { class: 'c1' }, 'read')], [text('Kindergarten pages.')]]);
     await turn({ message: 'comments for SK' });
     expect(answerOf(fake, 'read').error.code).toBe('KINDERGARTEN');
   });

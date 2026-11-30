@@ -9,6 +9,7 @@
 const { defineTool } = require('../registry');
 const { ToolError } = require('../../errors');
 const { KINDS, STATUS_LABEL } = require('../../actions/kinds');
+const { dayLabel } = require('../shape/format');
 
 const STAFF = ['ADMIN', 'TEACHER'];
 const REF = { type: 'string', description: 'A ref from an earlier tool result, such as "c1".' };
@@ -100,7 +101,7 @@ defineTool({
     }
     const rows = changed.map((s) => ({ key: s.id, name: s.name, now: STATUS_LABEL[before[s.id]] || 'unmarked', next: STATUS_LABEL[targets[s.id]] }));
     const left = students.length - changed.length;
-    const title = `Class attendance · ${cls.label} · ${date}`;
+    const title = `Class attendance · ${cls.label} · ${dayLabel(date, ctx.today)}`;
     const action = await ctx.propose({
       kind: 'class_attendance',
       title,
@@ -116,7 +117,7 @@ defineTool({
         type: 'change',
         actionId: action.id,
         title: `Class attendance · ${cls.label}`,
-        subtitle: date,
+        subtitle: dayLabel(date, ctx.today),
         columns: ['Student', 'Now', 'New'],
         rows: rows.slice(0, MAX_ROWS_SHOWN).map(({ name, now, next }) => ({ name, now, next })),
         hiddenCount: Math.max(0, rows.length - MAX_ROWS_SHOWN),
@@ -362,7 +363,7 @@ defineTool({
   handler: async (args, ctx) => {
     const date = dayFrom(args.date, ctx.today);
     const kind = KINDS.general_attendance;
-    const [{ students, label: scopeLabel }, current] = await Promise.all([
+    const [{ students, label: scopeLabel, titleLabel }, current] = await Promise.all([
       dailyRoster(ctx, { scope: args.who, grade: args.grade }),
       kind.read(ctx.read, { date }),
     ]);
@@ -399,7 +400,8 @@ defineTool({
     const left = students.length - changed.length;
     const action = await ctx.propose({
       kind: 'general_attendance',
-      title: `Daily attendance · ${scopeLabel} · ${date}`,
+      // Stored and shown to others (Admin Panel → Muley activity): never "Your homeroom".
+      title: `Daily attendance · ${titleLabel} · ${dayLabel(date, ctx.today)}`,
       args: { date, scope: scopeLabel, targets },
       before,
       preview: { rows },
@@ -412,7 +414,7 @@ defineTool({
         type: 'change',
         actionId: action.id,
         title: `Daily attendance · ${scopeLabel}`,
-        subtitle: date,
+        subtitle: dayLabel(date, ctx.today),
         columns: ['Student', 'Now', 'New'],
         rows: rows.slice(0, MAX_ROWS_SHOWN).map(({ name, now, next }) => ({ name, now, next })),
         hiddenCount: Math.max(0, rows.length - MAX_ROWS_SHOWN),

@@ -81,6 +81,8 @@ describe('Muley: daily attendance', () => {
 
     const [{ action }] = of('action');
     expect(action).toMatchObject({ kind: 'general_attendance', applyLabel: 'Save 1 mark', topics: [`attendance:general:${TODAY}`] });
+    // The stored title is read by others (Admin Panel → Muley activity): it names the homeroom, never "Your".
+    expect(action.title).toMatch(/^Daily attendance · (Grade \d+ homeroom|Homeroom) · [A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2}$/);
     const card = of('card').find((c) => c.id === 'prep').card;
     expect(card).toMatchObject({ title: 'Daily attendance · Your homeroom', rows: [{ name: 'Yusuf Rahman', now: 'unmarked', next: 'Absent' }], note: '1 student keeps their mark.' });
     expect(await daily()).toEqual({ 'Sara Malik': 'LATE' });
@@ -119,7 +121,7 @@ describe('Muley: daily attendance', () => {
       for (const id of [ids['Sara Malik'], ids['Yusuf Rahman']]) await pool.query(`INSERT INTO class_students (class_id, student_id) VALUES ($1, $2)`, [c.class_id, id]);
     }
     const fake = script([
-      [toolCall('list_classes', {})],
+      [toolCall('list_classes', { scope: 'all', grade: null, subject: null })],
       [
         toolCall('propose_class_attendance', { class: 'c1', date: 'today', marks: [], everyone_else: 'PRESENT', overwrite: false }, 'one'),
         toolCall('propose_class_attendance', { class: 'c2', date: 'today', marks: [], everyone_else: 'PRESENT', overwrite: false }, 'two'),

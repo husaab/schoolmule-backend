@@ -9,6 +9,7 @@
 const { defineTool } = require('../registry');
 const { ToolError } = require('../../errors');
 const { periodOf } = require('../staff/attendance');
+const { rangeLabel } = require('../shape/format');
 
 const PARENT = ['PARENT'];
 const CHILD = { type: 'string', description: 'A child\'s ref from list_my_children, such as "s1".' };
@@ -78,8 +79,8 @@ defineTool({
             tier: 'read',
             columns: [
               { key: 'class', label: 'Class' },
-              { key: 'grade', label: 'Grade', align: 'right' },
-              { key: 'average', label: 'Class avg', align: 'right' },
+              { key: 'grade', label: 'Grade', align: 'right', format: 'percent' },
+              { key: 'average', label: 'Class avg', align: 'right', format: 'percent' },
               { key: 'missing', label: 'Missing', align: 'right' },
             ],
             rows: classes.map((c) => ({ class: c.class, grade: shown(c.grade), average: shown(c.classAverage), missing: c.missing })),
@@ -130,7 +131,7 @@ defineTool({
   name: 'get_whats_due',
   doing: 'Looking at classwork',
   description:
-    'For each child: how much classwork is due in the next seven days, how much is missing, and new grades from the last few days, from their classes in School Mule\'s classroom. Use it for "what homework is due" or "is anything missing".',
+    'For each child: how much classwork is due in the next seven days, how much is missing, and new grades from the last few days, from their classes in SchoolMule\'s classroom. Use it for "what homework is due" or "is anything missing".',
   parameters: { type: 'object', properties: {}, required: [], additionalProperties: false },
   views: PARENT,
   handler: async (_args, ctx) => {
@@ -200,9 +201,9 @@ defineTool({
         ? {
             type: 'table',
             title: 'School calendar',
-            subtitle: `${args.from} to ${args.to}`,
+            subtitle: rangeLabel(args.from, args.to, ctx.today),
             tier: 'read',
-            columns: [{ key: 'when', label: 'When' }, { key: 'title', label: 'Event' }],
+            columns: [{ key: 'when', label: 'When', format: 'daterange' }, { key: 'title', label: 'Event' }],
             rows: events.slice(0, 30).map((e) => ({ when: e.from === e.to || !e.to ? e.from : `${e.from} – ${e.to}`, title: e.schoolClosed ? `${e.title} (no school)` : e.title })),
           }
         : null,
@@ -248,8 +249,8 @@ defineTool({
             type: 'table',
             title: 'Your meetings',
             tier: 'read',
-            columns: [{ key: 'when', label: 'When' }, { key: 'teacher', label: 'Teacher' }],
-            rows: booked.map((b) => ({ when: [b.date, b.time].filter(Boolean).join(' · '), teacher: b.teacher })),
+            columns: [{ key: 'day', label: 'Day', format: 'date' }, { key: 'time', label: 'Time' }, { key: 'teacher', label: 'Teacher' }],
+            rows: booked.map((b) => ({ day: b.date, time: b.time, teacher: b.teacher })),
           }
         : null,
     };

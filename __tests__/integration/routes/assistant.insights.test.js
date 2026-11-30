@@ -80,7 +80,7 @@ describe('Muley: how a class and a student are doing', () => {
   const answerOf = (fake, id) => JSON.parse(fake.calls.at(-1).messages.find((m) => m.toolCallId === id).content);
 
   it('says how a class is doing this term, as the Analytics page counts it', async () => {
-    const fake = script([[toolCall('list_classes', {})], [toolCall('get_class_insights', { class: 'c1' }, 'ins')], [text('Yusuf needs attention.')]]);
+    const fake = script([[toolCall('list_classes', { scope: 'all', grade: null, subject: null })], [toolCall('get_class_insights', { class: 'c1' }, 'ins')], [text('Yusuf needs attention.')]]);
     const { of } = await turn({ message: 'how is my math class doing?' });
 
     const answer = answerOf(fake, 'ins');
@@ -118,12 +118,73 @@ describe('Muley: how a class and a student are doing', () => {
   });
 
   it('lists who needs attention, with the reasons', async () => {
-    const fake = script([[toolCall('get_students_needing_attention', { grade: null }, 'risk')], [text('Yusuf.')]]);
+    const fake = script([[toolCall('get_students_needing_attention', { scope: 'school', grade: null }, 'risk')], [text('Yusuf.')]]);
     await turn({ message: 'who is struggling this term?' });
     const answer = answerOf(fake, 'risk');
     expect(answer.students.map((s) => s.name)).toEqual(['Yusuf Rahman']);
     expect(answer.students[0].why).toEqual(['overall 20%']);
     expect(answer.rule).toMatch(/under 60%/);
+  });
+
+  it('"my students" are the students in the classes they teach, not the whole school', async () => {
+    // Another teacher's class with a struggling student of the same grade.
+    const OTHER = '550e8400-e29b-41d4-a716-446655440082';
+    await pool.query(
+      `INSERT INTO users (user_id, email, username, password, first_name, last_name, school, role, is_verified, is_verified_school)
+       VALUES ($1, 'insights-b@test.com', 'insights-b@test.com', 'x', 'Olga', 'Other', 'ALHAADIACADEMY', 'TEACHER', true, true)`, [OTHER]);
+    const { rows: [mine] } = await pool.query('SELECT term_id, school_year_id FROM classes WHERE class_id = $1', [classId]);
+    const otherClass = (await pool.query(
+      `INSERT INTO classes (school, grade, subject, teacher_name, teacher_id, term_id, term_name, school_year_id) VALUES ('ALHAADIACADEMY', '6', 'Science', 'Olga Other', $1, $2, 'Term 1', $3) RETURNING class_id`,
+      [OTHER, mine.term_id, mine.school_year_id])).rows[0].class_id;
+    const { rows: [kid] } = await pool.query(
+      `INSERT INTO students (name, grade, school, school_year_id) VALUES ('Lina Other', '6', 'ALHAADIACADEMY', $1) RETURNING student_id`, [mine.school_year_id]);
+    await pool.query('INSERT INTO class_students (class_id, student_id) VALUES ($1, $2)', [otherClass, kid.student_id]);
+    const lab = (await pool.query(
+      `INSERT INTO assessments (class_id, name, weight_percent, is_parent, max_score, weight_points) VALUES ($1, 'Lab', 100, false, 20, 100) RETURNING assessment_id`, [otherClass])).rows[0].assessment_id;
+    await pool.query(`INSERT INTO student_assessments (student_id, assessment_id, score, status) VALUES ($1, $2, 4, 'graded')`, [kid.student_id, lab]);
+
+    const fake = script([
+      [toolCall('get_students_needing_attention', { scope: 'school', grade: null }, 'school')],
+      [toolCall('get_students_needing_attention', { scope: 'mine', grade: null }, 'mine')],
+      [text('Yusuf.')],
+    ]);
+    const { of } = await turn({ message: 'which of my students need attention?' });
+    expect(answerOf(fake, 'school').students.map((s) => s.name).sort()).toEqual(['Lina Other', 'Yusuf Rahman']);
+    const mineAnswer = answerOf(fake, 'mine');
+    expect(mineAnswer.students.map((s) => s.name)).toEqual(['Yusuf Rahman']);
+    expect(mineAnswer.scope).toBe('the 3 students in the 1 class this person teaches');
+    expect(of('card').find((c) => c.id === 'mine').card.title).toBe('Your students to look at · Term 1');
+  });
+
+  it('gives someone who teaches no classes the whole school for "my students", and says so', async () => {
+    const NONE = { userId: '550e8400-e29b-41d4-a716-446655440083', role: 'TEACHER', email: 'insights-c@test.com' };
+    await pool.query(
+      `INSERT INTO users (user_id, email, username, password, first_name, last_name, school, role, is_verified, is_verified_school)
+       VALUES ($1, $2, $3, 'x', 'Nora', 'None', 'ALHAADIACADEMY', 'TEACHER', true, true)`, [NONE.userId, NONE.email, NONE.email]);
+    const fake = script([
+      [toolCall('get_students_needing_attention', { scope: 'mine', grade: 'Grade 6' }, 'mine')],
+      [toolCall('list_classes', { scope: 'mine', grade: null, subject: null }, 'classes')],
+      [text('You teach no classes.')],
+    ]);
+    await authenticatedRequest('post', '/api/assistant/turns', NONE).send({ message: 'which of my students need attention?' });
+    const answer = answerOf(fake, 'mine');
+    expect(answer.scope).toBe('every student this person can see');
+    expect(answer.note).toMatch(/teaches no classes/);
+    expect(answer.students.map((s) => s.name)).toEqual(['Yusuf Rahman']); // "Grade 6" is grade 6
+    expect(answerOf(fake, 'classes')).toMatchObject({ classes: [], note: expect.stringContaining('teaches no classes') });
+  });
+
+  it('finds the classes a teacher teaches, and a class by grade and subject, in a short list', async () => {
+    const fake = script([
+      [toolCall('list_classes', { scope: 'mine', grade: null, subject: null }, 'mine')],
+      [toolCall('list_classes', { scope: 'all', grade: 'Grade 6', subject: 'math' }, 'named')],
+      [toolCall('list_classes', { scope: 'all', grade: '7', subject: null }, 'none')],
+      [text('Math.')],
+    ]);
+    await turn({ message: 'what classes do I teach?' });
+    expect(answerOf(fake, 'mine').classes).toEqual([{ ref: 'c1', name: 'Math · Grade 6', teacher: 'Tess Teacher', mine: true }]);
+    expect(answerOf(fake, 'named').classes.map((c) => c.name)).toEqual(['Math · Grade 6']);
+    expect(answerOf(fake, 'none')).toMatchObject({ classes: [], note: expect.stringContaining('No class matches') });
   });
 
   it('ranks the top students in a grade by their overall average', async () => {

@@ -43,7 +43,7 @@ function assemble({ firstName, view, access, schoolYearLabel, today, page, allow
     ? 'This school lets you prepare changes for this person to save, with the tools that prepare them (attendance, marks, report card comments, who counts in the class average, the school\'s stamp, logo or signature). Nothing else can be changed through you.'
     : 'This school has not switched on preparing changes: you can only read, explain and show where things are.');
   if (page && page.classRef) {
-    lines.push(`They are looking at the class ${page.label} right now. Its ref is ${page.classRef}.`);
+    lines.push(`They are looking at the class ${page.label} right now. Its ref is ${page.classRef}. Unless they name another class, "this class", "the class", "the last assessment", "these students" and any request about a class's students, marks, attendance or comments mean this one: use ${page.classRef} and do not look the class up.`);
   }
   if (page && page.dailyAttendance) {
     lines.push('They are on the General Attendance page, the school\'s daily attendance: "attendance" here means daily attendance (get_daily_attendance, propose_general_attendance).');

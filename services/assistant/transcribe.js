@@ -12,7 +12,7 @@ const ENDPOINT = 'https://api.openai.com/v1/audio/transcriptions';
 const MAX_BYTES = 10 * 1024 * 1024;
 const TIMEOUT_MS = 60_000;
 // Words a school says that a general model would spell wrong.
-const KEYWORDS = ['Muley', 'School Mule', 'gradebook', 'report card', 'progress report', 'PA day'];
+const KEYWORDS = ['Muley', 'SchoolMule', 'gradebook', 'report card', 'progress report', 'PA day'];
 
 // What a recording may be, by the type the browser or phone gives it (the endpoint takes these containers).
 const TYPES = Object.freeze({

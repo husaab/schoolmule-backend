@@ -1,6 +1,6 @@
 // services/assistant/guide/catalog.js
 //
-// The site guide: where each thing in School Mule lives and how to get
+// The site guide: where each thing in SchoolMule lives and how to get
 // there, so Muley can answer "where are the report templates?" or "how do I
 // leave a student out of the class average?" with a link and the steps.
 //
@@ -10,7 +10,9 @@
 //   path      the page, as the web app and the mobile app both route it;
 //             ":classId" is filled in when the conversation has a class
 //   needs     who can open it: 'staff' (any teacher or admin), 'fullAdmin',
-//             or the permission keys of config/permissions.js (any one)
+//             'parent', or the permission keys of config/permissions.js (any one)
+//   own       the person's own page or setting (My signature, My Attendance):
+//             it ranks first when they ask about "my" something
 //   steps     how to get there by hand, in the app's own labels
 //   muley     the Muley tool that can do it, when there is one; a list
 //             gives the tool to name first where the conversation has it
@@ -23,7 +25,8 @@
 
 const STAFF = 'staff';
 const FULL_ADMIN = 'fullAdmin';
-// The parent portal's pages: found only by a parent, and only for them.
+// The parent portal's pages (and a parent's own Settings): found only by a
+// parent, and only for them.
 const PARENT = 'parent';
 
 const ENTRIES = [
@@ -42,27 +45,33 @@ const ENTRIES = [
     steps: ['In the sidebar, choose Students.', 'Open a student to see their profile.'] },
   { id: 'messages', title: 'Messages', words: ['inbox', 'message a parent', 'conversations', 'chat with parents'], path: '/messages', needs: STAFF,
     steps: ['In the sidebar, choose Messages.'] },
+  { id: 'announcements', title: 'Announcements', words: ['announce', 'new announcement', 'post an announcement', 'notice to parents', 'tell every family', 'read receipts'], path: '/messages', needs: STAFF,
+    steps: ['In the sidebar, choose Messages, then the Announcements tab.', 'Choose New announcement, pick who it is for (A class, A grade, Whole school or Custom), write it, then Post announcement.', 'Whole school needs the School announcements permission; A grade is for admins and homeroom teachers.'] },
   { id: 'analytics', title: 'Analytics', words: ['averages', 'at risk', 'trends', 'insights', 'performance', 'term comparison'], path: '/analytics', needs: ['analytics'],
     steps: ['In the sidebar, choose Analytics.'], muley: ['get_students_needing_attention', 'get_class_insights'] },
-  { id: 'report-cards', title: 'Report Cards', words: ['generate report cards', 'report card comments', 'term reports'], path: '/report-cards', needs: ['report_cards'],
+  { id: 'report-cards', title: 'Report Cards', words: ['generate report cards', 'report card comments', 'term reports', 'print report cards', 'download report cards', 'email report cards'], path: '/report-cards', needs: ['report_cards'],
     steps: ['In the sidebar, choose Report Cards.'] },
-  { id: 'reports', title: 'Reports', words: ['progress reports', 'student summary', 'interim report'], path: '/reports', needs: ['report_cards'],
+  { id: 'reports', title: 'Reports', words: ['progress reports', 'generate progress reports', 'email progress reports', 'student summary', 'interim report'], path: '/reports', needs: ['report_cards'],
     steps: ['In the sidebar, choose Reports.', 'Progress Reports and Student Summary are inside it.'] },
   { id: 'student-views', title: 'Student Views', words: ['saved lists', 'filters', 'student groups'], path: '/student-views', needs: ['students'],
     steps: ['In the sidebar, choose Student Views.'] },
   { id: 'school-schedule', title: 'School Schedule', words: ['timetable', 'periods', 'whole school schedule'], path: '/school-schedule', needs: STAFF,
     steps: ['In the sidebar, choose School Schedule.'] },
-  { id: 'my-schedule', title: 'My Schedule', words: ['my timetable', 'my periods'], path: '/my-schedule', needs: STAFF,
+  { id: 'my-schedule', title: 'My Schedule', words: ['my timetable', 'my periods'], path: '/my-schedule', needs: STAFF, own: true,
     steps: ['Open My Schedule from the schedule menu at the top of the page.'] },
-  { id: 'my-attendance', title: 'My Attendance', words: ['check in', 'my hours', 'sign in for work', 'clock in'], path: '/my-attendance', needs: STAFF,
-    steps: ['In the sidebar, choose My Attendance.'] },
-  { id: 'staff-attendance', title: 'Staff Attendance', words: ['staff hours', 'pay periods', 'teacher attendance', 'hours sheet'], path: '/staff-attendance', needs: ['staff_attendance'],
+  { id: 'my-attendance', title: 'My Attendance', words: ['check in', 'my hours', 'sign in for work', 'clock in', 'my pay', 'pay day', 'next pay day', 'when do i get paid', 'paid', 'pay history', 'previous pay days', 'hours this pay period', 'paycheque', 'payday'], path: '/my-attendance', needs: STAFF, own: true,
+    steps: ['In the sidebar, choose My Attendance.', 'Your next pay day leads the page, with your hours and days worked so far; Previous pay days are further down.'] },
+  { id: 'staff-attendance', title: 'Staff Attendance', words: ['staff hours', 'staff pay periods', 'pay periods for all staff', 'staff pay schedule', 'teacher attendance', 'hours sheet', 'every teacher hours'], path: '/staff-attendance', needs: ['staff_attendance'],
     steps: ['In the sidebar, choose Staff Attendance.'] },
   { id: 'tuition', title: 'Tuition', words: ['finance', 'invoices', 'fees', 'payments', 'quickbooks', 'families'], path: '/finance/tuition', needs: ['finance'],
     steps: ['In the sidebar, open Finance and choose Tuition.'] },
-  { id: 'settings', title: 'Settings', words: ['my account', 'password', 'my signature', 'phone number', 'notifications', 'profile photo'], path: '/settings', needs: STAFF,
-    steps: ['At the bottom of the sidebar, choose Settings.'] },
-  { id: 'whats-new', title: "What's New", words: ['release notes', 'updates', 'changes', 'patch notes'], path: '/whats-new', needs: STAFF,
+  { id: 'payments', title: 'Payments', words: ['stripe', 'connect stripe', 'online payments', 'take payments online', 'collect payments', 'trip fees', 'book money', 'payouts', 'card payments'], path: '/finance/payments', needs: ['finance'],
+    steps: ['In the sidebar, open Finance and choose Payments.', 'Choose Connect Stripe and fill in Stripe\'s sign-up; Stripe sends you back here when you are done.', 'Money goes straight to the school\'s bank account. Turn off payments stops online payments and leaves the Stripe account as it is.'] },
+  { id: 'settings', title: 'Settings', words: ['my account', 'account settings', 'password', 'change password', 'reset password', 'forgot password', 'username', 'change username', 'phone number', 'notifications', 'profile photo', 'avatar', 'delete my account'], path: '/settings', needs: STAFF, own: true,
+    steps: ['At the bottom of the sidebar, choose Settings.', 'Your photo and avatar are at the top; Change Username, Phone number, My signature and Change Password each have their own card.'] },
+  { id: 'my-signature', title: 'My signature', words: ['signature', 'upload signature', 'draw signature', 'sign report cards', 'signature on report cards', 'signature on progress reports', 'kindergarten signature', 'jk sk signature'], path: '/settings', needs: STAFF, own: true,
+    steps: ['At the bottom of the sidebar, choose Settings.', 'Under My signature, choose Draw signature, or Upload image for a photo or scan of it.', 'It prints on every JK and SK progress report and report card where you are the teacher or the teacher assistant. Generate a report again to pick up a change.'] },
+  { id: 'whats-new', title: "What's New", words: ['release notes', 'updates', 'patch notes'], path: '/whats-new', needs: STAFF,
     steps: ["In the sidebar, choose What's New."] },
   { id: 'support', title: 'Help & Support', words: ['help', 'contact support', 'guides'], path: '/support', needs: STAFF,
     steps: ['In the sidebar, choose Help & Support.'] },
@@ -78,7 +87,7 @@ const ENTRIES = [
     steps: ['In the sidebar, open Admin Panel.', 'Under People, choose Users.'] },
   { id: 'roles', title: 'Roles', words: ['permissions', 'access', 'office staff role', 'what can teachers do'], path: '/admin-panel/roles', needs: FULL_ADMIN,
     steps: ['In the sidebar, open Admin Panel.', 'Under People, choose Roles.'] },
-  { id: 'student-accounts', title: 'Student accounts', words: ['student logins', 'student portal accounts', 'qr cards', 'student passwords'], path: '/admin-panel/student-accounts', needs: ['users'],
+  { id: 'student-accounts', title: 'Student accounts', words: ['student logins', 'student portal accounts', 'qr cards', 'student passwords', 'reset a student password'], path: '/admin-panel/student-accounts', needs: ['users'],
     steps: ['In the sidebar, open Admin Panel.', 'Under People, choose Student accounts.'] },
   { id: 'approvals', title: 'User Approvals', words: ['pending sign-ups', 'approve a parent', 'approve a teacher', 'new accounts'], path: '/admin-panel/approvals', needs: ['users'],
     steps: ['In the sidebar, open Admin Panel.', 'Under People, choose User Approvals.'] },
@@ -88,15 +97,17 @@ const ENTRIES = [
     steps: ['In the sidebar, open Admin Panel.', 'Under People, choose All Messages.'] },
 
   // ── Admin Panel: School setup ───────────────────────────────
-  { id: 'school-settings', title: 'School Settings', words: ['school name', 'principal', 'school board', 'address', 'grading scale', 'student custom fields'], path: '/admin-panel/school-settings', needs: ['school_setup'],
-    steps: ['In the sidebar, open Admin Panel.', 'Under School setup, choose School Settings.'] },
+  { id: 'school-settings', title: 'School Settings', words: ['school name', 'principal', 'school board', 'address', 'grading scale', 'student custom fields', 'weekly summary for parents', 'classroom and parent emails', 'class emails'], path: '/admin-panel/school-settings', needs: ['school_setup'],
+    steps: ['In the sidebar, open Admin Panel.', 'Under School setup, choose School Settings.', 'Classroom & parent emails there covers student sign-in, class emails and the weekly summary for parents.'] },
+  { id: 'new-school-year', title: 'New school year', words: ['rollover', 'roll over', 'next year', 'next school year', 'start the new year', 'end of year', 'year end', 'promote students', 'school years'], path: '/admin-panel/school-settings/new-year', needs: ['school_setup'],
+    steps: ['In the sidebar, open Admin Panel.', 'Under School setup, choose School Settings.', 'Under School Years, choose New school year.', 'The wizard goes through Year, Students, Classes, and Terms & extras, then a Review, before it creates the year.'] },
   { id: 'school-calendar', title: 'School Calendar', words: ['holidays', 'pa days', 'events', 'term dates', 'school days'], path: '/admin-panel/school-calendar', needs: ['school_setup'],
     steps: ['In the sidebar, open Admin Panel.', 'Under School setup, choose School Calendar.'] },
-  { id: 'school-assets', title: 'School Assets', words: ['logo', 'stamp', 'school stamp', 'seal', 'principal signature', 'branding', 'restore the old stamp', 'earlier versions', 'stamp on report cards', 'stamp at the bottom of progress reports', 'logo on report cards', 'signature on report cards'], path: '/admin-panel/school-assets', needs: ['school_setup'],
+  { id: 'school-assets', title: 'School Assets', words: ['logo', 'stamp', 'school stamp', 'seal', 'principal signature', 'branding', 'restore the old stamp', 'earlier versions', 'stamp on report cards', 'stamp at the bottom of progress reports', 'logo on report cards', 'principal signature on report cards'], path: '/admin-panel/school-assets', needs: ['school_setup'],
     steps: ['In the sidebar, open Admin Panel.', 'Under School setup, choose School Assets.', 'Pick a file under the logo, the principal signature or the stamp, then Upload. Report cards and progress reports use the new one from then on. The file you replace is kept under Earlier versions, where you can restore it.'],
     muley: 'propose_school_asset' },
-  { id: 'report-templates', title: 'Report Templates', words: ['report card design', 'report layout', 'progress report template', 'comment limits', 'subject headings'], path: '/admin-panel/report-templates', needs: ['school_setup'],
-    steps: ['In the sidebar, open Admin Panel.', 'Under School setup, choose Report Templates.'] },
+  { id: 'report-templates', title: 'Report Templates', words: ['report card design', 'report layout', 'progress report template', 'comment limits', 'word limits', 'lock comments for review', 'reopen comments', 'subject headings'], path: '/admin-panel/report-templates', needs: ['school_setup'],
+    steps: ['In the sidebar, open Admin Panel.', 'Under School setup, choose Report Templates.', 'Word limits for comments and Lock comments for review are on its Comments tab.'] },
 
   // ── Admin Panel: Planning ───────────────────────────────────
   { id: 'schedule-planner', title: 'Schedule Planner', words: ['build the timetable', 'schedule builder', 'assign periods', 'rooms'], path: '/admin-panel/schedule-planner', needs: ['scheduling'],
@@ -110,6 +121,10 @@ const ENTRIES = [
   { id: 'class-average-exclusion', title: 'Leave a student out of the class average', words: ['omit a student from the class average', 'exclude from average', 'who counts in the class average', 'do not count a student', 'class statistics', 'median', 'rank'], path: '/classes', classPath: '/classes/:classId', needs: STAFF,
     steps: ['Open the class and go to its Settings.', 'Under Class options, choose "Who counts in the class average".', 'Switch the student off. They keep every mark and their own term grade; they are only left out of the class average, median and rank.', 'To leave a student out of one assessment only, open the gradebook, open that cell\'s menu and choose "Leave out of the class average".'],
     muley: 'propose_class_average_exclusion' },
+  { id: 'create-assessment', title: 'Create an assessment', words: ['new assessment', 'add an assessment', 'add a test', 'new test', 'new quiz', 'add a quiz', 'add a column to the gradebook', 'new gradebook column'], path: '/gradebook', classPath: '/gradebook/:classId', needs: STAFF,
+    steps: ['In the sidebar, choose Classes and open the class.', 'Go to its Grades tab and choose Create assessment. (In the Classwork tab, Create, then Assessment, does the same.)', 'Fill in its Name, what it Counts toward and what it is Marked out of, then Post. It shows as a new column in the gradebook.'] },
+  { id: 'export-gradebook', title: 'Export the gradebook', words: ['export grades', 'export marks', 'download grades', 'download marks', 'download the gradebook', 'excel', 'spreadsheet', 'xlsx'], path: '/gradebook', classPath: '/gradebook/:classId', needs: STAFF,
+    steps: ['In the sidebar, choose Classes and open the class.', 'Go to its Grades tab (Scores).', 'Choose Export: the class\'s gradebook downloads as a spreadsheet.'] },
   { id: 'excuse-assessment', title: 'Excuse a student from an assessment, or mark it missing', words: ['excused', 'exempt', 'missing work', 'did not hand in', 'absent for the test'], path: '/gradebook', classPath: '/gradebook/:classId', needs: STAFF,
     steps: ['Open the class\'s gradebook.', 'Open the menu on the student\'s cell for that assessment.', 'Choose Excused (it never counts) or Missing (it counts as zero).'],
     muley: 'propose_scores' },
@@ -142,6 +157,8 @@ const ENTRIES = [
     steps: ['In the menu, choose Staff Directory.'] },
   { id: 'parent-notifications', title: 'Notification settings', words: ['emails', 'notifications', 'stop emails', 'email settings', 'alerts'], path: '/parent/notifications', needs: PARENT,
     steps: ['Open your account menu at the top right and choose Notifications.'] },
+  { id: 'parent-settings', title: 'Settings', words: ['my account', 'account settings', 'password', 'change password', 'reset password', 'forgot password', 'username', 'change username', 'phone number', 'profile photo', 'avatar', 'delete my account'], path: '/settings', needs: PARENT, own: true,
+    steps: ['In the menu, choose Settings.', 'Your photo and avatar are at the top; Change Username, Phone number and Change Password each have their own card.'] },
 ];
 
 module.exports = { ENTRIES, STAFF, FULL_ADMIN, PARENT };

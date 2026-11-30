@@ -1,7 +1,7 @@
 // A scripted stand-in for the model, so no test ever calls a real one.
 //
 //   const provider = fakeProvider([
-//     [toolCall('list_classes', {})],          // the model's first answer
+//     [toolCall('list_classes', { scope: 'all', grade: null, subject: null })],          // the model's first answer
 //     [text('You teach two classes.')],        // its second, after the tool ran
 //   ]);
 //   require('.../services/assistant/provider').__setAdapterForTests(provider);

@@ -90,19 +90,20 @@ describe('attendance over a period', () => {
 
   it('says who was absent or late in a class over a period', async () => {
     const fake = script([
-      [toolCall('list_classes', {})],
+      [toolCall('list_classes', { scope: 'all', grade: null, subject: null })],
       [toolCall('get_attendance_summary', { class: 'c1', period: 'custom', from: '2026-11-02', to: '2026-11-06' }, 'week')],
       [text('Yusuf was absent twice.')],
     ]);
     const { of } = await turn({ message: 'who was absent that week?' });
     const answer = answerOf(fake, 'week');
-    expect(answer.daysWithAttendance).toEqual(['2026-11-02', '2026-11-03', '2026-11-04']);
+    expect(answer.daysTaken.map((d) => d.date)).toEqual(['2026-11-02', '2026-11-03', '2026-11-04']);
+    expect(answer.studentsOnRoll).toEqual(expect.any(Number));
     expect(answer.students.map(({ ref, ...s }) => s)).toEqual([
       { name: 'Yusuf Rahman', absent: 2, late: 0, excused: 0, absentOn: ['2026-11-02', '2026-11-04'], lateOn: [] },
       { name: 'Sara Malik', absent: 0, late: 1, excused: 0, absentOn: [], lateOn: ['2026-11-03'] },
     ]);
     const card = of('card').find((c) => c.id === 'week').card;
-    expect(card).toMatchObject({ type: 'table', subtitle: '2026-11-02 to 2026-11-06 · 3 days taken' });
+    expect(card).toMatchObject({ type: 'table', subtitle: 'Nov 2 – Nov 6 · 3 days taken' });
     expect(card.rows).toEqual([{ name: 'Yusuf Rahman', absent: 2, late: 0 }, { name: 'Sara Malik', absent: 0, late: 1 }]);
     for (const id of Object.values(ids)) expect(fake.seen()).not.toContain(id);
   });
@@ -113,11 +114,16 @@ describe('attendance over a period', () => {
     const answer = answerOf(fake, 'day');
     expect(answer.scope).toBe('Daily attendance');
     expect(answer.students.map((s) => [s.name, s.absent])).toEqual([['Omar Haddad', 1]]);
+    // Not every student has a mark today: Muley is told how many do, so it can't say everyone was present.
+    const [day] = answer.daysTaken;
+    expect(day.marked).toBeLessThan(answer.studentsOnRoll);
+    expect(answer.note).toContain(`${day.marked} of ${answer.studentsOnRoll} marked`);
+    expect(answer.note).toContain('Do not say everyone was present');
   });
 
   it('says so when no attendance was taken, rather than calling everyone present', async () => {
     const fake = script([[toolCall('get_attendance_summary', { class: null, period: 'custom', from: '2026-08-03', to: '2026-08-07' }, 'none')], [text('None taken.')]]);
     await turn({ message: 'absences in August?' });
-    expect(answerOf(fake, 'none')).toMatchObject({ daysWithAttendance: [], students: [], note: expect.stringContaining('No attendance was taken') });
+    expect(answerOf(fake, 'none')).toMatchObject({ daysTaken: [], students: [], note: expect.stringContaining('No attendance was taken') });
   });
 });

@@ -18,6 +18,7 @@ const LIVE_PATH_FIELD = { logo: 'logoPath', principal_signature: 'principalSigna
 const KINDS = {
   // args: { classId, date, className }; a value is 'PRESENT' | 'LATE' | 'ABSENT' | 'EXCUSED' | null (unmarked)
   class_attendance: {
+    title: 'Class attendance',
     topics: (args) => [`attendance:class:${args.classId}:${args.date}`],
     async read(read, args) {
       const { data } = await read('classAttendance', { params: { classId: args.classId }, query: { date: args.date } });
@@ -38,6 +39,7 @@ const KINDS = {
 
   // The school's daily (general) attendance for one day. args: { date, scope }; a value is a status or null (unmarked).
   general_attendance: {
+    title: 'Daily attendance',
     topics: (args) => [`attendance:general:${args.date}`],
     async read(read, args) {
       const { data } = await read('generalAttendance', { query: { date: args.date } });
@@ -59,6 +61,7 @@ const KINDS = {
 
   // args: { classId, assessmentId, outOf, assessmentName }; a value is { score: number|null, status: 'graded'|'missing'|'excused' }
   scores: {
+    title: 'Marks',
     topics: (args) => [`scores:${args.classId}`],
     async read(read, args) {
       const { data } = await read('classScores', { params: { classId: args.classId } });
@@ -94,6 +97,7 @@ const KINDS = {
   // Who counts in a class's average, median and rank (their own marks never change).
   // args: { classId, className }; a value is null (counted) or { scope: 'class' | 'assessments', assessmentIds, note }
   stats_exclusion: {
+    title: 'Class average',
     topics: (args) => [`stats-exclusions:${args.classId}`],
     async read(read, args) {
       const { data } = await read('classStatsExclusions', { params: { classId: args.classId } });
@@ -134,6 +138,7 @@ const KINDS = {
   // a value is { comment } (null: no comment). The route saves learning skills with the
   // comment, so the write sends each student's current learning skills back unchanged.
   report_card_comment: {
+    title: 'Report comments',
     topics: (args) => [`report-comments:${args.classId}`],
     async read(read, args) {
       const { data } = await read('reportCardFeedback', { params: { classId: args.classId } });
@@ -167,6 +172,7 @@ const KINDS = {
   // is { attachmentId }. Undo brings back the copy the replace kept, or removes an asset that
   // had no file before.
   school_asset: {
+    title: 'School image',
     topics: (args) => [`school-assets:${args.schoolCode}`],
     async read(read, args) {
       const { data } = await read('schoolAssets', { params: { schoolCode: args.schoolCode } });
@@ -213,4 +219,7 @@ const KINDS = {
   },
 };
 
-module.exports = { KINDS, STATUS_LABEL };
+/** What each kind is called where people see it (Admin Panel → Muley activity). */
+const KIND_TITLES = Object.freeze(Object.fromEntries(Object.entries(KINDS).map(([kind, def]) => [kind, def.title])));
+
+module.exports = { KINDS, KIND_TITLES, STATUS_LABEL };

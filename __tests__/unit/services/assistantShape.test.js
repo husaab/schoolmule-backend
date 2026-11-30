@@ -1,0 +1,165 @@
+// Muley's result shaping: days in words, results over the size cap, what each
+// kind of change is called, and who a day's attendance title names.
+
+const { dayLabel, rangeLabel } = require('../../../services/assistant/tools/shape/format');
+const { fitToLimit } = require('../../../services/assistant/tools/registry');
+const { KINDS, KIND_TITLES } = require('../../../services/assistant/actions/kinds');
+const { dailyRoster } = require('../../../services/assistant/tools/staff/dailyRoster');
+const { assemble } = require('../../../services/assistant/prompt/assemble');
+const { STATIC_PREFIX, STATIC_PREFIX_PARENT } = require('../../../services/assistant/prompt/static');
+
+describe('days in words', () => {
+  it('writes a day with its weekday, and the year only when it is not this year', () => {
+    expect(dayLabel('2026-11-30', '2026-11-30')).toBe('Mon, Nov 30');
+    expect(dayLabel('2025-11-30', '2026-11-30')).toBe('Sun, Nov 30, 2025');
+    expect(dayLabel('2026-01-01')).toBe('Thu, Jan 1');
+  });
+
+  it('never moves a day across midnight', () => {
+    expect(dayLabel('2026-03-08', '2026-11-30')).toBe('Sun, Mar 8'); // a clocks-change day
+    expect(dayLabel('2026-12-31', '2026-11-30')).toBe('Thu, Dec 31');
+  });
+
+  it('writes a range as two short days, or one day when it starts and ends together', () => {
+    expect(rangeLabel('2026-11-23', '2026-11-29', '2026-11-30')).toBe('Nov 23 – Nov 29');
+    expect(rangeLabel('2026-12-21', '2027-01-01', '2026-11-30')).toBe('Dec 21 – Jan 1, 2027');
+    expect(rangeLabel('2026-11-30', '2026-11-30', '2026-11-30')).toBe('Mon, Nov 30');
+  });
+
+  it('gives back anything that is not a day as it came', () => {
+    expect(dayLabel('today')).toBe('today');
+    expect(dayLabel(null)).toBe(null);
+    expect(rangeLabel('soon', null)).toBe('soon');
+  });
+});
+
+describe('a result over the size cap', () => {
+  const classes = Array.from({ length: 80 }, (_, i) => ({ ref: `c${i + 1}`, name: `Subject ${i} · Grade ${i % 9}`, teacher: 'Somebody Teacher', mine: i < 5 }));
+
+  it('is returned as it is when it fits', () => {
+    const small = { ok: true, classes: classes.slice(0, 3) };
+    expect(fitToLimit(small, 8000)).toBe(small);
+  });
+
+  it('keeps the first items of its longest list and says how many were left out', () => {
+    const fitted = fitToLimit({ ok: true, scope: 'all', classes }, 2000);
+    expect(JSON.stringify(fitted).length).toBeLessThanOrEqual(2000);
+    expect(fitted.scope).toBe('all');
+    expect(fitted.classes[0]).toEqual(classes[0]); // the person's own come first, and stay
+    expect(fitted.classes.length).toBeGreaterThan(5);
+    expect(fitted.shortened).toMatchObject({ list: 'classes', shown: fitted.classes.length, of: 80 });
+    expect(fitted.shortened.note).toMatch(/Only the first \d+ of 80 classes/);
+  });
+
+  it('becomes a note only when there is no list to shorten', () => {
+    const fitted = fitToLimit({ ok: true, text: 'x'.repeat(9000) }, 8000);
+    expect(fitted).toMatchObject({ ok: true, truncated: true });
+  });
+});
+
+describe('what each kind of change is called', () => {
+  it('names every kind, daily attendance included', () => {
+    expect(Object.keys(KIND_TITLES).sort()).toEqual(Object.keys(KINDS).sort());
+    expect(KIND_TITLES.general_attendance).toBe('Daily attendance');
+    expect(KIND_TITLES.class_attendance).toBe('Class attendance');
+    for (const title of Object.values(KIND_TITLES)) expect(title).toMatch(/^[A-Z][a-z ]+$/);
+  });
+});
+
+describe("a homeroom's daily attendance", () => {
+  const ctxWith = (students, userId = 't1') => ({ user: { userId }, read: async () => ({ data: students }) });
+  const student = (name, grade, homeroomTeacherId = 't1') => ({ studentId: name, name, grade, homeroomTeacherId });
+
+  it('is "Your homeroom" to the teacher, and names the grade for anyone else', async () => {
+    const roll = await dailyRoster(ctxWith([student('Adam', 5), student('Zain', 5), student('Lina', 2, 'other')]), { scope: 'homeroom', grade: null });
+    expect(roll.label).toBe('Your homeroom');
+    expect(roll.titleLabel).toBe('Grade 5 homeroom');
+    expect(roll.students.map((s) => s.name)).toEqual(['Adam', 'Zain']);
+  });
+
+  it('says only "Homeroom" for a mixed-grade homeroom, and the grade itself for JK and SK', async () => {
+    expect((await dailyRoster(ctxWith([student('Adam', 5), student('Ola', 6)]), { scope: 'homeroom', grade: null })).titleLabel).toBe('Homeroom');
+    expect((await dailyRoster(ctxWith([student('Sara', 'SK')]), { scope: 'homeroom', grade: null })).titleLabel).toBe('SK homeroom');
+  });
+
+  it('keeps the same words for a grade or the whole school', async () => {
+    const ctx = ctxWith([student('Adam', 5), student('Lina', 2)]);
+    expect((await dailyRoster(ctx, { scope: 'grade', grade: '2' })).titleLabel).toBe('Grade 2');
+    expect((await dailyRoster(ctx, { scope: 'school', grade: null })).titleLabel).toBe('Whole school');
+  });
+});
+
+describe('what Muley is told', () => {
+  const access = { isFullAdmin: false, permissions: new Set() };
+  const today = { date: '2026-11-30', weekday: 'Monday' };
+
+  it('uses the class on the page for anything about a class, without looking it up', () => {
+    const [, dynamic] = assemble({ firstName: 'Layla', view: 'TEACHER', access, today, page: { label: 'Math · Grade 5', classRef: 'c3' } });
+    expect(dynamic).toContain('Its ref is c3');
+    expect(dynamic).toContain('"the last assessment"');
+    expect(dynamic).toContain('do not look the class up');
+  });
+
+  it('spells the product SchoolMule, and asks for real choices, readable dates and percentages', () => {
+    for (const prefix of [STATIC_PREFIX, STATIC_PREFIX_PARENT]) {
+      expect(prefix).not.toContain('School Mule');
+      expect(prefix).toContain('SchoolMule');
+      expect(prefix).toContain('never in the year-month-day form the tools use');
+      expect(prefix).toMatch(/Never make up options/);
+    }
+    expect(STATIC_PREFIX).toContain('scope "mine"');
+    expect(STATIC_PREFIX).toMatch(/Never use find_feature to answer a question about the school's data/);
+    expect(STATIC_PREFIX_PARENT).toMatch(/never ask which child/);
+  });
+});
+
+describe('asking the person to choose', () => {
+  const registry = require('../../../services/assistant/tools');
+  const { Refs } = require('../../../services/assistant/refs');
+  const refsWith = (...entries) => {
+    const refs = new Refs();
+    for (const [kind, id, label] of entries) refs.mint(kind, id, label);
+    return refs;
+  };
+  const choose = (options, { view = 'TEACHER', refs = new Refs() } = {}) => registry.run({
+    name: 'ask_user_to_choose',
+    argsJson: JSON.stringify({ question: 'Which one?', options }),
+    view,
+    ctx: { refs, access: { view, isStaffView: view !== 'PARENT' } },
+  });
+
+  it('offers the candidates a tool returned, each with its ref', async () => {
+    const refs = refsWith(['class', 'id-1', 'Math · Grade 5'], ['class', 'id-2', 'Math · Grade 6']);
+    const result = await choose([{ label: 'Math · Grade 5', ref: 'c1' }, { label: 'Math · Grade 6', ref: 'c2' }], { refs });
+    expect(result.ok).toBe(true);
+    expect(result.choices.options.map((o) => o.ref)).toEqual(['c1', 'c2']);
+  });
+
+  it('takes plain answers when none of the options is a thing a tool returned', async () => {
+    expect((await choose([{ label: 'Today', ref: null }, { label: 'Yesterday', ref: null }])).ok).toBe(true);
+  });
+
+  it('refuses a made-up option beside real ones ("Another class"), and the same option twice', async () => {
+    const refs = refsWith(['class', 'id-1', 'Math · Grade 5']);
+    const filler = await choose([{ label: 'Math · Grade 5', ref: 'c1' }, { label: 'Another class', ref: null }], { refs });
+    expect(filler.forModel.error.code).toBe('INVALID_OPTIONS');
+    const twice = await choose([{ label: 'Today', ref: null }, { label: 'today ', ref: null }]);
+    expect(twice.forModel.error.code).toBe('INVALID_OPTIONS');
+  });
+
+  it('never asks a parent with one child which child they mean', async () => {
+    const one = refsWith(['student', 'kid-1', 'Adam Haddad']);
+    const asked = await choose([{ label: 'Adam Haddad', ref: 's1' }, { label: 'Adam Haddad (again)', ref: 's1' }], { view: 'PARENT', refs: one });
+    expect(asked.ok).toBe(false);
+    const alone = await choose([{ label: 'This week', ref: null }, { label: 'Last week', ref: null }], { view: 'PARENT', refs: one });
+    expect(alone.ok).toBe(true); // a plain question is still fine
+    const two = refsWith(['student', 'kid-1', 'Adam Haddad'], ['student', 'kid-2', 'Lina Haddad']);
+    expect((await choose([{ label: 'Adam', ref: 's1' }, { label: 'Lina', ref: 's2' }], { view: 'PARENT', refs: two })).ok).toBe(true);
+  });
+
+  it('tells a parent with one child that this child is the one', async () => {
+    const one = refsWith(['student', 'kid-1', 'Adam Haddad'], ['class', 'cls-1', 'Math']);
+    const result = await choose([{ label: 'Adam Haddad', ref: 's1' }, { label: 'Math', ref: 'c1' }], { view: 'PARENT', refs: one });
+    expect(result.forModel.error).toMatchObject({ code: 'ONE_CHILD', message: expect.stringContaining('Adam Haddad') });
+  });
+});

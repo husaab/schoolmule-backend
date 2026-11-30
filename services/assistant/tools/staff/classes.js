@@ -7,6 +7,7 @@
 
 const { defineTool } = require('../registry');
 const { ToolError } = require('../../errors');
+const { dayLabel } = require('../shape/format');
 
 const STAFF = ['ADMIN', 'TEACHER'];
 const REF = { type: 'string', description: 'A ref from an earlier tool result, such as "c1".' };
@@ -33,31 +34,58 @@ async function rosterOf(ctx, classId) {
     .map((s) => ({ id: s.id, ref: ctx.refs.mint('student', s.id, s.name), name: s.name }));
 }
 
+/** Whether this person teaches the class (its teacher, or a co-teacher). */
+const teaches = (c, userId) => c.teacherId === userId || (c.additionalTeachers || []).some((t) => t.teacherId === userId);
+/** "Grade 6", "grade 6", "6" and "SK" all name the same grade. */
+const gradeKey = (value) => String(value ?? '').trim().replace(/^grade\s+/i, '').toUpperCase();
+
 defineTool({
   name: 'list_classes',
   doing: 'Looking up classes',
   description:
-    'List the classes this person can open, each with a ref to use in other tools. "mine" is true for the classes they teach. Use it when the person names a class you have no ref for yet.',
-  parameters: { type: 'object', properties: {}, required: [], additionalProperties: false },
+    'Find classes and get a ref for each to use in other tools. scope "mine" lists the classes this person teaches (what "my classes" or "the classes I teach" means); "all" searches every class they can open. Narrow with grade and subject when the person names a class ("Grade 6 Math": grade "6", subject "Math"). Each class says its teacher, and whether it is theirs. You do not need it for the class the person is looking at: that one\'s ref is given to you.',
+  parameters: {
+    type: 'object',
+    properties: {
+      scope: { type: 'string', enum: ['mine', 'all'], description: '"mine": only the classes they teach. "all": every class they can open.' },
+      grade: { type: ['string', 'null'], description: 'Only this grade ("6", "JK", "SK"), or null.' },
+      subject: { type: ['string', 'null'], description: 'Only classes whose subject contains this ("Math"), or null.' },
+    },
+    required: ['scope', 'grade', 'subject'],
+    additionalProperties: false,
+  },
   views: STAFF,
-  handler: async (_args, ctx) => {
+  handler: async (args, ctx) => {
     const { data } = await ctx.read('classes');
-    const open = (data || []).filter((c) => !c.archivedAt);
-    const classes = open.map((c) => ({
+    const grade = args.grade ? gradeKey(args.grade) : null;
+    const subject = args.subject ? String(args.subject).trim().toLowerCase() : null;
+    const found = (data || [])
+      .filter((c) => !c.archivedAt)
+      .map((c) => ({ c, mine: teaches(c, ctx.user.userId) }))
+      .filter(({ c, mine }) => (args.scope === 'all' || mine)
+        && (!grade || gradeKey(c.grade) === grade)
+        && (!subject || String(c.subject || '').toLowerCase().includes(subject)));
+    // The person's own classes first, so a long list still leads with them.
+    found.sort((a, b) => Number(b.mine) - Number(a.mine) || classLabel(a.c).localeCompare(classLabel(b.c)));
+    // The term is said only when two terms' classes would read the same.
+    const terms = new Set(found.map(({ c }) => c.termName || null));
+    const classes = found.map(({ c, mine }) => ({
       ref: ctx.refs.mint('class', c.classId, classLabel(c)),
       name: classLabel(c),
-      subject: c.subject,
-      grade: String(c.grade),
-      teacher: c.teacherName,
-      term: c.termName,
-      mine: c.teacherId === ctx.user.userId || (c.additionalTeachers || []).some((t) => t.teacherId === ctx.user.userId),
+      teacher: c.teacherName || null,
+      mine,
+      ...(terms.size > 1 ? { term: c.termName || null } : {}),
     }));
-    // The person's own classes first, so a long school-wide list still leads with them.
-    classes.sort((a, b) => Number(b.mine) - Number(a.mine) || a.name.localeCompare(b.name));
-    const shown = classes.slice(0, 80);
+    const n = classes.length;
+    let note = null;
+    if (n === 0) {
+      note = args.scope === 'mine' && !grade && !subject
+        ? 'This person teaches no classes. Say so, and offer to look across the school (scope "all") if they meant that.'
+        : 'No class matches. Say so; try scope "all" or a looser filter before asking the person.';
+    }
     return {
-      summary: `${classes.length} ${classes.length === 1 ? 'class' : 'classes'}`,
-      forModel: { classes: shown, more: classes.length - shown.length },
+      summary: n === 0 ? 'No classes found' : args.scope === 'mine' ? (n === 1 ? 'Your class' : `Your ${n} classes`) : `${n} ${n === 1 ? 'class' : 'classes'}`,
+      forModel: { scope: args.scope, classes, ...(note ? { note } : {}) },
     };
   },
 });
@@ -102,12 +130,12 @@ defineTool({
     const counts = rows.reduce((all, r) => ({ ...all, [r.status]: (all[r.status] || 0) + 1 }), {});
     const marked = rows.length - (counts.unmarked || 0);
     return {
-      summary: marked === 0 ? `${cls.label} has no attendance for ${date}` : `${marked} of ${rows.length} marked for ${date}`,
+      summary: marked === 0 ? `${cls.label} has no attendance for ${dayLabel(date, ctx.today)}` : `${marked} of ${rows.length} marked for ${dayLabel(date, ctx.today)}`,
       forModel: { class: cls.label, date, counts, students: rows },
       card: {
         type: 'table',
         title: `Attendance · ${cls.label}`,
-        subtitle: date,
+        subtitle: dayLabel(date, ctx.today),
         tier: 'read',
         columns: [{ key: 'name', label: 'Student' }, { key: 'status', label: 'Status', align: 'right' }],
         rows: rows.map(({ name, status }) => ({ name, status })),
@@ -163,3 +191,5 @@ defineTool({
     };
   },
 });
+
+module.exports = { teaches, gradeKey };

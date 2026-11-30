@@ -9,14 +9,25 @@
 
 const { defineTool } = require('../registry');
 const { ToolError } = require('../../errors');
+const { teaches, gradeKey } = require('./classes');
 
 const STAFF = ['ADMIN', 'TEACHER'];
 const REF = { type: 'string', description: 'A ref from an earlier tool result, such as "c1".' };
 const MAX_ROWS_SHOWN = 40;
+const MAX_CLASSES_READ = 24;
 
 const pct = (value) => (value === null || value === undefined ? null : Math.round(Number(value) * 10) / 10);
 const shown = (value) => (value === null || value === undefined ? '—' : `${pct(value)}%`);
 const classLabel = (c) => `${c.subject} · Grade ${c.grade}`;
+
+/** The students in the classes this person teaches (owns or co-teaches), from the class lists, read with their access. */
+async function studentsTaughtBy(ctx) {
+  const { data } = await ctx.read('classes');
+  const taught = (data || []).filter((c) => !c.archivedAt && teaches(c, ctx.user.userId));
+  const classes = taught.slice(0, MAX_CLASSES_READ);
+  const rosters = await Promise.all(classes.map((c) => ctx.read('classStudents', { params: { classId: c.classId } })));
+  return { classes: classes.length, of: taught.length, students: new Set(rosters.flatMap(({ data: roster }) => (roster || []).map((s) => s.studentId))) };
+}
 
 /** The term analytics are read for: the school's active term, else the one today falls in. */
 async function currentTerm(ctx) {
@@ -80,7 +91,7 @@ defineTool({
             tier: 'read',
             columns: [
               { key: 'name', label: 'Student' },
-              { key: 'grade', label: 'Grade', align: 'right' },
+              { key: 'grade', label: 'Grade', align: 'right', format: 'percent' },
               { key: 'missing', label: 'Missing', align: 'right' },
             ],
             rows: students.slice(0, MAX_ROWS_SHOWN).map((s) => ({ name: s.name, grade: shown(s.grade), missing: s.missing })),
@@ -168,8 +179,8 @@ defineTool({
             tier: 'read',
             columns: [
               { key: 'class', label: 'Class' },
-              { key: 'grade', label: 'Grade', align: 'right' },
-              { key: 'average', label: 'Class avg', align: 'right' },
+              { key: 'grade', label: 'Grade', align: 'right', format: 'percent' },
+              { key: 'average', label: 'Class avg', align: 'right', format: 'percent' },
               { key: 'missing', label: 'Missing', align: 'right' },
             ],
             rows: classes.map((c) => ({ class: c.class, grade: shown(c.grade), average: shown(c.classAverage), missing: c.missing })),
@@ -183,20 +194,29 @@ defineTool({
   name: 'get_students_needing_attention',
   doing: 'Looking for students who need attention',
   description:
-    'Students across the school who may need attention this term: a low overall average, missing work, or low attendance, with their weakest subject. Use it for "who is struggling", "who is at risk" or "who has the most missing work". Optional grade filter.',
+    'Students who may need attention this term: a low overall average, missing work, or low attendance, with their weakest subject. Use it for "who is struggling", "who is at risk" or "who has the most missing work". scope "mine" is the students in the classes this person teaches (what "my students" means); "school" is every student they can see. Optional grade filter.',
   parameters: {
     type: 'object',
-    properties: { grade: { type: ['string', 'null'], description: 'Only this grade level (such as "6"), or null for every grade.' } },
-    required: ['grade'],
+    properties: {
+      scope: { type: 'string', enum: ['mine', 'school'], description: '"mine": students in the classes they teach. "school": every student they can see.' },
+      grade: { type: ['string', 'null'], description: 'Only this grade level (such as "6"), or null for every grade.' },
+    },
+    required: ['scope', 'grade'],
     additionalProperties: false,
   },
   views: STAFF,
   handler: async (args, ctx) => {
     const term = await currentTerm(ctx);
-    const { data } = await ctx.read('analyticsSnapshot', { query: { termId: term.id } });
+    const [{ data }, taught] = await Promise.all([
+      ctx.read('analyticsSnapshot', { query: { termId: term.id } }),
+      args.scope === 'mine' ? studentsTaughtBy(ctx) : null,
+    ]);
+    // Someone who teaches no classes has no "my students": they get the school, and are told so.
+    const mine = taught && taught.classes > 0 ? taught.students : null;
     const flagged = [];
     for (const s of (data && data.students) || []) {
-      if (args.grade && String(s.gradeLevel) !== String(args.grade)) continue;
+      if (mine && !mine.has(s.studentId)) continue;
+      if (args.grade && gradeKey(s.gradeLevel) !== gradeKey(args.grade)) continue;
       const reasons = [];
       if (s.overallAvg !== null && s.overallAvg < 60) reasons.push(`overall ${pct(s.overallAvg)}%`);
       if (s.missingCount >= 3) reasons.push(`${s.missingCount} missing`);
@@ -208,9 +228,11 @@ defineTool({
     flagged.sort((a, b) => (a.overall ?? 101) - (b.overall ?? 101) || b.missing - a.missing || a.name.localeCompare(b.name));
     const list = flagged.slice(0, 30).map((s) => ({ ref: ctx.refs.mint('student', s.id, s.name), name: s.name, grade: s.grade, overall: s.overall, missing: s.missing, attendance: s.attendance, weakestSubject: s.weakest, why: s.reasons }));
     return {
-      summary: list.length === 0 ? `Nobody flagged in ${term.name}` : `${flagged.length} ${flagged.length === 1 ? 'student' : 'students'} to look at`,
+      summary: list.length === 0 ? `Nobody flagged in ${term.name}` : `${flagged.length} ${mine ? 'of your ' : ''}${flagged.length === 1 ? 'student' : 'students'} to look at`,
       forModel: {
         term: term.name,
+        scope: mine ? `the ${mine.size} students in the ${taught.classes} ${taught.classes === 1 ? 'class' : 'classes'} this person teaches${taught.of > taught.classes ? ` (the first ${taught.classes} of their ${taught.of} classes were read)` : ''}` : 'every student this person can see',
+        ...(taught && !mine && { note: 'This person teaches no classes, so this is the whole school. Say so.' }),
         rule: 'Flagged when the overall average is under 60%, 3 or more pieces of work are missing, or attendance is under 90%. These are prompts to look, not judgements: give the reasons, do not label anyone.',
         students: list,
         more: Math.max(0, flagged.length - list.length),
@@ -218,14 +240,14 @@ defineTool({
       card: list.length
         ? {
             type: 'table',
-            title: `Students to look at · ${term.name}`,
+            title: `${mine ? 'Your students' : 'Students'} to look at · ${term.name}`,
             subtitle: 'Under 60% overall, 3+ missing, or attendance under 90%',
             tier: 'read',
             columns: [
               { key: 'name', label: 'Student' },
-              { key: 'overall', label: 'Overall', align: 'right' },
+              { key: 'overall', label: 'Overall', align: 'right', format: 'percent' },
               { key: 'missing', label: 'Missing', align: 'right' },
-              { key: 'attendance', label: 'Attend.', align: 'right' },
+              { key: 'attendance', label: 'Attend.', align: 'right', format: 'percent' },
             ],
             rows: list.slice(0, MAX_ROWS_SHOWN).map((s) => ({ name: s.name, overall: shown(s.overall), missing: s.missing, attendance: shown(s.attendance) })),
           }
@@ -233,8 +255,6 @@ defineTool({
     };
   },
 });
-
-const MAX_CLASSES_READ = 24;
 
 defineTool({
   name: 'get_top_students',
@@ -255,7 +275,7 @@ defineTool({
   views: STAFF,
   handler: async (args, ctx) => {
     const limit = Math.min(50, Math.max(1, args.limit || 10));
-    const grade = args.grade ? String(args.grade).trim() : null;
+    const grade = args.grade ? gradeKey(args.grade) : null;
     const byScore = (a, b) => (args.order === 'lowest' ? a.score - b.score : b.score - a.score) || a.name.localeCompare(b.name);
     let ranked = [];
     let basis;
@@ -266,7 +286,7 @@ defineTool({
     if (args.subject) {
       const wanted = String(args.subject).trim().toLowerCase();
       const { data: classes } = await ctx.read('classes');
-      let matching = (classes || []).filter((c) => !c.archivedAt && String(c.subject || '').toLowerCase().includes(wanted) && (!grade || String(c.grade) === grade));
+      let matching = (classes || []).filter((c) => !c.archivedAt && String(c.subject || '').toLowerCase().includes(wanted) && (!grade || gradeKey(c.grade) === grade));
       if (matching.length === 0) throw new ToolError('NO_CLASSES', `No ${args.subject} classes${grade ? ` in Grade ${grade}` : ''} were found.`);
       // A class belongs to one term: rank this term's classes when there are any.
       const term = await currentTerm(ctx).catch((err) => {
@@ -302,7 +322,7 @@ defineTool({
       const term = await currentTerm(ctx);
       const { data } = await ctx.read('analyticsSnapshot', { query: { termId: term.id } });
       ranked = ((data && data.students) || [])
-        .filter((s) => s.overallAvg !== null && s.overallAvg !== undefined && (!grade || String(s.gradeLevel) === grade))
+        .filter((s) => s.overallAvg !== null && s.overallAvg !== undefined && (!grade || gradeKey(s.gradeLevel) === grade))
         .map((s) => ({ id: s.studentId, name: s.studentName, score: Number(s.overallAvg), where: s.gradeLevel ? `Grade ${s.gradeLevel}` : null, classes: s.classCount }));
       basis = `overall average across their classes, ${term.name}`;
       scope = grade ? `Grade ${grade}` : 'Whole school';
@@ -345,7 +365,7 @@ defineTool({
           { key: 'place', label: '#', align: 'right' },
           { key: 'name', label: 'Student' },
           { key: 'where', label: args.subject ? 'Class' : 'Grade' },
-          { key: 'grade', label: args.subject ? 'Grade' : 'Overall', align: 'right' },
+          { key: 'grade', label: args.subject ? 'Grade' : 'Overall', align: 'right', format: 'percent' },
         ],
         rows: list.map((r) => ({ place: r.place, name: r.name, where: r.class || r.gradeLevel || '—', grade: shown(r.grade) })),
       },

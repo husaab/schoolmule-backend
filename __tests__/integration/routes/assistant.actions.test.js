@@ -11,6 +11,7 @@ const { fakeProvider, text, toolCall } = require('../../helpers/fakeProvider');
 const provider = require('../../../services/assistant/provider');
 const dispatcher = require('../../../services/assistant/tools/dispatcher');
 const settings = require('../../../services/assistant/settings');
+const { dayLabel } = require('../../../services/assistant/tools/shape/format');
 
 const TEACHER = { userId: '550e8400-e29b-41d4-a716-446655440071', role: 'TEACHER', email: 'acts-a@test.com' };
 const OTHER = { userId: '550e8400-e29b-41d4-a716-446655440072', role: 'TEACHER', email: 'acts-b@test.com' };
@@ -85,7 +86,7 @@ describe('Muley: preparing, applying and undoing changes', () => {
 
   const prepareAttendance = async () => {
     script([
-      [toolCall('list_classes', {})],
+      [toolCall('list_classes', { scope: 'all', grade: null, subject: null })],
       [toolCall('get_class_roster', { class: 'c1' })],
       [toolCall('propose_class_attendance', { class: 'c1', date: 'today', marks: [{ student: 's2', status: 'ABSENT' }], everyone_else: 'PRESENT', overwrite: false }, 'prop')],
       [text('Here is the change: press Save to keep it.')],
@@ -110,7 +111,7 @@ describe('Muley: preparing, applying and undoing changes', () => {
     const [{ action }] = of('action');
     expect(action).toMatchObject({ kind: 'class_attendance', status: 'pending', applyLabel: 'Save 2 marks', topics: [`attendance:class:${classId}:${TODAY}`] });
     const card = of('card').find((e) => e.card.type === 'change').card;
-    expect(card).toMatchObject({ type: 'change', actionId: action.id, title: 'Class attendance · Math · Grade 6', subtitle: TODAY, note: '1 student keeps their mark.' });
+    expect(card).toMatchObject({ type: 'change', actionId: action.id, title: 'Class attendance · Math · Grade 6', subtitle: dayLabel(TODAY, TODAY), note: '1 student keeps their mark.' });
     expect(card.rows).toEqual([{ name: 'Yusuf Rahman', now: 'unmarked', next: 'Absent' }, { name: 'Yusuf Siddiqui', now: 'unmarked', next: 'Present' }]);
     expect(card.tally).toEqual(expect.arrayContaining([{ label: 'Late', count: 1 }, { label: 'Absent', count: 1 }, { label: 'Present', count: 1 }]));
     expect(await attendance()).toEqual({ 'Sara Malik': 'LATE' }); // nothing written yet
@@ -121,7 +122,7 @@ describe('Muley: preparing, applying and undoing changes', () => {
     expect(await attendance()).toEqual({ 'Sara Malik': 'LATE', 'Yusuf Rahman': 'ABSENT', 'Yusuf Siddiqui': 'PRESENT' });
 
     const { rows: [log] } = await pool.query(`SELECT source, action, summary, changes FROM audit_log WHERE assistant_action_id = $1`, [action.id]);
-    expect(log).toMatchObject({ source: 'assistant', action: 'assistant.class_attendance.apply', summary: `Class attendance · Math · Grade 6 · ${TODAY}` });
+    expect(log).toMatchObject({ source: 'assistant', action: 'assistant.class_attendance.apply', summary: `Class attendance · Math · Grade 6 · ${dayLabel(TODAY, TODAY)}` });
     expect(log.changes.map((c) => [c.label, c.before, c.after])).toEqual(expect.arrayContaining([['Yusuf Rahman', null, 'ABSENT'], ['Yusuf Siddiqui', null, 'PRESENT']]));
     const { rows: events } = await pool.query(`SELECT content FROM assistant_messages WHERE role = 'event'`);
     expect(events.map((e) => e.content)).toEqual([expect.stringContaining('pressed Save')]);
@@ -199,7 +200,7 @@ describe('Muley: preparing, applying and undoing changes', () => {
 
   it('enters marks: a score, excused and blank, then puts them back exactly', async () => {
     script([
-      [toolCall('list_classes', {})],
+      [toolCall('list_classes', { scope: 'all', grade: null, subject: null })],
       [toolCall('get_gradebook', { class: 'c1', assessment: null })],
       [toolCall('propose_scores', { class: 'c1', assessment: 'a1', entries: [
         { student: 's1', score: 19, status: 'graded' },
@@ -229,7 +230,7 @@ describe('Muley: preparing, applying and undoing changes', () => {
 
   it('refuses a mark the assessment cannot take, a future day and a student of another class, preparing nothing', async () => {
     const fake = script([
-      [toolCall('list_classes', {})],
+      [toolCall('list_classes', { scope: 'all', grade: null, subject: null })],
       [toolCall('get_gradebook', { class: 'c1', assessment: null }), toolCall('get_class_roster', { class: 'c1' })],
       [toolCall('propose_scores', { class: 'c1', assessment: 'a1', entries: [{ student: 's1', score: 25, status: 'graded' }] }, 'high'),
         toolCall('propose_class_attendance', { class: 'c1', date: '2999-01-01', marks: [], everyone_else: 'PRESENT', overwrite: false }, 'future')],
@@ -276,13 +277,16 @@ describe('Muley: preparing, applying and undoing changes', () => {
     expect(res.status).toBe(200);
     expect(res.body.next).toBeNull();
     expect(res.body.data).toEqual([expect.objectContaining({
-      id: action.id, kind: 'class_attendance', kindLabel: 'Attendance', status: 'undone', title: action.title,
+      id: action.id, kind: 'class_attendance', kindLabel: 'Class attendance', status: 'undone', title: action.title,
       preparedBy: 'Tess Teacher', preparedAs: 'TEACHER', savedBy: 'Tess Teacher', undoneBy: 'Tess Teacher', written: 2,
     })]);
     expect(res.body.data[0].changes).toEqual(expect.arrayContaining([{ name: 'Yusuf Rahman', now: 'unmarked', next: 'Absent' }]));
 
     expect((await authenticatedRequest('get', '/api/assistant/log?status=applied')).body.data).toEqual([]);
     expect((await authenticatedRequest('get', '/api/assistant/log?kind=scores')).body.data).toEqual([]);
+    // Daily attendance is a kind the log can be filtered by, like any other.
+    expect((await authenticatedRequest('get', '/api/assistant/log?kind=general_attendance')).body.data).toEqual([]);
+    expect((await authenticatedRequest('get', '/api/assistant/log?kind=nope')).status).toBe(400);
     expect((await authenticatedRequest('get', '/api/assistant/log?status=nope')).status).toBe(400);
   });
 
@@ -300,7 +304,7 @@ describe('Muley: preparing, applying and undoing changes', () => {
 
     const prepare = async (entries, note = null) => {
       script([
-        [toolCall('list_classes', {})],
+        [toolCall('list_classes', { scope: 'all', grade: null, subject: null })],
         [toolCall('get_class_roster', { class: 'c1' })],
         [toolCall('get_gradebook', { class: 'c1', assessment: null })],
         [toolCall('propose_class_average_exclusion', { class: 'c1', entries, note }, 'avg')],

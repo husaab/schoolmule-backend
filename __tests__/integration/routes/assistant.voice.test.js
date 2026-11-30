@@ -48,7 +48,7 @@ describe('Muley: voice to text', () => {
     expect(res.status).toBe(200);
     expect(res.body.data).toEqual({ text: 'Mark everyone present except Yusuf.' });
     expect(sent).toHaveLength(1);
-    expect(sent[0]).toMatchObject({ model: 'gpt-transcribe', keywords: expect.arrayContaining(['Muley', 'School Mule']) });
+    expect(sent[0]).toMatchObject({ model: 'gpt-transcribe', keywords: expect.arrayContaining(['Muley', 'SchoolMule']) });
     expect(sent[0].file.name).toBe('recording.webm');
     const { rows } = await pool.query(`SELECT requests, input_tokens, output_tokens FROM ai_usage_daily WHERE user_id = $1 AND feature = 'assistant_voice'`, [TEACHER.userId]);
     expect(rows.map((r) => [Number(r.requests), Number(r.input_tokens), Number(r.output_tokens)])).toEqual([[1, 40, 9]]);

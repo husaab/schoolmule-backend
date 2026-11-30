@@ -137,6 +137,81 @@ describe('the site guide', () => {
     expect(['classes', 'grades', 'batches', 'address'].map(guide.stem)).toEqual(['class', 'grade', 'batch', 'address']);
   });
 
+  it('sends what QA asked to the right page, with a button', () => {
+    const cases = {
+      // "my" was a stop word and School Assets listed "signature on report cards": the principal's, admin only.
+      'upload my signature for report cards': 'my-signature',
+      // What's New listed "changes".
+      'change my password': 'settings',
+      'send an announcement': 'announcements',
+      'export grades': 'export-gradebook',
+      'create an assessment': 'create-assessment',
+      'my pay': 'my-attendance',
+      // "roll" went to the attendance pages' "roll call".
+      'roll over to next year': 'new-school-year',
+      'connect stripe': 'payments',
+    };
+    for (const [query, id] of Object.entries(cases)) {
+      const hits = guide.find(query);
+      expect({ query, top: hits[0]?.entry.id, clear: guide.isClear(hits) }).toEqual({ query, top: id, clear: true });
+    }
+    // A parent's own Settings is the one page of theirs outside /parent/.
+    const parent = guide.find('change my password', { parent: true });
+    expect(parent[0].entry).toMatchObject({ id: 'parent-settings', path: '/settings' });
+    expect(guide.isClear(parent)).toBe(true);
+    expect(guide.canOpen(parent[0].entry, { view: 'PARENT' })).toBe(true);
+    expect(guide.canOpen(parent[0].entry, teacher)).toBe(false);
+  });
+
+  it('gives no button for a question about the school\'s data, or for half of what was asked', () => {
+    // "How many students are in Grade 5?" showed "Open Leave a student out of the class average".
+    for (const query of ['how many students are in grade 5', 'count students in grade 5', 'student count', 'number of students in grade 5']) {
+      expect({ query, clear: guide.isClear(guide.find(query)) }).toEqual({ query, clear: false });
+    }
+    expect(guide.isClear([{ score: 4, matched: 1, of: 2 }])).toBe(false);
+    expect(guide.isClear([{ score: 4, matched: 2, of: 3 }])).toBe(true);
+  });
+
+  it('counts verbs only between pages that both fit the rest', () => {
+    // "add" and "create" name no page, but tell Students from Student Views and the Form Builder from its submissions.
+    expect(top('add a student')).toBe('students');
+    expect(top('create a form')).toBe('forms');
+    expect(guide.isClear(guide.find('add a holiday'))).toBe(true);
+    expect(guide.find('add')).toEqual([]);
+  });
+
+  it('puts the person\'s own page first when they say "my", but only by a little', () => {
+    const scoreOf = (hits, id) => hits.find((h) => h.entry.id === id)?.score;
+    const plain = guide.find('pay');
+    expect(scoreOf(plain, 'my-attendance')).toBe(scoreOf(plain, 'staff-attendance'));
+    expect(guide.isClear(plain)).toBe(false);
+    const mine = guide.find('my pay');
+    expect(scoreOf(mine, 'my-attendance')).toBeGreaterThan(scoreOf(mine, 'staff-attendance'));
+    expect(top('my signature')).toBe('my-signature');
+    expect(top('my timetable')).toBe('my-schedule');
+    // My signature prints on report cards, but "my report cards" are still Report Cards.
+    expect(top('my report cards')).toBe('report-cards');
+  });
+
+  it('ranks a page the person can open ahead of one they can\'t that fits as well', () => {
+    const asTeacher = { canOpen: (entry) => guide.canOpen(entry, teacher) };
+    const scoreOf = (hits, id) => hits.find((h) => h.entry.id === id)?.score;
+    // A teacher asking about a signature gets their own; the principal's (School Assets) falls behind.
+    const signature = guide.find('upload signature for report cards', asTeacher);
+    expect(signature[0].entry.id).toBe('my-signature');
+    expect(guide.isClear(signature)).toBe(true);
+    expect(scoreOf(signature, 'school-assets') || 0).toBeLessThan(scoreOf(guide.find('upload signature for report cards'), 'school-assets'));
+    // Two pages fit "pay periods" as well: an admin is shown both, a teacher the one they can open.
+    expect(guide.isClear(guide.find('pay periods'))).toBe(false);
+    const teacherPay = guide.find('pay periods', asTeacher);
+    expect(teacherPay[0].entry.id).toBe('my-attendance');
+    expect(guide.isClear(teacherPay)).toBe(true);
+    // Only behind a page that answers as much: "the principal signature" is still School Assets, for anyone.
+    expect(guide.find('principal signature', asTeacher)[0].entry.id).toBe('school-assets');
+    // Without canOpen, nothing changes; with everything open, nothing does either.
+    expect(guide.find('pay periods', { canOpen: () => true })).toEqual(guide.find('pay periods'));
+  });
+
   it('finds nothing for something that is not in the app', () => {
     expect(guide.find('xyzzy plugh')).toEqual([]);
     expect(guide.find('')).toEqual([]);
@@ -172,8 +247,11 @@ describe('the site guide', () => {
         // A parent page names a tool a parent has, a staff page one staff have.
         expect(registry._tools.get(tool).views).toContain(entry.needs === 'parent' ? 'PARENT' : 'TEACHER');
       }
-      if (entry.needs === 'parent') expect(entry.path).toMatch(/^\/parent\//);
+      // A parent page is in the parent portal, or is the Settings page parents share with staff.
+      if (entry.needs === 'parent') expect(entry.path).toMatch(/^(?:\/parent\/.+|\/settings)$/);
       if (entry.classPath) expect(entry.classPath).toContain(':classId');
+      if ('own' in entry) expect(entry.own).toBe(true);
+      expect(`${entry.title} ${entry.steps.join(' ')}`).not.toMatch(/School Mule/);
     }
   });
 });

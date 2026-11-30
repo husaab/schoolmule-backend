@@ -188,7 +188,7 @@ describe('Muley: turns, tools and who it answers', () => {
 
     it('runs the tools the model asks for, streams what happens, and stores it', async () => {
       const fake = script([
-        [toolCall('list_classes', {}, 'call_a')],
+        [toolCall('list_classes', { scope: 'all', grade: null, subject: null }, 'call_a')],
         [toolCall('get_class_roster', { class: 'c1' }, 'call_b')],
         [text('Math has three students: '), text('Sara, and two Yusufs.'), usage(900, 40, 600)],
       ]);
@@ -225,7 +225,7 @@ describe('Muley: turns, tools and who it answers', () => {
 
     it('never shows the model an education number, a contact detail or an id', async () => {
       const fake = script([
-        [toolCall('list_classes', {})],
+        [toolCall('list_classes', { scope: 'all', grade: null, subject: null })],
         [toolCall('get_class_roster', { class: 'c1' }), toolCall('get_gradebook', { class: 'c1', assessment: null }), toolCall('get_class_attendance', { class: 'c1', date: '2026-11-26' })],
         [text('Done.')],
       ]);
@@ -247,7 +247,7 @@ describe('Muley: turns, tools and who it answers', () => {
 
     it('reads marks and attendance as the app counts them', async () => {
       const fake = script([
-        [toolCall('list_classes', {})],
+        [toolCall('list_classes', { scope: 'all', grade: null, subject: null })],
         [toolCall('get_gradebook', { class: 'c1', assessment: null }, 'grades'), toolCall('get_class_attendance', { class: 'c1', date: '2026-11-26' }, 'att')],
         [text('ok')],
       ]);
@@ -269,9 +269,10 @@ describe('Muley: turns, tools and who it answers', () => {
       // class's name and roster (the Students permission), but a gradebook
       // only for a class they teach.
       const fake = script([
-        [toolCall('list_classes', {}, 'list')],
-        [toolCall('get_class_roster', { class: 'c1' }, 'roster'), toolCall('get_gradebook', { class: 'c1', assessment: null }, 'grades'),
-          toolCall('get_class_attendance', { class: 'c1', date: '2026-11-26' }, 'att'), toolCall('get_gradebook', { class: classId, assessment: null }, 'raw'),
+        [toolCall('list_classes', { scope: 'all', grade: null, subject: null }, 'list')],
+        // Their own class gets the first ref (c1, Science); Math, which they don't teach, is c2.
+        [toolCall('get_class_roster', { class: 'c2' }, 'roster'), toolCall('get_gradebook', { class: 'c2', assessment: null }, 'grades'),
+          toolCall('get_class_attendance', { class: 'c2', date: '2026-11-26' }, 'att'), toolCall('get_gradebook', { class: classId, assessment: null }, 'raw'),
           toolCall('get_class_roster', { class: 'c7' }, 'guess')],
         [text('I can show you the Math roster, but not its marks.')],
       ]);
@@ -367,7 +368,7 @@ describe('Muley: turns, tools and who it answers', () => {
     });
 
     it('stops after a fixed number of model calls', async () => {
-      const fake = script(Array.from({ length: 9 }, () => [toolCall('list_classes', {})]));
+      const fake = script(Array.from({ length: 9 }, () => [toolCall('list_classes', { scope: 'all', grade: null, subject: null })]));
       const { done, of } = await turn({ message: 'loop forever' });
       expect(done.reason).toBe('limit');
       expect(of('error')[0]).toMatchObject({ code: 'limit', retryable: false });
@@ -433,7 +434,7 @@ describe('Muley: turns, tools and who it answers', () => {
     });
 
     it('belong to one person: listed, reopened, renamed and deleted only by them', async () => {
-      script([[toolCall('list_classes', {}, 'list')], [text('You teach Math.')]]);
+      script([[toolCall('list_classes', { scope: 'all', grade: null, subject: null }, 'list')], [text('You teach Math.')]]);
       const { events } = await turn({ message: 'what do I teach?' });
       const id = events[0].conversationId;
 

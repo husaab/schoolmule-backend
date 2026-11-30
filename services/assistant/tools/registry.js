@@ -58,6 +58,37 @@ const definitionsFor = (view, options) => toolsFor(view, options).map(({ name, d
 const asToolError = (err) =>
   (err instanceof ToolError ? err : new ToolError('TOOL_FAILED', 'That tool hit a problem and could not finish.'));
 
+const sizeOf = (value) => JSON.stringify(value).length;
+
+/**
+ * A result over the size cap keeps everything but the end of its longest
+ * list: the first items (a tool puts the ones that matter most first) and how
+ * many were left out. Only a result with no list to shorten is replaced by a
+ * note, so 78 classes still reach the model as the person's own and a count.
+ */
+function fitToLimit(forModel, limit) {
+  if (sizeOf(forModel) <= limit) return forModel;
+  const lists = Object.entries(forModel).filter(([, value]) => Array.isArray(value) && value.length > 1);
+  if (lists.length > 0) {
+    const [key, items] = lists.reduce((longest, entry) => (sizeOf(entry[1]) > sizeOf(longest[1]) ? entry : longest));
+    const cut = (n) => ({
+      ...forModel,
+      [key]: items.slice(0, n),
+      shortened: { list: key, shown: n, of: items.length, note: `Only the first ${n} of ${items.length} ${key} are here. Say so if it matters, and ask for something narrower (a filter) to see the others.` },
+    });
+    // The most items that still fit, by halving.
+    let low = 0;
+    let high = items.length - 1;
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      if (sizeOf(cut(mid)) <= limit) low = mid;
+      else high = mid - 1;
+    }
+    if (low > 0) return cut(low);
+  }
+  return { ok: true, truncated: true, note: 'The result was too large to return in full. Ask for something narrower.', summary: forModel.summary || null };
+}
+
 /**
  * Run one tool call from the model.
  * -> { ok, forModel (already scrubbed and size-capped), summary, card, choices, terminal }
@@ -83,11 +114,8 @@ async function run({ name, argsJson, view, ctx, logger, allowWrites = false }) {
 
   try {
     const result = await tool.handler(args, ctx);
-    let forModel = scrubResult({ ok: true, ...result.forModel });
-    const limit = config.caps().toolResultChars;
-    if (JSON.stringify(forModel).length > limit) {
-      forModel = { ok: true, truncated: true, note: 'The result was too large to return in full. Ask for something narrower.', summary: result.summary || null };
-    }
+    const forModel = fitToLimit(scrubResult({ ok: true, ...result.forModel }), config.caps().toolResultChars);
+    if (forModel.truncated && !forModel.summary) forModel.summary = result.summary || null;
     return {
       ok: true,
       forModel,
@@ -107,4 +135,4 @@ async function run({ name, argsJson, view, ctx, logger, allowWrites = false }) {
 /** What the person is shown while a tool runs. */
 const doing = (name) => (TOOLS.get(name) && TOOLS.get(name).doing) || 'Working';
 
-module.exports = { defineTool, toolsFor, definitionsFor, run, doing, _tools: TOOLS };
+module.exports = { defineTool, toolsFor, definitionsFor, run, doing, fitToLimit, _tools: TOOLS };
