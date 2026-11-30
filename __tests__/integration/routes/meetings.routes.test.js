@@ -298,6 +298,12 @@ describe('Integration: parent–teacher meetings', () => {
     const col = board.body.data.columns.find((c) => c.teacherId === FAROUK);
     expect(col.cells[0]).toMatchObject({ kind: 'booked', booking: { family: 'Haddad', kids: 'Adam & Lina' } });
 
+    // The Meetings tab's By family list: every family, booked or not, with its parents.
+    const everyone = (await office('get', `/events/${eventId}/families?all=1`)).body.data;
+    expect(everyone.map((f) => f.label)).toEqual(['Haddad family', 'Mansour family', 'Nasser family']);
+    expect(everyone[0]).toMatchObject({ guardians: ['Amal Haddad'], bookings: 1 });
+    expect(everyone.slice(1).map((f) => f.bookings)).toEqual([0, 0]);
+
     expect((await office('patch', `/events/${eventId}/bookings/${bookingId}`).send({ dayId: tue, startMin: H(9, 10) })).status).toBe(200);
     await deliverQueuedEmails(pool);
     const changed = sent().filter((m) => m.to[0] === 'amal.parent@example.com');

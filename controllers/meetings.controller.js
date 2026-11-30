@@ -243,7 +243,7 @@ const getBoard = handle(async (req, res) => {
 
 const getFamilies = handle(async (req, res) => {
   const { state, people } = await readEvent(req);
-  return ok(res, V.familiesView(state, people, req.query.q));
+  return ok(res, V.familiesView(state, people, req.query.q, { all: req.query.all === '1' }));
 });
 
 const bookingItems = (body = {}) => (Array.isArray(body.items) ? body.items : [body]).map((i) => ({

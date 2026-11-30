@@ -334,7 +334,10 @@ function boardView(state, people, dayId, now = new Date()) {
 
 // ── Office: families (Book for a family) ───────────────────
 
-function familiesView(state, people, query = '') {
+// Book for a family's search shows the first 25 matches; `all` (the
+// Meetings tab's By family list) returns every family with a child in the
+// meetings, booked or not.
+function familiesView(state, people, query = '', { all = false } = {}) {
   const needle = String(query || '').trim().toLowerCase();
   const groups = new Map();
   for (const s of people.students.values()) {
@@ -364,7 +367,7 @@ function familiesView(state, people, query = '') {
       bookings: state.bookings.filter((b) => b.student_ids.some((id) => ids.has(id))).length,
       phone: S.phoneFor(state, people, [...ids]),
     });
-    if (out.length >= 25) break;
+    if (!all && out.length >= 25) break;
   }
   return out.sort((a, b) => a.label.localeCompare(b.label));
 }
