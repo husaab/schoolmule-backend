@@ -145,6 +145,7 @@ const ALL_TABLES = [
   'general_attendance',
   'parent_students',
   'staff',
+  'staff_directory_settings',
   'class_comment_banks',
   'report_subject_layouts',
   'class_teachers',

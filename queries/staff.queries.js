@@ -158,7 +158,25 @@ const deleteStaffById = `
   RETURNING staff_id;
 `;
 
+// Who can see the directory. No row: families can. $1 = school
+const selectDirectorySettings = `
+  SELECT visible_to_families, updated_at FROM staff_directory_settings WHERE school = $1;
+`;
+
+// $1 = school, $2 = visible_to_families, $3 = updated_by
+const upsertDirectorySettings = `
+  INSERT INTO staff_directory_settings (school, visible_to_families, updated_by, updated_at)
+  VALUES ($1, $2, $3, NOW())
+  ON CONFLICT (school) DO UPDATE
+    SET visible_to_families = EXCLUDED.visible_to_families,
+        updated_by = EXCLUDED.updated_by,
+        updated_at = NOW()
+  RETURNING visible_to_families, updated_at;
+`;
+
 module.exports = {
+  selectDirectorySettings,
+  upsertDirectorySettings,
   selectStaffBySchool,
   selectStaffById,
   selectStaffForAccount,

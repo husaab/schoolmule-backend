@@ -10,6 +10,12 @@ const managesUsers = requirePermission('users');
 // GET /api/staff - The school's directory
 router.get('/', staffController.getStaffBySchool);
 
+// GET /api/staff/settings - Who can see the directory (every role; before /:staffId)
+router.get('/settings', staffController.getDirectorySettings);
+
+// PUT /api/staff/settings - Families can see it, or staff only
+router.put('/settings', managesUsers, staffController.updateDirectorySettings);
+
 // GET /api/staff/accounts - Teacher and admin accounts, for linking (before /:staffId)
 router.get('/accounts', managesUsers, staffController.getStaffAccounts);
 

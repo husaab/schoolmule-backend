@@ -344,6 +344,14 @@ CREATE TABLE staff (
 );
 CREATE UNIQUE INDEX staff_school_user_key ON staff (school, user_id) WHERE user_id IS NOT NULL;
 
+-- staff_directory_settings_migration.sql
+CREATE TABLE staff_directory_settings (
+  school               school PRIMARY KEY,
+  visible_to_families  BOOLEAN NOT NULL DEFAULT TRUE,
+  updated_by           UUID REFERENCES users(user_id) ON DELETE SET NULL,
+  updated_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE patch_notes (
   patch_note_id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   title                  TEXT NOT NULL,

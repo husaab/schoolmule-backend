@@ -13,6 +13,8 @@
 // is left out for everyone but the people who manage users, who see it
 // marked so they can unlink or delete it.
 
+const { selectDirectorySettings } = require('../queries/staff.queries');
+
 const gradeLabel = (g) => (g === 'JK' || g === 'SK' ? g : `Grade ${g}`);
 const gradeRank = (g) => (g === 'JK' ? -2 : g === 'SK' ? -1 : Number.isFinite(Number(g)) ? Number(g) : 99);
 
@@ -140,4 +142,16 @@ const snapshotOf = (row) => {
   };
 };
 
-module.exports = { gradeLabel, assignmentsOf, homeroomOf, autoRole, accountValues, toEntry, toAccount, snapshotOf };
+/**
+ * Whether families see the school's directory (no settings row: they do).
+ * `client` is the pool or a transaction client.
+ */
+const visibleToFamilies = async (client, school) => {
+  const { rows } = await client.query(selectDirectorySettings, [school]);
+  return rows[0] ? rows[0].visible_to_families !== false : true;
+};
+
+/** The views the directory is for families in: a parent, or staff in their parent view. */
+const isFamilyView = (role) => role === 'PARENT' || role === 'STUDENT';
+
+module.exports = { visibleToFamilies, isFamilyView, gradeLabel, assignmentsOf, homeroomOf, autoRole, accountValues, toEntry, toAccount, snapshotOf };

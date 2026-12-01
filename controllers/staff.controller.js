@@ -15,7 +15,7 @@ const logger = require("../logger");
 const { can } = require("../services/access/access");
 const { signedPhotoUrls } = require("../services/profile/photos");
 const { inTransaction } = require("../utils/transaction");
-const { toEntry, toAccount, snapshotOf } = require("../services/staffDirectory");
+const { toEntry, toAccount, snapshotOf, visibleToFamilies, isFamilyView } = require("../services/staffDirectory");
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_SYNC = 300;
@@ -50,6 +50,14 @@ const jsonOrNull = (list) => (list && list.length ? JSON.stringify(list) : null)
 
 const managesUsers = (req) => can(req, "users");
 
+const HIDDEN = {
+  code: "DIRECTORY_HIDDEN",
+  message: "Your school keeps its staff directory for staff. To reach a teacher, send them a message.",
+};
+
+/** True when the caller is in a family view and the school keeps the directory for staff. */
+const hiddenFrom = async (req) => isFamilyView(req.user.role) && !(await visibleToFamilies(db, req.user.school));
+
 /** Entries with their photos signed; an inactive account's entry only for the people who manage users. */
 const entriesFor = async (req, rows) => {
   const visible = managesUsers(req) ? rows : rows.filter((r) => !(r.user_id && r.account_inactive));
@@ -83,11 +91,39 @@ const sendError = (res, error, fallback) => {
 // (staff, parents and their pickers only ever see their own directory).
 const getStaffBySchool = async (req, res) => {
   try {
+    if (await hiddenFrom(req)) return fail(res, 403, HIDDEN.message, { code: HIDDEN.code });
     const { rows } = await db.query(staffQueries.selectStaffBySchool, [req.user.school]);
     return res.status(200).json({ status: "success", data: await entriesFor(req, rows) });
   } catch (error) {
     logger.error(error);
     return fail(res, 500, "Error fetching staff");
+  }
+};
+
+// GET /api/staff/settings
+// Who can see the directory, for every role of the school: the parent menu
+// leaves Staff Directory out when families can't.
+const getDirectorySettings = async (req, res) => {
+  try {
+    const visible = await visibleToFamilies(db, req.user.school);
+    return res.status(200).json({ status: "success", data: { visibleToFamilies: visible } });
+  } catch (error) {
+    logger.error(error);
+    return fail(res, 500, "Error reading the staff directory settings");
+  }
+};
+
+// PUT /api/staff/settings (users) { visibleToFamilies: boolean }
+const updateDirectorySettings = async (req, res) => {
+  const value = req.body?.visibleToFamilies;
+  if (typeof value !== "boolean") return fail(res, 400, "visibleToFamilies must be true or false");
+  try {
+    const { rows } = await db.query(staffQueries.upsertDirectorySettings, [req.user.school, value, req.user.userId ?? null]);
+    logger.info({ school: req.user.school, visibleToFamilies: value }, "Staff directory visibility changed");
+    return res.status(200).json({ status: "success", data: { visibleToFamilies: rows[0].visible_to_families } });
+  } catch (error) {
+    logger.error(error);
+    return fail(res, 500, "Error saving the staff directory settings");
   }
 };
 
@@ -109,6 +145,7 @@ const getStaffById = async (req, res) => {
   const { staffId } = req.params;
   if (!UUID_RE.test(staffId ?? "")) return fail(res, 404, "Staff member not found");
   try {
+    if (await hiddenFrom(req)) return fail(res, 403, HIDDEN.message, { code: HIDDEN.code });
     const entry = await loadEntry(req, staffId);
     if (!entry) return fail(res, 404, "Staff member not found");
     return res.status(200).json({ status: "success", data: entry });
@@ -352,6 +389,8 @@ const deleteStaff = async (req, res) => {
 };
 
 module.exports = {
+  getDirectorySettings,
+  updateDirectorySettings,
   getStaffBySchool,
   getStaffAccounts,
   getStaffById,

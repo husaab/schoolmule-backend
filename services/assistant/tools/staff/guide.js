@@ -12,6 +12,8 @@
 const { defineTool } = require('../registry');
 const { ToolError } = require('../../errors');
 const guide = require('../../guide/find');
+const db = require('../../../../config/database');
+const { visibleToFamilies } = require('../../../staffDirectory');
 
 const STAFF = ['ADMIN', 'TEACHER'];
 const EVERYONE = ['ADMIN', 'TEACHER', 'PARENT'];
@@ -34,10 +36,15 @@ defineTool({
   handler: async (args, ctx) => {
     const cls = args.class ? ctx.refs.resolve(args.class, 'class') : null;
     // A page this person can open ranks ahead of one they can't that fits as well.
-    const hits = guide.find(String(args.query).slice(0, 200), {
-      parent: Boolean(ctx.access && ctx.access.view === 'PARENT'),
-      canOpen: (entry) => guide.canOpen(entry, ctx.access),
-    });
+    const parent = Boolean(ctx.access && ctx.access.view === 'PARENT');
+    // A school that keeps its staff directory for staff: never point a parent at it.
+    const hideDirectory = parent && ctx.user && !(await visibleToFamilies(db, ctx.user.school).catch(() => true));
+    const hits = guide
+      .find(String(args.query).slice(0, 200), {
+        parent,
+        canOpen: (entry) => guide.canOpen(entry, ctx.access),
+      })
+      .filter(({ entry }) => !(hideDirectory && entry.id === 'parent-staff'));
     if (hits.length === 0) {
       return { summary: 'Nothing in the guide matched', forModel: { results: [], note: 'Nothing in the site guide matched. Say so plainly; do not guess where it is.' } };
     }

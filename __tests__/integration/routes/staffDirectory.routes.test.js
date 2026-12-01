@@ -76,6 +76,40 @@ describe('Integration: Staff directory', () => {
     expect((await directory()).find((r) => r.fullName === 'Rana Saleh')).toMatchObject({ avatar: null, photoUrl: null });
   });
 
+  describe('who can see it', () => {
+    const settings = async (who) => (await ok(authenticatedRequest('get', '/api/staff/settings', who))).data;
+    const setVisible = (visibleToFamilies, who, status = 200) =>
+      ok(authenticatedRequest('put', '/api/staff/settings', who).send({ visibleToFamilies }), status);
+
+    it('families see it until the office keeps it for staff; staff always do', async () => {
+      await staff('Omar Haddad', 'omar.haddad@example.test');
+      expect(await settings(PARENT)).toEqual({ visibleToFamilies: true });
+      expect(await directory(PARENT)).toHaveLength(1);
+
+      expect((await setVisible(false)).data).toEqual({ visibleToFamilies: false });
+      expect(await settings(PARENT)).toEqual({ visibleToFamilies: false });
+      const refused = await ok(authenticatedRequest('get', '/api/staff', PARENT), 403);
+      expect(refused.code).toBe('DIRECTORY_HIDDEN');
+      const id = (await directory())[0].staffId;
+      await ok(authenticatedRequest('get', `/api/staff/${id}`, PARENT), 403);
+      // Staff in their own view keep it, and so does the office.
+      expect(await directory(TEACHER)).toHaveLength(1);
+      expect(await directory()).toHaveLength(1);
+      // A staff member in their parent view is a family there.
+      await ok(authenticatedRequest('get', '/api/staff', { ...TEACHER, role: 'PARENT', baseRole: 'TEACHER' }), 403);
+
+      await setVisible(true);
+      expect(await directory(PARENT)).toHaveLength(1);
+    });
+
+    it('only the people who manage users change it, with a true or false', async () => {
+      await setVisible(false, TEACHER, 403);
+      await setVisible(false, PARENT, 403);
+      await setVisible('no', undefined, 400);
+      expect(await settings()).toEqual({ visibleToFamilies: true });
+    });
+  });
+
   describe('entries linked to staff accounts', () => {
     beforeEach(async () => {
       await user(TEACHER_ID, 'rana.saleh@example.test', SCHOOL, { honorific: 'Ms.', phone: '416-555-0101' });
