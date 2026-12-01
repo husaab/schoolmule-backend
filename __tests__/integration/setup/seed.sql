@@ -328,17 +328,21 @@ CREATE TABLE school_assets (
 CREATE TABLE staff (
   staff_id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   school                 school NOT NULL,
-  full_name              TEXT NOT NULL,
-  staff_role             TEXT NOT NULL,
-  teaching_assignments   TEXT,
+  full_name              TEXT,
+  -- NULL on an entry linked to an account: the role is worked out from it.
+  staff_role             TEXT,
+  teaching_assignments   JSONB,
   homeroom_grade         TEXT,
   email                  TEXT,
   phone                  TEXT,
   preferred_contact      TEXT,
   phone_contact_hours    TEXT,
   email_contact_hours    TEXT,
-  created_at             TIMESTAMPTZ DEFAULT NOW()
+  created_at             TIMESTAMPTZ DEFAULT NOW(),
+  -- staff_account_link_migration.sql
+  user_id                UUID REFERENCES users(user_id) ON DELETE SET NULL
 );
+CREATE UNIQUE INDEX staff_school_user_key ON staff (school, user_id) WHERE user_id IS NOT NULL;
 
 CREATE TABLE patch_notes (
   patch_note_id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),

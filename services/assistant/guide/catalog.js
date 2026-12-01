@@ -85,8 +85,8 @@ const ENTRIES = [
   // ── Admin Panel: People ─────────────────────────────────────
   { id: 'users', title: 'Users', words: ['staff accounts', 'parent accounts', 'invite a teacher', 'add a user', 'archive a user'], path: '/admin-panel/users', needs: ['users'],
     steps: ['In the sidebar, open Admin Panel.', 'Under People, choose Users.'] },
-  { id: 'staff-directory', title: 'Staff Directory', words: ['staff directory', 'add to the staff directory', 'staff list', 'staff contact list', 'contact list for parents', 'staff contacts in the parent portal', 'staff phone numbers', 'contact hours', 'edit staff contact info'], path: '/admin-panel/staff-directory', needs: ['users'],
-    steps: ['In the sidebar, open Admin Panel.', 'Under People, choose Staff Directory.', 'Press Add Staff Member, or Edit or Delete beside a person. Families see this list under Staff Directory in the parent portal.'] },
+  { id: 'staff-directory', title: 'Staff Directory', words: ['staff directory', 'add to the staff directory', 'staff list', 'staff contact list', 'contact list for parents', 'staff contacts in the parent portal', 'staff phone numbers', 'contact hours', 'edit staff contact info', 'sync teachers', 'add all teachers to the directory', 'link a teacher account'], path: '/admin-panel/staff-directory', needs: ['users'],
+    steps: ['In the sidebar, open Admin Panel.', 'Under People, choose Staff Directory.', 'Press Sync with staff accounts to add teachers from their accounts (their classes and homeroom then stay up to date by themselves), or Add staff member for someone without an account. Families see this list under Staff Directory in the parent portal.'] },
   { id: 'roles', title: 'Roles', words: ['permissions', 'access', 'office staff role', 'what can teachers do'], path: '/admin-panel/roles', needs: FULL_ADMIN,
     steps: ['In the sidebar, open Admin Panel.', 'Under People, choose Roles.'] },
   { id: 'student-accounts', title: 'Student accounts', words: ['student logins', 'student portal accounts', 'qr cards', 'student passwords', 'reset a student password'], path: '/admin-panel/student-accounts', needs: ['users'],

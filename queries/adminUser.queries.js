@@ -65,16 +65,6 @@ const adminUserQueries = {
     ORDER BY grade
   `,
 
-  //  Staff directory entry matched on email (the two tables are not linked).
-  //  $1 = email, $2 = school
-  selectStaffByEmail: `
-    SELECT staff_id, full_name, staff_role, teaching_assignments, homeroom_grade,
-           email, phone, preferred_contact, phone_contact_hours, email_contact_hours
-    FROM staff
-    WHERE lower(email) = lower($1) AND school = $2
-    LIMIT 1
-  `,
-
   //  $1 = parent user_id, $2 = school
   //  Scoped to the school's active year, the same rule as
   //  parentStudent.queries.hasActiveYearLinks: the Users page uses this list

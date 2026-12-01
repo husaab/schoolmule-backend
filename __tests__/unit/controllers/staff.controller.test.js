@@ -96,7 +96,8 @@ describe('Staff Controller', () => {
   describe('POST /api/staff', () => {
     it('should return 201 on successful creation', async () => {
       const row = buildStaffRow();
-      mockQueryResponse([row]);
+      mockQueryResponse([{ staff_id: row.staff_id }]); // insert
+      mockQueryResponse([row]); // the entry as the directory shows it
       const res = await authPost('/api/staff').send({
         school: TEST_SCHOOL,
         fullName: 'Jane Doe',
@@ -112,6 +113,11 @@ describe('Staff Controller', () => {
       expect(res.status).toBe(201);
       expect(res.body.status).toBe('success');
       expect(res.body.data.staffId).toBe(row.staff_id);
+      const db = require('../../__mocks__/config/database');
+      const insert = db.query.mock.calls.find(([sql]) => /INSERT INTO staff/i.test(sql))[1];
+      // "Grade 5 Math" text becomes a one-item list; no account link.
+      expect(insert[3]).toBe(JSON.stringify(['Grade 5 Math']));
+      expect(insert.at(-1)).toBeNull();
     });
 
     it('should return 400 when required fields are missing', async () => {
@@ -122,6 +128,7 @@ describe('Staff Controller', () => {
     });
 
     it("creates in the caller's school whatever the body says", async () => {
+      mockQueryResponse([{ staff_id: 's1' }]);
       mockQueryResponse([{ staff_id: 's1', school: TEST_SCHOOL, full_name: 'Jane', staff_role: 'Teacher' }]);
       const res = await authPost('/api/staff').send({ fullName: 'Jane', staffRole: 'Teacher', school: 'PLAYGROUND' });
       expect(res.status).toBe(201);
@@ -143,9 +150,19 @@ describe('Staff Controller', () => {
 
   // ── updateStaff ──────────────────────────────────────────────
   describe('PATCH /api/staff/:staffId', () => {
+    const db = require('../../__mocks__/config/database');
+    // The edit runs in a transaction on db._mockClient: lock the row, update it.
+    const inTxn = (row) => db._mockClient.query.mockImplementation(async (sql) => {
+      if (/FOR UPDATE/i.test(sql)) return { rows: row ? [row] : [] };
+      if (/UPDATE staff/i.test(sql)) return { rows: [{ staff_id: row.staff_id }] };
+      return { rows: [] };
+    });
+    const updateParams = () => db._mockClient.query.mock.calls.find(([sql]) => /^\s*UPDATE staff/i.test(sql))[1];
+
     it('should return 200 on successful update', async () => {
-      const row = buildStaffRow({ full_name: 'Updated Name' });
-      mockQueryResponse([row]);
+      const row = buildStaffRow({ full_name: 'Old Name', user_id: null });
+      inTxn(row);
+      mockQueryResponse([{ ...row, full_name: 'Updated Name', staff_role: 'Principal' }]);
       const res = await authPatch(`/api/staff/${row.staff_id}`).send({
         school: TEST_SCHOOL,
         fullName: 'Updated Name',
@@ -154,18 +171,30 @@ describe('Staff Controller', () => {
       expect(res.status).toBe(200);
       expect(res.body.status).toBe('success');
       expect(res.body.data.fullName).toBe('Updated Name');
+      // Fields the body leaves out keep their value; '' would clear one.
+      expect(updateParams().slice(2, 4)).toEqual(['Updated Name', 'Principal']);
+      expect(updateParams()[7]).toBe(row.phone);
+    });
+
+    it('clears a field sent as an empty string', async () => {
+      const row = buildStaffRow({ user_id: null });
+      inTxn(row);
+      mockQueryResponse([{ ...row, phone: null }]);
+      const res = await authPatch(`/api/staff/${row.staff_id}`).send({ phone: '' });
+      expect(res.status).toBe(200);
+      expect(updateParams()[7]).toBeNull();
     });
 
     it("only ever updates a row of the caller's school", async () => {
-      mockQueryResponse([]);
-      const res = await authPatch(`/api/staff/${uuidv4()}`).send({ fullName: 'Updated', school: 'PLAYGROUND' });
+      inTxn(null);
+      const id = uuidv4();
+      const res = await authPatch(`/api/staff/${id}`).send({ fullName: 'Updated', school: 'PLAYGROUND' });
       expect(res.status).toBe(404);
-      const db = require('../../__mocks__/config/database');
-      expect(db.query.mock.calls.find(([sql]) => /UPDATE staff/i.test(sql))[1].at(-1)).toBe(TEST_SCHOOL);
+      expect(db._mockClient.query.mock.calls.find(([sql]) => /FOR UPDATE/i.test(sql))[1]).toEqual([id, TEST_SCHOOL]);
     });
 
     it('should return 404 when staff not found', async () => {
-      mockQueryResponse([]);
+      inTxn(null);
       const res = await authPatch(`/api/staff/${uuidv4()}`).send({
         school: TEST_SCHOOL,
         fullName: 'Updated',
@@ -175,7 +204,7 @@ describe('Staff Controller', () => {
     });
 
     it('should return 500 on database error', async () => {
-      mockQueryError('update failed');
+      db._mockClient.query.mockRejectedValue(new Error('update failed'));
       const res = await authPatch(`/api/staff/${uuidv4()}`).send({
         school: TEST_SCHOOL,
         fullName: 'Updated',

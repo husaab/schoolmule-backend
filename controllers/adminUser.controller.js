@@ -27,6 +27,8 @@ const { sessionAccess } = require("../services/access/access");
 const { invalidateUser } = require("../services/access/accessStore");
 const staffRoleQueries = require("../queries/staffRole.queries");
 const { readPhone } = require("../utils/phone");
+const staffQueries = require("../queries/staff.queries");
+const { toEntry: toStaffEntry } = require("../services/staffDirectory");
 
 const ROLES = ["ADMIN", "TEACHER", "PARENT"];
 // Roles an admin may preview. A full admin is never previewed (it shows the
@@ -146,13 +148,14 @@ const getUserDetails = async (req, res) => {
       schoolYearId && user.role !== "PARENT"
         ? db.query(adminUserQueries.selectHomeroomForUser, [id, schoolYearId])
         : { rows: [] },
-      db.query(adminUserQueries.selectStaffByEmail, [user.email, school]),
+      // The directory entry linked to this account, else one with its email.
+      db.query(staffQueries.selectStaffForAccount, [id, user.email, school]),
       // Every role: a teacher or admin linked to a student is also a parent.
       db.query(adminUserQueries.selectChildrenForParent, [id, school]),
       loadArchiveBlockers(id, user.role, school),
     ]);
 
-    const staffRow = staff.rows[0];
+    const staffEntry = staff.rows[0] ? toStaffEntry(staff.rows[0]) : null;
 
     return res.status(200).json({
       status: "success",
@@ -166,17 +169,19 @@ const getUserDetails = async (req, res) => {
           isLead: c.is_lead,
         })),
         homeroom: homeroom.rows.map((h) => ({ grade: h.grade, studentCount: h.student_count })),
-        staffProfile: staffRow
+        staffProfile: staffEntry
           ? {
-              staffId: staffRow.staff_id,
-              fullName: staffRow.full_name,
-              staffRole: staffRow.staff_role,
-              teachingAssignments: staffRow.teaching_assignments,
-              homeroomGrade: staffRow.homeroom_grade,
-              phone: staffRow.phone,
-              preferredContact: staffRow.preferred_contact,
-              phoneContactHours: staffRow.phone_contact_hours,
-              emailContactHours: staffRow.email_contact_hours,
+              staffId: staffEntry.staffId,
+              fullName: staffEntry.fullName,
+              staffRole: staffEntry.staffRole,
+              teachingAssignments: staffEntry.teachingAssignments,
+              homeroomGrade: staffEntry.homeroomGrade,
+              phone: staffEntry.phone,
+              preferredContact: staffEntry.preferredContact,
+              phoneContactHours: staffEntry.phoneContactHours,
+              emailContactHours: staffEntry.emailContactHours,
+              /** Linked to this account (else matched by email only). */
+              linked: Boolean(staffEntry.userId),
             }
           : null,
         children: children.rows.map((c) => ({
