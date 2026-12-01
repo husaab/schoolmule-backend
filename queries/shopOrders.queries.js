@@ -1,0 +1,186 @@
+// queries/shopOrders.queries.js
+//
+// SQL for the School Shop's orders (services/shop/orders.js and friends):
+// the storefront's reads, placing an order, its life afterwards, and what
+// the office's catalogue reads about orders. Every statement is scoped by
+// school, by an order's id, or by its secret token.
+
+const ORDER_COLUMNS = `
+  o.order_id, o.school, o.livemode, o.order_number, o.public_token, o.client_key, o.status, o.method, o.fulfilment,
+  o.buyer_name, o.buyer_email, o.buyer_phone, o.parent_user_id, o.student_name, o.student_grade, o.note, o.tax_mode,
+  o.subtotal_cents, o.tax_cents, o.total_cents, o.charge_id, o.pay_by, o.hold_until, o.cancelled_at, o.cancel_reason,
+  o.created_at, o.updated_at
+`;
+
+const shopOrderQueries = {
+  ORDER_COLUMNS,
+
+  // ─── The storefront ────────────────────────────────────────────────
+
+  /**
+   * The sizes a cart names, with what pricing and ordering them needs: the
+   * product (any status: one that isn't on sale is "gone"), its tax rate
+   * (archived ones too: a product keeps the rate it has) and its cover's
+   * thumbnail.
+   */
+  selectCartVariants: `
+    SELECT v.variant_id, v.label, v.price_cents, v.stock_qty, v.is_hidden,
+           p.product_id, p.name AS product_name, p.status AS product_status, p.price_cents AS product_price_cents,
+           p.has_sizes, p.who_can_order, p.max_per_order, to_char(p.order_by, 'YYYY-MM-DD') AS order_by,
+           p.tax_rate_id, t.name AS tax_name, t.rate_milli AS tax_rate_milli,
+           (SELECT i.thumb_path FROM shop_product_images i
+             WHERE i.product_id = p.product_id
+             ORDER BY i.sort_order, i.created_at, i.image_id LIMIT 1) AS thumb_path
+      FROM shop_variants v
+      JOIN shop_products p ON p.product_id = v.product_id
+      LEFT JOIN tax_rates t ON t.tax_rate_id = p.tax_rate_id AND t.school = p.school
+     WHERE p.school = $1 AND v.variant_id = ANY($2::uuid[])
+  `,
+
+  /** A signed-in parent's name and address, to fill in the checkout. */
+  selectViewer: `
+    SELECT u.email, NULLIF(TRIM(CONCAT_WS(' ', NULLIF(TRIM(u.first_name), ''), NULLIF(TRIM(u.last_name), ''))), '') AS name
+      FROM users u
+     WHERE u.user_id = $1
+  `,
+
+  // ─── Placing an order ──────────────────────────────────────────────
+
+  selectOrderByClientKey: `SELECT ${ORDER_COLUMNS} FROM shop_orders o WHERE o.school = $1 AND o.client_key = $2`,
+
+  /**
+   * Takes `$2` of a size, only if there are enough ("subtract if enough"). A
+   * size that isn't counted always has enough and stays uncounted. No row:
+   * not enough left.
+   */
+  takeStock: `
+    UPDATE shop_variants
+       SET stock_qty = CASE WHEN stock_qty IS NULL THEN NULL ELSE stock_qty - $2 END
+     WHERE variant_id = $1 AND (stock_qty IS NULL OR stock_qty >= $2)
+    RETURNING stock_qty
+  `,
+
+  /** The school's next order number (1001 first), never handed out twice. */
+  takeOrderNumber: `
+    UPDATE shop_settings SET next_order_number = next_order_number + 1
+     WHERE school = $1
+    RETURNING next_order_number - 1 AS order_number
+  `,
+
+  insertOrder: `
+    INSERT INTO shop_orders (order_id, school, livemode, order_number, public_token, client_key, status, method, fulfilment,
+                             buyer_name, buyer_email, buyer_phone, parent_user_id, student_name, student_grade, note,
+                             tax_mode, subtotal_cents, tax_cents, total_cents, pay_by, hold_until)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
+            CASE WHEN $21::int IS NULL THEN NULL ELSE now() + make_interval(mins => $21::int) END,
+            CASE WHEN $22::int IS NULL THEN NULL ELSE now() + make_interval(days => $22::int) END)
+    RETURNING *
+  `,
+
+  setOrderCharge: 'UPDATE shop_orders SET charge_id = $2 WHERE order_id = $1',
+
+  insertOrderLine: `
+    INSERT INTO shop_order_lines (order_id, product_id, variant_id, product_name, variant_label, image_path, unit_price_cents,
+                                  quantity, amount_cents, tax_cents, tax_name, tax_rate_milli, tax_included, student_id,
+                                  student_name, sort_order)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+  `,
+
+  insertOrderEvent: `
+    INSERT INTO shop_order_events (order_id, kind, detail, user_id, created_at)
+    VALUES ($1, $2, $3, $4, clock_timestamp())
+  `,
+
+  /** A stock change an order made (reason 'order', or 'expire' when it gave the stock back). */
+  insertOrderMovement: `
+    INSERT INTO shop_stock_movements (school, variant_id, delta, resulting_qty, reason, order_id, created_at)
+    VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp())
+  `,
+
+  // ─── After it is placed ────────────────────────────────────────────
+
+  selectOrderById: `SELECT ${ORDER_COLUMNS} FROM shop_orders o WHERE o.order_id = $1`,
+
+  lockOrder: `SELECT ${ORDER_COLUMNS} FROM shop_orders o WHERE o.order_id = $1 FOR UPDATE`,
+
+  /** The family's link, with the school's name and link name. */
+  selectOrderByToken: `
+    SELECT ${ORDER_COLUMNS}, s.name AS school_name, s.slug AS school_slug
+      FROM shop_orders o
+      LEFT JOIN schools s ON s.school_code = o.school
+     WHERE o.public_token = $1
+  `,
+
+  selectOrderLines: `
+    SELECT line_id, order_id, product_id, variant_id, product_name, variant_label, image_path, unit_price_cents, quantity,
+           amount_cents, tax_cents, tax_name, tax_rate_milli, tax_included, student_id, student_name, sort_order
+      FROM shop_order_lines
+     WHERE order_id = $1
+     ORDER BY sort_order, line_id
+  `,
+
+  /** Paid: an order waiting for its card payment becomes new. Only the first caller gets a row back. */
+  markPaid: `
+    UPDATE shop_orders SET status = 'new', updated_at = now()
+     WHERE order_id = $1 AND status = 'awaiting_payment'
+    RETURNING *
+  `,
+
+  /** What the order took from each counted size, by size id (the order stock is given back in). */
+  selectTakenStock: `
+    SELECT variant_id, (-SUM(delta))::int AS quantity
+      FROM shop_stock_movements
+     WHERE order_id = $1 AND reason = 'order'
+     GROUP BY variant_id
+    HAVING -SUM(delta) > 0
+     ORDER BY variant_id
+  `,
+
+  /** Gives stock back to a size that is still counted. No row: it isn't counted any more. */
+  returnStock: `
+    UPDATE shop_variants SET stock_qty = stock_qty + $2
+     WHERE variant_id = $1 AND stock_qty IS NOT NULL
+    RETURNING stock_qty
+  `,
+
+  cancelOrder: `
+    UPDATE shop_orders SET status = 'cancelled', cancelled_at = now(), cancel_reason = $2, updated_at = now()
+     WHERE order_id = $1
+  `,
+
+  /** Card orders past their time, in this Stripe mode, the longest overdue first. */
+  selectOverdueOrders: `
+    SELECT o.order_id
+      FROM shop_orders o
+     WHERE o.livemode = $1 AND o.status = 'awaiting_payment' AND o.pay_by < now()
+     ORDER BY o.pay_by
+     LIMIT 50
+  `,
+
+  /** Is the card order's time up ($2: minutes of grace for Stripe's clock)? */
+  isOverdue: `
+    SELECT (pay_by IS NOT NULL AND pay_by <= now() + make_interval(mins => $2::int)) AS overdue
+      FROM shop_orders WHERE order_id = $1
+  `,
+
+  // ─── The office's catalogue ────────────────────────────────────────
+
+  /** How many of each size are on orders that aren't cancelled. */
+  selectSoldCounts: `
+    SELECT l.product_id, l.variant_id, SUM(l.quantity)::int AS sold
+      FROM shop_order_lines l
+      JOIN shop_orders o ON o.order_id = l.order_id
+     WHERE l.product_id = ANY($1::uuid[]) AND o.status <> 'cancelled'
+     GROUP BY l.product_id, l.variant_id
+  `,
+
+  /** The products, of these, that have ever been ordered (cancelled orders too). */
+  selectOrderedProducts: 'SELECT DISTINCT product_id FROM shop_order_lines WHERE product_id = ANY($1::uuid[])',
+
+  /** The sizes, of these, that have ever been ordered (cancelled orders too). */
+  selectOrderedVariants: 'SELECT DISTINCT variant_id FROM shop_order_lines WHERE variant_id = ANY($1::uuid[])',
+
+  countProductsOnSale: "SELECT COUNT(*)::int AS n FROM shop_products WHERE school = $1 AND status = 'active'",
+};
+
+module.exports = shopOrderQueries;

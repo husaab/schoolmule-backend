@@ -9,19 +9,22 @@ const CHARGE_COLUMNS = `
   c.payer_email, c.description, c.currency, c.amount_cents, c.amount_paid_cents, c.amount_refunded_cents, c.tax_cents,
   c.status, c.chosen_method, c.paid_at, c.accounting_code, c.public_token, c.payment_account_id,
   c.checkout_session_id, c.checkout_url, c.checkout_expires_at, c.checkout_attempts,
-  c.reminder_sent_at, c.link_sent_at, c.dispute_status, c.created_at, c.updated_at
+  c.reminder_sent_at, c.link_sent_at, c.dispute_status, c.shop_order_id, c.created_at, c.updated_at
 `;
 
-/** What a charge is for (its form or request) and who (the student). */
+/** What a charge is for (its form, request or shop order) and who (the student). */
 const CHARGE_JOINS = `
   LEFT JOIN registration_forms f ON f.form_id = c.form_id
   LEFT JOIN payment_requests r ON r.request_id = c.request_id
+  LEFT JOIN shop_orders so ON so.order_id = c.shop_order_id
   LEFT JOIN students_all st ON st.student_id = c.student_id
 `;
+// A shop order a guest placed names its student in words (no student record).
 const CHARGE_EXTRAS = `
   f.title AS form_title, f.slug AS form_slug, r.title AS request_title, r.description AS request_description,
   to_char(r.due_date, 'YYYY-MM-DD') AS due_date, r.allow_offline AS request_allow_offline,
-  st.name AS student_name, st.grade::text AS student_grade
+  COALESCE(st.name, so.student_name) AS student_name, COALESCE(st.grade::text, so.student_grade) AS student_grade,
+  so.order_number
 `;
 
 /** Totals over a group of charges (alias c): how many, how many settled, the money. */
@@ -56,10 +59,22 @@ const chargesQueries = {
     RETURNING *
   `,
 
-  /** A line keeps its own copy of the tax: $6 cents, $7 name, $8 rate, $9 whether it is inside the price. */
+  /**
+   * A line keeps its own copy of the tax: $6 cents, $7 name, $8 rate, $9 whether it is inside the price.
+   * $10 quantity (1 for forms and requests), $11 the price of one (null when the line is one thing), $12 its photo.
+   */
   insertLine: `
-    INSERT INTO charge_lines (charge_id, item_id, label, amount_cents, sort_order, tax_cents, tax_name, tax_rate_milli, tax_included)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+    INSERT INTO charge_lines (charge_id, item_id, label, amount_cents, sort_order, tax_cents, tax_name, tax_rate_milli, tax_included,
+                              quantity, unit_amount_cents, image_path)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+  `,
+
+  /** A shop order's charge: one per order, with the order's own link token. $11 'card' or 'offline'. */
+  insertShopCharge: `
+    INSERT INTO charges (school, livemode, source_type, shop_order_id, student_id, payer_email, description, currency,
+                         amount_cents, tax_cents, chosen_method, payment_account_id, public_token)
+    VALUES ($1, $2, 'shop_order', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+    RETURNING *
   `,
 
   /** A charge for a payment request: one per student, so sending twice adds nobody twice. */
@@ -123,7 +138,8 @@ const chargesQueries = {
   `,
 
   selectLines: `
-    SELECT line_id, item_id, label, amount_cents, sort_order, tax_cents, tax_name, tax_rate_milli, tax_included
+    SELECT line_id, item_id, label, amount_cents, sort_order, tax_cents, tax_name, tax_rate_milli, tax_included,
+           quantity, unit_amount_cents, image_path
     FROM charge_lines WHERE charge_id = $1 ORDER BY sort_order, label
   `,
 
@@ -255,8 +271,9 @@ const chargesQueries = {
 
   /**
    * One page of the school's charges, newest first. $4 status, $5 form,
-   * $6 search, $8 request, $9 source ('form_submission' or 'request'), $10 student,
-   * $11 tax ('taxed' or 'untaxed').
+   * $6 search, $8 request, $9 source ('form_submission', 'request' or 'shop_order'), $10 student,
+   * $11 tax ('taxed' or 'untaxed'). A search also finds a shop order by its number ("1001", "#1001")
+   * and by who placed it.
    */
   listCharges: `
     SELECT ${CHARGE_COLUMNS}, ${CHARGE_EXTRAS},
@@ -272,7 +289,9 @@ const chargesQueries = {
       AND ($4::text IS NULL OR c.status = $4 OR ($4 = 'open' AND c.status IN ('unpaid','partially_paid')))
       AND ($5::uuid IS NULL OR c.form_id = $5)
       AND ($6::text IS NULL OR c.payer_email ILIKE '%' || $6 || '%' OR f.title ILIKE '%' || $6 || '%'
-           OR c.description ILIKE '%' || $6 || '%' OR st.name ILIKE '%' || $6 || '%')
+           OR c.description ILIKE '%' || $6 || '%' OR st.name ILIKE '%' || $6 || '%'
+           OR so.student_name ILIKE '%' || $6 || '%' OR so.buyer_name ILIKE '%' || $6 || '%'
+           OR so.order_number::text = ltrim($6, '#'))
       AND ($8::uuid IS NULL OR c.request_id = $8)
       AND ($9::text IS NULL OR c.source_type = $9)
       AND ($10::uuid IS NULL OR c.student_id = $10)
@@ -318,11 +337,19 @@ const chargesQueries = {
     LIMIT 20
   `,
 
+  /** The shop's orders as one collection, when it has any: how far along they are. */
+  overviewShop: `
+    SELECT ${CHARGE_STATS}, MAX(c.created_at) AS last_at
+    FROM charges c
+    WHERE c.school = $1 AND c.livemode = $2 AND c.source_type = 'shop_order'
+    HAVING COUNT(c.charge_id) > 0
+  `,
+
   /** The latest things that happened to money, any source. Never voided or failed entries. */
   overviewActivity: `
     SELECT p.payment_id, p.kind, p.amount_cents, p.status, p.created_at, p.card_brand, p.card_last4, p.wallet,
            c.charge_id, c.source_type, c.description, c.payer_email, f.title AS form_title, r.title AS request_title,
-           st.name AS student_name
+           COALESCE(st.name, so.student_name) AS student_name, so.order_number
     FROM charge_payments p
     JOIN charges c ON c.charge_id = p.charge_id
     ${CHARGE_JOINS}

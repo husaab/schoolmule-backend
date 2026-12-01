@@ -32,7 +32,7 @@ const shopQueries = {
      WHERE school = $1
   `,
 
-  selectSchoolName: 'SELECT name FROM schools WHERE school_code = $1',
+  selectSchoolName: 'SELECT name, slug FROM schools WHERE school_code = $1',
 
   /** The row the first save writes (every column at its default). */
   ensureSettings: 'INSERT INTO shop_settings (school) VALUES ($1) ON CONFLICT (school) DO NOTHING',
@@ -49,7 +49,7 @@ const shopQueries = {
     UPDATE shop_settings
        SET name = $2, intro = $3, closed_message = $4, who_can_order = $5, offer_pickup = $6, offer_send_home = $7,
            pickup_note = $8, allow_offline = $9, hold_days = $10, notify_mode = $11, notify_extra_emails = $12,
-           tax_mode = $13, updated_by = $14, updated_at = now()
+           tax_mode = $13, updated_by = $14, is_open = $15, updated_at = now()
      WHERE school = $1
   `,
 
@@ -198,6 +198,20 @@ const shopQueries = {
   `,
 
   deleteVariants: 'DELETE FROM shop_variants WHERE product_id = $1 AND variant_id = ANY($2::uuid[])',
+
+  /**
+   * Sizes a save removed that have been ordered: hidden and placed after the
+   * listed sizes ($4 on), in the order given. One whose name a listed size
+   * now uses ($3, lower case) is renamed "<name> (removed)".
+   */
+  hideRemovedVariants: `
+    UPDATE shop_variants v
+       SET is_hidden = true,
+           sort_order = $4 + o.pos - 1,
+           label = CASE WHEN lower(v.label) = ANY($3::text[]) THEN left(v.label, 30) || ' (removed)' ELSE v.label END
+      FROM unnest($2::uuid[]) WITH ORDINALITY AS o(id, pos)
+     WHERE v.variant_id = o.id AND v.product_id = $1
+  `,
 
   // ─── Photos ────────────────────────────────────────────────────────
 

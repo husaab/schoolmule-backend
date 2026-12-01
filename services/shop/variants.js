@@ -8,12 +8,14 @@
 //                   they are given.
 //   hasSizes true   1 to 40 sizes with distinct names (any case). A row with
 //                   a variantId changes that size, a row without adds one,
-//                   and a size left out is removed (removeVariants).
+//                   and a size left out is removed (removeVariants): deleted,
+//                   or hidden when it has ever been ordered.
 //
 // A size row that leaves out priceCents, stockQty or hidden keeps what it
 // has. A changed stock number is written to the stock history as `set`.
 
 const q = require('../../queries/shop.queries');
+const orderQueries = require('../../queries/shopOrders.queries');
 const { payContext } = require('./settings');
 const catalog = require('./catalog');
 const {
@@ -26,11 +28,20 @@ const MAX_STOCK = 100000;
 const UNKNOWN_SIZE = "One of those sizes isn't part of this product. Reload the page and try again.";
 
 /**
- * What happens to the sizes a save leaves out: they are deleted, and their
- * stock history with them.
+ * What happens to the sizes a save leaves out. One that has never been
+ * ordered is deleted, with its stock history. One that has been ordered is
+ * kept, hidden, after the sizes the save lists (`sortFrom`), so its orders
+ * still name it; if a listed size takes its name (`keepLabels`), it becomes
+ * "<name> (removed)".
  */
-async function removeVariants(tx, productId, variantIds) {
-  if (variantIds.length) await tx.query(q.deleteVariants, [productId, variantIds]);
+async function removeVariants(tx, productId, variantIds, { keepLabels = [], sortFrom = 0 } = {}) {
+  if (variantIds.length === 0) return;
+  const { rows } = await tx.query(orderQueries.selectOrderedVariants, [variantIds]);
+  const ordered = new Set(rows.map((r) => r.variant_id));
+  const unordered = variantIds.filter((id) => !ordered.has(id));
+  const kept = variantIds.filter((id) => ordered.has(id));
+  if (unordered.length) await tx.query(q.deleteVariants, [productId, unordered]);
+  if (kept.length) await tx.query(q.hideRemovedVariants, [productId, kept, keepLabels.map((l) => l.toLowerCase()), sortFrom]);
 }
 
 function cleanStock(value) {
@@ -131,7 +142,7 @@ async function saveVariants({ school, productId, body = {}, user }) {
       catalog.refuseBreakingSale(product.status, catalog.saleProblems(catalog.saleFacts(product, existing), pay), catalog.saleProblems(after, pay));
     }
 
-    await removeVariants(tx, product.product_id, removed);
+    await removeVariants(tx, product.product_id, removed, { keepLabels: plan.map((v) => v.label), sortFrom: plan.length });
     const kept = plan.filter((v) => v.variantId).map((v) => v.variantId);
     if (kept.length) await tx.query(q.parkVariantLabels, [product.product_id, kept]);
     const before = new Map(existing.map((v) => [v.variant_id, v.stock_qty]));

@@ -47,6 +47,10 @@ const paymentsRoutes = require("./routes/payments.routes")
 const paymentsWebhookRoutes = require("./routes/paymentsWebhook.routes")
 const shopRoutes = require("./routes/shop.routes")
 const shopLocalImagesRoutes = require("./routes/shopLocalImages.routes")
+const shopPublicRoutes = require("./routes/shopPublic.routes")
+// The shop registers itself as a source of the payments ledger (its paid and
+// expired hooks, the unpaid-order sweep), so the payments worker has it from the start.
+require("./services/shop/ledgerSource")
 const schedulePublicRoutes = require("./routes/schedulePublic.routes")
 const studentViewRoutes = require("./routes/studentView.routes")
 const analyticsRoutes = require("./routes/analytics.routes")
@@ -149,6 +153,9 @@ app.use("/api/payments/stripe/webhook", paymentsWebhookRoutes);
 // public, like the Supabase bucket they stand in for. Never mounted in
 // production, where SHOP_IMAGES_LOCAL_DIR is unset.
 if (process.env.SHOP_IMAGES_LOCAL_DIR) app.use("/api/shop/local-images", shopLocalImagesRoutes);
+// The School Shop's public pages: the shop, a cart's quote, placing an order.
+// An optional bearer token (a parent, or the school's own shop staff for a preview).
+app.use("/api/shop/public", shopPublicRoutes);
 // Any signed-in browser may report its own errors, verified or not: an
 // unverified or pending account is exactly the one stuck in a redirect loop.
 // So it sits ahead of the global guard with a token-only check (bad tokens

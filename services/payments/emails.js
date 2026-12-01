@@ -264,13 +264,19 @@ const linkHandler = {
     const title = ctx.charge.form_title || ctx.charge.description;
     const subject = `Finish paying: ${title}`;
     const taxes = taxOf(ctx);
+    // A shop order (the office sent its link) is an order, not a form.
+    const order = ctx.charge.source_type === 'shop_order';
     return {
       message: message({
         job, ctx, subject,
         heading: `${formatCents(owed)} still to pay`,
-        preheader: `Your form for ${title} was received. ${formatCents(owed)} is still to pay.`,
+        preheader: order
+          ? `${title} isn’t paid yet. ${formatCents(owed)} is still to pay.`
+          : `Your form for ${title} was received. ${formatCents(owed)} is still to pay.`,
         content: [
-          paragraph(`Your form for <strong>${escapeHtml(title)}</strong> was received, but the payment wasn’t finished.`),
+          paragraph(order
+            ? `Your order, <strong>${escapeHtml(title)}</strong>, isn’t paid yet.`
+            : `Your form for <strong>${escapeHtml(title)}</strong> was received, but the payment wasn’t finished.`),
           facts([
             ['Items', linesHtml(ctx.lines)],
             ...taxRows(taxes, ctx.charge, owed),

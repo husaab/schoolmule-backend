@@ -7,11 +7,15 @@
 //
 // Rules this module keeps:
 //   - At least one way for families to get their order stays on.
-//   - isOpen is stored but has no control in this slice: a save ignores it.
+//   - The shop opens only with a product on sale and a way to be paid (cards,
+//     or paying at the office): CANT_OPEN, with every problem in order.
+//   - While it is open and cards can't be taken, paying at the office can't
+//     be turned off (NO_WAY_TO_PAY).
 //   - The extra addresses told about new orders are lower-cased and deduped.
 
 const db = require('../../config/database');
 const q = require('../../queries/shop.queries');
+const orderQueries = require('../../queries/shopOrders.queries');
 const charges = require('../payments/charges');
 const taxSettings = require('../payments/taxSettings');
 const { EMAIL_RE } = require('../payments/guardians');
@@ -21,6 +25,11 @@ const MAX_NAME = 80;
 const MAX_NOTE = 1000;
 const MAX_EXTRA_EMAILS = 10;
 const NO_WAY_TO_GET_IT = 'Choose at least one way for families to get their order.';
+const CANT_OPEN = Object.freeze({
+  products: 'Put at least one product on sale first.',
+  payment: 'Your shop needs a way to be paid: connect Stripe, or allow paying at the office.',
+});
+const NO_WAY_TO_PAY = 'While the shop is open it needs a way to be paid. Connect Stripe first, or close the shop.';
 
 // The table's defaults (shop_catalogue_migration.sql), for a school with no row yet.
 const DEFAULTS = Object.freeze({
@@ -39,6 +48,21 @@ const DEFAULTS = Object.freeze({
   tax_mode: 'added',
 });
 
+/** The shop's public page, '/<school link name>/shop' (null for a school without a link name). */
+const shopPathOf = (slug) => (slug ? `/${slug}/shop` : null);
+
+/** The name families see: the shop's own, else "<School> Shop". */
+const displayNameOf = (row, schoolName) => (row && row.name) || `${schoolName || 'School'} Shop`;
+
+/** The shop's link and whether it is open, for the office's Products page and summary. */
+async function link(school, conn = db) {
+  const [{ rows: [row] }, { rows: [schoolRow] }] = await Promise.all([
+    conn.query(q.selectSettings, [school]),
+    conn.query(q.selectSchoolName, [school]),
+  ]);
+  return { path: shopPathOf(schoolRow?.slug), open: Boolean((row || DEFAULTS).is_open) };
+}
+
 /** What a product's sale depends on: can the shop be paid at all? */
 async function payContext(school, conn = db) {
   const [{ rows: [row] }, { online }] = await Promise.all([
@@ -48,11 +72,11 @@ async function payContext(school, conn = db) {
   return { canTakeCards: online, allowOffline: (row || DEFAULTS).allow_offline };
 }
 
-function toSettings(row, { schoolName, canTakeCards, taxRates }) {
+function toSettings(row, { schoolName, slug, canTakeCards, taxRates, productsOnSale }) {
   return {
     isOpen: row.is_open,
     name: row.name,
-    displayName: row.name || `${schoolName || 'School'} Shop`,
+    displayName: displayNameOf(row, schoolName),
     intro: row.intro,
     closedMessage: row.closed_message,
     whoCanOrder: row.who_can_order,
@@ -66,18 +90,23 @@ function toSettings(row, { schoolName, canTakeCards, taxRates }) {
     taxMode: row.tax_mode,
     canTakeCards,
     taxRates: taxRates.filter((r) => !r.archived).map(({ taxRateId, name, rateMilli }) => ({ taxRateId, name, rateMilli })),
+    shopPath: shopPathOf(slug),
+    productsOnSale,
   };
 }
 
 /** GET /api/shop/settings */
 async function load(school) {
-  const [{ rows: [row] }, { rows: [schoolRow] }, { online }, taxRates] = await Promise.all([
+  const [{ rows: [row] }, { rows: [schoolRow] }, { online }, taxRates, { rows: [onSale] }] = await Promise.all([
     db.query(q.selectSettings, [school]),
     db.query(q.selectSchoolName, [school]),
     charges.availability(school),
     taxSettings.listRates(db, school),
+    db.query(orderQueries.countProductsOnSale, [school]),
   ]);
-  return toSettings(row || DEFAULTS, { schoolName: schoolRow?.name, canTakeCards: online, taxRates });
+  return toSettings(row || DEFAULTS, {
+    schoolName: schoolRow?.name, slug: schoolRow?.slug, canTakeCards: online, taxRates, productsOnSale: onSale.n,
+  });
 }
 
 const oneOf = (value, allowed, message) => {
@@ -104,12 +133,10 @@ function cleanEmails(value) {
   return out;
 }
 
-/**
- * The writable fields that were sent, checked, as columns. Fields not sent
- * are left out; isOpen is ignored in this slice.
- */
+/** The writable fields that were sent, checked, as columns. Fields not sent are left out. */
 function normalize(body = {}) {
   const out = {};
+  if (has(body, 'isOpen')) out.is_open = yesNo(body.isOpen, 'Say whether the shop is open.');
   if (has(body, 'name')) out.name = optionalText(body.name, MAX_NAME, `Keep the shop's name to ${MAX_NAME} characters.`);
   if (has(body, 'intro')) out.intro = optionalText(body.intro, MAX_NOTE, `Keep the welcome text to ${MAX_NOTE.toLocaleString('en-CA')} characters.`);
   if (has(body, 'closedMessage')) {
@@ -134,21 +161,39 @@ function normalize(body = {}) {
   return out;
 }
 
+/** Why the shop can't open, in the order the office should fix them. */
+async function openProblems(tx, school, next, canTakeCards) {
+  const { rows: [{ n }] } = await tx.query(orderQueries.countProductsOnSale, [school]);
+  const problems = [];
+  if (n === 0) problems.push(CANT_OPEN.products);
+  if (!canTakeCards && !next.allow_offline) problems.push(CANT_OPEN.payment);
+  return problems;
+}
+
 /** PUT /api/shop/settings: any of the writable fields; the rest stay as they are. */
 async function update({ school, body, user }) {
   const changes = normalize(body);
+  const { online: canTakeCards } = await charges.availability(school);
   await inTransaction(async (tx) => {
     await tx.query(q.ensureSettings, [school]);
     const { rows: [current] } = await tx.query(q.lockSettings, [school]);
     const next = { ...current, ...changes };
     if (!next.offer_pickup && !next.offer_send_home) throw new ShopError(400, NO_WAY_TO_GET_IT);
+    if (next.is_open && !current.is_open) {
+      const problems = await openProblems(tx, school, next, canTakeCards);
+      if (problems.length) throw new ShopError(409, problems[0], 'CANT_OPEN', { problems });
+    } else if (next.is_open && current.allow_offline && !next.allow_offline && !canTakeCards) {
+      throw new ShopError(409, NO_WAY_TO_PAY, 'NO_WAY_TO_PAY');
+    }
     await tx.query(q.updateSettings, [
       school, next.name, next.intro, next.closed_message, next.who_can_order, next.offer_pickup, next.offer_send_home,
       next.pickup_note, next.allow_offline, next.hold_days, next.notify_mode, next.notify_extra_emails, next.tax_mode,
-      user?.userId || null,
+      user?.userId || null, next.is_open,
     ]);
   });
   return load(school);
 }
 
-module.exports = { load, update, payContext, normalize, DEFAULTS };
+module.exports = {
+  load, update, payContext, normalize, link, shopPathOf, displayNameOf, DEFAULTS, CANT_OPEN, NO_WAY_TO_PAY,
+};

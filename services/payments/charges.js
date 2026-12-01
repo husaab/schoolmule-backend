@@ -4,6 +4,10 @@
 // (its payments). A form response with a payment field makes a charge; Stripe
 // Checkout, the office (cash, cheque, a waiver) and refunds settle it.
 //
+// A charge comes from a source: a form response, a payment request or a shop
+// order (services/payments/sources.js says what each changes here). This
+// module never requires the modules that make charges.
+//
 // Rules this module keeps:
 //   - Totals and status are recomputed from the payments every time
 //     (chargeStatus.deriveCharge), inside the same transaction as the change.
@@ -26,6 +30,7 @@ const { deriveCharge, balanceCents, refundableCents, canPayOnline } = require('.
 const { formatCents } = require('./paymentField');
 const tax = require('./tax');
 const emails = require('./emails');
+const sources = require('./sources');
 
 // How long a Stripe payment page stays open. An unpaid one then expires and
 // the family gets one email with a link to finish paying.
@@ -69,6 +74,7 @@ async function availability(school, client = clientOrNull()) {
 
 // ─── Shaping ──────────────────────────────────────────────────────────
 
+/** A charge line. A form's or a request's line is one thing (quantity 1, no unit price, no photo). */
 const toLine = (row) => ({
   lineId: row.line_id,
   itemId: row.item_id,
@@ -78,6 +84,9 @@ const toLine = (row) => ({
   taxName: row.tax_name || null,
   taxRateMilli: row.tax_rate_milli ?? null,
   taxIncluded: Boolean(row.tax_included),
+  quantity: row.quantity ?? 1,
+  unitAmountCents: row.unit_amount_cents ?? null,
+  imageUrl: sources.imageUrl(row.image_path),
 });
 
 /**
@@ -114,6 +123,10 @@ function toCharge(row, { finance = false, lines, payments } = {}) {
     formTitle: row.form_title ?? null,
     requestId: row.request_id ?? null,
     requestTitle: row.request_title ?? null,
+    shopOrderId: row.shop_order_id ?? null,
+    orderNumber: row.order_number ?? null,
+    // The family's order page (/pay/<token>), for the office to open: shop orders only.
+    publicToken: finance && row.source_type === 'shop_order' ? row.public_token : null,
     dueDate: row.due_date ?? null,
     studentId: row.student_id ?? null,
     studentName: row.student_name ?? null,
@@ -180,10 +193,11 @@ async function inTransaction(work) {
   }
 }
 
-/** A charge line's insert parameters, its tax included. */
+/** A charge line's insert parameters, its tax included; quantity 1 unless the line says otherwise. */
 const lineParams = (chargeId, line, i) => [
   chargeId, line.itemId ?? null, line.label, line.amountCents, i,
   line.taxCents || 0, line.taxName || null, line.taxRateMilli ?? null, Boolean(line.taxIncluded),
+  line.quantity ?? 1, line.unitAmountCents ?? null, line.imagePath ?? null,
 ];
 
 /**
@@ -206,11 +220,20 @@ async function createForSubmission(tx, { school, livemode, submissionId, form, f
 
 // ─── Stripe Checkout ──────────────────────────────────────────────────
 
+/** A line as Stripe shows it: its unit price and quantity when it has both and they add up, else one of its amount. */
+function stripeQuantity(line) {
+  const n = line.quantity ?? 1;
+  if (n > 1 && Number.isInteger(line.unitAmountCents) && line.unitAmountCents * n === line.amountCents) {
+    return { unit: line.unitAmountCents, quantity: n };
+  }
+  return { unit: line.amountCents, quantity: 1 };
+}
+
 /**
- * The items on Stripe's page: the form's lines and, when tax is added on top,
- * one line per rate ("HST (13%)") so they still sum to what is owed. Tax
- * already inside the prices adds nothing. When part is already paid, one
- * "balance" line instead.
+ * The items on Stripe's page: the charge's lines (a shop line with its unit
+ * price and quantity) and, when tax is added on top, one line per rate
+ * ("HST (13%)") so they still sum to what is owed. Tax already inside the
+ * prices adds nothing. When part is already paid, one "balance" line instead.
  */
 function checkoutLines(charge, lines) {
   const balance = balanceCents({ amountCents: charge.amount_cents, amountPaidCents: charge.amount_paid_cents, status: charge.status });
@@ -219,10 +242,13 @@ function checkoutLines(charge, lines) {
   const listed = items.reduce((s, l) => s + l.amountCents, 0) + added.reduce((s, t) => s + t.cents, 0);
   if (charge.amount_paid_cents === 0 && lines.length > 0 && listed === balance) {
     return [
-      ...items.map((line) => ({
-        price_data: { currency: charge.currency, unit_amount: line.amountCents, product_data: { name: line.label } },
-        quantity: 1,
-      })),
+      ...items.map((line) => {
+        const { unit, quantity } = stripeQuantity(line);
+        return {
+          price_data: { currency: charge.currency, unit_amount: unit, product_data: { name: line.label } },
+          quantity,
+        };
+      }),
       ...added.map((t) => ({
         price_data: { currency: charge.currency, unit_amount: t.cents, product_data: { name: tax.taxLineName(t) } },
         quantity: 1,
@@ -235,7 +261,7 @@ function checkoutLines(charge, lines) {
   }];
 }
 
-const sourceTag = (charge) => (charge.source_type === 'request' ? 'schoolmule_request' : 'schoolmule_form');
+const sourceTag = (charge) => sources.of(charge.source_type).tag;
 
 async function accountForCharge(charge, client) {
   const { rows } = await db.query(accountQueries.selectAccount, [charge.school, client.livemode]);
@@ -323,9 +349,11 @@ async function openCheckoutNow(chargeId, { client, ui }) {
   const embedded = uiMode === UI_MODES.embedded;
   const { rows: [charge] } = await db.query(q.selectChargeForStripe, [chargeId, client.livemode]);
   if (!charge) throw new ChargeError('Payment not found', 404);
+  const source = sources.of(charge.source_type);
   const account = await accountForCharge(charge, client);
   const facts = { amountCents: charge.amount_cents, amountPaidCents: charge.amount_paid_cents, status: charge.status };
   if (!canPayOnline(facts)) throw new ChargeError('There is nothing left to pay on this.', 409, 'NOTHING_OWED');
+  if (source.beforeCheckout) await source.beforeCheckout(charge);
 
   const answer = (session, current) => ({
     url: embedded ? null : session.url,
@@ -346,6 +374,10 @@ async function openCheckoutNow(chargeId, { client, ui }) {
     if (previous.status === 'open') {
       await client.expireCheckoutSession(account.stripe_account_id, previous.id).catch((error) => {
         logger.warn({ chargeId, err: error.message }, 'Payments: could not close an older payment page');
+        // A source that cancels unpaid charges can't leave a second page open to pay on.
+        if (source.closeOldPagesFirst) {
+          throw new ChargeError('Stripe could not complete that. Please try again in a moment.', 502, 'STRIPE_RETRY');
+        }
       });
     }
   }
@@ -372,7 +404,7 @@ async function openCheckoutNow(chargeId, { client, ui }) {
         success_url: `${payPageUrl(charge.public_token)}?session_id={CHECKOUT_SESSION_ID}`,
         cancel_url: `${payPageUrl(charge.public_token)}?cancelled=1`,
       }),
-    expires_at: Math.floor(Date.now() / 1000) + CHECKOUT_MINUTES * 60,
+    expires_at: (source.checkoutExpiresAt && await source.checkoutExpiresAt(charge)) || Math.floor(Date.now() / 1000) + CHECKOUT_MINUTES * 60,
   }, { idempotencyKey: `schoolmule-checkout-${charge.charge_id}-${charge.checkout_attempts + 1}` });
 
   const { rows: [updated] } = await db.query(q.setCheckout, [charge.charge_id, session.id, session.url || null, session.expires_at]);
@@ -405,7 +437,8 @@ async function fulfillSession({ client, accountId, session, sessionId }) {
   const chargeId = s.client_reference_id || s.metadata?.charge_id;
   const { rows: [charge] } = await db.query(q.selectChargeForStripe, [chargeId, client.livemode]);
   if (!charge) {
-    logger.warn({ sessionId: s.id, stripeAccountId: accountId }, 'Payments: a Checkout session names no charge of ours');
+    // A shop order cancelled unpaid no longer has a charge: the expiry of its page is expected.
+    logger[s.status === 'expired' ? 'info' : 'warn']({ sessionId: s.id, stripeAccountId: accountId, status: s.status }, 'Payments: a Checkout session names no charge of ours');
     return { charge: null, recorded: false };
   }
   const { rows: [account] } = await db.query(accountQueries.selectAccountByStripeId, [accountId, client.livemode]);
@@ -415,8 +448,15 @@ async function fulfillSession({ client, accountId, session, sessionId }) {
   }
 
   if (s.status === 'expired') {
+    // Only the charge's current page counts: one closed because the family opened another doesn't.
+    const current = charge.checkout_session_id === s.id;
     await db.query(q.clearCheckout, [charge.charge_id, s.id]);
-    await maybeSendReminder(charge.charge_id);
+    const source = sources.of(charge.source_type);
+    if (source.onExpired) {
+      if (current) await source.onExpired({ charge, session: s, client, accountId });
+    } else {
+      await maybeSendReminder(charge.charge_id);
+    }
     return { charge, recorded: false };
   }
   if (s.status !== 'complete' || s.payment_status !== 'paid') return { charge, recorded: false };
@@ -439,7 +479,8 @@ async function fulfillSession({ client, accountId, session, sessionId }) {
     const updated = await recompute(tx, charge.charge_id);
     if (inserted[0]) {
       await tx.query(q.clearCheckout, [charge.charge_id, s.id]);
-      await emails.queueReceipt(tx, updated, inserted[0].payment_id);
+      const after = await afterPayment(tx, updated);
+      if (!after.replacesReceipt) await emails.queueReceipt(tx, updated, inserted[0].payment_id);
     }
     return { charge: updated, recorded: Boolean(inserted[0]) };
   });
@@ -450,10 +491,22 @@ async function fulfillSession({ client, accountId, session, sessionId }) {
   return result;
 }
 
-/** The one automatic "finish paying" email after a family left Stripe's page unpaid. */
+/**
+ * The source's own step once money (or a waiver) is on a charge, inside the
+ * same transaction (a shop order becomes `new` and its emails are queued).
+ * @returns {{ replacesReceipt?: boolean }}
+ */
+async function afterPayment(tx, charge) {
+  if (!charge || charge.status === 'unpaid') return {};
+  const source = sources.of(charge.source_type);
+  if (!source.onPaid) return {};
+  return (await source.onPaid(tx, charge)) || {};
+}
+
+/** The one automatic "finish paying" email after a family left Stripe's page unpaid (forms only). */
 async function maybeSendReminder(chargeId) {
   const { rows: [charge] } = await db.query('SELECT * FROM charges WHERE charge_id = $1', [chargeId]);
-  if (!charge || !charge.payer_email || charge.source_type === 'request') return false;
+  if (!charge || !charge.payer_email || !sources.of(charge.source_type).finishReminder) return false;
   const facts = { amountCents: charge.amount_cents, amountPaidCents: charge.amount_paid_cents, status: charge.status };
   if (!canPayOnline(facts) || charge.chosen_method !== 'card') return false;
   const { rows } = await db.query(q.claimReminder, [chargeId]);
@@ -574,7 +627,8 @@ async function recordOfflineIn(tx, { school, livemode, chargeId, kind, amountCen
     chargeId, school, kind, amount, note ? String(note).slice(0, 500) : null, user.userId,
   ]);
   const updated = await recompute(tx, chargeId);
-  if (sendReceipt) await emails.queueReceipt(tx, updated, payment.payment_id);
+  const after = await afterPayment(tx, updated);
+  if (sendReceipt && !after.replacesReceipt) await emails.queueReceipt(tx, updated, payment.payment_id);
   return { charge: updated, before: charge, paymentId: payment.payment_id };
 }
 
@@ -582,7 +636,7 @@ async function recordOfflineIn(tx, { school, livemode, chargeId, kind, amountCen
 async function recordOffline({ school, livemode, chargeId, kind, amountCents, note, user, sendReceipt = true, client = clientOrNull() }) {
   checkOfflineKind(kind);
   const result = await inTransaction((tx) => recordOfflineIn(tx, { school, livemode, chargeId, kind, amountCents, note, user, sendReceipt }));
-  if (sendReceipt) emails.kick();
+  emails.kick();
   if (balanceCents(factsOf(result.charge)) === 0) await closeOpenCheckout(result.before, client);
   return result.charge;
 }
@@ -594,8 +648,11 @@ async function waive({ school, livemode, chargeId, note, user, client = clientOr
     const owed = balanceCents(factsOf(charge));
     if (owed <= 0) throw new ChargeError('Nothing is owed on this.', 409, 'NOTHING_OWED');
     await tx.query(q.insertOfflinePayment, [chargeId, school, 'waiver', owed, note ? String(note).slice(0, 500) : null, user.userId]);
-    return { charge: await recompute(tx, chargeId), before: charge };
+    const updated = await recompute(tx, chargeId);
+    await afterPayment(tx, updated);
+    return { charge: updated, before: charge };
   });
+  emails.kick();
   await closeOpenCheckout(result.before, client);
   return result.charge;
 }
@@ -742,7 +799,7 @@ async function publicView(token) {
   const facts = factsOf(row);
   const lastCard = [...payments].reverse().find((p) => p.kind === 'card' && p.status === 'succeeded');
   const items = lines.map(toLine);
-  return {
+  const found = {
     row,
     view: {
       schoolName: row.school_name,
@@ -773,8 +830,13 @@ async function publicView(token) {
       card: lastCard ? { brand: lastCard.card_brand, last4: lastCard.card_last4, wallet: lastCard.wallet } : null,
       reference: row.charge_id.slice(0, 8).toUpperCase(),
       testMode: !row.livemode,
+      // A shop order's own details (services/shop/ledgerSource.js); null for forms and requests.
+      order: null,
     },
   };
+  const source = sources.of(row.source_type);
+  if (source.publicView) await source.publicView(row, found.view);
+  return found;
 }
 
 module.exports = {
@@ -786,6 +848,7 @@ module.exports = {
   openCheckout,
   fulfillSession,
   maybeSendReminder,
+  afterPayment,
   fillMissingFees,
   syncRefunds,
   syncDispute,
@@ -806,6 +869,7 @@ module.exports = {
   visibleStatus,
   payPageUrl,
   checkoutLines,
+  toLine,
   ensureWalletDomain,
   UI_MODES,
   cardFacts,

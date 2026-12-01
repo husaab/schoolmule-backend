@@ -11,15 +11,18 @@
 //     would give a product on sale a new problem is refused (WOULD_BREAK_SALE).
 //   - A tax rate is one of the school's; an archived one only where the
 //     product already has it.
-//   - A product that has been ordered can only be archived (productHasOrders).
+//   - A product that has ever been ordered can only be archived (productHasOrders).
+//   - soldCount (a product's, and each size's) is the quantity on orders that
+//     aren't cancelled.
 
 const db = require('../../config/database');
 const q = require('../../queries/shop.queries');
+const orderQueries = require('../../queries/shopOrders.queries');
 const taxSettings = require('../payments/taxSettings');
 const { MIN_ITEM_CENTS, MAX_ITEM_CENTS } = require('../payments/paymentField');
 const categories = require('./categories');
 const imageStore = require('./imageStore');
-const { payContext } = require('./settings');
+const { payContext, link } = require('./settings');
 const {
   ShopError, inTransaction, plain, optionalText, requiredText, has, isUuid, torontoDate, reorder,
 } = require('./common');
@@ -41,11 +44,12 @@ const PROBLEMS = Object.freeze({
 });
 
 /**
- * Has anyone ordered this product? One that has can only be archived, never
- * deleted. Orders arrive with the storefront; until then no product has any.
+ * Has anyone ever ordered this product (a cancelled order counts)? One that
+ * has can only be archived, never deleted.
  */
 async function productHasOrders(conn, productId) {
-  return false;
+  const { rows } = await conn.query(orderQueries.selectOrderedProducts, [[productId]]);
+  return rows.length > 0;
 }
 
 /**
@@ -89,7 +93,7 @@ const toImage = (row) => ({
   sortOrder: row.sort_order,
 });
 
-const toVariant = (row, productPrice) => ({
+const toVariant = (row, productPrice, sold) => ({
   variantId: row.variant_id,
   label: row.label,
   priceCents: row.price_cents,
@@ -97,11 +101,11 @@ const toVariant = (row, productPrice) => ({
   stockQty: row.stock_qty,
   hidden: row.is_hidden,
   sortOrder: row.sort_order,
-  soldCount: 0,
+  soldCount: sold.get(row.variant_id) || 0,
 });
 
-function toProduct(row, { images, variants, pay, today, canDelete }) {
-  const sizes = variants.map((v) => toVariant(v, row.price_cents));
+function toProduct(row, { images, variants, pay, today, canDelete, sold }) {
+  const sizes = variants.map((v) => toVariant(v, row.price_cents, sold));
   const prices = sizes.filter((v) => !v.hidden && v.effectivePriceCents != null).map((v) => v.effectivePriceCents);
   return {
     productId: row.product_id,
@@ -125,7 +129,7 @@ function toProduct(row, { images, variants, pay, today, canDelete }) {
     images: images.map(toImage),
     variants: sizes,
     priceRange: prices.length ? { minCents: Math.min(...prices), maxCents: Math.max(...prices) } : null,
-    soldCount: 0,
+    soldCount: sold.get(row.product_id) || 0,
     canDelete,
     saleProblems: saleProblems(saleFacts(row, variants), pay),
     createdAt: row.created_at,
@@ -143,21 +147,31 @@ const groupBy = (rows, key) => rows.reduce((map, row) => {
 async function shapeAll(conn, school, rows) {
   if (rows.length === 0) return [];
   const ids = rows.map((r) => r.product_id);
-  const [{ rows: imageRows }, { rows: variantRows }, pay] = await Promise.all([
+  const [{ rows: imageRows }, { rows: variantRows }, pay, { rows: soldRows }, { rows: ordered }] = await Promise.all([
     conn.query(q.selectImagesOf, [ids]),
     conn.query(q.selectVariantsOf, [ids]),
     payContext(school, conn),
+    conn.query(orderQueries.selectSoldCounts, [ids]),
+    conn.query(orderQueries.selectOrderedProducts, [ids]),
   ]);
   const images = groupBy(imageRows, 'product_id');
   const variants = groupBy(variantRows, 'product_id');
+  // One map for both: product ids and size ids never collide.
+  const sold = new Map();
+  for (const r of soldRows) {
+    sold.set(r.product_id, (sold.get(r.product_id) || 0) + r.sold);
+    if (r.variant_id) sold.set(r.variant_id, (sold.get(r.variant_id) || 0) + r.sold);
+  }
+  const hasOrders = new Set(ordered.map((r) => r.product_id));
   const today = torontoDate();
-  return Promise.all(rows.map(async (row) => toProduct(row, {
+  return rows.map((row) => toProduct(row, {
     images: images.get(row.product_id) || [],
     variants: variants.get(row.product_id) || [],
     pay,
     today,
-    canDelete: !(await productHasOrders(conn, row.product_id)),
-  })));
+    canDelete: !hasOrders.has(row.product_id),
+    sold,
+  }));
 }
 
 /** GET /api/shop/products/:id */
@@ -183,17 +197,21 @@ async function countsOf(school) {
   return counts;
 }
 
-/** GET /api/shop/products?status&q: the filtered list, and counts that ignore the filters. */
+/**
+ * GET /api/shop/products?status&q: the filtered list, counts that ignore the
+ * filters, and the shop's own link (a product's is `<shop.path>/<productId>`).
+ */
 async function listProducts(school, query = {}) {
   const status = query.status == null || query.status === '' ? null : String(query.status);
   if (status && !STATUSES.includes(status)) throw new ShopError(400, 'Show drafts, products on sale or archived ones.');
   const search = plain(query.q).slice(0, MAX_NAME);
   const pattern = search ? `%${search.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
-  const [{ rows }, counts] = await Promise.all([
+  const [{ rows }, counts, shop] = await Promise.all([
     db.query(q.selectProducts, [school, status, pattern]),
     countsOf(school),
+    link(school),
   ]);
-  return { products: await shapeAll(db, school, rows), counts };
+  return { products: await shapeAll(db, school, rows), counts, shop };
 }
 
 // ─── What the office typed ───────────────────────────────────────────
