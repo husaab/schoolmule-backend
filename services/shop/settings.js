@@ -13,9 +13,11 @@
 //     be turned off (NO_WAY_TO_PAY).
 //   - The extra addresses told about new orders are lower-cased and deduped.
 
+const QRCode = require('qrcode');
 const db = require('../../config/database');
 const q = require('../../queries/shop.queries');
 const orderQueries = require('../../queries/shopOrders.queries');
+const officeQ = require('../../queries/shopOffice.queries');
 const charges = require('../payments/charges');
 const taxSettings = require('../payments/taxSettings');
 const { EMAIL_RE } = require('../payments/guardians');
@@ -190,10 +192,27 @@ async function update({ school, body, user }) {
       next.pickup_note, next.allow_offline, next.hold_days, next.notify_mode, next.notify_extra_emails, next.tax_mode,
       user?.userId || null, next.is_open,
     ]);
+    // The daily summary starts now: the orders before it were emailed one by one.
+    if (current.notify_mode !== 'daily' && next.notify_mode === 'daily') await tx.query(officeQ.startSummaries, [school]);
   });
   return load(school);
 }
 
+/** The site families open (FRONTEND_URL), with no slash at the end; schoolmule.ca when it isn't set. */
+const siteUrl = () => (process.env.FRONTEND_URL || 'https://schoolmule.ca').replace(/\/+$/, '');
+
+const NO_LINK = "Your school doesn't have a link name yet, so the shop has no link to share.";
+
+/** GET /api/shop/settings/qr: the shop's full link and a QR code for it (SVG). 404 without a link name. */
+async function qr(school) {
+  const { rows: [schoolRow] } = await db.query(q.selectSchoolName, [school]);
+  const path = shopPathOf(schoolRow?.slug);
+  if (!path) throw new ShopError(404, NO_LINK, 'NO_LINK');
+  const url = `${siteUrl()}${path}`;
+  const svg = await QRCode.toString(url, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' });
+  return { svg, url };
+}
+
 module.exports = {
-  load, update, payContext, normalize, link, shopPathOf, displayNameOf, DEFAULTS, CANT_OPEN, NO_WAY_TO_PAY,
+  load, update, payContext, normalize, link, qr, shopPathOf, displayNameOf, siteUrl, DEFAULTS, CANT_OPEN, NO_WAY_TO_PAY, NO_LINK,
 };

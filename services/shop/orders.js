@@ -187,7 +187,7 @@ async function saveOrder(tx, { school, settings, viewer, clean, guestStudent, pa
     quote.subtotalCents, quote.taxCents, quote.totalCents, card ? HOLD_MINUTES : null, card ? null : settings.hold_days,
   ]);
   for (const t of taken) {
-    await tx.query(q.insertOrderMovement, [school.school_code, t.variantId, -t.quantity, t.left, 'order', orderId]);
+    await tx.query(q.insertOrderMovement, [school.school_code, t.variantId, -t.quantity, t.left, 'order', orderId, null]);
   }
 
   // The charge: one child when every line is for the same one; nothing about a child goes to Stripe.

@@ -125,6 +125,8 @@ function toCharge(row, { finance = false, lines, payments } = {}) {
     requestTitle: row.request_title ?? null,
     shopOrderId: row.shop_order_id ?? null,
     orderNumber: row.order_number ?? null,
+    // Where the shop order stands for the office (null while a card order waits for its payment).
+    orderStatus: row.order_status ?? null,
     // The family's order page (/pay/<token>), for the office to open: shop orders only.
     publicToken: finance && row.source_type === 'shop_order' ? row.public_token : null,
     dueDate: row.due_date ?? null,
@@ -551,6 +553,7 @@ async function syncRefunds({ client, accountId, paymentIntentId }) {
   if (!charge) return null;
   const list = await client.listRefunds(accountId, paymentIntentId);
   const newly = [];
+  const newlyIds = new Set();
   const updated = await inTransaction(async (tx) => {
     for (const refund of list.data || []) {
       const status = REFUND_STATUS[refund.status] || 'pending';
@@ -558,14 +561,32 @@ async function syncRefunds({ client, accountId, paymentIntentId }) {
         charge.charge_id, charge.school, refund.amount, status, refund.id, paymentIntentId,
         typeof refund.charge === 'string' ? refund.charge : refund.charge?.id || null, null, null,
       ]);
-      if (row?.inserted && status !== 'failed') newly.push(row.payment_id);
+      if (row?.inserted && status !== 'failed') {
+        newly.push(row.payment_id);
+        newlyIds.add(refund.id);
+      }
     }
     const after = await recompute(tx, charge.charge_id);
     for (const paymentId of newly) await emails.queueRefund(tx, after, paymentId);
+    if (newly.length > 0) {
+      const amountCents = (list.data || []).filter((r) => newlyIds.has(r.id)).reduce((s, r) => s + (r.amount || 0), 0);
+      await afterRefund(tx, after, { newRefund: true, amountCents, restock: false, userId: null });
+    }
     return after;
   });
   if (newly.length > 0) emails.kick();
   return updated;
+}
+
+/**
+ * The source's own step once a refund is on a charge, inside the same
+ * transaction (a shop order is cancelled by a full refund, its stock back
+ * only when the office asked).
+ */
+async function afterRefund(tx, charge, facts) {
+  if (!charge) return;
+  const source = sources.of(charge.source_type);
+  if (source.onRefunded) await source.onRefunded(tx, charge, facts);
 }
 
 async function syncDispute({ client, accountId, disputeId }) {
@@ -667,8 +688,12 @@ async function voidPayment({ school, livemode, chargeId, paymentId, user }) {
   });
 }
 
-/** Refunds card money, all or part. Stripe keeps its fee; the school's balance pays the refund. */
-async function refund({ school, livemode, chargeId, amountCents, note, user, client = clientOrNull() }) {
+/**
+ * Refunds card money, all or part. Stripe keeps its fee; the school's balance pays the refund.
+ * `restock`: for a source that keeps stock (a shop order), put the items back
+ * on a full refund (the source decides; ignored otherwise).
+ */
+async function refund({ school, livemode, chargeId, amountCents, note, user, restock = false, client = clientOrNull() }) {
   if (!client) throw new ChargeError('Card payments aren’t set up on this server yet.', 503, 'PAYMENTS_UNAVAILABLE');
   const { rows: [charge] } = await db.query(q.selectChargeById, [chargeId, school, livemode]);
   if (!charge) throw new ChargeError('Payment not found', 404);
@@ -701,14 +726,19 @@ async function refund({ school, livemode, chargeId, amountCents, note, user, cli
     paymentIntentId: target[0], amount, metadata: { charge_id: chargeId },
   }, { idempotencyKey: `schoolmule-refund-${chargeId}-${refunds + 1}-${amount}` });
 
+  const status = REFUND_STATUS[created.status] || 'pending';
   const updated = await inTransaction(async (tx) => {
-    await tx.query(q.upsertRefund, [
-      chargeId, school, created.amount, REFUND_STATUS[created.status] || 'pending', created.id, target[0],
+    const { rows: [upserted] } = await tx.query(q.upsertRefund, [
+      chargeId, school, created.amount, status, created.id, target[0],
       typeof created.charge === 'string' ? created.charge : null, note ? String(note).slice(0, 500) : null, user.userId,
     ]);
     const after = await recompute(tx, chargeId);
     const { rows: [row] } = await tx.query('SELECT payment_id FROM charge_payments WHERE stripe_refund_id = $1', [created.id]);
     if (row) await emails.queueRefund(tx, after, row.payment_id);
+    // Stripe's own report of this refund may have recorded it first; the restock still counts.
+    await afterRefund(tx, after, {
+      newRefund: Boolean(upserted?.inserted) && status !== 'failed', amountCents: created.amount, restock: restock === true, userId: user.userId,
+    });
     return after;
   });
   emails.kick();
@@ -854,6 +884,8 @@ module.exports = {
   syncDispute,
   recordOffline,
   recordOfflineIn,
+  closeOpenCheckout,
+  afterRefund,
   lineParams,
   waive,
   voidPayment,

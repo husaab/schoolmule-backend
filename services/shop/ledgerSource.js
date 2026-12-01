@@ -19,10 +19,14 @@ sources.register('shop_order', {
   closeOldPagesFirst: true,
   onPaid: lifecycle.onPaid,
   onExpired: lifecycle.onExpired,
+  // A full refund cancels the order; its stock comes back when the office ticked it.
+  onRefunded: lifecycle.onRefunded,
   beforeCheckout: lifecycle.beforeCheckout,
   checkoutExpiresAt: lifecycle.checkoutExpiresAt,
   publicView: orderView.decorate,
   sweep: lifecycle.sweep,
+  // Unpaid pay-at-the-office orders (reminder, then expiry) and the daily summary.
+  hourly: lifecycle.hourly,
   imageUrl: imageStore.publicUrl,
 });
 

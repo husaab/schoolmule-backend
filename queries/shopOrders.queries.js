@@ -9,11 +9,21 @@ const ORDER_COLUMNS = `
   o.order_id, o.school, o.livemode, o.order_number, o.public_token, o.client_key, o.status, o.method, o.fulfilment,
   o.buyer_name, o.buyer_email, o.buyer_phone, o.parent_user_id, o.student_name, o.student_grade, o.note, o.tax_mode,
   o.subtotal_cents, o.tax_cents, o.total_cents, o.charge_id, o.pay_by, o.hold_until, o.cancelled_at, o.cancel_reason,
+  o.office_note, o.ready_at, o.handed_over_at, o.reminded_at, o.cancel_note, o.cancelled_by,
   o.created_at, o.updated_at
 `;
 
+/**
+ * The orders that reached the office (alias o): every pay-at-the-office
+ * order, and card orders once paid. A card order still waiting for its
+ * payment, and one cancelled because it was never paid, are in none of the
+ * office's screens, counts or emails. The one place this rule is written.
+ */
+const OFFICE_SEES = `(o.status <> 'awaiting_payment' AND (o.status <> 'cancelled' OR o.cancel_reason IS DISTINCT FROM 'unpaid'))`;
+
 const shopOrderQueries = {
   ORDER_COLUMNS,
+  OFFICE_SEES,
 
   // ─── The storefront ────────────────────────────────────────────────
 
@@ -91,10 +101,14 @@ const shopOrderQueries = {
     VALUES ($1, $2, $3, $4, clock_timestamp())
   `,
 
-  /** A stock change an order made (reason 'order', or 'expire' when it gave the stock back). */
+  /**
+   * A stock change an order made: reason 'order' (placed), 'swap' (a size
+   * changed), or the stock given back ('expire', 'cancel', 'refund'). $7 the
+   * staff member who made it (null for the family or the worker).
+   */
   insertOrderMovement: `
-    INSERT INTO shop_stock_movements (school, variant_id, delta, resulting_qty, reason, order_id, created_at)
-    VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp())
+    INSERT INTO shop_stock_movements (school, variant_id, delta, resulting_qty, reason, order_id, user_id, created_at)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp())
   `,
 
   // ─── After it is placed ────────────────────────────────────────────
@@ -113,7 +127,8 @@ const shopOrderQueries = {
 
   selectOrderLines: `
     SELECT line_id, order_id, product_id, variant_id, product_name, variant_label, image_path, unit_price_cents, quantity,
-           amount_cents, tax_cents, tax_name, tax_rate_milli, tax_included, student_id, student_name, sort_order
+           amount_cents, tax_cents, tax_name, tax_rate_milli, tax_included, student_id, student_name, sort_order,
+           handed_over_qty, handed_over_at, handed_over_by
       FROM shop_order_lines
      WHERE order_id = $1
      ORDER BY sort_order, line_id
@@ -126,11 +141,15 @@ const shopOrderQueries = {
     RETURNING *
   `,
 
-  /** What the order took from each counted size, by size id (the order stock is given back in). */
-  selectTakenStock: `
+  /**
+   * What the order still holds of each counted size: everything it took
+   * (placed, swapped to) less everything it gave back (swapped from, put back
+   * when cancelled or refunded), by size id (the order stock is given back in).
+   */
+  selectHeldStock: `
     SELECT variant_id, (-SUM(delta))::int AS quantity
       FROM shop_stock_movements
-     WHERE order_id = $1 AND reason = 'order'
+     WHERE order_id = $1
      GROUP BY variant_id
     HAVING -SUM(delta) > 0
      ORDER BY variant_id
@@ -143,8 +162,10 @@ const shopOrderQueries = {
     RETURNING stock_qty
   `,
 
+  /** $2 the reason (unpaid, hold_expired, office, refunded), $3 the office's note for the family, $4 who. */
   cancelOrder: `
-    UPDATE shop_orders SET status = 'cancelled', cancelled_at = now(), cancel_reason = $2, updated_at = now()
+    UPDATE shop_orders SET status = 'cancelled', cancelled_at = now(), cancel_reason = $2, cancel_note = $3, cancelled_by = $4,
+                           updated_at = now()
      WHERE order_id = $1
   `,
 

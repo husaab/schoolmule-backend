@@ -268,7 +268,10 @@ const voidPayment = action('payment removed', (base, body, req) => {
   return charges.voidPayment({ ...base, paymentId: req.params.paymentId });
 });
 
-const refund = action('refund issued', (base, body) => charges.refund({ ...base, amountCents: body.amountCents ?? null, note: body.note }));
+// `restock`: a shop order's items back in stock on a full refund (the shop decides; ignored for anything else).
+const refund = action('refund issued', (base, body) => charges.refund({
+  ...base, amountCents: body.amountCents ?? null, note: body.note, restock: body.restock === true,
+}));
 
 const sendLink = action('payment link sent', (base) => charges.sendPaymentLink(base));
 

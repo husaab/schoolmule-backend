@@ -20,8 +20,14 @@
 //   beforeCheckout(charge)      may refuse to open a Stripe page (throws)
 //   checkoutExpiresAt(charge)   when a new Stripe page should expire (epoch
 //                               seconds), or null for the ledger's default
+//   onRefunded(tx, charge, { newRefund, amountCents, restock, userId })
+//                       a refund is on the charge (made here, or found in the
+//                       school's Stripe Dashboard), inside the same
+//                       transaction, the charge recomputed. `restock` is the
+//                       office's "put the items back" on a refund made here.
 //   publicView(row, view)       adds to what the family's link shows
 //   sweep({ client })           the payments worker's five-minute pass
+//   hourly({ client, now })     the payments worker's hourly pass
 //   imageUrl(path)              a line's photo as a public URL
 
 const logger = require('../../logger');
@@ -55,6 +61,9 @@ function of(type) {
 /** Every registered source with a sweep. */
 const withSweeps = () => [...registered.values()].filter((s) => typeof s.sweep === 'function');
 
+/** Every registered source with an hourly pass. */
+const withHourly = () => [...registered.values()].filter((s) => typeof s.hourly === 'function');
+
 /** A charge line's photo, as a public URL (null without one, or without a source that stores photos). */
 function imageUrl(path) {
   if (!path) return null;
@@ -64,4 +73,4 @@ function imageUrl(path) {
   return null;
 }
 
-module.exports = { register, of, withSweeps, imageUrl, BUILT_IN };
+module.exports = { register, of, withSweeps, withHourly, imageUrl, BUILT_IN };

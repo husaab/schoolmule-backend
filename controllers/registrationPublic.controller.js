@@ -395,8 +395,9 @@ const startPayment = async (req, res) => {
   try {
     const found = await charges.publicView(req.params.token);
     if (!found) {
-      if (await shopOrderView.isCancelled(req.params.token)) {
-        return res.status(409).json({ status: 'failed', code: 'ORDER_CANCELLED', message: shopLifecycle.ORDER_CANCELLED });
+      const reason = await shopOrderView.cancelledReason(req.params.token);
+      if (reason) {
+        return res.status(409).json({ status: 'failed', code: 'ORDER_CANCELLED', message: shopLifecycle.cancelledMessage(reason) });
       }
       return res.status(404).json({ status: 'failed', message: 'Payment not found' });
     }

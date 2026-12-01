@@ -20,11 +20,12 @@ const CHARGE_JOINS = `
   LEFT JOIN students_all st ON st.student_id = c.student_id
 `;
 // A shop order a guest placed names its student in words (no student record).
+// A shop order's status is the office's (none while a card order waits for its payment).
 const CHARGE_EXTRAS = `
   f.title AS form_title, f.slug AS form_slug, r.title AS request_title, r.description AS request_description,
   to_char(r.due_date, 'YYYY-MM-DD') AS due_date, r.allow_offline AS request_allow_offline,
   COALESCE(st.name, so.student_name) AS student_name, COALESCE(st.grade::text, so.student_grade) AS student_grade,
-  so.order_number
+  so.order_number, CASE WHEN so.status = 'awaiting_payment' THEN NULL ELSE so.status END AS order_status
 `;
 
 /** Totals over a group of charges (alias c): how many, how many settled, the money. */
