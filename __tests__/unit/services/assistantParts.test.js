@@ -116,6 +116,10 @@ describe('the site guide', () => {
     expect(top('how do I omit a student from class average')).toBe('class-average-exclusion');
     expect(top('daily attendance')).toBe('general-attendance');
     expect(top('invite a teacher')).toBe('users');
+    // The parent portal's staff list is edited in Admin Panel → Staff Directory, not on Users or Students.
+    expect(top('how do i add to staff directory for al haadi academy')).toBe('staff-directory');
+    expect(top('edit the staff directory parents see')).toBe('staff-directory');
+    expect(guide.find('staff directory', { parent: true })[0].entry.id).toBe('parent-staff');
   });
 
   it('gives a button only for a clear match, and never matches on filler words', () => {
