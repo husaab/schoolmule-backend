@@ -39,10 +39,10 @@ describe("a second school's admin", () => {
     expect(res.body.data).toMatchObject({ name: null, displayName: 'Playground School Shop', holdDays: 7, taxRates: [] });
     expect((await expectStatus(theirs('get', '/api/shop/categories'), 200)).body.data).toEqual([]);
     res = await expectStatus(theirs('get', '/api/shop/products'), 200);
-    expect(res.body.data).toEqual({ products: [], counts: { active: 0, draft: 0, archived: 0 } });
+    expect(res.body.data).toEqual({ products: [], counts: { active: 0, draft: 0, archived: 0 }, shop: { path: null, open: false } });
     expect((await expectStatus(theirs('get', '/api/shop/stock'), 200)).body.data).toEqual([]);
     res = await expectStatus(theirs('get', '/api/shop/summary'), 200);
-    expect(res.body.data).toEqual({ products: { active: 0, draft: 0, archived: 0 }, lowStock: 0, soldOut: 0 });
+    expect(res.body.data).toEqual({ products: { active: 0, draft: 0, archived: 0 }, lowStock: 0, soldOut: 0, shop: { path: null, open: false } });
     expect((await theirs('get', `/api/shop/products/${product.productId}`)).status).toBe(404);
     expect((await theirs('get', `/api/shop/stock/${variantId}/history`)).status).toBe(404);
   });

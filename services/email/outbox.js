@@ -51,6 +51,8 @@ const HANDLERS = {
   payment_link: () => require('../payments/emails').linkHandler,
   payment_refund: () => require('../payments/emails').refundHandler,
   payment_request: () => require('../payments/emails').requestHandler,
+  shop_order_received: () => require('../shop/orderEmails').receivedHandler,
+  shop_order_new: () => require('../shop/orderEmails').placedHandler,
 };
 
 // Refusals that a retry can't fix (a bad address, a misconfigured sender or key).

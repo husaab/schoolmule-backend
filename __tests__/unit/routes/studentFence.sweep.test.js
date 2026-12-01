@@ -51,6 +51,9 @@ const UNFENCED_ROUTES = [
   'POST /api/registration/public/payments/:token/checkout',       // a family's payment link: open Stripe's page, rate limited
   'POST /api/payments/stripe/webhook',                            // Stripe's webhook (signature over the raw body)
   'GET /api/shop/local-images/*path',                             // shop product photos on local disk: public like their bucket; mounted only when SHOP_IMAGES_LOCAL_DIR is set (development, tests)
+  'GET /api/shop/public/:schoolSlug',                             // the public shop (checks an optional PARENT or shop-staff token itself), rate limited
+  'POST /api/shop/public/:schoolSlug/quote',                      // the public shop: price a cart, rate limited
+  'POST /api/shop/public/:schoolSlug/orders',                     // the public shop: place an order (honeypot), rate limited
   'GET /api/registration/google/callback',                        // Google OAuth redirect (signed state)
   'GET /api/finance/qbo/callback',                                // Intuit OAuth redirect (signed state)
   'GET /api/schedule/public/:schoolSlug/:shareToken',             // shared schedule link

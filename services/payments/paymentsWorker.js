@@ -21,6 +21,7 @@ const connect = require('./connect');
 const events = require('./events');
 const charges = require('./charges');
 const requests = require('./requests');
+const sources = require('./sources');
 const chargeQueries = require('../../queries/charges.queries');
 
 const DEFAULT_INTERVAL_MS = 5000;
@@ -120,6 +121,23 @@ async function checkStaleCheckouts({ client = stripeClient.clientFromEnv() } = {
   return rows.length;
 }
 
+/**
+ * Each source's own pass (the shop: card orders not paid in time are
+ * cancelled). One failing does not stop the others.
+ * @returns { [sourceType]: what its sweep answered }
+ */
+async function runSourceSweeps({ client = stripeClient.clientFromEnv() } = {}) {
+  const done = {};
+  for (const source of sources.withSweeps()) {
+    try {
+      done[source.type] = await source.sweep({ client });
+    } catch (error) {
+      logger.error({ sourceType: source.type, err: error }, 'Payments: a source’s sweep failed');
+    }
+  }
+  return done;
+}
+
 let lastStaleCheck = 0;
 const STALE_CHECK_MS = 5 * 60 * 1000;
 
@@ -128,6 +146,7 @@ async function checkStaleIfDue({ client, now = Date.now() } = {}) {
   lastStaleCheck = now;
   const looked = await checkStaleCheckouts({ client });
   await charges.fillMissingFees({ client });
+  await runSourceSweeps({ client });
   return looked;
 }
 
@@ -171,7 +190,7 @@ function startWorker(intervalMs = DEFAULT_INTERVAL_MS) {
         disabledReason = 'the payments migrations have not been applied';
         stopWorker();
         logger.error(
-          { migrations: ['payments_stripe_connect_migration.sql', 'payments_stripe_events_migration.sql', 'payments_form_charges_migration.sql', 'payments_requests_migration.sql'] },
+          { migrations: ['payments_stripe_connect_migration.sql', 'payments_stripe_events_migration.sql', 'payments_form_charges_migration.sql', 'payments_requests_migration.sql', 'shop_orders_migration.sql'] },
           'Payments worker disabled: tables are missing. Apply the migrations and restart.',
         );
         return;
@@ -202,6 +221,8 @@ module.exports = {
   drainAll,
   refreshAllAccounts,
   checkStaleCheckouts,
+  checkStaleIfDue,
+  runSourceSweeps,
   runDailyIfDue,
   MAX_ATTEMPTS,
   isDisabled: () => disabledReason,

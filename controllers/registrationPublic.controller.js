@@ -5,6 +5,8 @@ const schoolYearQueries = require('../queries/schoolYear.queries');
 const googleSheetsQueries = require('../queries/googleSheets.queries');
 const logger = require('../logger');
 const charges = require('../services/payments/charges');
+const shopOrderView = require('../services/shop/orderView');
+const shopLifecycle = require('../services/shop/lifecycle');
 const { priceSelection, summaryAnswer, publicPaymentConfig, PaymentFieldError } = require('../services/payments/paymentField');
 const taxSettings = require('../services/payments/taxSettings');
 
@@ -334,16 +336,25 @@ const failPayment = (res, error, action) => {
   return res.status(502).json({ status: 'failed', message: 'Stripe could not complete that. Please try again in a moment.' });
 };
 
+/** A shop order cancelled unpaid has no charge any more: its link answers from the order's own copy. */
+async function cancelledOrder(res, token) {
+  const view = await shopOrderView.cancelledView(token);
+  if (view) return res.status(200).json({ status: 'success', data: view });
+  return res.status(404).json({ status: 'failed', message: 'Payment not found' });
+}
+
 /**
  * GET /api/registration/public/payments/:token
  * What the family owes and has paid. Coming back from Stripe (?session_id=…),
  * the payment is checked with Stripe at once rather than waiting for the
- * webhook, so the page can say "Paid" straight away.
+ * webhook, so the page can say "Paid" straight away. A shop order's link
+ * also shows the order (`order`); a card order whose time is up is
+ * cancelled here rather than at the next sweep.
  */
 const getPayment = async (req, res) => {
   try {
     let found = await charges.publicView(req.params.token);
-    if (!found) return res.status(404).json({ status: 'failed', message: 'Payment not found' });
+    if (!found) return cancelledOrder(res, req.params.token);
     const sessionId = String(req.query.session_id || '');
     const owed = found.row.status === 'unpaid' || found.row.status === 'partially_paid';
     if (owed && /^cs_[A-Za-z0-9_]+$/.test(sessionId)) {
@@ -357,6 +368,16 @@ const getPayment = async (req, res) => {
         // The webhook and the safety net will still record it.
         logger.warn({ err: error.message, chargeId: found.row.charge_id }, 'Payments: return-page check with Stripe failed');
       }
+    }
+    const order = found.view.order;
+    if (order && order.status === 'awaiting_payment' && order.payBy && new Date(order.payBy).getTime() <= Date.now()) {
+      try {
+        await shopLifecycle.cancelUnpaid(found.row.shop_order_id);
+      } catch (error) {
+        logger.warn({ err: error.message, chargeId: found.row.charge_id }, 'Shop: could not cancel an unpaid order from its link; the sweep will');
+      }
+      found = await charges.publicView(req.params.token);
+      if (!found) return cancelledOrder(res, req.params.token);
     }
     return res.status(200).json({ status: 'success', data: found.view });
   } catch (error) {
@@ -373,7 +394,12 @@ const getPayment = async (req, res) => {
 const startPayment = async (req, res) => {
   try {
     const found = await charges.publicView(req.params.token);
-    if (!found) return res.status(404).json({ status: 'failed', message: 'Payment not found' });
+    if (!found) {
+      if (await shopOrderView.isCancelled(req.params.token)) {
+        return res.status(409).json({ status: 'failed', code: 'ORDER_CANCELLED', message: shopLifecycle.ORDER_CANCELLED });
+      }
+      return res.status(404).json({ status: 'failed', message: 'Payment not found' });
+    }
     const ui = req.body?.ui === 'embedded' ? 'embedded' : 'hosted';
     const opened = await charges.openCheckout(found.row.charge_id, { ui });
     return res.status(200).json({
@@ -396,4 +422,7 @@ module.exports = {
   submitForm,
   getPayment,
   startPayment,
+  // The shop's public routes read the same viewer.
+  signedInParent,
+  childrenOf,
 };

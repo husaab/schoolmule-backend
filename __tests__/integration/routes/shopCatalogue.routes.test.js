@@ -91,15 +91,19 @@ describe('shop settings', () => {
       taxMode: 'added',
       canTakeCards: false,
       taxRates: [],
+      // The school has no link name in this suite, so its shop has no page yet.
+      shopPath: null,
+      productsOnSale: 0,
     });
     expect((await pool().query('SELECT 1 FROM shop_settings')).rowCount).toBe(0);
   });
 
-  it('saves the fields sent, keeps the rest, strips HTML and ignores isOpen', async () => {
+  // Opening and closing (isOpen) is shopStorefront.routes.test.js.
+  it('saves the fields sent, keeps the rest and strips HTML', async () => {
     let res = await expectStatus(putSettings({
       name: '  <b>Falcons</b> Spirit Shop ', intro: '<p>Welcome!</p>', closedMessage: '', pickupNote: 'Front office, 8 to 4',
       whoCanOrder: 'families', offerPickup: true, offerSendHome: false, allowOffline: false, holdDays: 14,
-      notifyMode: 'daily', notifyExtraEmails: ['Bursar@Example.com'], taxMode: 'included', isOpen: true,
+      notifyMode: 'daily', notifyExtraEmails: ['Bursar@Example.com'], taxMode: 'included',
     }), 200);
     expect(res.body.data).toMatchObject({
       isOpen: false, name: 'Falcons Spirit Shop', displayName: 'Falcons Spirit Shop', intro: 'Welcome!', closedMessage: null,
@@ -555,7 +559,7 @@ describe('products', () => {
       expect(data.counts).toEqual(counts);
       expect(data.products.map((p) => p.name)).toEqual(['Navy Hoodie', 'Gym shorts', 'Old hoodie 50% off', 'Cap']);
       data = await list('?status=active');
-      expect(data).toEqual({ products: [expect.objectContaining({ productId: hoodie.productId })], counts });
+      expect(data).toEqual({ products: [expect.objectContaining({ productId: hoodie.productId })], counts, shop: { path: null, open: false } });
       data = await list('?status=draft');
       expect(data.products.map((p) => p.name)).toEqual(['Gym shorts', 'Cap']);
       data = await list('?q=HOODIE');

@@ -26,6 +26,10 @@ const officePayments = require('../services/payments/officePayments');
 
 // ─── Helpers ──────────────────────────────────────────────────────────
 
+// Link names a form can't have: the school's shop lives at /<school>/shop.
+const RESERVED_SLUGS = new Set(['shop']);
+const RESERVED_SLUG_MESSAGE = 'That link name is used by the school shop. Choose another.';
+
 function slugify(text) {
   return text
     .toLowerCase()
@@ -160,7 +164,8 @@ const createForm = async (req, res) => {
     let slug = slugify(title);
     const nilUUID = '00000000-0000-0000-0000-000000000000';
     const { rows: existing } = await db.query(registrationQueries.checkSlugExists, [school, slug, nilUUID]);
-    if (existing.length > 0) {
+    // A reserved name is treated as taken.
+    if (existing.length > 0 || RESERVED_SLUGS.has(slug)) {
       slug = `${slug}-${Date.now()}`;
     }
 
@@ -189,6 +194,10 @@ const updateForm = async (req, res) => {
     let slug = customSlug ? slugify(customSlug) : slugify(title);
     if (!slug) {
       return res.status(400).json({ status: 'failed', message: 'Slug cannot be empty' });
+    }
+
+    if (RESERVED_SLUGS.has(slug)) {
+      return res.status(409).json({ status: 'failed', code: 'SLUG_RESERVED', message: RESERVED_SLUG_MESSAGE });
     }
 
     // Ensure uniqueness (excluding current form)

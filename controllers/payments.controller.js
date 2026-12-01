@@ -1,7 +1,8 @@
 // controllers/payments.controller.js
 //
 // HTTP surface for Finance → Payments: the school's Stripe connection, the
-// overview, the ledger (every charge, from forms and payment requests) with
+// overview, the ledger (every charge, from forms, payment requests and shop
+// orders) with
 // the office's actions, payment requests, payouts, and the school's tax
 // settings. Everything here needs the `finance` permission
 // (routes/payments.routes.js).
@@ -13,6 +14,7 @@ const connect = require('../services/payments/connect');
 const charges = require('../services/payments/charges');
 const requests = require('../services/payments/requests');
 const taxSettings = require('../services/payments/taxSettings');
+const shopSettings = require('../services/shop/settings');
 const chargeQueries = require('../queries/charges.queries');
 const { formatCents } = require('../services/payments/paymentField');
 const { paidWith } = require('../services/payments/emails');
@@ -150,7 +152,7 @@ const getSummary = async (req, res) => {
   }
 };
 
-const SOURCES = { form: 'form_submission', request: 'request' };
+const SOURCES = { form: 'form_submission', request: 'request', shop: 'shop_order' };
 const TAX_FILTERS = new Set(['taxed', 'untaxed']);
 const uuidOrNull = (value) => (UUID_RE.test(String(value || '')) ? value : null);
 
@@ -315,6 +317,15 @@ const toStats = (row) => ({
   waivedCents: Number(row.waived_cents) || 0,
 });
 
+/** The shop's name ("Al Haadi Academy Shop"), for its collection on the overview. */
+async function shopTitle(school) {
+  const [{ rows: [row] }, { rows: [schoolRow] }] = await Promise.all([
+    db.query('SELECT name FROM shop_settings WHERE school = $1', [school]),
+    db.query('SELECT name FROM schools WHERE school_code = $1', [school]),
+  ]);
+  return shopSettings.displayNameOf(row, schoolRow?.name);
+}
+
 /**
  * GET /api/payments/overview: one call for the Overview tab. The tiles, money
  * in per month, every form and request with how far along it is, and the
@@ -325,13 +336,18 @@ const getOverview = async (req, res) => {
     const school = req.user.school;
     const livemode = livemodeOf();
     const { months, from } = recentMonths();
-    const [{ rows: [summary] }, { rows: monthRows }, { rows: formRows }, requestList, { rows: activity }] = await Promise.all([
+    const [{ rows: [summary] }, { rows: monthRows }, { rows: formRows }, requestList, { rows: activity }, { rows: [shopRow] }] = await Promise.all([
       db.query(chargeQueries.summary, [school, livemode, monthStart()]),
       db.query(chargeQueries.overviewMonths, [school, livemode, from]),
       db.query(chargeQueries.overviewForms, [school, livemode]),
       requests.list({ school, livemode }),
       db.query(chargeQueries.overviewActivity, [school, livemode]),
+      db.query(chargeQueries.overviewShop, [school, livemode]),
     ]);
+    // The shop's orders are one collection, under the shop's name.
+    const shop = shopRow ? [{
+      source: 'shop', id: 'shop', title: await shopTitle(school), slug: null, dueDate: null, createdAt: shopRow.last_at, stats: toStats(shopRow),
+    }] : [];
     const byMonth = new Map(monthRows.map((r) => [r.month, r]));
     return ok(res, {
       summary: toSummary(summary),
@@ -353,6 +369,7 @@ const getOverview = async (req, res) => {
         ...formRows.map((r) => ({
           source: 'form', id: r.form_id, title: r.title, slug: r.slug, dueDate: null, createdAt: r.last_at, stats: toStats(r),
         })),
+        ...shop,
       ].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, 12),
       activity: activity.map((a) => ({
         paymentId: a.payment_id,
@@ -363,6 +380,7 @@ const getOverview = async (req, res) => {
         createdAt: a.created_at,
         title: a.form_title || a.request_title || a.description,
         sourceType: a.source_type,
+        orderNumber: a.order_number ?? null,
         studentName: a.student_name,
         payerEmail: a.payer_email,
         paidWith: ['card', 'cash', 'cheque', 'other'].includes(a.kind) ? paidWith(a) : null,

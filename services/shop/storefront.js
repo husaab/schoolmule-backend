@@ -1,0 +1,136 @@
+// services/shop/storefront.js
+//
+// The public shop (PublicShop, GET /api/shop/public/:schoolSlug): the
+// shop's name and words, how families can get and pay for an order, and
+// its products on sale with their visible sizes.
+//
+// Rules this module keeps:
+//   - A closed shop shows no products, except to the school's own staff who
+//     hold `shop` (a preview: open stays false, nothing can be ordered).
+//   - Only products on sale, and only their sizes that aren't hidden and
+//     have a price; a product with no such size doesn't appear.
+//   - Stock is never shown as a number above 3 (pricing.stockView).
+//   - A product the viewer can't order still shows, with why (`blocked`):
+//     closed (its order-by date passed), sold_out (every size is out), or
+//     sign_in (signed-in families only), in that order.
+
+const db = require('../../config/database');
+const q = require('../../queries/shop.queries');
+const charges = require('../payments/charges');
+const imageStore = require('./imageStore');
+const { DEFAULTS, displayNameOf } = require('./settings');
+const { ONE_SIZE } = require('./catalog');
+const { stockView, mayOrder } = require('./pricing');
+const { torontoDate } = require('./common');
+
+const groupBy = (rows, key) => rows.reduce((map, row) => {
+  if (!map.has(row[key])) map.set(row[key], []);
+  map.get(row[key]).push(row);
+  return map;
+}, new Map());
+
+/** The shop's settings row, or the defaults before the office first saves. */
+async function settingsOf(school, conn = db) {
+  const { rows: [row] } = await conn.query(q.selectSettings, [school]);
+  return row || DEFAULTS;
+}
+
+function toPublicProduct(row, { images, variants, settings, viewer, today }) {
+  const visible = variants
+    .filter((v) => !v.is_hidden && (v.price_cents ?? row.price_cents) != null)
+    .map((v) => {
+      const view = stockView(v.stock_qty, row.max_per_order);
+      return {
+        variantId: v.variant_id,
+        label: row.has_sizes ? v.label : ONE_SIZE,
+        priceCents: v.price_cents ?? row.price_cents,
+        stock: view.stock,
+        left: view.left,
+        maxQuantity: view.maxQuantity,
+      };
+    });
+  if (visible.length === 0) return null;
+  const prices = visible.map((v) => v.priceCents);
+  const closed = Boolean(row.order_by && row.order_by < today);
+  const soldOut = visible.every((v) => v.stock === 'out');
+  let blocked = null;
+  if (closed) blocked = 'closed';
+  else if (soldOut) blocked = 'sold_out';
+  else if (!mayOrder(viewer, settings.who_can_order, row.who_can_order)) blocked = 'sign_in';
+  return {
+    productId: row.product_id,
+    name: row.name,
+    description: row.description,
+    categoryId: row.category_id,
+    images: images.map((i) => ({ url: imageStore.publicUrl(i.path), thumbUrl: imageStore.publicUrl(i.thumb_path), alt: i.alt })),
+    hasSizes: row.has_sizes,
+    variants: visible,
+    priceRange: { minCents: Math.min(...prices), maxCents: Math.max(...prices) },
+    tax: row.tax_rate_id && row.tax_name ? { name: row.tax_name, rateMilli: row.tax_rate_milli } : null,
+    maxPerOrder: row.max_per_order,
+    orderBy: row.order_by,
+    availabilityNote: row.availability_note,
+    blocked,
+  };
+}
+
+/** Products on sale with a size to show, in the office's order; and the categories they use, in theirs. */
+async function productsOnShow(school, settings, viewer) {
+  const { rows } = await db.query(q.selectProducts, [school, 'active', null]);
+  if (rows.length === 0) return { products: [], categories: [] };
+  const ids = rows.map((r) => r.product_id);
+  const [{ rows: imageRows }, { rows: variantRows }, { rows: categoryRows }] = await Promise.all([
+    db.query(q.selectImagesOf, [ids]),
+    db.query(q.selectVariantsOf, [ids]),
+    db.query(q.selectCategories, [school]),
+  ]);
+  const images = groupBy(imageRows, 'product_id');
+  const variants = groupBy(variantRows, 'product_id');
+  const today = torontoDate();
+  const products = rows
+    .map((row) => toPublicProduct(row, {
+      images: images.get(row.product_id) || [], variants: variants.get(row.product_id) || [], settings, viewer, today,
+    }))
+    .filter(Boolean);
+  const used = new Set(products.map((p) => p.categoryId).filter(Boolean));
+  const categories = categoryRows.filter((c) => used.has(c.category_id)).map((c) => ({ categoryId: c.category_id, name: c.name }));
+  return { products, categories };
+}
+
+/**
+ * PublicShop for a school ({ school_code, name, slug }). `viewer` is
+ * { signedIn, name, email, children }; `staff` says the caller is the
+ * school's own staff with `shop` (a closed shop is then a preview).
+ */
+async function publicShop({ school, viewer, staff = false }) {
+  const [settings, pay] = await Promise.all([settingsOf(school.school_code), charges.availability(school.school_code)]);
+  const open = Boolean(settings.is_open);
+  const preview = !open && Boolean(staff);
+  const card = Boolean(pay.online);
+  const office = Boolean(settings.allow_offline);
+  const shown = open || preview ? await productsOnShow(school.school_code, settings, viewer) : { products: [], categories: [] };
+  return {
+    open,
+    preview,
+    schoolName: school.name,
+    schoolSlug: school.slug,
+    name: displayNameOf(settings, school.name),
+    intro: settings.intro,
+    closedMessage: settings.closed_message,
+    viewer: {
+      signedIn: Boolean(viewer.signedIn),
+      name: viewer.name || null,
+      email: viewer.email || null,
+      children: viewer.children || [],
+    },
+    whoCanOrder: settings.who_can_order,
+    fulfilment: { pickup: settings.offer_pickup, sendHome: settings.offer_send_home, pickupNote: settings.pickup_note },
+    paying: { card, office, holdDays: settings.hold_days, testMode: pay.client ? !pay.client.livemode : true },
+    canTakeOrders: open && (card || office),
+    taxMode: settings.tax_mode,
+    categories: shown.categories,
+    products: shown.products,
+  };
+}
+
+module.exports = { publicShop, settingsOf };

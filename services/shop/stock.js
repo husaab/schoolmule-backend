@@ -14,6 +14,7 @@
 const db = require('../../config/database');
 const q = require('../../queries/shop.queries');
 const imageStore = require('./imageStore');
+const { link } = require('./settings');
 const {
   ShopError, inTransaction, optionalText, isUuid,
 } = require('./common');
@@ -119,15 +120,16 @@ async function history(school, variantId) {
   return rows.map(toMovement);
 }
 
-/** GET /api/shop/summary */
+/** GET /api/shop/summary: the counts, and the shop's link and whether it is open. */
 async function summary(school) {
-  const [{ rows: counts }, { rows: [stock] }] = await Promise.all([
+  const [{ rows: counts }, { rows: [stock] }, shop] = await Promise.all([
     db.query(q.countProductsByStatus, [school]),
     db.query(q.selectStockSummary, [school, LOW_STOCK_MAX]),
+    link(school),
   ]);
   const products = { active: 0, draft: 0, archived: 0 };
   for (const r of counts) products[r.status] = r.n;
-  return { products, lowStock: stock.low_stock, soldOut: stock.sold_out };
+  return { products, lowStock: stock.low_stock, soldOut: stock.sold_out, shop };
 }
 
 module.exports = {

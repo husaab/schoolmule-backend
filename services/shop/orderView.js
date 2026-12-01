@@ -1,0 +1,163 @@
+// services/shop/orderView.js
+//
+// A shop order on the family's link (/pay/<token>): PublicOrder, added to
+// the ledger's PublicPayment for an order's charge (decorate), and the
+// whole PublicPayment built from the order's own copy once a card order
+// was cancelled unpaid and its charge deleted (cancelledView).
+
+const db = require('../../config/database');
+const q = require('../../queries/shopOrders.queries');
+const shopQueries = require('../../queries/shop.queries');
+const tax = require('../payments/tax');
+const imageStore = require('./imageStore');
+const { DEFAULTS, displayNameOf, shopPathOf } = require('./settings');
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const isToken = (value) => UUID_RE.test(String(value || ''));
+
+/** "Falcons Shop order #1001": a shop order's charge, Stripe's page and the emails. */
+const orderTitle = (shopName, orderNumber) => `${shopName} order #${orderNumber}`.slice(0, 200);
+
+/** The one child every line is for, when there is exactly one. */
+function oneChild(lines) {
+  const names = [...new Set(lines.map((l) => l.student_name).filter(Boolean))];
+  return names.length === 1 && lines.every((l) => l.student_name) ? names[0] : null;
+}
+
+/** The children the lines are for, in the order they first appear. */
+const childrenNamed = (lines) => [...new Set(lines.map((l) => l.student_name).filter(Boolean))];
+
+/** "Polo shirt, navy · Youth M" (the size only when the product has sizes). */
+const lineLabel = (line) => (line.variant_label ? `${line.product_name} · ${line.variant_label}` : line.product_name);
+
+/** The shop's name, link and pickup note for an order. */
+async function shopFacts(order, { schoolName, schoolSlug }, conn = db) {
+  const { rows: [row] } = await conn.query(shopQueries.selectSettings, [order.school]);
+  const settings = row || DEFAULTS;
+  return {
+    shopName: displayNameOf(settings, schoolName),
+    shopPath: shopPathOf(schoolSlug),
+    pickupNote: settings.pickup_note || null,
+  };
+}
+
+/** PublicOrder. `balanceCents` is what is still owed on its charge (0 once cancelled). */
+function toPublicOrder(order, lines, { shopName, shopPath, pickupNote, balanceCents }) {
+  return {
+    orderNumber: order.order_number,
+    status: order.status,
+    placedAt: order.created_at,
+    shopName,
+    shopPath,
+    method: order.method,
+    fulfilment: order.fulfilment,
+    pickupNote: order.fulfilment === 'pickup' ? pickupNote : null,
+    buyerName: order.buyer_name,
+    studentName: order.student_name || oneChild(lines),
+    payBy: order.status === 'awaiting_payment' ? order.pay_by : null,
+    holdUntil: order.method === 'office' && order.status !== 'cancelled' && balanceCents > 0 ? order.hold_until : null,
+    cancelReason: order.status === 'cancelled' && order.cancel_reason === 'unpaid' ? 'unpaid' : null,
+    items: lines.map((l) => ({
+      name: l.product_name,
+      sizeLabel: l.variant_label || null,
+      quantity: l.quantity,
+      unitPriceCents: l.unit_price_cents,
+      amountCents: l.amount_cents,
+      thumbUrl: imageStore.publicUrl(l.image_path),
+      studentName: l.student_name || null,
+    })),
+  };
+}
+
+/** Is a card order's time up (it can't be paid any more)? */
+const isOverdue = (order, now = Date.now()) => order.status === 'awaiting_payment' && Boolean(order.pay_by) && new Date(order.pay_by).getTime() <= now;
+
+/**
+ * The ledger's hook for an order's charge (services/payments/sources.js):
+ * the order, the shop as its title and link, and no card form once its time
+ * is up.
+ */
+async function decorate(row, view) {
+  if (!row.shop_order_id) return;
+  const [{ rows: [order] }, { rows: lines }] = await Promise.all([
+    db.query(q.selectOrderById, [row.shop_order_id]),
+    db.query(q.selectOrderLines, [row.shop_order_id]),
+  ]);
+  if (!order) return;
+  const facts = await shopFacts(order, { schoolName: row.school_name, schoolSlug: row.school_slug });
+  view.formTitle = row.description;
+  view.formPath = facts.shopPath;
+  view.order = toPublicOrder(order, lines, { ...facts, balanceCents: view.balanceCents });
+  if (isOverdue(order)) view.canPayOnline = false;
+}
+
+/** A cancelled order's lines in the ledger's ChargeLine shape. */
+const toChargeLine = (l) => ({
+  lineId: l.line_id,
+  itemId: null,
+  label: lineLabel(l),
+  amountCents: l.amount_cents,
+  taxCents: l.tax_cents || 0,
+  taxName: l.tax_name || null,
+  taxRateMilli: l.tax_rate_milli ?? null,
+  taxIncluded: Boolean(l.tax_included),
+  quantity: l.quantity,
+  unitAmountCents: l.unit_price_cents,
+  imageUrl: imageStore.publicUrl(l.image_path),
+});
+
+/**
+ * The family's link once its order was cancelled and its charge deleted:
+ * the same PublicPayment shape, from the order's own copy, with
+ * status 'cancelled'. Null for any other token.
+ */
+async function cancelledView(token) {
+  if (!isToken(token)) return null;
+  const { rows: [order] } = await db.query(q.selectOrderByToken, [token]);
+  if (!order || order.status !== 'cancelled' || order.charge_id) return null;
+  const [{ rows: lines }, facts, { rows: [taxRow] }] = await Promise.all([
+    db.query(q.selectOrderLines, [order.order_id]),
+    shopFacts(order, { schoolName: order.school_name, schoolSlug: order.school_slug }),
+    db.query('SELECT tax_number FROM payment_settings WHERE school = $1', [order.school]),
+  ]);
+  const items = lines.map(toChargeLine);
+  return {
+    schoolName: order.school_name,
+    sourceType: 'shop_order',
+    formTitle: orderTitle(facts.shopName, order.order_number),
+    formPath: facts.shopPath,
+    requestDescription: null,
+    dueDate: null,
+    studentName: order.student_name || oneChild(lines),
+    allowOffline: order.method === 'office',
+    currency: 'cad',
+    lines: items,
+    amountCents: order.total_cents,
+    subtotalCents: order.subtotal_cents,
+    taxCents: order.tax_cents,
+    taxSummary: tax.summarize(items),
+    taxNumber: taxRow?.tax_number || null,
+    amountPaidCents: 0,
+    amountRefundedCents: 0,
+    balanceCents: 0,
+    status: 'cancelled',
+    paidAt: null,
+    chosenMethod: order.method === 'office' ? 'offline' : 'card',
+    canPayOnline: false,
+    card: null,
+    reference: String(order.order_id).slice(0, 8).toUpperCase(),
+    testMode: !order.livemode,
+    order: toPublicOrder(order, lines, { ...facts, balanceCents: 0 }),
+  };
+}
+
+/** Is this token a shop order that was cancelled (its charge gone)? */
+async function isCancelled(token) {
+  if (!isToken(token)) return false;
+  const { rows: [order] } = await db.query(q.selectOrderByToken, [token]);
+  return Boolean(order && order.status === 'cancelled');
+}
+
+module.exports = {
+  decorate, cancelledView, isCancelled, toPublicOrder, orderTitle, lineLabel, oneChild, childrenNamed, isOverdue, shopFacts,
+};
