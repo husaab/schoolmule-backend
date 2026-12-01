@@ -5,7 +5,10 @@
 // failing step is retried by us rather than by Stripe.
 //
 // Once per Toronto day it also re-reads every connected school's account, in
-// case an event never arrived, and clears out old handled events.
+// case an event never arrived, and clears out old handled events. Once in
+// each hour (Toronto time, at the first tick of the hour) it runs each
+// source's hourly pass (the shop: unpaid pay-at-the-office orders and the
+// daily summary).
 //
 // A process only ever claims events of its own Stripe mode: a backend with a
 // test key (any local one) never touches a live event.
@@ -32,9 +35,14 @@ const UNDEFINED_TABLE = '42P01';
 let timer = null;
 let draining = false;
 let lastDailyDate = null;
+let lastHour = null;
 let disabledReason = null;
 
 const torontoDate = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Toronto' });
+/** "2026-12-01, 16": the Toronto day and hour. */
+const torontoHour = (now = new Date()) => new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/Toronto', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23',
+}).format(now);
 
 /** Worth another try later? Stripe saying "no" to the request itself is not. */
 const isPermanent = (error) => error?.name === 'StripeApiError' && error.retryable === false;
@@ -138,6 +146,32 @@ async function runSourceSweeps({ client = stripeClient.clientFromEnv() } = {}) {
   return done;
 }
 
+/**
+ * Each source's hourly pass. One failing does not stop the others.
+ * @returns { [sourceType]: what its pass answered }
+ */
+async function runSourceHourly({ client = stripeClient.clientFromEnv(), now = new Date() } = {}) {
+  const done = {};
+  for (const source of sources.withHourly()) {
+    try {
+      done[source.type] = await source.hourly({ client, now });
+    } catch (error) {
+      logger.error({ sourceType: source.type, err: error }, 'Payments: a source’s hourly pass failed');
+    }
+  }
+  return done;
+}
+
+/** The hourly pass, at most once in each Toronto hour (several server instances may each run it; it is idempotent). */
+async function runHourlyIfDue({ client = stripeClient.clientFromEnv(), now = new Date() } = {}) {
+  const hour = torontoHour(now);
+  if (hour === lastHour) return false;
+  // Mark first so a failure does not make every tick retry it.
+  lastHour = hour;
+  await runSourceHourly({ client, now });
+  return true;
+}
+
 let lastStaleCheck = 0;
 const STALE_CHECK_MS = 5 * 60 * 1000;
 
@@ -185,12 +219,13 @@ function startWorker(intervalMs = DEFAULT_INTERVAL_MS) {
       await runDailyIfDue({ client });
       await drainAll({ client });
       await checkStaleIfDue({ client });
+      await runHourlyIfDue({ client });
     } catch (error) {
       if (error?.code === UNDEFINED_TABLE && !disabledReason) {
         disabledReason = 'the payments migrations have not been applied';
         stopWorker();
         logger.error(
-          { migrations: ['payments_stripe_connect_migration.sql', 'payments_stripe_events_migration.sql', 'payments_form_charges_migration.sql', 'payments_requests_migration.sql', 'shop_orders_migration.sql'] },
+          { migrations: ['payments_stripe_connect_migration.sql', 'payments_stripe_events_migration.sql', 'payments_form_charges_migration.sql', 'payments_requests_migration.sql', 'shop_orders_migration.sql', 'shop_office_migration.sql'] },
           'Payments worker disabled: tables are missing. Apply the migrations and restart.',
         );
         return;
@@ -223,9 +258,12 @@ module.exports = {
   checkStaleCheckouts,
   checkStaleIfDue,
   runSourceSweeps,
+  runSourceHourly,
+  runHourlyIfDue,
   runDailyIfDue,
   MAX_ATTEMPTS,
   isDisabled: () => disabledReason,
-  // Test hook: forget the last daily date.
+  // Test hooks: forget the last daily date, and the last hour.
   _resetDaily: () => { lastDailyDate = null; },
+  _resetHourly: () => { lastHour = null; },
 };

@@ -3371,3 +3371,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_charges_shop_order ON charges (shop_order_i
 ALTER TABLE charge_lines ADD COLUMN IF NOT EXISTS quantity INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE charge_lines ADD COLUMN IF NOT EXISTS unit_amount_cents INTEGER;
 ALTER TABLE charge_lines ADD COLUMN IF NOT EXISTS image_path TEXT;
+
+-- Shop: the office's tools (shop_office_migration.sql).
+ALTER TABLE shop_orders ADD COLUMN IF NOT EXISTS office_note   TEXT;
+ALTER TABLE shop_orders ADD COLUMN IF NOT EXISTS ready_at      TIMESTAMPTZ;
+ALTER TABLE shop_orders ADD COLUMN IF NOT EXISTS handed_over_at TIMESTAMPTZ;
+ALTER TABLE shop_orders ADD COLUMN IF NOT EXISTS reminded_at   TIMESTAMPTZ;
+ALTER TABLE shop_orders ADD COLUMN IF NOT EXISTS cancel_note   TEXT;
+ALTER TABLE shop_orders ADD COLUMN IF NOT EXISTS cancelled_by  UUID REFERENCES users(user_id) ON DELETE SET NULL;
+ALTER TABLE shop_order_lines ADD COLUMN IF NOT EXISTS handed_over_at TIMESTAMPTZ;
+ALTER TABLE shop_order_lines ADD COLUMN IF NOT EXISTS handed_over_by UUID REFERENCES users(user_id) ON DELETE SET NULL;
+ALTER TABLE shop_settings ADD COLUMN IF NOT EXISTS last_summary_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_shop_orders_hold ON shop_orders (hold_until) WHERE status IN ('new','ready') AND method = 'office';

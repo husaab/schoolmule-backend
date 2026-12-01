@@ -121,8 +121,11 @@ const localImage = (req, res) => {
   });
 };
 
+const getQr = handle('shop QR code', (c) => settings.qr(c.school));
+
 module.exports = {
-  getSettings, updateSettings,
+  handle, fail,
+  getSettings, updateSettings, getQr,
   listCategories, createCategory, renameCategory, deleteCategory, orderCategories,
   listProducts, createProduct, getProduct, updateProduct, saveVariants, setStatus, duplicateProduct, deleteProduct, orderProducts,
   receivePhoto, addPhoto, updatePhoto, deletePhoto, orderPhotos,

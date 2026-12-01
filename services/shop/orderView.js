@@ -2,8 +2,10 @@
 //
 // A shop order on the family's link (/pay/<token>): PublicOrder, added to
 // the ledger's PublicPayment for an order's charge (decorate), and the
-// whole PublicPayment built from the order's own copy once a card order
-// was cancelled unpaid and its charge deleted (cancelledView).
+// whole PublicPayment built from the order's own copy once an order was
+// cancelled unpaid and its charge deleted (cancelledView). An order
+// cancelled by a full refund keeps its charge, so its page is the ledger's
+// as usual.
 
 const db = require('../../config/database');
 const q = require('../../queries/shopOrders.queries');
@@ -41,8 +43,12 @@ async function shopFacts(order, { schoolName, schoolSlug }, conn = db) {
   };
 }
 
+/** Why a cancelled order was cancelled, as the family's page names it. */
+const CANCEL_REASONS = new Set(['unpaid', 'hold_expired', 'office', 'refunded']);
+
 /** PublicOrder. `balanceCents` is what is still owed on its charge (0 once cancelled). */
 function toPublicOrder(order, lines, { shopName, shopPath, pickupNote, balanceCents }) {
+  const cancelled = order.status === 'cancelled';
   return {
     orderNumber: order.order_number,
     status: order.status,
@@ -56,7 +62,10 @@ function toPublicOrder(order, lines, { shopName, shopPath, pickupNote, balanceCe
     studentName: order.student_name || oneChild(lines),
     payBy: order.status === 'awaiting_payment' ? order.pay_by : null,
     holdUntil: order.method === 'office' && order.status !== 'cancelled' && balanceCents > 0 ? order.hold_until : null,
-    cancelReason: order.status === 'cancelled' && order.cancel_reason === 'unpaid' ? 'unpaid' : null,
+    cancelReason: cancelled && CANCEL_REASONS.has(order.cancel_reason) ? order.cancel_reason : null,
+    cancelNote: cancelled ? order.cancel_note || null : null,
+    readyAt: order.ready_at || null,
+    handedOverAt: order.handed_over_at || null,
     items: lines.map((l) => ({
       name: l.product_name,
       sizeLabel: l.variant_label || null,
@@ -65,6 +74,7 @@ function toPublicOrder(order, lines, { shopName, shopPath, pickupNote, balanceCe
       amountCents: l.amount_cents,
       thumbUrl: imageStore.publicUrl(l.image_path),
       studentName: l.student_name || null,
+      handedOver: l.handed_over_qty || 0,
     })),
   };
 }
@@ -153,11 +163,17 @@ async function cancelledView(token) {
 
 /** Is this token a shop order that was cancelled (its charge gone)? */
 async function isCancelled(token) {
-  if (!isToken(token)) return false;
+  return Boolean(await cancelledReason(token));
+}
+
+/** Why the shop order with this token was cancelled ('unpaid' for one with no reason); null when it isn't. */
+async function cancelledReason(token) {
+  if (!isToken(token)) return null;
   const { rows: [order] } = await db.query(q.selectOrderByToken, [token]);
-  return Boolean(order && order.status === 'cancelled');
+  if (!order || order.status !== 'cancelled') return null;
+  return order.cancel_reason || 'unpaid';
 }
 
 module.exports = {
-  decorate, cancelledView, isCancelled, toPublicOrder, orderTitle, lineLabel, oneChild, childrenNamed, isOverdue, shopFacts,
+  decorate, cancelledView, isCancelled, cancelledReason, toPublicOrder, orderTitle, lineLabel, oneChild, childrenNamed, isOverdue, shopFacts,
 };
