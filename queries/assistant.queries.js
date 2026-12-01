@@ -73,6 +73,43 @@ module.exports = {
               self_serve, transcript_retention_days, updated_at
   `,
 
+  // ── The platform owner reads every conversation (Observe → Muley) ──
+  // $1 school or null, $2 view or null, $3 a LIKE pattern for the person's
+  // name or email (escaped) or null, $4/$5 the page's cursor (the last row's
+  // last_message_at as text, at full precision, and its id) or null, $6 limit.
+  selectAllConversations: `
+    SELECT c.conversation_id, c.school::text AS school, sc.name AS school_name, c.view, c.title,
+           c.created_at, c.last_message_at, c.last_message_at::text AS cursor_at,
+           u.user_id, u.first_name, u.last_name, u.username, u.email,
+           m.questions, m.tokens,
+           (SELECT count(*)::int FROM assistant_actions a
+             WHERE a.conversation_id = c.conversation_id AND a.status IN ('applied', 'undoing', 'undone')) AS changes_saved
+    FROM assistant_conversations c
+    JOIN users u ON u.user_id = c.user_id
+    LEFT JOIN schools sc ON sc.school_code::text = c.school::text
+    CROSS JOIN LATERAL (
+      SELECT count(*) FILTER (WHERE role = 'user')::int AS questions,
+             COALESCE(sum(COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)), 0)::int AS tokens
+      FROM assistant_messages WHERE conversation_id = c.conversation_id
+    ) m
+    WHERE ($1::text IS NULL OR c.school::text = $1)
+      AND ($2::text IS NULL OR c.view = $2)
+      AND ($3::text IS NULL OR concat_ws(' ', u.first_name, u.last_name, u.username, u.email) ILIKE $3)
+      AND ($4::timestamptz IS NULL OR (c.last_message_at, c.conversation_id) < ($4::timestamptz, $5::uuid))
+    ORDER BY c.last_message_at DESC, c.conversation_id DESC
+    LIMIT $6
+  `,
+
+  selectAnyConversation: `
+    SELECT c.conversation_id, c.school::text AS school, sc.name AS school_name, c.view, c.title,
+           c.created_at, c.last_message_at,
+           u.user_id, u.first_name, u.last_name, u.username, u.email
+    FROM assistant_conversations c
+    JOIN users u ON u.user_id = c.user_id
+    LEFT JOIN schools sc ON sc.school_code::text = c.school::text
+    WHERE c.conversation_id = $1
+  `,
+
   // ── Conversations ───────────────────────────────────────────
   insertConversation: `
     INSERT INTO assistant_conversations (school, user_id, view, school_year_id)

@@ -8,7 +8,8 @@
 //   turns           one message in, a stream of JSON lines out
 //   conversations   the caller's own, in their current view
 //   actions         apply, undo or dismiss a change Muley prepared
-//   platform/...    the platform owner switches a school on
+//   platform/...    the platform owner switches a school on, and reads
+//                   every school's conversations
 //
 // Students never reach this router (the student fence), and an admin "view
 // as" preview is refused: see middleware/requireAssistant.js.
@@ -48,5 +49,8 @@ router.get('/log', requireFullAdmin, assistant.getSchoolLog);
 router.get('/platform/settings', requirePlatformOwner, assistant.listSchoolSettings);
 router.get('/platform/settings/:school', requirePlatformOwner, assistant.getSchoolSettings);
 router.put('/platform/settings/:school', requirePlatformOwner, assistant.saveSchoolSettings);
+// Every school's conversations, and any one as the person saw it (each reading is audited).
+router.get('/platform/conversations', requirePlatformOwner, assistant.listAllConversations);
+router.get('/platform/conversations/:conversationId', requirePlatformOwner, assistant.getAnyConversation);
 
 module.exports = router;

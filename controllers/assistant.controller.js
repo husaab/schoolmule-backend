@@ -24,6 +24,7 @@ const multer = require('multer');
 const attachments = require('../services/assistant/attachments');
 const voice = require('../services/assistant/transcribe');
 const notice = require('../services/assistant/notice');
+const audit = require('../services/audit/auditLog');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NOT_FOUND = { status: 'failed', message: 'Conversation not found' };
@@ -457,10 +458,113 @@ const saveSchoolSettings = async (req, res) => {
   }
 };
 
+// ── The platform owner reads Muley's conversations (Observe → Muley) ──
+// Every school's, newest first, a page at a time; one opens as the person saw
+// it, and each opening is written to that school's audit log.
+
+const VIEWS = new Set(['ADMIN', 'TEACHER', 'PARENT']);
+/** A page's cursor: the last row's last_message_at (as Postgres wrote it) and its id. */
+const CURSOR = /^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}(?::?\d{2})?))\|([0-9a-f-]{36})$/i;
+const PAGE = 50;
+const MAX_PAGE = 100;
+
+const personOf = (row) => ({
+  userId: row.user_id,
+  name: [row.first_name, row.last_name].filter(Boolean).join(' ').trim() || row.username || row.email,
+  email: row.email,
+});
+/** A search for LIKE: its % and _ are letters, not wildcards. */
+const likePattern = (q) => `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+
+// GET /api/assistant/platform/conversations?school=&view=&q=&before=&limit= (platform owner)
+const listAllConversations = async (req, res) => {
+  const school = req.query.school ? String(req.query.school).toUpperCase() : null;
+  if (school && !SCHOOL_CODE.test(school)) return failed(res, 400, 'BAD_SCHOOL', 'Pick a school from the list.');
+  const view = req.query.view ? String(req.query.view).toUpperCase() : null;
+  if (view && !VIEWS.has(view)) return failed(res, 400, 'BAD_VIEW', 'Pick admins, teachers or parents.');
+  const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : '';
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || PAGE, 1), MAX_PAGE);
+  let before = null;
+  if (req.query.before) {
+    const match = CURSOR.exec(String(req.query.before));
+    if (!match || !UUID_RE.test(match[2])) return failed(res, 400, 'BAD_CURSOR', 'That page of conversations could not be found.');
+    before = { at: match[1], id: match[2] };
+  }
+  try {
+    const { rows } = await db.query(queries.selectAllConversations, [
+      school, view, q ? likePattern(q) : null, before ? before.at : null, before ? before.id : null, limit + 1,
+    ]);
+    const page = rows.slice(0, limit);
+    const last = page[page.length - 1];
+    return res.status(200).json({
+      status: 'success',
+      data: {
+        conversations: page.map((r) => ({
+          id: r.conversation_id,
+          school: r.school,
+          schoolName: r.school_name || r.school,
+          view: r.view,
+          title: r.title,
+          createdAt: r.created_at,
+          lastMessageAt: r.last_message_at,
+          person: personOf(r),
+          questions: r.questions,
+          tokens: r.tokens,
+          changesSaved: r.changes_saved,
+        })),
+        next: rows.length > limit && last ? `${last.cursor_at}|${last.conversation_id}` : null,
+      },
+    });
+  } catch (error) {
+    logger.error({ err: error }, 'Error listing every assistant conversation');
+    return res.status(500).json({ status: 'failed', message: 'Error loading the conversations' });
+  }
+};
+
+// GET /api/assistant/platform/conversations/:conversationId (platform owner)
+const getAnyConversation = async (req, res) => {
+  const { conversationId } = req.params;
+  if (!UUID_RE.test(conversationId)) return res.status(404).json(NOT_FOUND);
+  try {
+    const { rows: [row] } = await db.query(queries.selectAnyConversation, [conversationId]);
+    if (!row) return res.status(404).json(NOT_FOUND);
+    const messages = (await store.transcript(conversationId)).map(toShown).filter(Boolean);
+    const prepared = await actions.forConversation(conversationId);
+    // The school's own log says the platform owner read it. record() never throws.
+    await audit.record({
+      ...audit.actorOf(req),
+      school: row.school,
+      schoolYearId: null,
+      action: 'assistant_conversation.read',
+      entityType: 'assistant_conversation',
+      entityId: conversationId,
+      summary: 'A Muley conversation was read in Observe by the platform owner',
+    });
+    return res.status(200).json({
+      status: 'success',
+      data: {
+        id: row.conversation_id,
+        school: row.school,
+        schoolName: row.school_name || row.school,
+        view: row.view,
+        title: row.title,
+        createdAt: row.created_at,
+        lastMessageAt: row.last_message_at,
+        person: personOf(row),
+        messages,
+        actions: prepared,
+      },
+    });
+  } catch (error) {
+    logger.error({ err: error }, 'Error loading an assistant conversation for the platform owner');
+    return res.status(500).json({ status: 'failed', message: 'Error loading the conversation' });
+  }
+};
+
 module.exports = {
   getSettings, acceptNotice, startTurn, listConversations, getConversation, renameConversation, deleteConversation,
   getAction, applyAction, undoAction, dismissAction,
-  getSchoolSettings, saveSchoolSettings, listSchoolSettings,
+  getSchoolSettings, saveSchoolSettings, listSchoolSettings, listAllConversations, getAnyConversation,
   receiveAttachment, uploadAttachment, getSchoolLog,
   receiveAudio, transcribeAudio,
 };

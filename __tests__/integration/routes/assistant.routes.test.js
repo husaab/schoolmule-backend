@@ -186,6 +186,71 @@ describe('Muley: turns, tools and who it answers', () => {
       const off = res.body.data.find((s) => s.school !== 'ALHAADIACADEMY');
       if (off) expect(off.settings).toMatchObject({ enabled: false, roleTeacher: false });
     });
+
+    it('shows the platform owner every conversation, newest first, with filters and pages, and no one else', async () => {
+      process.env.PLATFORM_OWNER_EMAILS = 'owner@schoolmule.test';
+      const OWNER = { email: 'owner@schoolmule.test' };
+      await switchOn();
+      script([[text('Math has three students.'), usage(500, 0, 20)]]);
+      await turn({ message: 'How many students are in Math?' });
+      script([[text('You teach Science.')]]);
+      await turn({ message: 'Which class do I teach?' }, TEACHER_B);
+      const list = (query = '', token = OWNER) => authenticatedRequest('get', `/api/assistant/platform/conversations${query}`, token);
+
+      // Not a school's full admin, and not the teachers themselves.
+      expect((await authenticatedRequest('get', '/api/assistant/platform/conversations')).status).toBe(403);
+      expect((await list('', TEACHER_A)).status).toBe(403);
+
+      const all = await list();
+      expect(all.status).toBe(200);
+      expect(all.body.data.conversations.map((c) => c.person.name)).toEqual(['Bilal Tester', 'Amina Tester']);
+      expect(all.body.data.conversations[1]).toMatchObject({
+        school: 'ALHAADIACADEMY', schoolName: expect.any(String), view: 'TEACHER', questions: 1, changesSaved: 0,
+        person: { userId: TEACHER_A.userId, name: 'Amina Tester', email: TEACHER_A.email },
+      });
+      expect(all.body.data.conversations[1].tokens).toBeGreaterThan(0);
+      expect(all.body.data.next).toBeNull();
+
+      // One person by name or email, one view, one school.
+      expect((await list('?q=amina')).body.data.conversations.map((c) => c.person.name)).toEqual(['Amina Tester']);
+      expect((await list('?q=MULEY-B')).body.data.conversations.map((c) => c.person.name)).toEqual(['Bilal Tester']);
+      expect((await list('?view=PARENT')).body.data.conversations).toEqual([]);
+      expect((await list('?view=TEACHER&school=ALHAADIACADEMY')).body.data.conversations).toHaveLength(2);
+      expect((await list('?school=PLAYGROUND')).body.data.conversations).toEqual([]);
+
+      // A page at a time: `next` carries on where the last page ended.
+      const first = await list('?limit=1');
+      expect(first.body.data.conversations.map((c) => c.person.name)).toEqual(['Bilal Tester']);
+      const second = await list(`?limit=1&before=${encodeURIComponent(first.body.data.next)}`);
+      expect(second.body.data.conversations.map((c) => c.person.name)).toEqual(['Amina Tester']);
+      expect((await list('?before=nonsense')).status).toBe(400);
+    });
+
+    it('opens any conversation for the platform owner as the person saw it, and logs each reading', async () => {
+      process.env.PLATFORM_OWNER_EMAILS = 'owner@schoolmule.test';
+      const OWNER = { email: 'owner@schoolmule.test' };
+      await switchOn();
+      script([[text('Math has three students.')]]);
+      const { of } = await turn({ message: 'How many students are in Math?' });
+      const id = of('start')[0].conversationId;
+      const open = (token = OWNER, which = id) => authenticatedRequest('get', `/api/assistant/platform/conversations/${which}`, token);
+
+      expect((await authenticatedRequest('get', `/api/assistant/platform/conversations/${id}`)).status).toBe(403);
+      expect((await open(TEACHER_B)).status).toBe(403);
+      expect((await open(OWNER, '00000000-0000-4000-8000-000000000000')).status).toBe(404);
+
+      const res = await open();
+      expect(res.status).toBe(200);
+      expect(res.body.data).toMatchObject({ id, school: 'ALHAADIACADEMY', view: 'TEACHER', person: { name: 'Amina Tester', email: TEACHER_A.email }, actions: [] });
+      expect(res.body.data.messages.map((m) => [m.role, m.text])).toEqual([
+        ['user', 'How many students are in Math?'],
+        ['assistant', 'Math has three students.'],
+      ]);
+
+      // Each reading is on the school's audit log, by the owner.
+      const { rows } = await pool.query(`SELECT school::text AS school, action, entity_type, actor_user_id FROM audit_log WHERE entity_id = $1`, [id]);
+      expect(rows).toEqual([{ school: 'ALHAADIACADEMY', action: 'assistant_conversation.read', entity_type: 'assistant_conversation', actor_user_id: ADMIN_ID }]);
+    });
   });
 
   describe('a turn', () => {
