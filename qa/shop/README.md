@@ -435,6 +435,17 @@ number and what you saw under [Results](#results).
   `node qa/shop/render-emails.js` and open `qa/shop/out/emails/index.html`:
   check the words, the items and totals, how it is paid and collected, the
   tax number, and the "See your order" button.
+- [ ] **B8.** *(With Stripe set up. Needs the website branch that has the
+  page `/pay/<token>/app`.)* The payment form the app shows inside its own
+  screen. On the order page from B6, press **Pay online instead**, then stop:
+  don't pay. In the address bar, add `/app` to the end of the page's address
+  (`http://localhost:3471/pay/<a long code>/app`) and open it. **You should
+  see** only what is needed to pay: one line with the order and the amount,
+  "Test mode: no real card is charged.", and Stripe's card form. No
+  SchoolMule header, no menu, no footer, nothing scrolling sideways on a
+  phone-sized window. Pay with the test card. **You should see** the normal
+  order page, now "Paid". Open the `/app` address again: it goes straight
+  back to the order page, because nothing is owed.
 
 ### C. A signed-in parent (private window)
 
@@ -592,10 +603,18 @@ number and what you saw under [Results](#results).
   as Sara, Shop in the staff menu: Orders (tiles, tabs, one order: hand over, mark
   ready, record a payment), Products (a photo from the library), Stock,
   Settings (the switch, Copy and Share link); as Layla, More → Shop: the
-  shop, a product, the cart, checkout (pay at the office, then by card: the
-  in-app browser opens Stripe's page, and coming back shows it paid), My
-  orders. *The kit doesn't check this part for you, and it wasn't tried on
-  the laptop the kit was made on.*
+  shop, a product, the cart, checkout (pay at the office, then by card), My
+  orders. **Paying by card is the part most worth trying on a real phone:**
+  a sheet titled "Pay by card" should open inside the app with Stripe's card
+  form in it (not Stripe's own page in a browser). Pay with the test card
+  `4242 4242 4242 4242`: the sheet closes and the order shows Paid. Try the
+  card `4000 0027 6000 3184` too: the bank's extra check should appear
+  inside the sheet and the payment still finish. Check the keyboard doesn't
+  cover the card fields. If the form can't open, the app should say so in
+  one sentence and open Stripe's page in the in-app browser instead; write
+  down if that happens. Pay for a form the same way (a form with a payment
+  on it, opened in the app). *The kit doesn't check this part for you, and
+  none of it was tried on a phone on the laptop the kit was made on.*
 
 ## Results
 
