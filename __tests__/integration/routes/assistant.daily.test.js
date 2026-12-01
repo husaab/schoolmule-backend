@@ -11,6 +11,7 @@ const { fakeProvider, text, toolCall } = require('../../helpers/fakeProvider');
 const provider = require('../../../services/assistant/provider');
 const dispatcher = require('../../../services/assistant/tools/dispatcher');
 const settings = require('../../../services/assistant/settings');
+const { MULEY_CLIENT, acceptNoticeForAll } = require('../../helpers/muleyClient');
 
 const TEACHER = { userId: '550e8400-e29b-41d4-a716-446655440094', role: 'TEACHER', email: 'daily-a@test.com' };
 const TODAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
@@ -50,6 +51,7 @@ describe('Muley: daily attendance', () => {
     ids = Object.fromEntries(rows.map((r) => [r.name, r.student_id]));
     await pool.query(`INSERT INTO general_attendance (student_id, attendance_date, status, school) VALUES ($1, $2, 'LATE', 'ALHAADIACADEMY')`, [ids['Sara Malik'], TODAY]);
   });
+  beforeEach(() => acceptNoticeForAll(pool));
 
   const script = (steps) => {
     const fake = fakeProvider(steps);
@@ -57,7 +59,7 @@ describe('Muley: daily attendance', () => {
     return fake;
   };
   const turn = async (body) => {
-    const res = await authenticatedRequest('post', '/api/assistant/turns', TEACHER).send(body);
+    const res = await authenticatedRequest('post', '/api/assistant/turns', TEACHER).set(MULEY_CLIENT).send(body);
     const events = res.text.split('\n').filter(Boolean).map((l) => JSON.parse(l));
     return { events, of: (t) => events.filter((e) => e.t === t) };
   };

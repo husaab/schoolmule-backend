@@ -11,6 +11,7 @@ const { fakeProvider, text, toolCall } = require('../../helpers/fakeProvider');
 const provider = require('../../../services/assistant/provider');
 const dispatcher = require('../../../services/assistant/tools/dispatcher');
 const settings = require('../../../services/assistant/settings');
+const { MULEY_CLIENT, acceptNoticeForAll } = require('../../helpers/muleyClient');
 
 const TEACHER = { userId: '550e8400-e29b-41d4-a716-446655440083', role: 'TEACHER', email: 'absent-a@test.com' };
 const OTHER = { userId: '550e8400-e29b-41d4-a716-446655440084', role: 'TEACHER', email: 'absent-b@test.com' };
@@ -63,6 +64,7 @@ describe('attendance over a period', () => {
     await daily('Omar Haddad', TODAY, 'ABSENT');
     await daily('Sara Malik', TODAY, 'PRESENT');
   });
+  beforeEach(() => acceptNoticeForAll(pool));
 
   const script = (steps) => {
     const fake = fakeProvider(steps);
@@ -70,7 +72,7 @@ describe('attendance over a period', () => {
     return fake;
   };
   const turn = async (body, token = TEACHER) => {
-    const res = await authenticatedRequest('post', '/api/assistant/turns', token).send(body);
+    const res = await authenticatedRequest('post', '/api/assistant/turns', token).set(MULEY_CLIENT).send(body);
     const events = res.text.split('\n').filter(Boolean).map((l) => JSON.parse(l));
     return { events, of: (t) => events.filter((e) => e.t === t) };
   };

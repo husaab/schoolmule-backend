@@ -11,6 +11,7 @@ const { fakeProvider, text, toolCall } = require('../../helpers/fakeProvider');
 const provider = require('../../../services/assistant/provider');
 const dispatcher = require('../../../services/assistant/tools/dispatcher');
 const settings = require('../../../services/assistant/settings');
+const { MULEY_CLIENT, acceptNoticeForAll } = require('../../helpers/muleyClient');
 
 const TEACHER_ID = '550e8400-e29b-41d4-a716-446655440085';
 const MONA = { userId: '550e8400-e29b-41d4-a716-446655440086', role: 'PARENT', email: 'mona.muley@example.com', username: 'Mona Haddad' };
@@ -68,6 +69,7 @@ describe('Muley for parents', () => {
     await pool.query(`INSERT INTO student_assessments (student_id, assessment_id, score) VALUES ($1, $3, 8), ($2, $3, 4)`, [amal, rami, quiz]);
     await pool.query(`INSERT INTO general_attendance (student_id, attendance_date, status, school) VALUES ($1, '2026-11-03', 'ABSENT', 'ALHAADIACADEMY'), ($1, '2026-11-04', 'LATE', 'ALHAADIACADEMY'), ($1, '2026-11-05', 'PRESENT', 'ALHAADIACADEMY')`, [amal]);
   });
+  beforeEach(() => acceptNoticeForAll(pool));
 
   const script = (steps) => {
     const fake = fakeProvider(steps);
@@ -75,7 +77,7 @@ describe('Muley for parents', () => {
     return fake;
   };
   const turn = async (body, token = MONA) => {
-    const res = await authenticatedRequest('post', '/api/assistant/turns', token).send(body);
+    const res = await authenticatedRequest('post', '/api/assistant/turns', token).set(MULEY_CLIENT).send(body);
     const events = res.status === 200 ? res.text.split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
     return { res, events, of: (t) => events.filter((e) => e.t === t) };
   };
@@ -83,11 +85,11 @@ describe('Muley for parents', () => {
 
   it('is off for parents until the school switches parents on, and never offers changes', async () => {
     await settings.save('ALHAADIACADEMY', { roleParent: false }, null);
-    expect((await authenticatedRequest('get', '/api/assistant/settings', MONA)).body.data.enabled).toBe(false);
+    expect((await authenticatedRequest('get', '/api/assistant/settings', MONA).set(MULEY_CLIENT)).body.data.enabled).toBe(false);
     await settings.save('ALHAADIACADEMY', { roleParent: true }, null);
-    const on = await authenticatedRequest('get', '/api/assistant/settings', MONA);
+    const on = await authenticatedRequest('get', '/api/assistant/settings', MONA).set(MULEY_CLIENT);
     expect(on.body.data).toMatchObject({ enabled: true, view: 'PARENT', capabilities: { writes: false } });
-    expect((await authenticatedRequest('post', '/api/assistant/attachments', MONA).attach('file', Buffer.from('x'), { filename: 'a.png', contentType: 'image/png' })).body.code).toBe('WRITES_OFF');
+    expect((await authenticatedRequest('post', '/api/assistant/attachments', MONA).set(MULEY_CLIENT).attach('file', Buffer.from('x'), { filename: 'a.png', contentType: 'image/png' })).body.code).toBe('WRITES_OFF');
   });
 
   it('answers from the parent\'s own children with the family tools only, through the enforcing gate', async () => {

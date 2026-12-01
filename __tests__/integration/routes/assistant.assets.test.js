@@ -12,6 +12,7 @@ const { fakeProvider, text, toolCall } = require('../../helpers/fakeProvider');
 const provider = require('../../../services/assistant/provider');
 const dispatcher = require('../../../services/assistant/tools/dispatcher');
 const settings = require('../../../services/assistant/settings');
+const { MULEY_CLIENT, acceptNoticeForAll, addDefaultAdmin } = require('../../helpers/muleyClient');
 
 const ADMIN_ID = '550e8400-e29b-41d4-a716-446655440000'; // authenticatedRequest's default account: a full admin
 const TEACHER = { userId: '550e8400-e29b-41d4-a716-446655440091', role: 'TEACHER', email: 'assets-muley-t@test.com' };
@@ -54,16 +55,20 @@ describe('Muley: a new school stamp from an attached image', () => {
       `INSERT INTO users (user_id, email, username, password, first_name, last_name, school, role, is_verified, is_verified_school)
        VALUES ($1, $2, $3, 'x', 'Tess', 'Teacher', 'ALHAADIACADEMY', 'TEACHER', true, true)`, [TEACHER.userId, TEACHER.email, TEACHER.email]);
   });
+  beforeEach(async () => {
+    await addDefaultAdmin(pool);
+    await acceptNoticeForAll(pool);
+  });
 
   const attach = (token, filename = 'new-stamp.png', contentType = 'image/png') =>
-    authenticatedRequest('post', '/api/assistant/attachments', token).attach('file', Buffer.from('new-bytes'), { filename, contentType });
+    authenticatedRequest('post', '/api/assistant/attachments', token).set(MULEY_CLIENT).attach('file', Buffer.from('new-bytes'), { filename, contentType });
   const script = (steps) => {
     const fake = fakeProvider(steps);
     provider.__setAdapterForTests(fake);
     return fake;
   };
   const turn = async (body, token) => {
-    const res = await authenticatedRequest('post', '/api/assistant/turns', token).send(body);
+    const res = await authenticatedRequest('post', '/api/assistant/turns', token).set(MULEY_CLIENT).send(body);
     const events = res.status === 200 ? res.text.split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
     return { res, events, of: (t) => events.filter((e) => e.t === t) };
   };

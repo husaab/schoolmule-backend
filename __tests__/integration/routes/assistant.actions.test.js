@@ -11,6 +11,7 @@ const { fakeProvider, text, toolCall } = require('../../helpers/fakeProvider');
 const provider = require('../../../services/assistant/provider');
 const dispatcher = require('../../../services/assistant/tools/dispatcher');
 const settings = require('../../../services/assistant/settings');
+const { MULEY_CLIENT, acceptNoticeForAll } = require('../../helpers/muleyClient');
 const { dayLabel } = require('../../../services/assistant/tools/shape/format');
 
 const TEACHER = { userId: '550e8400-e29b-41d4-a716-446655440071', role: 'TEACHER', email: 'acts-a@test.com' };
@@ -62,6 +63,7 @@ describe('Muley: preparing, applying and undoing changes', () => {
       [ids['Sara Malik'], ids['Yusuf Rahman'], quizId]);
     await pool.query(`INSERT INTO class_attendance (class_id, student_id, attendance_date, status) VALUES ($1, $2, $3, 'LATE')`, [classId, ids['Sara Malik'], TODAY]);
   });
+  beforeEach(() => acceptNoticeForAll(pool));
 
   const script = (steps) => {
     const fake = fakeProvider(steps);
@@ -69,7 +71,7 @@ describe('Muley: preparing, applying and undoing changes', () => {
     return fake;
   };
   const turn = async (body, token = TEACHER) => {
-    const res = await authenticatedRequest('post', '/api/assistant/turns', token).send(body);
+    const res = await authenticatedRequest('post', '/api/assistant/turns', token).set(MULEY_CLIENT).send(body);
     const events = res.status === 200 ? res.text.split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
     return { res, events, of: (t) => events.filter((e) => e.t === t) };
   };
@@ -256,7 +258,7 @@ describe('Muley: preparing, applying and undoing changes', () => {
     expect(fake.calls[0].tools.map((t) => t.name)).not.toContain('propose_class_attendance');
     expect(fake.calls[0].system[1]).toContain('has not switched on preparing changes');
     expect((await apply(action)).body.code).toBe('WRITES_OFF');
-    expect((await authenticatedRequest('get', '/api/assistant/settings', TEACHER)).body.data.capabilities).toEqual({ writes: false });
+    expect((await authenticatedRequest('get', '/api/assistant/settings', TEACHER).set(MULEY_CLIENT)).body.data.capabilities).toEqual({ writes: false });
   });
 
   it('brings a conversation back with its changes and where each stands', async () => {

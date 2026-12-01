@@ -11,6 +11,7 @@ const { fakeProvider, text, toolCall } = require('../../helpers/fakeProvider');
 const provider = require('../../../services/assistant/provider');
 const dispatcher = require('../../../services/assistant/tools/dispatcher');
 const settings = require('../../../services/assistant/settings');
+const { MULEY_CLIENT, acceptNoticeForAll } = require('../../helpers/muleyClient');
 
 const TEACHER = { userId: '550e8400-e29b-41d4-a716-446655440081', role: 'TEACHER', email: 'insights-a@test.com' };
 
@@ -66,6 +67,7 @@ describe('Muley: how a class and a student are doing', () => {
     await mark('Yusuf Rahman', q2, null, 'missing');
     await mark('Omar Haddad', q1, 14);
   });
+  beforeEach(() => acceptNoticeForAll(pool));
 
   const script = (steps) => {
     const fake = fakeProvider(steps);
@@ -73,7 +75,8 @@ describe('Muley: how a class and a student are doing', () => {
     return fake;
   };
   const turn = async (body) => {
-    const res = await authenticatedRequest('post', '/api/assistant/turns', TEACHER).send(body);
+    await acceptNoticeForAll(pool); // some tests add their own accounts
+    const res = await authenticatedRequest('post', '/api/assistant/turns', TEACHER).set(MULEY_CLIENT).send(body);
     const events = res.text.split('\n').filter(Boolean).map((l) => JSON.parse(l));
     return { events, of: (t) => events.filter((e) => e.t === t) };
   };
@@ -181,7 +184,8 @@ describe('Muley: how a class and a student are doing', () => {
       [toolCall('list_classes', { scope: 'mine', grade: null, subject: null }, 'classes')],
       [text('You teach no classes.')],
     ]);
-    await authenticatedRequest('post', '/api/assistant/turns', NONE).send({ message: 'which of my students need attention?' });
+    await acceptNoticeForAll(pool);
+    await authenticatedRequest('post', '/api/assistant/turns', NONE).set(MULEY_CLIENT).send({ message: 'which of my students need attention?' });
     const answer = answerOf(fake, 'mine');
     expect(answer.scope).toBe('every student this person can see');
     expect(answer.note).toMatch(/teaches no classes/);

@@ -2886,6 +2886,14 @@ CREATE TABLE IF NOT EXISTS ai_assistant_settings (
   updated_at                TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS assistant_notice_acceptances (
+  user_id         UUID NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+  view            TEXT NOT NULL CHECK (view IN ('STAFF', 'PARENT')),
+  notice_version  INTEGER NOT NULL CHECK (notice_version > 0),
+  accepted_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (user_id, view, notice_version)
+);
+
 CREATE TABLE IF NOT EXISTS assistant_conversations (
   conversation_id        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   school                 school NOT NULL,

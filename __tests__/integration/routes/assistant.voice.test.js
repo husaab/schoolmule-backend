@@ -7,6 +7,7 @@ process.env.ASSISTANT_TURNS_PER_MINUTE = '10000';
 const { getApp, authenticatedRequest } = require('../setup/integrationApp');
 const { getTestPool } = require('../setup/setupTestDB');
 const settings = require('../../../services/assistant/settings');
+const { MULEY_CLIENT, acceptNoticeForAll } = require('../../helpers/muleyClient');
 
 const TEACHER = { userId: '550e8400-e29b-41d4-a716-446655440088', role: 'TEACHER', email: 'voice-a@test.com' };
 const OPENAI = 'https://api.openai.com/v1/audio/transcriptions';
@@ -39,9 +40,10 @@ describe('Muley: voice to text', () => {
       `INSERT INTO users (user_id, email, username, password, first_name, last_name, school, role, is_verified, is_verified_school)
        VALUES ($1, $2, $3, 'x', 'Tess', 'Teacher', 'ALHAADIACADEMY', 'TEACHER', true, true)`, [TEACHER.userId, TEACHER.email, TEACHER.email]);
   });
+  beforeEach(() => acceptNoticeForAll(pool));
 
   const record = (contentType = 'audio/webm', bytes = 'opus-bytes', token = TEACHER) =>
-    authenticatedRequest('post', '/api/assistant/transcribe', token).attach('audio', Buffer.from(bytes), { filename: 'clip', contentType });
+    authenticatedRequest('post', '/api/assistant/transcribe', token).set(MULEY_CLIENT).attach('audio', Buffer.from(bytes), { filename: 'clip', contentType });
 
   it('turns a recording into text with the school\'s own words, and counts it', async () => {
     const res = await record();

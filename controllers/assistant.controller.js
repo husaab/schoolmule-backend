@@ -23,6 +23,7 @@ const queries = require('../queries/assistant.queries');
 const multer = require('multer');
 const attachments = require('../services/assistant/attachments');
 const voice = require('../services/assistant/transcribe');
+const notice = require('../services/assistant/notice');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NOT_FOUND = { status: 'failed', message: 'Conversation not found' };
@@ -54,7 +55,13 @@ const toShown = (message) => {
   return null; // events are for the model
 };
 
-// GET /api/assistant/settings: whether to show Muley to this person at all.
+// A client that shows the AI notice says so with X-Muley-Client: 2 or later.
+// One that doesn't (an app build from before the notice) never sees Muley.
+const NOTICE_CLIENT = 2;
+const showsNotice = (req) => Number(req.get('X-Muley-Client')) >= NOTICE_CLIENT;
+
+// GET /api/assistant/settings: whether to show Muley to this person at all,
+// and whether they have read the AI notice for their view yet.
 // Always 200 for a signed-in account, so the app can hide Muley quietly.
 const getSettings = async (req, res) => {
   try {
@@ -62,9 +69,19 @@ const getSettings = async (req, res) => {
     if (!verdict.ok) {
       return res.status(200).json({ status: 'success', data: { enabled: false, reason: verdict.code, message: verdict.message } });
     }
+    if (!showsNotice(req)) {
+      return res.status(200).json({ status: 'success', data: { enabled: false, reason: 'CLIENT_TOO_OLD', message: 'Update the app to use Muley.' } });
+    }
+    const view = req.access.view;
     return res.status(200).json({
       status: 'success',
-      data: { enabled: true, view: req.access.view, capabilities: { writes: Boolean(verdict.settings.allowWrites) && req.access.view !== 'PARENT' }, maxMessageLength: config.caps().messageChars },
+      data: {
+        enabled: true,
+        view,
+        capabilities: { writes: Boolean(verdict.settings.allowWrites) && view !== 'PARENT' },
+        maxMessageLength: config.caps().messageChars,
+        notice: { version: notice.currentVersion(view), accepted: await notice.accepted(req.user.userId, view) },
+      },
     });
   } catch (error) {
     logger.error({ err: error }, 'Error reading assistant settings');
@@ -72,6 +89,22 @@ const getSettings = async (req, res) => {
   }
 };
 
+
+// POST /api/assistant/notice { version }: the person pressed Continue on the
+// AI notice their client showed. Only the current version counts.
+const acceptNotice = async (req, res) => {
+  const view = req.access.view;
+  try {
+    await notice.accept(req.user.userId, view, req.body && req.body.version);
+    return res.status(200).json({ status: 'success', data: { notice: { version: notice.currentVersion(view), accepted: true } } });
+  } catch (error) {
+    if (error.code === 'NOTICE_OUTDATED') {
+      return failed(res, 409, 'NOTICE_OUTDATED', 'Muley\'s note has changed. Close Muley and open it again to read the new one.');
+    }
+    logger.error({ err: error }, 'Error recording the Muley notice');
+    return failed(res, 500, 'ASSISTANT_UNAVAILABLE', "Muley can't be reached right now.");
+  }
+};
 /**
  * POST /api/assistant/turns
  * Body: { message, conversationId?, choice?: { ref }, attachments?: [{ id, name }] (up to 3, from POST /attachments), pageContext?: { route?, classId? } }
@@ -425,7 +458,7 @@ const saveSchoolSettings = async (req, res) => {
 };
 
 module.exports = {
-  getSettings, startTurn, listConversations, getConversation, renameConversation, deleteConversation,
+  getSettings, acceptNotice, startTurn, listConversations, getConversation, renameConversation, deleteConversation,
   getAction, applyAction, undoAction, dismissAction,
   getSchoolSettings, saveSchoolSettings, listSchoolSettings,
   receiveAttachment, uploadAttachment, getSchoolLog,

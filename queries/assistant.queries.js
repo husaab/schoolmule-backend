@@ -206,4 +206,14 @@ module.exports = {
     WHERE action_id = $1 AND status = $2
     RETURNING *
   `,
+  // The AI notice (services/assistant/notice.js). $1 user_id, $2 view (STAFF|PARENT), $3 version.
+  selectNoticeAcceptance: `
+    SELECT 1 FROM assistant_notice_acceptances
+    WHERE user_id = $1 AND view = $2 AND notice_version = $3
+  `,
+  insertNoticeAcceptance: `
+    INSERT INTO assistant_notice_acceptances (user_id, view, notice_version)
+    VALUES ($1, $2, $3)
+    ON CONFLICT (user_id, view, notice_version) DO NOTHING
+  `,
 };

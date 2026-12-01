@@ -13,6 +13,7 @@ const { fakeProvider, text, toolCall, usage } = require('../../helpers/fakeProvi
 const provider = require('../../../services/assistant/provider');
 const dispatcher = require('../../../services/assistant/tools/dispatcher');
 const settings = require('../../../services/assistant/settings');
+const { MULEY_CLIENT, acceptNoticeForAll, addDefaultAdmin } = require('../../helpers/muleyClient');
 const { ProviderError } = require('../../../services/assistant/errors');
 
 const ADMIN_ID = '550e8400-e29b-41d4-a716-446655440000'; // authenticatedRequest's default: a full admin
@@ -81,6 +82,10 @@ describe('Muley: turns, tools and who it answers', () => {
     await pool.query(`INSERT INTO class_attendance (class_id, student_id, attendance_date, status) VALUES ($1, $2, '2026-11-26', 'LATE')`,
       [classId, studentIds['Sara Malik']]);
   });
+  beforeEach(async () => {
+    await addDefaultAdmin(pool);
+    await acceptNoticeForAll(pool);
+  });
 
   afterEach(() => {
     for (const key of ['ASSISTANT_ENABLED', 'OPENAI_API_KEY', 'AI_USER_DAILY_REQUESTS', 'PLATFORM_OWNER_EMAILS']) {
@@ -95,7 +100,7 @@ describe('Muley: turns, tools and who it answers', () => {
     return fake;
   };
   const turn = async (body, token = TEACHER_A) => {
-    const res = await authenticatedRequest('post', '/api/assistant/turns', token).send(body);
+    const res = await authenticatedRequest('post', '/api/assistant/turns', token).set(MULEY_CLIENT).send(body);
     const events = res.status === 200 && res.text ? res.text.split('\n').filter(Boolean).map((line) => JSON.parse(line)) : [];
     return { res, events, of: (t) => events.filter((e) => e.t === t), done: events.find((e) => e.t === 'done') };
   };
@@ -103,7 +108,7 @@ describe('Muley: turns, tools and who it answers', () => {
 
   describe('who it answers', () => {
     it('is off until a school is switched on, and says so quietly', async () => {
-      const res = await authenticatedRequest('get', '/api/assistant/settings', TEACHER_A);
+      const res = await authenticatedRequest('get', '/api/assistant/settings', TEACHER_A).set(MULEY_CLIENT);
       expect(res.status).toBe(200);
       expect(res.body.data).toMatchObject({ enabled: false, reason: 'ASSISTANT_DISABLED' });
       expect((await turn({ message: 'hello' })).res.status).toBe(403);
@@ -111,16 +116,16 @@ describe('Muley: turns, tools and who it answers', () => {
 
     it('is on for a view only when that view is switched on', async () => {
       await switchOn({ roleAdmin: false });
-      expect((await authenticatedRequest('get', '/api/assistant/settings', TEACHER_A)).body.data).toMatchObject({ enabled: true, view: 'TEACHER', capabilities: { writes: false } });
-      expect((await authenticatedRequest('get', '/api/assistant/settings')).body.data.enabled).toBe(false);
+      expect((await authenticatedRequest('get', '/api/assistant/settings', TEACHER_A).set(MULEY_CLIENT)).body.data).toMatchObject({ enabled: true, view: 'TEACHER', capabilities: { writes: false } });
+      expect((await authenticatedRequest('get', '/api/assistant/settings').set(MULEY_CLIENT)).body.data.enabled).toBe(false);
     });
 
     it('has a kill switch, on unless it is thrown', async () => {
       await switchOn();
       delete process.env.ASSISTANT_ENABLED;
-      expect((await authenticatedRequest('get', '/api/assistant/settings', TEACHER_A)).body.data.enabled).toBe(true);
+      expect((await authenticatedRequest('get', '/api/assistant/settings', TEACHER_A).set(MULEY_CLIENT)).body.data.enabled).toBe(true);
       process.env.ASSISTANT_ENABLED = 'false';
-      expect((await authenticatedRequest('get', '/api/assistant/settings', TEACHER_A)).body.data.enabled).toBe(false);
+      expect((await authenticatedRequest('get', '/api/assistant/settings', TEACHER_A).set(MULEY_CLIENT)).body.data.enabled).toBe(false);
       expect((await turn({ message: 'hello' })).res.body.code).toBe('ASSISTANT_DISABLED');
     });
 
@@ -134,14 +139,14 @@ describe('Muley: turns, tools and who it answers', () => {
       expect(asPreview.res.body.code).toBe('IMPERSONATION_READ_ONLY');
       const previewList = await authenticatedRequest('get', '/api/assistant/conversations', preview);
       expect(previewList.body.code).toBe('ASSISTANT_OFF_IN_PREVIEW');
-      expect((await authenticatedRequest('get', '/api/assistant/settings', preview)).body.data.enabled).toBe(false);
+      expect((await authenticatedRequest('get', '/api/assistant/settings', preview).set(MULEY_CLIENT)).body.data.enabled).toBe(false);
 
       const asParent = await turn({ message: 'hello' }, PARENT);
       expect(asParent.res.status).toBe(403);
       expect(asParent.res.body.code).toBe('ASSISTANT_DISABLED');
       // With the parent gate enforcing, a parent's settings check is answered "off", never a 403 the app would toast.
       process.env.RBAC_PARENT_GATE = 'enforce';
-      const parentSettings = await authenticatedRequest('get', '/api/assistant/settings', PARENT);
+      const parentSettings = await authenticatedRequest('get', '/api/assistant/settings', PARENT).set(MULEY_CLIENT);
       delete process.env.RBAC_PARENT_GATE;
       expect(parentSettings.status).toBe(200);
       expect(parentSettings.body.data.enabled).toBe(false);
@@ -160,7 +165,7 @@ describe('Muley: turns, tools and who it answers', () => {
       const saved = await put({ email: 'owner@schoolmule.test' });
       expect(saved.status).toBe(200);
       expect(saved.body.data).toMatchObject({ enabled: true, roleTeacher: true, roleAdmin: false });
-      expect((await authenticatedRequest('get', '/api/assistant/settings', TEACHER_A)).body.data.enabled).toBe(true);
+      expect((await authenticatedRequest('get', '/api/assistant/settings', TEACHER_A).set(MULEY_CLIENT)).body.data.enabled).toBe(true);
       expect((await authenticatedRequest('put', '/api/assistant/platform/settings/NOSUCHSCHOOL', { email: 'owner@schoolmule.test' }).send({ enabled: true })).status).toBe(404);
     });
 

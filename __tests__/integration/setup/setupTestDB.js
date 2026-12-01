@@ -11,6 +11,7 @@ const ALL_TABLES = [
   'assistant_actions',
   'assistant_messages',
   'assistant_conversations',
+  'assistant_notice_acceptances',
   'ai_assistant_settings',
   'school_asset_versions',
   'audit_log',

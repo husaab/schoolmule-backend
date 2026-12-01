@@ -11,6 +11,7 @@ const { fakeProvider, text, toolCall } = require('../../helpers/fakeProvider');
 const provider = require('../../../services/assistant/provider');
 const dispatcher = require('../../../services/assistant/tools/dispatcher');
 const settings = require('../../../services/assistant/settings');
+const { MULEY_CLIENT, acceptNoticeForAll } = require('../../helpers/muleyClient');
 
 const TEACHER = { userId: '550e8400-e29b-41d4-a716-446655440093', role: 'TEACHER', email: 'comments-a@test.com' };
 const SARA_NEW = 'Sara listens closely and shares thoughtful ideas in our discussions. Her next step is to explain her thinking in writing with the same care.';
@@ -63,6 +64,7 @@ describe('Muley: report card comments', () => {
       [ids['Sara Malik'], ids['Yusuf Rahman'], classId]);
     await pool.query(`INSERT INTO report_comment_limits (school, kind, min_words, max_words) VALUES ('ALHAADIACADEMY', 'report_card', 10, 40)`);
   });
+  beforeEach(() => acceptNoticeForAll(pool));
 
   const script = (steps) => {
     const fake = fakeProvider(steps);
@@ -70,7 +72,7 @@ describe('Muley: report card comments', () => {
     return fake;
   };
   const turn = async (body, token = TEACHER) => {
-    const res = await authenticatedRequest('post', '/api/assistant/turns', token).send(body);
+    const res = await authenticatedRequest('post', '/api/assistant/turns', token).set(MULEY_CLIENT).send(body);
     const events = res.text.split('\n').filter(Boolean).map((l) => JSON.parse(l));
     return { events, of: (t) => events.filter((e) => e.t === t) };
   };

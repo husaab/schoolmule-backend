@@ -139,6 +139,8 @@ const userQueries = {
       // A student's sign-in leaves their school record, so the school can invite them again.
       'DELETE FROM student_account_links WHERE user_id = $1',
       'DELETE FROM student_accounts WHERE user_id = $1',
+      // Muley's AI notice: they read it, nothing more.
+      'DELETE FROM assistant_notice_acceptances WHERE user_id = $1',
     ],
     // $1 the account's address (rows queued before it had an account).
     eraseQueuedEmailByAddress: `

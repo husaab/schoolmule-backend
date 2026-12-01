@@ -15,6 +15,7 @@
 const express = require('express');
 const router = express.Router();
 const requireAssistant = require('../middleware/requireAssistant');
+const requireNotice = require('../middleware/requireNotice');
 const requirePlatformOwner = require('../middleware/requirePlatformOwner');
 const { requireFullAdmin } = require('../middleware/access');
 const { createGlobalLimiter } = require('../middleware/globalRateLimit');
@@ -25,8 +26,9 @@ const config = require('../services/assistant/config');
 const turnLimiter = createGlobalLimiter({ windowMs: 60_000, max: config.turnsPerMinute() });
 
 router.get('/settings', assistant.getSettings);
+router.post('/notice', requireAssistant, assistant.acceptNotice);
 
-router.post('/turns', requireAssistant, turnLimiter, assistant.startTurn);
+router.post('/turns', requireAssistant, requireNotice, turnLimiter, assistant.startTurn);
 
 router.get('/conversations', requireAssistant, assistant.listConversations);
 router.get('/conversations/:conversationId', requireAssistant, assistant.getConversation);
@@ -34,8 +36,8 @@ router.patch('/conversations/:conversationId', requireAssistant, assistant.renam
 router.delete('/conversations/:conversationId', requireAssistant, assistant.deleteConversation);
 
 // A change Muley prepared: only the person it was shown to may apply, undo or dismiss it.
-router.post('/attachments', requireAssistant, assistant.receiveAttachment, assistant.uploadAttachment);
-router.post('/transcribe', requireAssistant, turnLimiter, assistant.receiveAudio, assistant.transcribeAudio);
+router.post('/attachments', requireAssistant, requireNotice, assistant.receiveAttachment, assistant.uploadAttachment);
+router.post('/transcribe', requireAssistant, requireNotice, turnLimiter, assistant.receiveAudio, assistant.transcribeAudio);
 router.get('/actions/:actionId', requireAssistant, assistant.getAction);
 router.post('/actions/:actionId/apply', requireAssistant, assistant.applyAction);
 router.post('/actions/:actionId/undo', requireAssistant, assistant.undoAction);
