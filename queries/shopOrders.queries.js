@@ -21,9 +21,17 @@ const ORDER_COLUMNS = `
  */
 const OFFICE_SEES = `(o.status <> 'awaiting_payment' AND (o.status <> 'cancelled' OR o.cancel_reason IS DISTINCT FROM 'unpaid'))`;
 
+/**
+ * The orders a family's My orders lists (alias o): every one, a card order
+ * still waiting for its payment included, except a card order cancelled
+ * because it was never paid. OFFICE_SEES is this less the waiting card orders.
+ */
+const FAMILY_SEES = `(o.status <> 'cancelled' OR o.cancel_reason IS DISTINCT FROM 'unpaid')`;
+
 const shopOrderQueries = {
   ORDER_COLUMNS,
   OFFICE_SEES,
+  FAMILY_SEES,
 
   // ─── The storefront ────────────────────────────────────────────────
 

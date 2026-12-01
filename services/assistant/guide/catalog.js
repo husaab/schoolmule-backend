@@ -159,6 +159,8 @@ const ENTRIES = [
     steps: ['In the menu, choose Feedback.', 'Comments show once the school sends the report home.'] },
   { id: 'parent-report-cards', title: 'Report Cards', words: ['report card', 'term report', 'download report', 'pdf'], path: '/parent/report-cards', needs: PARENT,
     steps: ['In the menu, choose Report Cards.', 'Open your child to download each report once the school sends it.'] },
+  { id: 'parent-shop', title: 'Shop', words: ['school shop', 'uniforms', 'spirit wear', 'buy', 'my orders', 'order status', 'pick up my order'], path: '/parent/shop', needs: PARENT,
+    steps: ['In the menu, choose Shop (it shows while the school\'s shop is open, or once you have an order).', 'Choose Open the shop to order. My orders lists each order, where it stands and what is still to pay.'] },
   { id: 'parent-staff', title: 'Staff Directory', words: ['teachers', 'who is my child\'s teacher', 'staff', 'principal', 'contact list'], path: '/parent/staff', needs: PARENT,
     steps: ['In the menu, choose Staff Directory.'] },
   { id: 'parent-notifications', title: 'Notification settings', words: ['emails', 'notifications', 'stop emails', 'email settings', 'alerts'], path: '/parent/notifications', needs: PARENT,

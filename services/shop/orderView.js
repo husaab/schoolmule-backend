@@ -46,11 +46,19 @@ async function shopFacts(order, { schoolName, schoolSlug }, conn = db) {
 /** Why a cancelled order was cancelled, as the family's page names it. */
 const CANCEL_REASONS = new Set(['unpaid', 'hold_expired', 'office', 'refunded']);
 
-/** PublicOrder. `balanceCents` is what is still owed on its charge (0 once cancelled). */
-function toPublicOrder(order, lines, { shopName, shopPath, pickupNote, balanceCents }) {
+/** Did the signed-in parent on the request (`viewerId`) place this order? */
+const isMine = (order, viewerId) => Boolean(viewerId && order.parent_user_id && order.parent_user_id === viewerId);
+
+/**
+ * PublicOrder. `balanceCents` is what is still owed on its charge (0 once
+ * cancelled); `viewerId` the signed-in parent on the request, if any.
+ */
+function toPublicOrder(order, lines, { shopName, shopPath, pickupNote, balanceCents, viewerId = null }) {
   const cancelled = order.status === 'cancelled';
   return {
     orderNumber: order.order_number,
+    // The parent who placed it is looking: the page offers My orders.
+    mine: isMine(order, viewerId),
     status: order.status,
     placedAt: order.created_at,
     shopName,
@@ -85,9 +93,9 @@ const isOverdue = (order, now = Date.now()) => order.status === 'awaiting_paymen
 /**
  * The ledger's hook for an order's charge (services/payments/sources.js):
  * the order, the shop as its title and link, and no card form once its time
- * is up.
+ * is up. `viewerId`: the signed-in parent on the request, if any.
  */
-async function decorate(row, view) {
+async function decorate(row, view, { viewerId = null } = {}) {
   if (!row.shop_order_id) return;
   const [{ rows: [order] }, { rows: lines }] = await Promise.all([
     db.query(q.selectOrderById, [row.shop_order_id]),
@@ -97,7 +105,7 @@ async function decorate(row, view) {
   const facts = await shopFacts(order, { schoolName: row.school_name, schoolSlug: row.school_slug });
   view.formTitle = row.description;
   view.formPath = facts.shopPath;
-  view.order = toPublicOrder(order, lines, { ...facts, balanceCents: view.balanceCents });
+  view.order = toPublicOrder(order, lines, { ...facts, balanceCents: view.balanceCents, viewerId });
   if (isOverdue(order)) view.canPayOnline = false;
 }
 
@@ -119,9 +127,9 @@ const toChargeLine = (l) => ({
 /**
  * The family's link once its order was cancelled and its charge deleted:
  * the same PublicPayment shape, from the order's own copy, with
- * status 'cancelled'. Null for any other token.
+ * status 'cancelled'. Null for any other token. `viewerId` as for decorate.
  */
-async function cancelledView(token) {
+async function cancelledView(token, { viewerId = null } = {}) {
   if (!isToken(token)) return null;
   const { rows: [order] } = await db.query(q.selectOrderByToken, [token]);
   if (!order || order.status !== 'cancelled' || order.charge_id) return null;
@@ -157,7 +165,7 @@ async function cancelledView(token) {
     card: null,
     reference: String(order.order_id).slice(0, 8).toUpperCase(),
     testMode: !order.livemode,
-    order: toPublicOrder(order, lines, { ...facts, balanceCents: 0 }),
+    order: toPublicOrder(order, lines, { ...facts, balanceCents: 0, viewerId }),
   };
 }
 

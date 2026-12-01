@@ -120,6 +120,10 @@ describe('the site guide', () => {
     expect(top('how do i add to staff directory for al haadi academy')).toBe('staff-directory');
     expect(top('edit the staff directory parents see')).toBe('staff-directory');
     expect(guide.find('staff directory', { parent: true })[0].entry.id).toBe('parent-staff');
+    // The parent portal's Shop (and My orders), for a parent only.
+    expect(guide.find('where are my orders', { parent: true })[0].entry.id).toBe('parent-shop');
+    expect(guide.find('school shop', { parent: true })[0].entry.id).toBe('parent-shop');
+    expect(guide.find('school shop').map((h) => h.entry.id)).not.toContain('parent-shop');
   });
 
   it('gives a button only for a clear match, and never matches on filler words', () => {

@@ -65,7 +65,7 @@ describe('the public shop', () => {
     const shop = await shopData();
     expect(shop).toMatchObject({
       open: true, preview: false, canTakeOrders: true, whoCanOrder: 'anyone', taxMode: 'added',
-      viewer: { signedIn: false, name: null, email: null, children: [] },
+      viewer: { signedIn: false, name: null, email: null, children: [], ordersPath: null },
       fulfilment: { pickup: true, sendHome: true, pickupNote: null },
       paying: { card: true, office: true, holdDays: 7, testMode: true },
       categories: [{ categoryId: cat.category_id, name: 'Uniforms' }],
@@ -117,6 +117,7 @@ describe('the public shop', () => {
     expect(shop.viewer).toEqual({
       signedIn: true, name: 'Sara Khan', email: 'sara.khan@example.com',
       children: [{ studentId: kids['Aisha Khan'], name: 'Aisha Khan', grade: '5' }, { studentId: kids['Bilal Khan'], name: 'Bilal Khan', grade: '5' }],
+      ordersPath: '/parent/shop',
     });
     expect(shop.products[0].blocked).toBeNull();
 

@@ -38,6 +38,7 @@ const NOTHING_HANDED_OVER = `NOT EXISTS (SELECT 1 FROM shop_order_lines hl WHERE
 const shopOfficeQueries = {
   STAFF_NAME,
   REACHED_AT,
+  CHARGE_FACTS,
 
   // ─── Reads ─────────────────────────────────────────────────────────
 
