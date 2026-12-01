@@ -4,3 +4,7 @@ node_modules/
 # git worktrees (local scratch)
 .worktrees/
 .superpowers/
+
+# The shop QA kit's own settings (Stripe sandbox keys) and its output
+qa/shop/qa.env
+qa/shop/out/

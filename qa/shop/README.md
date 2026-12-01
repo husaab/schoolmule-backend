@@ -1,0 +1,765 @@
+# School Shop QA kit
+
+This folder lets any computer check the whole School Shop on its own, with
+fake data, and then walks a person through what to check by hand.
+
+- **Automated checks** go through the shop's API (about 100 checks) and drive
+  a real Chrome window through the website (about 25 steps).
+- **The manual checklist** (below) is for a person in a browser, with a tick
+  box per step and a place to write down the results.
+
+You don't need to know the code. Follow the steps in order. If something
+goes wrong, see [Troubleshooting](#troubleshooting).
+
+## Safety rules (read this first)
+
+Your backend's `.env` file points at the **real** SchoolMule (production).
+This kit never uses it. It is built so that it can't touch production by
+accident:
+
+1. **Everything runs against a database on your own computer.** The kit
+   makes its own database, `schoolmule_shop_qa`. Every script refuses a
+   database that isn't on this computer (`localhost` or `127.0.0.1`), and
+   refuses any database the kit didn't make.
+2. **The backend's `.env` is never loaded.** The kit starts the backend with
+   a fresh set of settings it builds itself, from a folder with no `.env` in
+   it, and with the part of the backend that reads `.env` switched off.
+3. **The kit's backend can only talk to this computer and Stripe's test
+   system.** Every other connection (email, file storage, phones, AI,
+   Google) is blocked before it leaves the computer. No email is ever sent.
+4. **Live Stripe keys are refused.** Only Stripe *sandbox* (test) keys work:
+   they start with `sk_test_` and `pk_test_`. No real money can move. A live
+   key in the kit's settings stops the kit with a message; a live key in the
+   backend's `.env` is never used (the kit says so and runs without cards).
+5. **The browser checks block the website from calling anywhere else.** If
+   the website were pointed at the real SchoolMule, the run stops at once.
+
+Never start the backend the usual way (`npm run dev` or `node server.js`)
+while doing this QA: that one reads `.env` and talks to production. Always
+use `node qa/shop/start-backend.js`.
+
+## What you need
+
+- A Mac or Linux computer (Windows with WSL should work, but wasn't tried).
+- **Node.js 20 or newer.** Check with `node -v`.
+- **Git**, and the three SchoolMule repos cloned **side by side** in one folder:
+
+  ```
+  any-folder/
+    schoolmule-backend/    ← this repo (the kit is in qa/shop)
+    schoolmule/            ← the website
+    schoolmule-mobile/     ← the app (only needed for the app part, section G)
+  ```
+
+  In each repo, check out the code you want to test (for example
+  `git checkout shop-families`, then `git pull`).
+- **Postgres** on this computer: either **Docker** (easiest), or a Postgres
+  you already have (Postgres.app, Homebrew, ...).
+- For the card checks (optional): the **Stripe sandbox** keys of the test
+  platform. Without them everything else still runs, and the card checks
+  say SKIPPED.
+
+## One-time setup
+
+Open a terminal in the backend folder (`schoolmule-backend`). Every command
+below is run from there unless it says `cd` somewhere else.
+
+**1. Check Node.**
+
+```sh
+node -v        # should say v20 or higher
+```
+
+**2. Install the backend's and the website's packages.**
+
+If your computer's npm needs extra setup to run (some company laptops do),
+do that first. On the laptop this kit was built on, npm and npx needed this
+in each new terminal:
+`export TEC_NPM_BIN_DIR="$(dirname "$(realpath "$(command -v node)")")"`.
+
+```sh
+npm install
+cd ../schoolmule && npm install && cd ../schoolmule-backend
+```
+
+If an install can't download packages, try the public registry:
+`npm_config_registry=https://registry.npmjs.org/ npm install`.
+
+The backend's install also downloads a Chrome for the browser checks (about
+150 MB). If it didn't (you'll see "Chrome couldn't start" later), run
+`npx puppeteer browsers install chrome` in the backend folder.
+
+**3. Start a local Postgres.** Pick one:
+
+- **A. With Docker** (Docker Desktop running):
+
+  ```sh
+  docker compose -f docker-compose.test.yml up -d --wait
+  ```
+
+  That is a Postgres on port **5433**, user `test_user`, password
+  `test_password`: the kit's defaults. **It forgets everything when the
+  container stops** (after a restart, or `docker compose ... down`). Then
+  run it again, and run step 6 again.
+
+- **B. A Postgres you already have.** Note its port, a user and that
+  user's password. The user must be allowed to create databases (a
+  superuser, or `ALTER ROLE <user> CREATEDB;`). You'll put these in the
+  settings file in the next step.
+
+**4. Make the kit's settings file.**
+
+```sh
+cp qa/shop/qa.env.example qa/shop/qa.env
+```
+
+Open `qa/shop/qa.env` in a text editor. It is ignored by git, so what you
+put in it stays on your computer.
+
+- With Docker (3A): leave the `QA_PG_...` lines as they are.
+- With your own Postgres (3B): set `QA_PG_PORT`, `QA_PG_USER` and
+  `QA_PG_PASSWORD`. Keep `QA_PG_HOST=127.0.0.1`.
+
+**5. (Optional) Add the Stripe sandbox values,** to test paying by card. In
+the [Stripe Dashboard](https://dashboard.stripe.com), switch to the
+**sandbox** (test mode) of the SchoolMule platform. Then:
+
+- `QA_STRIPE_SECRET_KEY`: Developers → API keys → Secret key (starts with `sk_test_`).
+- `QA_STRIPE_PUBLISHABLE_KEY`: the same page, Publishable key (`pk_test_`).
+- `QA_STRIPE_ACCOUNT_ID`: Connected accounts → the test school → its id
+  (`acct_...`). It must be a connected account **of that same sandbox**,
+  with card payments turned on.
+
+Leave them empty to skip card payments. If you put a live key (`sk_live_`,
+`pk_live_`) the kit stops and tells you.
+
+> On the laptop the kit was made on, `qa.env` has no secret key and the kit
+> takes the sandbox key from the backend's own `.env`, but only if it starts
+> with `sk_test_` (read with `grep`, never shown). Anywhere else, a live key
+> in `.env` is ignored with a message, and card payments are simply off.
+
+**6. Make the kit's database.**
+
+```sh
+node qa/shop/setup-db.js
+```
+
+It makes `schoolmule_shop_qa`, loads the app's tables (from the backend's
+test schema, `__tests__/integration/setup/seed.sql`) and adds two schools
+and the people in [Who's who](#whos-who-sign-in-details). It ends with
+"Ready." and the list of people.
+
+To throw everything away and start clean (stop the kit's backend first):
+
+```sh
+node qa/shop/setup-db.js --reset
+```
+
+If you add or change the Stripe values later, run `node qa/shop/setup-db.js`
+again (no `--reset` needed) and restart the backend.
+
+## Every QA session
+
+Start Postgres first if it isn't running (with Docker: step 3A again; if
+the Docker database was stopped since last time, also run
+`node qa/shop/setup-db.js`). Then you need three terminal windows, all in
+the backend folder.
+
+**Window 1: the backend.**
+
+```sh
+node qa/shop/start-backend.js
+```
+
+Wait for `[qa-kit] Ready at http://localhost:4471`. Leave it open. It prints
+where everything points (the database, Stripe yes or no) and nothing secret.
+`Ctrl+C` stops it. Its messages are also saved in `qa/shop/out/backend.log`.
+
+**Window 2: the website.**
+
+```sh
+node qa/shop/start-web.js
+```
+
+Wait for Next.js to say `Ready`. Leave it open. It points the website at the
+kit's backend whatever the website's own `.env.local` says, and gives it the
+Stripe sandbox publishable key from `qa.env` (or none). `node
+qa/shop/start-web.js --print` only shows the command it runs.
+
+**Window 3: the checks** (next section), and your own browser at
+<http://localhost:3471>.
+
+The first time you open each page, the website takes a while (it builds the
+page then). After that it is quick.
+
+## The automated checks
+
+Run them in this order (the backend must be running; for the browser run,
+the website too). Each prints one line per check:
+
+- `PASS` it did what it should;
+- `FAIL` it didn't (the reason is in brackets);
+- `SKIPPED` it couldn't be checked here (the reason is in brackets, for
+  example "no Stripe sandbox in qa.env").
+
+At the end: the counts, and a list of what failed. The same text is saved
+in `qa/shop/out/<name>-results.txt`. A script that had any FAIL ends with
+exit code 1. If one stops before its first check (`STOPPED ...`), it says
+why: usually the backend or the website isn't running.
+
+**1. The API run** (about a minute):
+
+```sh
+node qa/shop/check-api.js
+```
+
+It signs in for real as each of the kit's people, then goes through the
+whole shop as the website and the app would: the catalogue (categories,
+products, sizes, prices, tax, photos and their limits, stock including
+five changes at once), shop settings and opening the shop (and why it
+can't open), the staff preview of a closed shop, what guests and parents
+see, quotes with every problem, orders at the office and by card (the
+total check, the same request twice, a bot, the 20-orders-an-hour limit,
+four people racing for the last item, the hour to pay running out), the
+office's tools (the list, ready, handing over, swapping a size, cash at
+the counter, cancelling, emails again, slips, totals, both CSVs, the QR
+code), refunds with restock, the reminder and expiry of unpaid office
+orders, the daily summary, the parent's shop and My orders, permissions,
+the other school, and the emails each of these queues.
+
+Each run makes its own products named `QA <4 letters> ...`, archives them at
+the end and puts the shop's settings back. The orders stay, like in a real
+shop. You can run it again and again.
+
+With Stripe set up, it also **pays one order on Stripe's own page** with the
+test card, in a hidden Chrome window (a picture of that page is saved as
+`qa/shop/out/api-stripe-page.png`).
+
+**2. The browser run** (2 to 3 minutes; the first time up to 10, while the
+website builds its pages):
+
+```sh
+node qa/shop/check-browser.js
+```
+
+A real Chrome, signing in through the real sign-in page:
+
+- A. a guest on a phone-sized screen browses, adds to the cart, checks out
+  and **pays by card inside the page** (Stripe sandbox; SKIPPED without it);
+- B. a guest orders to pay at the office;
+- C. a parent finds Shop in her menu, orders the families-only agenda for
+  her child, and finds it in My orders;
+- D. the office's screens: Products, the product editor with a photo
+  upload, Stock, Settings (switch, link, Copy, QR, preview of a closed
+  shop), Orders, one order (ready, cash, handed over), slips, totals, poster;
+- E. the Finance person refunds the card order in Finance → Payments and
+  puts the items back in stock;
+- F. a teacher without the Shop permission is kept out.
+
+Every step saves a screenshot in `qa/shop/out/screens/` (look at them!) and
+says whether the page logged any errors. To watch it happen, set
+`QA_HEADLESS=false` in `qa.env`.
+
+**3. The emails** (nothing is ever sent, so look at them here):
+
+```sh
+node qa/shop/render-emails.js
+```
+
+It builds the newest of each shop email exactly as it would be sent, and
+saves it as a web page and a picture in `qa/shop/out/emails/`. Open
+`qa/shop/out/emails/index.html` in your browser.
+
+**4. The backend's own tests** for the shop and payments (3 to 6 minutes):
+
+```sh
+node qa/shop/run-tests.js
+```
+
+They run on another database of the kit's own, `schoolmule_shop_qa_test`
+(wiped and rebuilt by every run, never anything else). At the end it prints
+the commands for the website's and the app's own tests: run those too.
+
+**5. The timed jobs by hand.** The shop has jobs that run on a clock: every
+five minutes (card orders not paid within the hour are cancelled), every
+hour (unpaid pay-at-the-office orders get a reminder two days before their
+hold ends, and are cancelled after it), and at 4 p.m. (the daily summary).
+You can't wait for them, so `jobs.js` runs them now, and moves an order's
+clock so they have something to do:
+
+```sh
+node qa/shop/jobs.js sweep                        # the five-minute pass
+node qa/shop/jobs.js hourly                       # the hourly pass (and the summary if due)
+node qa/shop/jobs.js summary                      # the daily summary, as if it were 4:05 p.m.
+node qa/shop/jobs.js expire-card 1012             # card order #1012: its hour to pay is over
+node qa/shop/jobs.js age-office 1013 --reminder   # office order #1013: 2 days old, 1 day of hold left
+node qa/shop/jobs.js age-office 1013 --expired    # office order #1013: its hold ended an hour ago
+node qa/shop/jobs.js emails 1013                  # the emails queued for #1013 (or all, without a number)
+```
+
+## Who's who (sign-in details)
+
+Sign in at <http://localhost:3471/login>. **Everyone's password is
+`ShopQA-2026!`** (only in the kit's own database).
+
+| Email | Who | Use for |
+|---|---|---|
+| `sara.admin@maple.example` | Sara Ahmed, full admin of Maple Grove Academy | building the shop, everything |
+| `nadia.shop@maple.example` | Nadia Rahman, office, **only the Shop permission** | running orders (no Finance) |
+| `farid.finance@maple.example` | Farid Malik, **only the Finance permission** | refunds in Finance → Payments (no Shop) |
+| `tom.teacher@maple.example` | Tom Okafor, teacher, neither permission | "can't get in" checks |
+| `layla.parent@maple.example` | Layla Haddad, parent of **Noor (Grade 5)** and **Zayd (Grade 2)** | a parent with two children |
+| `karim.parent@maple.example` | Karim Saleh, parent of **Mina (Grade 3)** | a parent with one child |
+| `grace.admin@cedar.example` | Grace Lee, admin of **another school**, Cedar Hill | "another school can't see it" checks |
+
+- The test school's shop: <http://localhost:3471/maple-grove/shop>. The
+  other school's: <http://localhost:3471/cedar-hill/shop>.
+- The website calls the test school "Al Haadi Academy" at the top of staff
+  pages (the website names a school by its code), while the shop and its
+  emails say "Maple Grove Academy". Both are the kit's test school.
+- When a staff member signs in, a "Daily check-in" box may pop up. Press
+  "I'll check in later".
+- Any email address works at checkout. Nothing is sent; see the emails with
+  `render-emails.js` or `jobs.js emails`.
+- The test card: **4242 4242 4242 4242**, any future date (for example
+  12/34), any CVC (123), any postal code.
+
+## The manual checklist
+
+Use a normal browser window for the office, and **private (incognito)
+windows** for families, so two people can be signed in at once. For a
+phone-sized screen in Chrome: View → Developer → Developer Tools, then the
+phone-and-tablet button at the top left, and pick a phone.
+
+For a clean start: stop the backend, run `node qa/shop/setup-db.js --reset`,
+start the backend again. (Otherwise you will see archived `QA ...` products
+and orders left by the automated checks, which is fine.)
+
+Tick each box when what you see matches. If it doesn't, write the step
+number and what you saw under [Results](#results).
+
+### A. The office builds the shop (sign in as Sara)
+
+- [ ] **A1.** Sign in as `sara.admin@maple.example`. **You should see** the
+  dashboard, and **Shop** in the left menu between Forms and Finance, with
+  Orders, Products, Stock and Settings under it.
+- [ ] **A2.** Shop → **Settings**. **You should see** "Your shop is closed",
+  an open/closed switch, the **Shop link** with **Copy link** and **View
+  shop**, a **QR code** with **Download** and **Print poster**, and
+  Categories at the bottom. Without Stripe there is also a notice "Your
+  school can't take card payments yet."
+- [ ] **A3.** Fill in: leave Name empty (the shop is then called "Maple
+  Grove Academy Shop"), a few words for families, Who can order "Anyone
+  with the link", both ways to get an order, pickup instructions
+  "Front office, 8 to 4", "Families can choose to pay at the office" on
+  with 7 days, "An email for every order", Also tell `orders@maple.example`,
+  Tax "Added on top of the price". Press **Save settings**. **You should
+  see** "Shop settings saved". Reload: everything is still there.
+- [ ] **A4.** Try to turn the switch **on** now. **You should see** that it
+  can't open yet: "Put at least one product on sale first."
+- [ ] **A5.** Categories: add "Uniforms" and "Spirit wear". Add "uniforms"
+  again. **You should see** "You already have a category called Uniforms".
+  Rename one, move it up, remove "Spirit wear".
+- [ ] **A6.** Shop → **Products** → **New product** → "Polo shirt, navy" →
+  Enter. **You should see** its editor, a "Draft" label, and on the right
+  "Before it can go on sale" with "A price..." not ticked.
+- [ ] **A7.** Price 28, a description, category Uniforms, Tax "HST 13%",
+  Most per order 10.
+- [ ] **A8.** Photos: choose two photos from your computer. **You should
+  see** each upload with progress, the first marked **Cover**. Move the
+  second to the front with its arrow, give one a description (the speech
+  bubble), remove one. Then choose a PDF or a text file. **You should see**
+  "Use a JPEG, PNG or WebP photo." (More than 6 photos: "A product can have
+  up to 6 photos.")
+- [ ] **A9.** Sizes: choose "It comes in sizes", then the preset **Youth
+  XS–XL**. Stock: Youth XS **0**, Youth S **10**, Youth M **2**, leave
+  Youth L empty (empty means "not counted": always available), give
+  Youth XL its own price 32. Add a size "Old size" with stock 4 and hide it.
+  Name two sizes the same: **you should see** "You have two sizes called ...".
+  Fix it.
+- [ ] **A10.** **Save and put on sale.** **You should see** "On sale", and
+  **View in shop** and **Copy link** in the header. Change something and
+  press Back to products: **you should be warned** about unsaved changes.
+- [ ] **A11.** A second product, "Agenda": price 12, one size, stock 50,
+  Who can order **Signed-in families only**, Most per order **3**. On sale.
+- [ ] **A12.** A third, "Field trip T-shirt": price 15, **Order by**
+  yesterday's date, an availability note. On sale.
+- [ ] **A13.** Products list: tabs On sale / Drafts / Archived with counts,
+  the search box, move up / move down, and each row's menu (Edit,
+  Duplicate, View in shop, Copy link, Take off sale, Archive, and Delete
+  for a product never ordered). Duplicate the
+  Agenda: **you should see** a draft "Copy of Agenda" with no photos. Delete
+  it (only products never ordered can be deleted).
+- [ ] **A14.** Shop → **Stock**. **You should see** every size, "Not
+  counted" on Youth L, "Sold out" on Youth XS, low stock called out on
+  Youth M. A product's name opens its editor. **Adjust** Youth S: "Add or
+  remove", 5, a delivery → it has 15. **History** shows it with your name.
+  Adjust again with −50: **you should see** "That would take it below zero.
+  It has 15." "Set after a count" and "Stop counting" are the other two.
+- [ ] **A15.** Settings: turn the switch **on**. **You should see** "Your
+  shop is open". **Copy link** says "Copied". **View shop** opens the shop in
+  a new tab. **Print poster** shows a page with the shop's name, the QR code
+  and the link. **Download** saves an SVG file.
+- [ ] **A16.** Products header: **View shop** and **Copy shop link** work.
+
+### B. A family buys (a guest, private window, phone-sized)
+
+- [ ] **B1.** Open <http://localhost:3471/maple-grove/shop>. **You should
+  see** the shop's name and words, category chips, product cards with a
+  photo and a price ("From $28.00" for the polo), "Sign in to order" on the
+  Agenda, "Ordering closed" on the field trip shirt, a Cart button, and,
+  with Stripe set up, a "Test mode" badge.
+- [ ] **B2.** Open the polo. **You should see** the photos, "plus HST", the
+  sizes: Youth XS can't be chosen, Youth M says only 2 left, Old size isn't
+  there. Choose Youth S, press + once, **Add to cart**, then **View cart**.
+- [ ] **B3.** Cart: change the quantity: the totals follow at once, with no
+  spinner over the page. **Keep shopping** goes back. Subtotal, HST and
+  total are shown. **Checkout**.
+- [ ] **B4.** Press **Place order** with nothing filled in: **you should
+  see** what is missing ("Add your name." ...). Fill in a name, any email,
+  a phone, the student's name and grade. **Pick up at the office** (it shows
+  the pickup note). **Pay now by card**. **Place order**.
+  *(Without Stripe, do B6 instead.)*
+- [ ] **B5.** The payment form appears inside the page. Pay with the test
+  card. **You should see** the order page: "Order #10..", "Paid", the steps
+  Received → Ready → Picked up, the items with their photo, the totals,
+  "Paid with Visa 4242", and **Back to the shop**. The cart is now empty.
+- [ ] **B6.** A new private window: add two sizes of the polo (for example
+  Adult L and Youth S), checkout, **Send it home with the student**, **Pay
+  at the office** (it says
+  "The office holds your order for 7 days."), **Place order**. **You should
+  see** "Pay $... at the office by <a day a week from now>."
+- [ ] **B7.** Emails: `node qa/shop/jobs.js emails`. **You should see**
+  `shop_order_received` to the email you typed, and `shop_order_new` to
+  Sara, Nadia and `orders@maple.example` (not to Farid or Tom). Then
+  `node qa/shop/render-emails.js` and open `qa/shop/out/emails/index.html`:
+  check the words, the items and totals, how it is paid and collected, the
+  tax number, and the "See your order" button.
+
+### C. A signed-in parent (private window)
+
+- [ ] **C1.** Sign in as `layla.parent@maple.example`. **You should see**
+  the parent portal with **Shop** (a shopping bag) in the menu.
+- [ ] **C2.** Open **Shop**. **You should see** the shop's card with **Open
+  the shop**, and My orders ("You haven't ordered anything yet" the first
+  time).
+- [ ] **C3.** **Open the shop.** **You should see** **My orders** and
+  **Back to SchoolMule** at the top, and the Agenda can be ordered now.
+- [ ] **C4.** Agenda: you can't go above 3. Add 2. Checkout: **you should
+  see** her name and email filled in, and "Who it's for" with Noor and
+  Zayd. Choose Noor, **Send it home with my child**, **Pay at the office**,
+  **Place order**. The order page offers **My orders**.
+- [ ] **C5.** **My orders**: the order with "Received", "For Noor", and
+  "Pay $24.00 at the office by ...". It opens its order page.
+- [ ] **C6.** Sign in as `karim.parent@maple.example` (one child): his items
+  are for Mina without him choosing.
+- [ ] **C7.** *(Stripe)* Layla orders something by card and closes the page
+  without paying. My orders shows "Waiting for payment" and **Finish
+  paying**, which opens the payment again.
+
+### D. The office runs orders (sign in as Nadia: Shop only)
+
+- [ ] **D1.** Sign in as `nadia.shop@maple.example`. **You should see** Shop
+  in the menu with a number: the count of New orders. There is no Finance.
+- [ ] **D2.** Shop → **Orders**. **You should see** four tiles (New orders;
+  Ready, waiting; To collect at the office; Sold this month), tabs New /
+  Ready / Handed over / Cancelled / All with counts, and search. Search for
+  an order number (`#1001`), a buyer's name, a student's name. The card
+  order Layla didn't pay (C7) is **not** listed.
+- [ ] **D3.** Open the pay-at-the-office order from B6. **You should see**
+  who ordered (email and phone are links), who it's for, the items, "To
+  pay at the office", and the history.
+- [ ] **D4.** **Mark ready** (with "Email the family" ticked). The history
+  says "Marked ready by Nadia Rahman" and that the family was emailed.
+  **Back to new**, then Mark ready again with the email unticked.
+- [ ] **D5.** On the same order, tick one item as handed over: **you should
+  see** "1 of 2 handed over". Untick it. **Mark the rest handed over** (it
+  reads "Mark all handed over" while nothing is): the order is **Handed
+  over**.
+- [ ] **D6.** On a New order with a polo that nothing was handed over from
+  (place one more as a guest if you need one), **Swap size** on the polo
+  line. **You
+  should see** the sizes, with "Current size", "Sold out" and "Different
+  price" on the ones that can't be chosen. Swap Youth S → Youth M. In
+  Stock, Youth S went up by one and Youth M down by one.
+- [ ] **D7.** **Record a payment**: cash, the amount is filled in. Type more
+  than is owed: **you should see** "That's more than is still owed. They
+  owe $...". Record the exact amount: the order reads **Paid**. (`jobs.js
+  emails <number>` shows the family's `payment_receipt`.)
+- [ ] **D8.** On an unpaid order: More → **Cancel order**, with a note, "Put
+  the items back in stock" and "Email the family" ticked. **You should see**
+  Cancelled, the stock back, and on the family's order page "The school
+  cancelled this order." with your note.
+- [ ] **D9.** Try to cancel a paid order. **You should see** "This order has
+  been paid. Refund it in Finance → Payments; a full refund cancels the
+  order."
+- [ ] **D10.** Type an office note and click somewhere else: it says Saved.
+- [ ] **D11.** More → **Email the order again**: it is queued (`jobs.js emails <number>`).
+- [ ] **D12.** In the list, tick two New orders → **Mark ready and email**:
+  both move to Ready. Tick some → **Print slips**.
+- [ ] **D13.** **Packing slips**: one order per sheet, sorted by grade, each
+  item with a tick box, paid or how much to collect, the family's note.
+- [ ] **D14.** **Totals by item**: This week / This month / the last 30 days
+  / Two dates. The numbers add up. **Download CSV** opens in a spreadsheet.
+- [ ] **D15.** **Export** (Orders header) downloads a CSV, one row per item.
+- [ ] **D16.** *(Stripe)* Sign in as `farid.finance@maple.example`. Finance →
+  Payments → the **Payments** tab: the card order reads "Shop · Order #...".
+  Open it: **View order page**. **Refund** $1.00 (a part refund): the order
+  stays as it was. Refund the rest with **Put the items back in stock**
+  ticked: the order is Cancelled, the stock is back, and the family's page
+  says "This order was refunded and cancelled."
+
+### E. The edges
+
+- [ ] **E1. The last one.** As Sara, set a product's stock to 1 (Stock →
+  Adjust → set after a count). Use **two different browsers** (for example
+  Chrome's private window and Safari or Firefox: Chrome's private windows
+  share one cart). In both, add it to the cart and fill in checkout, without
+  placing the order. Place the order in the first, then in the second.
+  **You should see**, in the second, that nothing was ordered: "Something in
+  your cart changed. Check it and place your order again." (or "Someone just
+  bought the last of something in your cart.") with the item marked Sold out.
+  In the shop it now says Sold out.
+- [ ] **E2. A price changed in the cart.** A guest adds the polo to the
+  cart, opens checkout and fills it in, without placing the order. Sara
+  changes the polo's price (28 → 30) and saves. Now the guest presses
+  **Place order**. **You should see** "Something in your cart changed. Check
+  it and place your order again." with the new total, and **Confirm and
+  place order**, which places it at the new price.
+- [ ] **E3. Closed, and the staff preview.** Sara turns the shop off. A
+  guest reloads the shop: only its name and the closed message ("Back in
+  September." or yours), no products. Sara opens the shop: **you should see**
+  "Preview: your shop is closed. Only staff can see this." with the
+  products, and she can't place an order. Turn it back on.
+- [ ] **E4. Time ran out** *(Stripe)*. A guest orders by card and doesn't
+  pay. Note the order number. Run `node qa/shop/jobs.js expire-card <number>`
+  and reload the order page. **You should see** "This order was cancelled
+  because it wasn't paid in time. Nothing was charged." It never appears in
+  Orders, and its stock is back. (Or run `node qa/shop/jobs.js sweep` instead
+  of reloading.)
+- [ ] **E5. An unpaid office order.** Place a pay-at-the-office order. Run
+  `node qa/shop/jobs.js age-office <number> --reminder`, then
+  `node qa/shop/jobs.js hourly`: "1 reminder(s) queued" (`jobs.js emails
+  <number>` shows `shop_order_reminder`; running hourly again sends no
+  second one). Then `age-office <number> --expired` and `hourly`: the order
+  is Cancelled, its stock is back, and its page says "This order was
+  cancelled because it wasn't paid for at the office in time."
+- [ ] **E6. The daily summary.** Settings → Who hears about new orders →
+  "One summary a day, at 4 p.m." → Save. Place an office order: it gets no
+  `shop_order_new` email. Run `node qa/shop/jobs.js summary`: one
+  `shop_daily_summary` to Sara, Nadia and the extra address
+  (`render-emails.js` to look at it). Set it back to "An email for every
+  order".
+- [ ] **E7. Permissions.** As `tom.teacher@maple.example`: no Shop in the
+  menu, and <http://localhost:3471/admin-panel/shop/orders> sends him back
+  with "You don't have access to that page". As Farid: no Shop, Finance →
+  Payments works. As Nadia: Shop works, no Finance → Payments.
+- [ ] **E8. Another school.** As `grace.admin@cedar.example`: her Products
+  and Orders have nothing of Maple Grove's. Paste the address of a Maple
+  Grove order (`/admin-panel/shop/orders/<id>` from Sara's window): "Order
+  not found".
+- [ ] **E9. Families only.** Settings → Who can order → "Signed-in families
+  only". A guest sees "Sign in to order" on everything. Set it back.
+- [ ] **E10. Tax included.** Settings → Tax → "Included in the price". The
+  cart shows HST as included, and the total equals the prices. Set it back.
+
+### F. Printing
+
+- [ ] **F1.** Packing slips → **Print**: in the print preview, only the
+  slips, one order per page.
+- [ ] **F2.** Settings → **Print poster**: the name, the QR code and the link
+  fit on one page.
+- [ ] **F3.** Totals by item → **Print**: a clean table.
+
+### G. The app
+
+- [ ] **G1. Its automated tests.** Run the app commands that
+  `node qa/shop/run-tests.js` prints at the end (`npx tsc --noEmit`,
+  `npx vitest run`, `npx jest test/screens/shop test/screens/payments.shop`,
+  then `npx jest` for all). They should all pass.
+- [ ] **G2. (Optional, only with an iOS simulator, an Android emulator or a
+  phone.)** Start the app pointed at the kit, ignoring the app's own `.env`:
+
+  ```sh
+  cd ../schoolmule-mobile
+  EXPO_NO_DOTENV=1 EXPO_PUBLIC_BASE_URL=http://localhost:4471/api EXPO_PUBLIC_WEB_URL=http://localhost:3471 \
+    EXPO_PUBLIC_SUPABASE_URL=https://mock.supabase.co npx expo start
+  ```
+
+  Press `i` (iOS simulator) or `a` (Android emulator; there use
+  `10.0.2.2` instead of `localhost`). A real phone needs this computer's
+  network address instead of `localhost`, on the same Wi-Fi. Then:
+  as Sara, Shop in the staff menu: Orders (tiles, tabs, one order: hand over, mark
+  ready, record a payment), Products (a photo from the library), Stock,
+  Settings (the switch, Copy and Share link); as Layla, More → Shop: the
+  shop, a product, the cart, checkout (pay at the office, then by card: the
+  in-app browser opens Stripe's page, and coming back shows it paid), My
+  orders. *The kit doesn't check this part for you, and it wasn't tried on
+  the laptop the kit was made on.*
+
+## Results
+
+Copy this into your notes, or fill it in here.
+
+| | |
+|---|---|
+| Date | |
+| Who did the QA | |
+| Backend commit (`git -C . rev-parse --short HEAD`) | |
+| Website commit (`git -C ../schoolmule rev-parse --short HEAD`) | |
+| App commit (`git -C ../schoolmule-mobile rev-parse --short HEAD`) | |
+| Stripe sandbox used? | yes / no |
+
+| Part | PASS / FAIL / SKIPPED | Notes |
+|---|---|---|
+| `check-api.js` (counts) | | |
+| `check-browser.js` (counts) | | |
+| `render-emails.js` (looked at all of them?) | | |
+| `run-tests.js` | | |
+| Website tests | | |
+| App tests | | |
+| A. The office builds the shop | | |
+| B. A family buys | | |
+| C. A signed-in parent | | |
+| D. The office runs orders | | |
+| E. The edges | | |
+| F. Printing | | |
+| G. The app | | |
+
+Notes (step number, what you did, what you saw, a screenshot if you can):
+
+```
+```
+
+## Known limits
+
+What the kit can't check, so nobody thinks it did:
+
+- **Real email delivery.** No email is ever sent. The kit checks that each
+  one is queued, and shows what it would look like (`render-emails.js`), not
+  that it arrives or how a mail app shows it.
+- **Real money.** Only Stripe's sandbox: no real card, no real payout, no
+  Stripe fees on a real account, and no live-mode settings.
+- **Stripe's webhooks**, unless you run `stripe listen` (below). Without
+  them, a card payment is recorded when the family's page comes back from
+  Stripe (as when a webhook is late in real life), a refund is recorded when
+  it is made, and a refund made in the Stripe Dashboard is not seen.
+- **A real phone.** The browser checks use a phone-sized window, not a phone.
+  The app is checked by its own tests; using it on a device is optional (G2).
+  The QR code points at `localhost`, which a phone can't open.
+- **The clock.** The five-minute, hourly and 4 p.m. jobs only run when you
+  run `jobs.js` (or, for the first two, while the backend runs with a Stripe
+  key: its payments worker does them on its own). The daily summary at the
+  real 4 p.m. isn't waited for. `jobs.js summary` acts as if it were the next
+  4 p.m. with no summary yet, so after it the shop won't send another
+  summary until that time has really passed.
+- **Production's own settings and data**: real schools, real photos storage
+  (photos here go to `qa/shop/out/shop-images`), push notifications (off),
+  and the website as deployed (this is the development server).
+- **Speed under load**: one computer, a handful of people.
+
+### Optional: Stripe webhooks with the Stripe CLI
+
+If you have the [Stripe CLI](https://docs.stripe.com/stripe-cli) and are
+signed in to the sandbox (`stripe login`):
+
+```sh
+stripe listen --print-secret
+```
+
+Put the `whsec_...` it prints in `qa.env` as `QA_STRIPE_WEBHOOK_SECRET` and
+restart the backend. Then, in a fourth window, leave this running (the
+school's payments are on its own Stripe account, so its events are "Connect"
+events):
+
+```sh
+stripe listen --forward-to localhost:4471/api/payments/stripe/webhook \
+  --forward-connect-to localhost:4471/api/payments/stripe/webhook
+```
+
+If `stripe login` doesn't work for you, that's fine: everything above works
+without it. (This part wasn't tried on the laptop the kit was made on: its
+Stripe CLI couldn't sign in.)
+
+## Troubleshooting
+
+**"Something is already using port 4471" (or 3471).** Another program is on
+that port: often a backend or website you started earlier. See what it is
+with `lsof -nP -iTCP:4471 -sTCP:LISTEN`, and stop it (`Ctrl+C` in its window,
+or `kill <PID>`). Or choose other ports in `qa.env` (`QA_API_PORT`,
+`QA_WEB_PORT`) and restart both the backend and the website.
+
+**The website says "Another next dev is already running", or "Unable to
+acquire lock".** Only one `next dev` can run per copy of the website. Find it
+with `ps -axo pid,command | grep "next dev"` and stop it. If none is running
+and it still says so, delete the folder `../schoolmule/.next/dev` and try
+again.
+
+**Pages still call the wrong address, or look out of date.** A website that
+was already running (from before) keeps its old settings. Stop it, delete
+`../schoolmule/.next`, and start it with `node qa/shop/start-web.js`.
+`check-browser.js` stops at once if the website calls any backend other than
+the kit's.
+
+**"STOPPED before any check: The server at http://localhost:4471 doesn't
+accept the kit's sign-in" (or "is not using the kit's database").** Something
+other than the kit's backend is on port 4471, perhaps a backend started with
+`npm run dev`. Stop it and start `node qa/shop/start-backend.js`.
+
+**"Nothing answers at 127.0.0.1:5433" / "Postgres ... refused".** Postgres
+isn't running, or `qa.env` has the wrong port, user or password. With
+Docker: `docker compose -f docker-compose.test.yml up -d --wait`, then
+`node qa/shop/setup-db.js` again (the Docker database forgets everything when
+it stops).
+
+**"The kit's database isn't there yet".** Run `node qa/shop/setup-db.js`.
+
+**A check fails after you pulled new code.** The app's tables may have
+changed. Stop the backend, run `node qa/shop/setup-db.js --reset`, start it
+again.
+
+**Card checks say SKIPPED.** There's no Stripe sandbox key (start-backend
+says "no key: card payments are off"), or no `QA_STRIPE_ACCOUNT_ID` when the
+database was made. Fill in `qa.env` (step 5), run `node qa/shop/setup-db.js`,
+restart the backend. If start-backend says the `.env` holds a live key, that
+is the kit refusing it, as it should: put the sandbox key in `qa.env`.
+
+**The card form doesn't appear in the page.** The website has no Stripe
+publishable key: set `QA_STRIPE_PUBLISHABLE_KEY` (a `pk_test_` key from the
+same sandbox as the secret key) and restart `start-web.js`.
+
+**"Chrome couldn't start".** In the backend folder:
+`npx puppeteer browsers install chrome`.
+
+**The Stripe CLI won't sign in.** You don't need it. Without webhooks, a
+card payment is recorded when the page comes back from Stripe.
+
+**A browser step fails.** Look at its screenshot in `qa/shop/out/screens/`
+(the file name starts with `FAILED`), and run it again with
+`QA_HEADLESS=false` in `qa.env` to watch. The first run after starting the
+website can time out while pages are built, and a step can fail if someone
+changes the website's code while it runs (the dev server rebuilds the page
+under it): run it once more.
+
+**I want to see what the backend did.** `qa/shop/out/backend.log` has every
+request and message. Lines with `"level":50` are errors.
+
+## What's in this folder
+
+| File | What it does |
+|---|---|
+| `README.md` | This sheet. |
+| `qa.env.example` | The settings, to copy to `qa.env` (ignored by git). |
+| `setup-db.js` | Makes (or with `--reset`, remakes) the kit's database and its people. |
+| `start-backend.js` | Starts the backend for QA: the kit's database only, no `.env`, network limited. |
+| `start-web.js` | Starts the website pointed at the kit's backend. |
+| `check-api.js` | The automated run through the API. |
+| `check-browser.js` | The automated run in Chrome, with screenshots. |
+| `render-emails.js` | Every shop email as a web page and a picture. |
+| `run-tests.js` | The backend's shop and payments tests, on the kit's test database. |
+| `jobs.js` | The timed jobs by hand, and moving an order's clock. |
+| `lib/config.js` | Reads `qa.env` and holds the safety rules. |
+| `lib/guard.js` | Loaded first in the kit's backend: no `.env`, no network beyond this computer and Stripe. |
+| `lib/seed.js` | The schools and people. |
+| `lib/db.js`, `lib/api.js`, `lib/report.js`, `lib/fixtures.js`, `lib/stripePay.js` | Shared pieces of the scripts. |
+| `out/` | Everything the kit writes: results, screenshots, emails, photos, the backend's log (ignored by git). |
