@@ -16,6 +16,7 @@ const {
 const classroom = require('../controllers/parentClassroom.controller');
 const meetings = require('../controllers/meetings.controller');
 const parentPayments = require('../controllers/parentPayments.controller');
+const parentShop = require('../controllers/parentShop.controller');
 
 const router = express.Router();
 
@@ -72,6 +73,10 @@ router.get('/students/:studentId/classroom/grades', ...lensChild, classroom.getL
 
 // What the family owes and has paid. Off unless PARENT_PAYMENTS_ENABLED=true.
 router.get('/payments', parentPayments.listPayments);
+
+// The School Shop: the shop's facts for the parent's school and the orders
+// they placed signed in (My orders). Always on; the sidebar asks on each page.
+router.get('/shop', parentShop.getShop);
 
 // Email preferences: the weekly (or daily) summary and missing-work alerts.
 router.get('/notification-prefs', classroom.getNotificationPrefs);

@@ -337,8 +337,8 @@ const failPayment = (res, error, action) => {
 };
 
 /** A shop order cancelled unpaid has no charge any more: its link answers from the order's own copy. */
-async function cancelledOrder(res, token) {
-  const view = await shopOrderView.cancelledView(token);
+async function cancelledOrder(res, token, context) {
+  const view = await shopOrderView.cancelledView(token, context);
   if (view) return res.status(200).json({ status: 'success', data: view });
   return res.status(404).json({ status: 'failed', message: 'Payment not found' });
 }
@@ -349,12 +349,14 @@ async function cancelledOrder(res, token) {
  * the payment is checked with Stripe at once rather than waiting for the
  * webhook, so the page can say "Paid" straight away. A shop order's link
  * also shows the order (`order`); a card order whose time is up is
- * cancelled here rather than at the next sweep.
+ * cancelled here rather than at the next sweep. With the token of the
+ * parent who placed it, `order.mine` is true (the page offers My orders).
  */
 const getPayment = async (req, res) => {
   try {
-    let found = await charges.publicView(req.params.token);
-    if (!found) return cancelledOrder(res, req.params.token);
+    const context = { viewerId: signedInParent(req)?.userId || null };
+    let found = await charges.publicView(req.params.token, context);
+    if (!found) return cancelledOrder(res, req.params.token, context);
     const sessionId = String(req.query.session_id || '');
     const owed = found.row.status === 'unpaid' || found.row.status === 'partially_paid';
     if (owed && /^cs_[A-Za-z0-9_]+$/.test(sessionId)) {
@@ -362,7 +364,7 @@ const getPayment = async (req, res) => {
         const { client, account } = await charges.availability(found.row.school);
         if (client && account && client.livemode === found.row.livemode) {
           await charges.fulfillSession({ client, accountId: account.stripe_account_id, sessionId });
-          found = await charges.publicView(req.params.token);
+          found = await charges.publicView(req.params.token, context);
         }
       } catch (error) {
         // The webhook and the safety net will still record it.
@@ -376,8 +378,8 @@ const getPayment = async (req, res) => {
       } catch (error) {
         logger.warn({ err: error.message, chargeId: found.row.charge_id }, 'Shop: could not cancel an unpaid order from its link; the sweep will');
       }
-      found = await charges.publicView(req.params.token);
-      if (!found) return cancelledOrder(res, req.params.token);
+      found = await charges.publicView(req.params.token, context);
+      if (!found) return cancelledOrder(res, req.params.token, context);
     }
     return res.status(200).json({ status: 'success', data: found.view });
   } catch (error) {

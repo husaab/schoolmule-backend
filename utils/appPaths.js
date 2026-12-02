@@ -11,4 +11,7 @@ function threadPath(role, conversationId) {
   return `/messages?thread=${conversationId}`;
 }
 
-module.exports = { threadPath };
+/** A parent's Shop page: the school's shop and My orders. */
+const PARENT_SHOP_PATH = '/parent/shop';
+
+module.exports = { threadPath, PARENT_SHOP_PATH };

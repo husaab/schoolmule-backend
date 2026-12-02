@@ -1,0 +1,684 @@
+#!/usr/bin/env node
+// qa/shop/check-browser.js
+//
+// The School Shop in a real browser (Chrome, through puppeteer), against the
+// website's dev server and the kit's backend: a guest buys on a phone-sized
+// window and pays by card inside the page, a guest orders to pay at the
+// office, a signed-in parent orders for her child and finds it in My orders,
+// the office's screens (products, the editor with a photo upload, stock,
+// settings with the switch and links, orders, one order, slips, totals, the
+// poster), and a refund from Finance → Payments. Everyone signs in through
+// the real sign-in page.
+//
+//   node qa/shop/check-browser.js
+//
+// Needs the kit's backend (start-backend.js) and the website (start-web.js).
+// Screenshots go to qa/shop/out/screens/. Each step says PASS, FAIL or
+// SKIPPED, with the page's console errors. Exit code 1 when anything FAILED.
+//
+// Safety: every request the browser makes to anywhere but this computer,
+// Stripe's sandbox and a font is blocked; if the website calls an API
+// somewhere else (its .env.local pointing at production), the run stops.
+
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const config = require('./lib/config');
+const { pool } = require('./lib/db');
+const { Api, assertKitBackend } = require('./lib/api');
+const { Report, Skip, expect } = require('./lib/report');
+const { launch, fillAndPay } = require('./lib/stripePay');
+const fixtures = require('./lib/fixtures');
+const { SCHOOL, TAX, PASSWORD, person } = require('./lib/seed');
+
+const cfg = config.load();
+const api = new Api(cfg);
+const db = pool(cfg);
+const r = new Report('check-browser', cfg.outDir);
+const RUN = crypto.randomBytes(2).toString('hex');
+const NAME = (n) => `QA-B ${RUN} ${n}`;
+const SHOTS = path.join(cfg.outDir, 'screens');
+const FILES = path.join(cfg.outDir, 'browser-files');
+const WEB = cfg.webUrl;
+const SHOP = `${WEB}/${SCHOOL.slug}/shop`;
+const PHONE = { width: 400, height: 860, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
+const DESKTOP = { width: 1440, height: 1200 };
+const LONG = 180000; // the dev server builds each page the first time it is opened
+
+const pause = (ms) => new Promise((res) => setTimeout(res, ms));
+const state = { products: [], consoleErrors: [], blocked: new Set(), shotCount: 0, stop: null };
+
+// ─── Pages that can only reach this computer and Stripe ──────────────
+
+const STRIPE_HOSTS = /(^|\.)(stripe\.com|stripe\.network|stripecdn\.com|hcaptcha\.com|link\.com)$/;
+const FONT_HOSTS = /(^|\.)(fonts\.googleapis\.com|fonts\.gstatic\.com)$/;
+
+async function guardedPage(context, viewport, who) {
+  const page = await context.newPage();
+  await page.setViewport(viewport);
+  page.qa = { who, errors: [], pending: [] };
+  // Errors logged as objects print as "JSHandle@error": write them out as words first.
+  await page.evaluateOnNewDocument(() => {
+    const original = console.error;
+    const words = (a) => {
+      if (a instanceof Error) return `${a.name}: ${a.message}`;
+      if (a && typeof a === 'object') { try { return JSON.stringify(a).slice(0, 300); } catch { return String(a); } }
+      return String(a);
+    };
+    console.error = (...args) => original.call(console, args.map(words).join(' '));
+  });
+  await page.setRequestInterception(true);
+  page.on('request', (req) => {
+    let host = '';
+    try { host = new URL(req.url()).hostname; } catch { /* data: and blob: */ }
+    if (!host || config.LOCAL_HOSTS.has(host) || /^127\./.test(host) || STRIPE_HOSTS.test(host)) return req.continue();
+    if (FONT_HOSTS.test(host) && req.method() === 'GET') return req.continue();
+    state.blocked.add(host);
+    if (['xhr', 'fetch'].includes(req.resourceType()) && /\/api\//.test(req.url())) {
+      state.stop = `The website called an API at ${host}, not the kit's backend. Stop the website and start it with: node qa/shop/start-web.js`;
+    }
+    return req.abort('blockedbyclient');
+  });
+  page.on('pageerror', (e) => page.qa.errors.push(`page error: ${String(e.message || e).slice(0, 200)}`));
+  // What a "Failed to fetch" was: the requests that never got an answer (other than the ones the kit blocks).
+  page.on('requestfailed', (req) => {
+    const why = req.failure() ? req.failure().errorText : '';
+    // ERR_ABORTED: the page was left while it was still loading (the run moves on quickly); not a fault.
+    if (/ERR_BLOCKED_BY_CLIENT|ERR_ABORTED/.test(why) || !['fetch', 'xhr'].includes(req.resourceType())) return;
+    page.qa.errors.push(`request failed: ${req.method()} ${req.url().replace(/[0-9a-f-]{36}/g, ':id').slice(0, 160)} (${why})`);
+  });
+  page.on('console', (m) => {
+    if (m.type() !== 'error') return;
+    // An Error object prints as "JSHandle@error": read its message instead.
+    const read = Promise.all(m.args().map((a) => a.evaluate((v) => (v instanceof Error ? `${v.name}: ${v.message}` : typeof v === 'object' ? JSON.stringify(v) : String(v))).catch(() => '')))
+      .then((parts) => {
+        const said = parts.filter(Boolean).join(' ') || m.text();
+        if (/Failed to load resource|ERR_BLOCKED_BY_CLIENT|stripe/i.test(said)) return;
+        page.qa.errors.push(`console: ${said.replace(/\s+/g, ' ').slice(0, 220)}`);
+      });
+    page.qa.pending.push(read);
+  });
+  return page;
+}
+
+const text = (page, sel = 'body') => page.evaluate((s) => (document.querySelector(s)?.innerText || '').replace(/\s+/g, ' '), sel);
+const waitText = (page, re, { sel = 'body', timeout = 60000 } = {}) => page.waitForFunction((src, flags, s) => new RegExp(src, flags).test(document.querySelector(s)?.innerText || ''), { timeout }, re.source, re.flags, sel);
+/**
+ * Presses the visible, enabled button, link, tab or label whose words start
+ * with `label` (or whose aria-label is it), waiting up to `wait` ms for one
+ * (a button is often off for a moment while the page re-checks the cart).
+ */
+async function press(page, label, scope = 'body', wait = 10000) {
+  const until = Date.now() + wait;
+  for (;;) {
+    const done = await page.evaluate((t, s) => {
+      const el = [...document.querySelectorAll(`${s} button, ${s} a, ${s} [role="menuitem"], ${s} [role="tab"], ${s} [role="switch"], ${s} label`)]
+        .filter((x) => x.offsetParent !== null || x.getClientRects().length)
+        .find((x) => ((x.getAttribute('aria-label') || '') === t || x.textContent.trim().startsWith(t)) && !x.disabled && x.getAttribute('aria-disabled') !== 'true');
+      if (!el) return false;
+      el.click();
+      return true;
+    }, label, scope);
+    if (done) return;
+    if (Date.now() > until) throw new Error(`Nothing to press called "${label}"`);
+    await pause(300);
+  }
+}
+const setValue = async (page, sel, value) => {
+  await page.click(sel, { clickCount: 3 });
+  await page.keyboard.press('Backspace');
+  await page.type(sel, value);
+};
+const shot = async (page, name) => {
+  await pause(400);
+  state.shotCount += 1;
+  const file = path.join(SHOTS, `${String(state.shotCount).padStart(2, '0')}-${name}.png`);
+  await page.screenshot({ path: file });
+  return path.basename(file);
+};
+
+/** Signs in through the website's own sign-in page. */
+async function signIn(page, key) {
+  const p = person(key);
+  await page.goto(`${WEB}/login`, { waitUntil: 'domcontentloaded', timeout: LONG });
+  await page.waitForSelector('#email', { timeout: LONG });
+  await page.type('#email', p.email);
+  await page.type('#password', PASSWORD);
+  await Promise.all([
+    page.waitForFunction(() => !/\/login/.test(location.pathname), { timeout: 90000 }),
+    page.click('button[type="submit"]'),
+  ]);
+  // Let the first page finish loading before going on, so its requests aren't cut off.
+  await page.waitForNetworkIdle({ idleTime: 800, timeout: 60000 }).catch(() => {});
+}
+
+/**
+ * Runs a flow's steps in order. A step that fails stops the flow: the steps
+ * after it say SKIPPED. Each step takes a screenshot and reports the page's
+ * console errors since the step before.
+ */
+async function flow(title, page, steps) {
+  r.section(title);
+  let broken = null;
+  for (const [name, run] of steps) {
+    if (state.stop) { r.skip(name, 'stopped (see above)'); continue; }
+    if (broken) { r.skip(name, `an earlier step failed (${broken})`); continue; }
+    await Promise.allSettled(page.qa.pending.splice(0));
+    page.qa.errors.length = 0;
+    try {
+      const detail = await run();
+      await Promise.allSettled(page.qa.pending.splice(0));
+      const picture = await shot(page, name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40));
+      const errs = page.qa.errors.splice(0);
+      state.consoleErrors.push(...errs.map((e) => `[${title} / ${name}] ${e}`));
+      r.pass(name, [detail, picture, errs.length ? `${errs.length} console error(s): ${errs[0]}` : 'no console errors'].filter(Boolean).join('; '));
+    } catch (error) {
+      if (error instanceof Skip) { r.skip(name, error.message); continue; }
+      await Promise.allSettled(page.qa.pending.splice(0));
+      const picture = await shot(page, `FAILED-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 30)}`).catch(() => '');
+      const errs = page.qa.errors.splice(0);
+      state.consoleErrors.push(...errs.map((e) => `[${title} / ${name}] ${e}`));
+      r.fail(name, `${state.stop || error.message.split('\n')[0]}; ${picture}${errs.length ? `; console: ${errs[0]}` : ''}`);
+      broken = name;
+    }
+  }
+  return !broken;
+}
+
+// ─── Setting up the shop through the API ─────────────────────────────
+
+async function setUp() {
+  r.section('Before anything');
+  await assertKitBackend(cfg, db);
+  r.pass('The backend on the kit\'s port uses the kit\'s database and the kit\'s sign-in', cfg.apiUrl);
+  for (const key of ['admin', 'finance', 'parent']) await api.login(key);
+  const s = await api.ok('GET', '/shop/settings', { as: 'admin' });
+  state.stripe = s.canTakeCards;
+  state.settingsBefore = s;
+  await fixtures.archiveEarlierRuns(api, 'admin');
+  const polo = await fixtures.makeProduct(api, {
+    name: NAME('Polo shirt'), priceCents: 2800, taxRateId: TAX.taxRateId,
+    variants: [
+      { label: 'Youth XS', priceCents: null, stockQty: 0, hidden: false },
+      { label: 'Youth S', priceCents: null, stockQty: 10, hidden: false },
+      { label: 'Youth M', priceCents: null, stockQty: 2, hidden: false },
+      { label: 'Adult L', priceCents: 3200, stockQty: null, hidden: false },
+    ],
+  });
+  const agenda = await fixtures.makeProduct(api, { name: NAME('Agenda'), priceCents: 1200, variants: [{ label: 'One size', priceCents: null, stockQty: 40, hidden: false }], extra: { whoCanOrder: 'families', maxPerOrder: 3 }, colour: '#f2a516' });
+  state.products.push(polo.productId, agenda.productId);
+  Object.assign(state, { polo, agenda });
+  await api.ok('PUT', '/shop/settings', {
+    as: 'admin',
+    body: { offerPickup: true, offerSendHome: true, allowOffline: true, whoCanOrder: 'anyone', notifyMode: 'each', pickupNote: 'Pick up at the front office, 8 to 4.', closedMessage: 'Back in September.', isOpen: true },
+  });
+  r.pass('Products for this run are on sale and the shop is open', `"${polo.name}", "${agenda.name}"; cards ${state.stripe ? 'on (Stripe sandbox)' : 'off'}`);
+
+  fs.mkdirSync(SHOTS, { recursive: true });
+  fs.mkdirSync(FILES, { recursive: true });
+  for (const f of fs.readdirSync(SHOTS)) fs.rmSync(path.join(SHOTS, f));
+  const sharp = require('sharp');
+  await sharp({ create: { width: 2400, height: 1800, channels: 3, background: '#1f8fb0' } }).jpeg().toFile(path.join(FILES, 'polo-front.jpg'));
+  await sharp({ create: { width: 900, height: 1200, channels: 3, background: '#2bb3a0' } }).png().toFile(path.join(FILES, 'polo-back.png'));
+  fs.writeFileSync(path.join(FILES, 'notes.txt'), 'not a photo');
+}
+
+// ─── The flows ───────────────────────────────────────────────────────
+
+async function webPreflight(browser) {
+  r.section('Is the website using the kit\'s backend?');
+  const context = await browser.createBrowserContext();
+  const page = await guardedPage(context, DESKTOP, 'guest');
+  const seen = [];
+  page.on('request', (req) => { if (/\/shop\/public\//.test(req.url())) seen.push(req.url()); });
+  try {
+    await page.goto(SHOP, { waitUntil: 'domcontentloaded', timeout: LONG });
+    const until = Date.now() + 120000;
+    while (!seen.length && !state.stop && Date.now() < until) await pause(300);
+  } catch (error) {
+    throw new config.SafetyError(`The website doesn't answer at ${WEB} (${error.message.split('\n')[0]}). Start it: node qa/shop/start-web.js`);
+  } finally {
+    await context.close();
+  }
+  if (state.stop) throw new config.SafetyError(state.stop);
+  if (!seen.length) throw new config.SafetyError(`The shop page at ${SHOP} never asked for the shop. Is the website at ${WEB} the SchoolMule website? Start it: node qa/shop/start-web.js`);
+  if (!seen[0].startsWith(`${cfg.apiUrl}/api/`)) throw new config.SafetyError(`The website asks ${new URL(seen[0]).origin} for the shop, not the kit's backend at ${cfg.apiUrl}. Start it with: node qa/shop/start-web.js`);
+  r.pass('The website asks the kit\'s backend for the shop', new URL(seen[0]).origin);
+}
+
+async function guestCard(browser) {
+  const context = await browser.createBrowserContext();
+  const page = await guardedPage(context, PHONE, 'guest');
+  const { polo } = state;
+  await flow('A. A guest buys on a phone and pays by card inside the page', page, [
+    ['The shop opens on a phone, hidden from search engines', async () => {
+      await page.goto(SHOP, { waitUntil: 'networkidle2', timeout: LONG });
+      await waitText(page, new RegExp(polo.name), { timeout: LONG });
+      const robots = await page.evaluate(() => document.querySelector('meta[name="robots"]')?.content || '');
+      expect(/noindex/.test(robots), `robots meta is "${robots}"`);
+      const width = await page.evaluate(() => document.documentElement.scrollWidth);
+      expect(width <= 400, `the page is ${width}px wide on a 400px phone`);
+      return `robots "${robots}"`;
+    }],
+    ['A product: sizes (sold out can\'t be chosen), quantity, Add to cart, View cart', async () => {
+      await page.evaluate((n) => [...document.querySelectorAll('a')].find((a) => a.textContent.includes(n)).click(), polo.name);
+      await waitText(page, /Add to cart|Choose a size/, { timeout: LONG });
+      const xs = await page.evaluate(() => [...document.querySelectorAll('button')].find((b) => b.textContent.trim().startsWith('Youth XS'))?.disabled);
+      expect(xs === true, 'the sold-out size Youth XS can be chosen');
+      await press(page, 'Youth S');
+      await pause(300);
+      await page.evaluate(() => [...document.querySelectorAll('button')].find((b) => /^One more/.test(b.getAttribute('aria-label') || '') && b.offsetParent !== null).click());
+      await press(page, 'Add to cart');
+      await waitText(page, /View cart/, { timeout: 20000 });
+      await press(page, 'View cart');
+      await page.waitForFunction(() => /\/shop\/cart/.test(location.pathname) && /Total/.test(document.body.innerText), { timeout: LONG });
+      const cart = await text(page);
+      expect(/Keep shopping/.test(cart), 'no "Keep shopping" in the cart');
+      return cart.match(/Total[^A-Za-z]*\$[\d.,]+/)?.[0];
+    }],
+    ['Checkout asks for what is missing, then takes the details', async () => {
+      await press(page, 'Checkout');
+      await page.waitForFunction(() => /\/shop\/checkout/.test(location.pathname) && /Place order/.test(document.body.innerText), { timeout: LONG });
+      await pause(500);
+      await press(page, 'Place order').catch(() => {});
+      await pause(600);
+      const asked = await page.evaluate(() => [...document.querySelectorAll('[role="alert"]')].map((e) => e.innerText.trim()).filter(Boolean));
+      await page.type('#co-name', 'Dana Guest');
+      await page.type('#co-email', 'dana.guest@example.com');
+      await page.type('#co-phone', '416 555 0100');
+      await page.type('#co-student', 'Sam Guest');
+      await page.type('#co-grade', '4');
+      await page.type('#co-note', 'Please pack it flat.');
+      await press(page, 'Pick up at the office');
+      return asked.length ? `asked: ${asked.slice(0, 3).join(' | ')}` : 'Place order stayed off until the form was filled';
+    }],
+    ['Pays by card inside the page (Stripe sandbox, 4242 4242 4242 4242)', async () => {
+      if (!state.stripe) throw new Skip('no Stripe sandbox in qa.env');
+      await press(page, 'Pay now by card');
+      await press(page, 'Place order');
+      await page.waitForFunction(() => /^\/pay\//.test(location.pathname), { timeout: 90000 });
+      state.cardToken = (await page.evaluate(() => location.pathname)).split('/').pop();
+      await fillAndPay(page);
+      await page.waitForFunction(() => /session_id=/.test(location.search) || /Paid/.test(document.body.innerText), { timeout: 120000 });
+      await waitText(page, /Order #\d+/, { timeout: 90000 });
+      await waitText(page, /Paid|Received/, { timeout: 60000 });
+      const row = await db.query('SELECT o.order_number, o.status, c.status AS paid FROM shop_orders o JOIN charges c ON c.charge_id = o.charge_id WHERE o.public_token = $1', [state.cardToken]);
+      expect(row.rows[0] && row.rows[0].status === 'new' && row.rows[0].paid === 'paid', `the order is ${JSON.stringify(row.rows[0])}`);
+      state.cardOrder = row.rows[0].order_number;
+      return `#${state.cardOrder} paid`;
+    }],
+    ['After ordering, the cart is empty and the order page has "Back to the shop"', async () => {
+      if (!state.stripe) throw new Skip('no card order was placed');
+      const t = await text(page);
+      expect(/Back to the shop/.test(t), 'no "Back to the shop" on the order page');
+      await page.goto(`${SHOP}/cart`, { waitUntil: 'networkidle2', timeout: LONG });
+      await pause(800);
+      const cart = await text(page);
+      expect(/empty/i.test(cart), `the cart reads "${cart.slice(0, 120)}"`);
+    }],
+  ]);
+  await context.close();
+}
+
+async function guestOffice(browser) {
+  const context = await browser.createBrowserContext();
+  const page = await guardedPage(context, DESKTOP, 'guest');
+  const { polo } = state;
+  await flow('B. A guest orders to pay at the office (desktop)', page, [
+    ['A product into the cart', async () => {
+      await page.goto(`${SHOP}/${polo.productId}`, { waitUntil: 'networkidle2', timeout: LONG });
+      await waitText(page, /Add to cart|Choose a size/, { timeout: LONG });
+      await press(page, 'Adult L');
+      await press(page, 'Add to cart');
+      await waitText(page, /View cart/, { timeout: 20000 });
+      await press(page, 'View cart');
+      await page.waitForFunction(() => /\/shop\/cart/.test(location.pathname) && /Total/.test(document.body.innerText), { timeout: LONG });
+    }],
+    ['Checkout: sent home, pay at the office, Place order', async () => {
+      await press(page, 'Checkout');
+      await page.waitForFunction(() => /Place order/.test(document.body.innerText), { timeout: LONG });
+      await page.type('#co-name', 'Omar Ali');
+      await page.type('#co-email', 'omar.family@example.com');
+      await page.type('#co-student', 'Omar Ali Jr');
+      await page.type('#co-grade', '6');
+      await press(page, 'Send it home with the student');
+      await press(page, 'Pay at the office');
+      const holds = await text(page);
+      await press(page, 'Place order');
+      await page.waitForFunction(() => /^\/pay\//.test(location.pathname), { timeout: 90000 });
+      await waitText(page, /Order #\d+/, { timeout: 90000 });
+      state.officeToken = (await page.evaluate(() => location.pathname)).split('/').pop();
+      state.officeOrder = Number((await text(page)).match(/Order #(\d+)/)[1]);
+      return holds.match(/The office holds your order[^.]*\./)?.[0];
+    }],
+    ['The order page says what to pay at the office and by when', async () => {
+      const t = await text(page);
+      const line = t.match(/Pay \$[\d.,]+ at the office by [^.]+\./)?.[0];
+      expect(line, 'no "Pay $… at the office by …" line');
+      return `#${state.officeOrder}: "${line}"`;
+    }],
+  ]);
+  await context.close();
+}
+
+async function parent(browser) {
+  const context = await browser.createBrowserContext();
+  const page = await guardedPage(context, PHONE, 'parent');
+  const { agenda } = state;
+  await flow('C. A signed-in parent: Shop in the menu, families-only, a child, My orders', page, [
+    ['Signs in on the real sign-in page; Shop is in her menu', async () => {
+      await signIn(page, 'parent');
+      await page.goto(`${WEB}/parent/shop`, { waitUntil: 'networkidle2', timeout: LONG });
+      await waitText(page, /Open the shop|My orders/, { timeout: LONG });
+      const inMenu = await page.evaluate(() => [...document.querySelectorAll('a[href="/parent/shop"]')].map((a) => a.textContent.trim()).filter(Boolean));
+      expect(inMenu.some((t) => /Shop/.test(t)), 'no Shop link to /parent/shop in the menu');
+      return `landed in the parent portal; menu: ${inMenu.join(', ')}`;
+    }],
+    ['Open the shop: My orders and Back to SchoolMule in the header', async () => {
+      await press(page, 'Open the shop');
+      await page.waitForFunction((slug) => location.pathname === `/${slug}/shop`, { timeout: LONG }, SCHOOL.slug);
+      await waitText(page, new RegExp(agenda.name), { timeout: LONG });
+      const header = await text(page, 'header');
+      expect(/My orders/.test(header) && /Back to SchoolMule/.test(await text(page)), `header: ${header.slice(0, 160)}`);
+    }],
+    ['The families-only agenda for her child, sent home, paid at the office', async () => {
+      await page.evaluate((n) => [...document.querySelectorAll('a')].find((a) => a.textContent.includes(n)).click(), agenda.name);
+      await waitText(page, /Add to cart/, { timeout: LONG });
+      await page.evaluate(() => [...document.querySelectorAll('button')].find((b) => /^One more/.test(b.getAttribute('aria-label') || '') && b.offsetParent !== null).click());
+      await press(page, 'Add to cart');
+      await waitText(page, /View cart/, { timeout: 20000 });
+      await press(page, 'View cart');
+      await page.waitForFunction(() => /\/shop\/cart/.test(location.pathname) && /Total/.test(document.body.innerText), { timeout: LONG });
+      await press(page, 'Checkout');
+      await page.waitForFunction(() => /Place order/.test(document.body.innerText), { timeout: LONG });
+      await pause(600);
+      const filled = await page.evaluate(() => ['#co-name', '#co-email'].map((s) => document.querySelector(s)?.value));
+      expect(filled[1] === person('parent').email || filled[1] === 'layla.parent@maple.example', `email filled in as "${filled[1]}"`);
+      await page.evaluate(() => [...document.querySelectorAll('button, label')].filter((x) => x.offsetParent !== null).find((x) => /^Noor Haddad/.test(x.textContent.trim())).click());
+      await press(page, 'Send it home with my child');
+      await press(page, 'Pay at the office');
+      await press(page, 'Place order');
+      await page.waitForFunction(() => /^\/pay\//.test(location.pathname), { timeout: 90000 });
+      await waitText(page, /Order #\d+/, { timeout: 90000 });
+      state.parentOrder = Number((await text(page)).match(/Order #(\d+)/)[1]);
+      expect(/My orders/.test(await text(page)), 'no "My orders" on her order page');
+      return `#${state.parentOrder}, filled in as ${filled[0]}`;
+    }],
+    ['My orders lists it', async () => {
+      await press(page, 'My orders');
+      await page.waitForFunction(() => /\/parent\/shop/.test(location.pathname), { timeout: LONG });
+      await waitText(page, new RegExp(`Order #${state.parentOrder}`), { timeout: 60000 });
+      const t = await text(page, 'main');
+      return t.match(new RegExp(`Order #${state.parentOrder}.{0,140}`))?.[0];
+    }],
+  ]);
+  await context.close();
+}
+
+async function officeScreens(browser) {
+  const context = await browser.createBrowserContext();
+  await context.overridePermissions(WEB, ['clipboard-read', 'clipboard-write']);
+  const page = await guardedPage(context, DESKTOP, 'admin');
+  const editorName = NAME('Spirit hoodie');
+  await flow('D. The office\'s screens (signed in as the full admin)', page, [
+    ['Signs in; Products with View shop and Copy shop link', async () => {
+      await signIn(page, 'admin');
+      await page.goto(`${WEB}/admin-panel/shop/products`, { waitUntil: 'networkidle2', timeout: LONG });
+      await waitText(page, /On sale/, { sel: 'main', timeout: LONG });
+      const t = await text(page, 'main');
+      expect(/View shop/.test(t) && /Copy shop link/.test(t), 'no View shop / Copy shop link');
+      return t.match(/On sale[^A-Za-z]*\d*/)?.[0];
+    }],
+    ['New product: the editor with a price, tax, two photos (and a text file refused)', async () => {
+      await press(page, 'New product', 'main');
+      await page.waitForSelector('#new-product-name', { timeout: 30000 });
+      await page.type('#new-product-name', editorName);
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => /\/admin-panel\/shop\/products\/[0-9a-f-]{36}/.test(location.pathname), { timeout: 60000 });
+      await page.waitForSelector('#product-name', { timeout: LONG });
+      state.editorProduct = (await page.evaluate(() => location.pathname)).split('/').pop();
+      state.products.push(state.editorProduct);
+      await setValue(page, '#product-price', '35');
+      await page.type('#product-description', 'Warm and soft, with the school crest.');
+      await page.evaluate(() => {
+        const s = document.querySelector('#product-tax');
+        const o = [...s.options].find((x) => /HST/.test(x.textContent));
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, o.value);
+        s.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      const input = await page.$('input[type="file"]');
+      await input.uploadFile(path.join(FILES, 'polo-front.jpg'), path.join(FILES, 'polo-back.png'));
+      await page.waitForFunction(() => document.querySelectorAll('main img[src*="local-images"]').length >= 2, { timeout: 90000 });
+      await (await page.$('input[type="file"]')).uploadFile(path.join(FILES, 'notes.txt'));
+      await pause(1200);
+      const refused = (await text(page, 'main')).match(/notes\.txt: Use a JPEG, PNG or WebP photo\./)?.[0];
+      expect(refused, 'no "Use a JPEG, PNG or WebP photo." for the text file');
+      return `2 photos shown; "${refused}"`;
+    }],
+    ['Sizes from a preset with stock, then Save and put on sale', async () => {
+      await page.evaluate(() => {
+        const el = [...document.querySelectorAll('[role="radiogroup"] label, [role="radiogroup"] [role="radio"], [role="radiogroup"] input')]
+          .find((x) => /sizes/i.test(x.textContent || x.parentElement.textContent) && !/One size/.test(x.textContent || x.parentElement.textContent));
+        (el.querySelector?.('input') || el).click();
+      });
+      await pause(500);
+      await press(page, 'Youth XS–XL', 'main');
+      await pause(400);
+      const stock = await page.$$('main input[placeholder="Not counted"]');
+      expect(stock.length >= 3, `${stock.length} size rows`);
+      await stock[0].type('5');
+      await stock[1].type('0');
+      await stock[2].type('2');
+      await press(page, 'Save and put on sale', 'main');
+      await waitText(page, /Take off sale/, { sel: 'main', timeout: 30000 });
+      const t = await text(page, 'main');
+      expect(/View in shop/.test(t) && /Copy link/.test(t), 'no View in shop / Copy link in the editor');
+      return `${stock.length} sizes, on sale`;
+    }],
+    ['Stock: adjust a size (a delivery) and see its history', async () => {
+      await page.goto(`${WEB}/admin-panel/shop/stock`, { waitUntil: 'networkidle2', timeout: LONG });
+      await waitText(page, /Youth/, { sel: 'main', timeout: LONG });
+      await page.evaluate(() => [...document.querySelectorAll('main button')].find((x) => /^Adjust/.test(x.getAttribute('aria-label') || x.textContent.trim())).click());
+      await page.waitForSelector('#adjust-reason', { timeout: 20000 });
+      await setValue(page, '#adjust-qty', '24');
+      await page.type('#adjust-note', 'Box from the supplier');
+      await page.evaluate(() => { const bs = [...document.querySelectorAll('[role="dialog"] button')].filter((b) => !b.disabled && !/Cancel|Close|Dismiss/.test(b.getAttribute('aria-label') || b.textContent)); bs[bs.length - 1].click(); });
+      await page.waitForFunction(() => !document.querySelector('#adjust-reason'), { timeout: 20000 });
+      await page.evaluate(() => [...document.querySelectorAll('main button')].find((x) => /^History/.test(x.getAttribute('aria-label') || x.textContent.trim())).click());
+      await waitText(page, /Box from the supplier|Delivery/i, { sel: '[role="dialog"]', timeout: 20000 });
+      const h = await text(page, '[role="dialog"]');
+      await page.keyboard.press('Escape');
+      return h.slice(0, 120);
+    }],
+    ['Settings: the switch, the link with Copy (it says Copied) and View shop, the QR code', async () => {
+      await page.goto(`${WEB}/admin-panel/shop/settings`, { waitUntil: 'networkidle2', timeout: LONG });
+      await waitText(page, /Categories/i, { sel: 'main', timeout: LONG });
+      expect(await page.$('main [role="switch"]'), 'no open/closed switch');
+      await press(page, 'Copy link', 'main');
+      await waitText(page, /Copied/, { sel: 'main', timeout: 5000 });
+      const copied = await page.evaluate(() => navigator.clipboard.readText().catch(() => ''));
+      const view = await page.evaluate(() => { const a = [...document.querySelectorAll('main a')].find((x) => /View shop/.test(x.textContent)); return a ? { href: a.getAttribute('href'), target: a.target } : null; });
+      expect(copied.endsWith(`/${SCHOOL.slug}/shop`), `copied "${copied}"`);
+      expect(view && view.target === '_blank' && view.href.endsWith(`/${SCHOOL.slug}/shop`), `View shop: ${JSON.stringify(view)}`);
+      const qr = await page.evaluate(() => Boolean([...document.querySelectorAll('main img')].find((i) => /^data:image\/svg/.test(i.src)) || document.querySelector('main svg[viewBox]')));
+      expect(qr, 'no QR code');
+      return `copied ${copied}; View shop opens ${view.href} in a new tab`;
+    }],
+    ['Closed with the switch: the office sees a preview, a guest sees the closed message; opened again', async () => {
+      await page.evaluate(() => document.querySelector('main [role="switch"]').click());
+      await page.waitForFunction(() => document.querySelector('main [role="switch"]')?.getAttribute('aria-checked') === 'false', { timeout: 20000 });
+      const preview = await guardedPage(context, DESKTOP, 'admin preview');
+      await preview.goto(SHOP, { waitUntil: 'networkidle2', timeout: LONG });
+      await waitText(preview, /Preview: your shop is closed/, { timeout: 60000 });
+      await preview.close();
+      const guestContext = await browser.createBrowserContext();
+      const guest = await guardedPage(guestContext, PHONE, 'guest');
+      await guest.goto(SHOP, { waitUntil: 'networkidle2', timeout: LONG });
+      await waitText(guest, /Back in September/, { timeout: 60000 });
+      await guestContext.close();
+      await page.evaluate(() => document.querySelector('main [role="switch"]').click());
+      await page.waitForFunction(() => document.querySelector('main [role="switch"]')?.getAttribute('aria-checked') === 'true', { timeout: 20000 });
+      const s = await api.ok('GET', '/shop/settings', { as: 'admin' });
+      expect(s.isOpen, 'the shop did not open again');
+      return 'preview banner seen; closed message seen; open again';
+    }],
+    ['Orders: the list with its tiles and the count beside Shop', async () => {
+      await page.goto(`${WEB}/admin-panel/shop/orders`, { waitUntil: 'networkidle2', timeout: LONG });
+      await waitText(page, /#\d{4}/, { sel: 'main', timeout: LONG });
+      const t = await text(page, 'main');
+      if (state.officeOrder) expect(t.includes(`#${state.officeOrder}`), `#${state.officeOrder} not in the list`);
+      // The badge reads "8" with " new orders" for screen readers after it.
+      const badge = await page.evaluate(() => [...document.querySelectorAll('span[title="new orders"], span[title="new order"]')].map((x) => (x.textContent.match(/^\s*(\d+)/) || [])[1]).find(Boolean));
+      const tile = Number((t.match(/(\d+)\s*New orders?/) || [])[1]);
+      expect(badge && Number(badge) === tile, `the count beside Shop is "${badge}", the New orders tile says ${tile}`);
+      return `the count beside Shop and the New orders tile both say ${badge}`;
+    }],
+    ['One order: Mark ready, hand over an item, record cash, then the rest handed over', async () => {
+      if (!state.officeOrder) throw new Skip('flow B placed no order');
+      const { rows: [o] } = await db.query('SELECT order_id FROM shop_orders WHERE public_token = $1', [state.officeToken]);
+      await page.goto(`${WEB}/admin-panel/shop/orders/${o.order_id}`, { waitUntil: 'networkidle2', timeout: LONG });
+      await waitText(page, /History/i, { timeout: LONG });
+      await press(page, 'Mark ready', 'main');
+      await waitText(page, /Marked ready by/, { timeout: 20000 });
+      await press(page, 'Record a payment', 'main');
+      await page.waitForSelector('#pay-amount', { timeout: 20000 });
+      await page.evaluate(() => [...document.querySelectorAll('[role="dialog"] button[type="submit"]')].find((b) => /^Record/.test(b.textContent.trim())).click());
+      await page.waitForFunction(() => !document.querySelector('#pay-amount'), { timeout: 20000 });
+      await press(page, 'Mark the rest handed over', 'main').catch(async () => {
+        await page.evaluate(() => [...document.querySelectorAll('main button, main input[type="checkbox"]')].find((x) => /hand/i.test(x.getAttribute('aria-label') || '') && !x.disabled).click());
+      });
+      await pause(1500);
+      const d = await api.ok('GET', `/shop/orders/${o.order_id}`, { as: 'admin' });
+      expect(d.payment === 'paid' && d.status === 'handed_over', `the order is ${d.status}, ${d.payment}`);
+      return `#${d.orderNumber}: ${d.status}, ${d.payment}`;
+    }],
+    ['Packing slips, Totals by item and the QR poster', async () => {
+      await page.goto(`${WEB}/admin-panel/shop/orders/slips?status=handed_over`, { waitUntil: 'networkidle2', timeout: LONG });
+      await pause(1500);
+      const slips = await text(page);
+      expect(/Print/.test(slips), 'no Print button on the slips');
+      await shot(page, 'slips');
+      await page.goto(`${WEB}/admin-panel/shop/orders/totals`, { waitUntil: 'networkidle2', timeout: LONG });
+      await waitText(page, /Ordered/i, { timeout: LONG });
+      await shot(page, 'totals');
+      await page.goto(`${WEB}/admin-panel/shop/settings/poster`, { waitUntil: 'networkidle2', timeout: LONG });
+      await pause(1500);
+      const poster = await text(page);
+      expect(/maple-grove\/shop/.test(poster), 'the poster shows no link');
+      return 'slips, totals and poster pages shown';
+    }],
+  ]);
+  await context.close();
+}
+
+async function refund(browser) {
+  const context = await browser.createBrowserContext();
+  const page = await guardedPage(context, DESKTOP, 'finance');
+  await flow('E. Finance → Payments: a full refund that puts the items back (as the Finance person)', page, [
+    ['The card order\'s payment, with Open order and View order page', async () => {
+      if (!state.stripe) throw new Skip('no Stripe sandbox in qa.env');
+      if (!state.cardOrder) throw new Skip('flow A paid no card order');
+      await signIn(page, 'finance');
+      await page.goto(`${WEB}/finance/payments`, { waitUntil: 'networkidle2', timeout: LONG });
+      await waitText(page, /Overview/, { sel: '[role="tablist"]', timeout: LONG });
+      await press(page, 'Payments', '[role="tablist"]');
+      await waitText(page, new RegExp(`Order #${state.cardOrder}`), { sel: 'table tbody', timeout: 60000 });
+      await page.evaluate((n) => [...document.querySelectorAll('table tbody tr')].find((tr) => new RegExp(`Order #${n}\\b`).test(tr.innerText)).click(), state.cardOrder);
+      await waitText(page, /History/i, { sel: '[role="dialog"]', timeout: 30000 });
+      const d = await text(page, '[role="dialog"]');
+      expect(/View order page/.test(d), 'no View order page');
+      return d.slice(0, 140);
+    }],
+    ['Refund in full with "Put the items back in stock": the order is cancelled and the stock comes back', async () => {
+      if (!state.cardOrder) throw new Skip('no card order');
+      const before = (await db.query('SELECT stock_qty FROM shop_variants WHERE variant_id = $1', [state.polo.v['Youth S']])).rows[0].stock_qty;
+      await press(page, 'Refund', '[role="dialog"]');
+      await pause(900);
+      const tick = await page.evaluate(() => {
+        const box = [...document.querySelectorAll('[role="dialog"] input[type="checkbox"]')].find((c) => /back in stock/i.test(c.closest('label')?.innerText || ''));
+        if (!box) return null;
+        if (!box.checked) box.click();
+        return true;
+      });
+      expect(tick, 'no "Put the items back in stock" tick');
+      await page.evaluate(() => { const bs = [...document.querySelectorAll('[role="dialog"] button')].filter((b) => /^Refund/.test(b.textContent.trim()) && !b.disabled); bs[bs.length - 1].click(); });
+      let o = null;
+      for (let i = 0; i < 40; i += 1) {
+        o = (await db.query('SELECT status, cancel_reason FROM shop_orders WHERE public_token = $1', [state.cardToken])).rows[0];
+        if (o.status === 'cancelled') break;
+        await pause(500);
+      }
+      expect(o.status === 'cancelled' && o.cancel_reason === 'refunded', `the order is ${o.status} (${o.cancel_reason})`);
+      const after = (await db.query('SELECT stock_qty FROM shop_variants WHERE variant_id = $1', [state.polo.v['Youth S']])).rows[0].stock_qty;
+      expect(after === before + 2, `Youth S stock ${before} → ${after}`);
+      return `#${state.cardOrder} refunded and cancelled; Youth S ${before} → ${after}`;
+    }],
+  ]);
+  await context.close();
+}
+
+async function teacher(browser) {
+  const context = await browser.createBrowserContext();
+  const page = await guardedPage(context, DESKTOP, 'teacher');
+  await flow('F. A teacher without the Shop permission', page, [
+    ['Signs in: no Shop in the menu, and the Orders page is refused', async () => {
+      await signIn(page, 'teacher');
+      await page.goto(`${WEB}/dashboard`, { waitUntil: 'networkidle2', timeout: LONG });
+      await pause(1500);
+      const shopLinks = await page.evaluate(() => document.querySelectorAll('a[href^="/admin-panel/shop"]').length);
+      expect(shopLinks === 0, `${shopLinks} link(s) to the shop in a teacher's menu`);
+      await page.goto(`${WEB}/admin-panel/shop/orders`, { waitUntil: 'networkidle2', timeout: LONG });
+      await page.waitForFunction(() => /forbidden|login/.test(location.pathname) || /access|permission/i.test(document.body.innerText), { timeout: 60000 });
+      const where = await page.evaluate(() => location.pathname);
+      const sees = await text(page);
+      expect(!/#\d{4}/.test(sees), 'the teacher can see orders');
+      return `sent to ${where}`;
+    }],
+  ]);
+  await context.close();
+}
+
+async function cleanUp() {
+  for (const id of state.products) await api.call('POST', `/shop/products/${id}/status`, { body: { status: 'archived' }, as: 'admin' }).catch(() => {});
+  const b = state.settingsBefore;
+  if (b) {
+    await api.call('PUT', '/shop/settings', {
+      as: 'admin',
+      body: { offerPickup: b.offerPickup, offerSendHome: b.offerSendHome, allowOffline: b.allowOffline, whoCanOrder: b.whoCanOrder, notifyMode: b.notifyMode, pickupNote: b.pickupNote, closedMessage: b.closedMessage },
+    }).catch(() => {});
+    await api.call('PUT', '/shop/settings', { body: { isOpen: b.isOpen }, as: 'admin' }).catch(() => {});
+  }
+}
+
+async function main() {
+  console.log(`Shop QA, browser run ${RUN}: website ${WEB}, backend ${cfg.apiUrl}, Chrome ${cfg.headless ? 'hidden' : 'visible'}`);
+  let browser;
+  try {
+    await setUp();
+    browser = await launch({ headless: cfg.headless });
+    await webPreflight(browser);
+  } catch (error) {
+    console.error(`\nSTOPPED before the browser checks: ${error.message}`);
+    if (browser) await browser.close();
+    await cleanUp().catch(() => {});
+    await db.end();
+    process.exit(2);
+  }
+  for (const f of [guestCard, guestOffice, parent, officeScreens, refund, teacher]) {
+    try {
+      await f(browser);
+    } catch (error) {
+      r.fail(`${f.name}: the flow stopped part-way`, error.message.split('\n')[0]);
+    }
+  }
+  await browser.close();
+  await cleanUp();
+  await db.end();
+  const extra = [];
+  extra.push(state.consoleErrors.length ? `\nConsole errors seen (${state.consoleErrors.length}):\n${state.consoleErrors.map((e) => `  - ${e}`).join('\n')}` : '\nNo console errors on any page.');
+  if (state.blocked.size) extra.push(`Requests blocked (not this computer, not Stripe): ${[...state.blocked].join(', ')}`);
+  extra.push(`Screenshots: ${SHOTS}`);
+  process.exit(r.finish(extra));
+}
+
+main();

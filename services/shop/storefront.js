@@ -22,6 +22,7 @@ const { DEFAULTS, displayNameOf } = require('./settings');
 const { ONE_SIZE } = require('./catalog');
 const { stockView, mayOrder } = require('./pricing');
 const { torontoDate } = require('./common');
+const { PARENT_SHOP_PATH } = require('../../utils/appPaths');
 
 const groupBy = (rows, key) => rows.reduce((map, row) => {
   if (!map.has(row[key])) map.set(row[key], []);
@@ -122,6 +123,8 @@ async function publicShop({ school, viewer, staff = false }) {
       name: viewer.name || null,
       email: viewer.email || null,
       children: viewer.children || [],
+      // My orders, in the parent portal: for a signed-in parent only.
+      ordersPath: viewer.signedIn ? PARENT_SHOP_PATH : null,
     },
     whoCanOrder: settings.who_can_order,
     fulfilment: { pickup: settings.offer_pickup, sendHome: settings.offer_send_home, pickupNote: settings.pickup_note },

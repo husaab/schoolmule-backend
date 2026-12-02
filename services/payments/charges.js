@@ -816,8 +816,12 @@ async function detailForStaff({ school, livemode, chargeId, finance }) {
   return toCharge(row, { finance, lines, payments });
 }
 
-/** What the family's link shows. Never the office's notes, never "waived". */
-async function publicView(token) {
+/**
+ * What the family's link shows. Never the office's notes, never "waived".
+ * `context` is passed to the source's hook as it is: { viewerId } is the
+ * signed-in parent on the request, if any (a shop order says whether it is theirs).
+ */
+async function publicView(token, context = {}) {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(token))) return null;
   const { rows: [row] } = await db.query(q.selectChargeByToken, [token]);
   if (!row) return null;
@@ -865,7 +869,7 @@ async function publicView(token) {
     },
   };
   const source = sources.of(row.source_type);
-  if (source.publicView) await source.publicView(row, found.view);
+  if (source.publicView) await source.publicView(row, found.view, context);
   return found;
 }
 

@@ -32,6 +32,9 @@ function balanceOf(row) {
   return Math.max(0, row.charge_amount_cents - row.charge_paid_cents);
 }
 
+/** Why a cancelled order was cancelled ('hold_expired', 'office', 'refunded'); null otherwise (and for an unpaid card order's 'unpaid'). */
+const cancelReasonOf = (row) => (row.status === 'cancelled' && OFFICE_REASONS.has(row.cancel_reason) ? row.cancel_reason : null);
+
 /** Nothing paid on it (no charge any more counts as nothing). */
 const nothingPaid = (row) => !row.charge_status || (row.charge_status === 'unpaid' && row.charge_paid_cents === 0);
 
@@ -215,7 +218,7 @@ function toDetail(row, lineRows, events) {
     readyAt: row.ready_at || null,
     handedOverAt: row.handed_over_at || null,
     cancelledAt: cancelled ? row.cancelled_at : null,
-    cancelReason: cancelled && OFFICE_REASONS.has(row.cancel_reason) ? row.cancel_reason : null,
+    cancelReason: cancelReasonOf(row),
     cancelNote: cancelled ? row.cancel_note || null : null,
     lines: lineRows.map((l, i) => ({
       ...camel[i],
@@ -277,6 +280,8 @@ module.exports = {
   paymentOf,
   balanceOf,
   nothingPaid,
+  cancelReasonOf,
+  childrenOf,
   forWhom,
   itemsSummary,
   lineLabel,

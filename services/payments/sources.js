@@ -25,7 +25,9 @@
 //                       school's Stripe Dashboard), inside the same
 //                       transaction, the charge recomputed. `restock` is the
 //                       office's "put the items back" on a refund made here.
-//   publicView(row, view)       adds to what the family's link shows
+//   publicView(row, view, { viewerId })
+//                       adds to what the family's link shows; viewerId is
+//                       the signed-in parent on the request, if any
 //   sweep({ client })           the payments worker's five-minute pass
 //   hourly({ client, now })     the payments worker's hourly pass
 //   imageUrl(path)              a line's photo as a public URL
