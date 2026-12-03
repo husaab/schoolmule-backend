@@ -1,9 +1,9 @@
 const userQueries = {
     createUser: `
      INSERT INTO users 
-    (user_id, email, username, password, first_name, last_name, school, role, created_at, last_modified_at, email_token, is_verified, is_verified_school)
+    (user_id, email, username, password, first_name, last_name, school, role, created_at, last_modified_at, email_token, is_verified, is_verified_school, password_set_at)
     VALUES 
-      ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW(), $9, $10, $11)
+      ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW(), $9, $10, $11, NOW())
       RETURNING *
     `,
   
@@ -55,6 +55,7 @@ const userQueries = {
       SET google_sub = $2,
           is_verified = true,
           password = COALESCE($3, password),
+          password_set_at = CASE WHEN $3 IS NULL THEN password_set_at ELSE NULL END,
           last_modified_at = NOW()
       WHERE user_id = $1
       RETURNING user_id, email, username, password, first_name, last_name,
@@ -89,6 +90,7 @@ const userQueries = {
       SET apple_sub = $2,
           is_verified = true,
           password = COALESCE($3, password),
+          password_set_at = CASE WHEN $3 IS NULL THEN password_set_at ELSE NULL END,
           last_modified_at = NOW()
       WHERE user_id = $1
       RETURNING user_id, email, username, password, first_name, last_name,
@@ -155,7 +157,7 @@ const userQueries = {
       UPDATE users SET
         email = 'deleted-' || user_id::text || '@deleted.schoolmule.invalid',
         username = 'Deleted user', first_name = 'Deleted', last_name = 'user',
-        password = $2, email_token = NULL, school_token = NULL,
+        password = $2, password_set_at = NULL, email_token = NULL, school_token = NULL,
         google_sub = NULL, apple_sub = NULL, apple_refresh_token = NULL,
         avatar = NULL, photo_path = NULL, honorific = NULL, staff_title = NULL,
         is_archived = TRUE, archived_at = COALESCE(archived_at, NOW()), archived_by = user_id,
@@ -223,6 +225,7 @@ const userQueries = {
     updatePassword: `
       UPDATE users 
       SET password = $1,
+          password_set_at = NOW(),
           last_modified_at = NOW()
       WHERE user_id = $2
       RETURNING *

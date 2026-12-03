@@ -46,6 +46,8 @@ const schoolQueries = {
       email_reply_to,
       principal_name,
       board_name,
+      logo_path,
+      logo_email_path,
       created_at,
       last_updated_at
     FROM schools

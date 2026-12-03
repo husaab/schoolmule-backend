@@ -173,40 +173,75 @@ const updateUser = async (req, res) => {
   }
 };
 
+// Settings → password. Someone who knows their password changes it with the
+// current one. Someone who doesn't (signed up or joined with Google or Apple:
+// users.password_set_at is NULL) sets one without it, but only within an hour
+// of signing in, so a session left open on a shared device can't be used to
+// put a password on someone else's account. Students never reach this route
+// (the student fence), and a "view as" preview can't write (verifyUser).
+const PASSWORD_MIN = 6;
+const FRESH_SIGN_IN_SECONDS = 60 * 60;
+
 const updatePassword = async (req, res) => {
   const { id } = req.params;
-  const { oldPassword, newPassword } = req.body;
-  const saltRounds = 10;
+  const { oldPassword, newPassword } = req.body ?? {};
 
   if (id !== req.user?.userId) {
     return res.status(403).json({ status: "failed", message: "You can only change your own password" });
   }
+  if (typeof newPassword !== "string" || newPassword.length < PASSWORD_MIN) {
+    return res.status(400).json({ status: "failed", code: "PASSWORD_TOO_SHORT", message: `Your password must be at least ${PASSWORD_MIN} characters.` });
+  }
 
   const client = await db.connect();
-
   try {
-    await client.query('BEGIN');
-
-    const result = await client.query("SELECT password FROM users WHERE user_id = $1", [id]);
-
-    if (result.rows.length === 0) {
+    await client.query("BEGIN");
+    const { rows } = await client.query(
+      "SELECT password, password_set_at FROM users WHERE user_id = $1 AND NOT is_archived FOR UPDATE",
+      [id]
+    );
+    if (rows.length === 0) {
+      await client.query("ROLLBACK");
       return res.status(404).json({ status: "failed", message: "User not found" });
     }
 
-    const currentHashedPassword = result.rows[0].password;
-    const isMatch = await bcrypt.compare(oldPassword, currentHashedPassword);
-    if (!isMatch) {
-      return res.status(401).json({ status: "failed", message: "Old password is incorrect" });
+    const hasPassword = rows[0].password_set_at !== null;
+    if (hasPassword) {
+      if (typeof oldPassword !== "string" || !oldPassword) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ status: "failed", code: "CURRENT_PASSWORD_REQUIRED", message: "Enter your current password." });
+      }
+      if (!(await bcrypt.compare(oldPassword, rows[0].password))) {
+        await client.query("ROLLBACK");
+        // 400, not 401: the clients sign the person out on any 401.
+        return res.status(400).json({ status: "failed", code: "CURRENT_PASSWORD_WRONG", message: "Your current password isn't right." });
+      }
+    } else {
+      // authAt survives a token reissue; older tokens only have iat.
+      const signedInAt = Number(req.user.authAt ?? req.user.iat) || 0;
+      if (Date.now() / 1000 - signedInAt > FRESH_SIGN_IN_SECONDS) {
+        await client.query("ROLLBACK");
+        return res.status(403).json({
+          status: "failed",
+          code: "REAUTH_REQUIRED",
+          message: "For your security, sign out and sign in again, then set your password.",
+        });
+      }
     }
 
-    const hashedNewPassword = await bcrypt.hash(newPassword, saltRounds);
-    await client.query(userQueries.updatePassword, [hashedNewPassword, id]);
-
-    await client.query('COMMIT');
-    return res.status(200).json({ status: "success", message: "Password updated successfully" });
+    const hashed = await bcrypt.hash(newPassword, 10);
+    await client.query(userQueries.updatePassword, [hashed, id]);
+    // Any emailed password or invite link dies with the old password.
+    await client.query("DELETE FROM password_reset_tokens WHERE user_id = $1", [id]);
+    await client.query("COMMIT");
+    return res.status(200).json({
+      status: "success",
+      message: hasPassword ? "Password changed" : "Password set",
+      data: { hasPassword: true },
+    });
   } catch (error) {
-    await client.query('ROLLBACK');
-    logger.error(error);
+    await client.query("ROLLBACK").catch(() => {});
+    logger.error({ err: error }, "Password update failed");
     return res.status(500).json({ status: "failed", message: "Internal Server Error" });
   } finally {
     client.release();

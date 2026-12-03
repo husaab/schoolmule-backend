@@ -3,12 +3,15 @@
 // Shared "Letterhead" layout for every email SchoolMule sends. Emails sent on a
 // school's behalf lead with that school's logo and name and carry a small
 // "Sent with SchoolMule" mark; account/admin emails lead with SchoolMule.
+// Invitations to join a school are co-branded: the school's logo and name
+// beside the SchoolMule mark (coBrand).
 //
 // Email clients ignore <style> blocks and modern CSS unevenly, so everything
 // here is table-based with inline styles. Logos are hosted PNGs served from the
 // frontend's public/email/ folder (inboxes can't load AVIF or relative paths).
 
 const { getSchoolName } = require('../utils/schoolUtils');
+const { logoUrlsFor } = require('../services/schools/brand');
 
 const COLORS = {
   page: '#f1f5f7',
@@ -33,11 +36,23 @@ const FONT_DISPLAY = "Outfit, 'Helvetica Neue', Helvetica, Arial, sans-serif";
 // FRONTEND_URL (localhost) isn't reachable from a real inbox.
 const ASSET_BASE = (process.env.EMAIL_ASSET_BASE_URL || 'https://schoolmule.ca').replace(/\/+$/, '');
 
-// school_code → logo under public/email/schools/. Mirrors the frontend's
-// schoolLogos map; schools without an entry show their name only.
+// school_code → built-in logo under public/email/schools/, at the size it is
+// drawn. Mirrors the frontend's schoolLogos map. A logo uploaded in Observe →
+// Schools (schools.logo_email_path) wins; a school with neither shows its name only.
 const SCHOOL_EMAIL_LOGOS = {
-  ALHAADIACADEMY: 'alhaadiacademy.png',
+  ALHAADIACADEMY: { file: 'alhaadiacademy.png', width: 33, height: 40 },
+  GREENHILLISLAMICSCHOOL: { file: 'greenhillislamicschool.png', width: 40, height: 40 },
 };
+
+// The logo an email shows for a schools row: { url, width, height } or null.
+// Uploaded logos are made square (services/schools/logo.js).
+function emailLogoFor(schoolInfo) {
+  if (!schoolInfo) return null;
+  const { emailLogoUrl } = logoUrlsFor(schoolInfo);
+  if (emailLogoUrl) return { url: emailLogoUrl, width: 40, height: 40 };
+  const builtIn = SCHOOL_EMAIL_LOGOS[schoolInfo.school_code];
+  return builtIn ? { url: `${ASSET_BASE}/email/schools/${builtIn.file}`, width: builtIn.width, height: builtIn.height } : null;
+}
 
 const escapeHtml = (value) =>
   String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[c]));
@@ -59,14 +74,23 @@ const SCHOOLMULE_BRAND = {
  * @param {string} [schoolName]     display name fallback
  */
 function schoolBrand(schoolInfo, schoolName) {
-  const logo = schoolInfo && SCHOOL_EMAIL_LOGOS[schoolInfo.school_code];
+  const logo = emailLogoFor(schoolInfo);
   return {
     name: (schoolInfo && schoolInfo.name) || schoolName || 'Your school',
-    logoUrl: logo ? `${ASSET_BASE}/email/schools/${logo}` : null,
-    logoWidth: 33,
-    logoHeight: 40,
+    logoUrl: logo ? logo.url : null,
+    logoWidth: logo ? logo.width : 33,
+    logoHeight: logo ? logo.height : 40,
     isSchool: true,
   };
+}
+
+/**
+ * The school's brand beside SchoolMule's, for an invitation to join a school
+ * on SchoolMule: both marks in the letterhead, the school's contact details
+ * in the footer, and no separate "Sent with SchoolMule" line.
+ */
+function coBrand(schoolInfo, schoolName) {
+  return { ...schoolBrand(schoolInfo, schoolName), coBrand: true };
 }
 
 // Display name for a value that may be a school enum code or already a name.
@@ -162,6 +186,12 @@ function schoolContact(schoolInfo, schoolName) {
 
 // ─── Page ──────────────────────────────────────────────────────────────────
 
+// SchoolMule's half of a co-branded letterhead: a thin "×", then its mark and name.
+const coBrandCells = () => `
+          <td style="padding:0 12px;vertical-align:middle;font-family:${FONT_BODY};font-size:16px;line-height:1;color:${COLORS.muted};">&times;</td>
+          <td style="padding:0 8px 0 0;vertical-align:middle;"><img src="${SCHOOLMULE_BRAND.logoUrl}" width="${SCHOOLMULE_BRAND.logoWidth}" height="${SCHOOLMULE_BRAND.logoHeight}" alt="" style="display:block;border:0;outline:none;"></td>
+          <td style="vertical-align:middle;font-family:${FONT_DISPLAY};font-size:16px;font-weight:600;line-height:1.2;color:${COLORS.heading};white-space:nowrap;">SchoolMule</td>`;
+
 function letterhead(brand) {
   const logo = brand.logoUrl
     ? `<td style="padding:0 12px 0 0;vertical-align:middle;"><img src="${brand.logoUrl}" width="${brand.logoWidth}" height="${brand.logoHeight}" alt="" style="display:block;border:0;outline:none;"></td>`
@@ -172,7 +202,7 @@ function letterhead(brand) {
       <table role="presentation" cellpadding="0" cellspacing="0" border="0">
         <tr>
           ${logo}
-          <td style="vertical-align:middle;font-family:${FONT_DISPLAY};font-size:${brand.isSchool ? 18 : 16}px;font-weight:600;line-height:1.2;color:${COLORS.brand};">${escapeHtml(brand.name)}</td>
+          <td style="vertical-align:middle;font-family:${FONT_DISPLAY};font-size:${brand.isSchool ? 18 : 16}px;font-weight:600;line-height:1.2;color:${COLORS.brand};">${escapeHtml(brand.name)}</td>${brand.coBrand ? coBrandCells() : ''}
         </tr>
       </table>
     </td>
@@ -190,7 +220,7 @@ function letterhead(brand) {
 }
 
 function poweredBy(brand) {
-  if (!brand.isSchool) {
+  if (!brand.isSchool || brand.coBrand) {
     return `<a href="https://schoolmule.ca" target="_blank" style="color:${COLORS.muted};text-decoration:none;">SchoolMule</a>`;
   }
   return `
@@ -206,7 +236,7 @@ function poweredBy(brand) {
  * Wrap content in the full Letterhead email document.
  *
  * @param {object} p
- * @param {object} p.brand        SCHOOLMULE_BRAND or schoolBrand(...)
+ * @param {object} p.brand        SCHOOLMULE_BRAND, schoolBrand(...) or coBrand(...)
  * @param {string} p.heading      plain text, escaped here
  * @param {string} p.content      trusted HTML built from the blocks above
  * @param {string} [p.preheader]  inbox preview text, escaped here
@@ -264,6 +294,8 @@ module.exports = {
   SCHOOLMULE_BRAND,
   SCHOOL_EMAIL_LOGOS,
   schoolBrand,
+  coBrand,
+  emailLogoFor,
   schoolDisplayName,
   escapeHtml,
   multiline,

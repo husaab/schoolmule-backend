@@ -6,6 +6,7 @@
 const {
   SCHOOLMULE_BRAND,
   schoolBrand,
+  coBrand,
   schoolDisplayName,
   escapeHtml,
   multiline,
@@ -136,19 +137,42 @@ const getResetEmailHTML = ({ name, url }) =>
     ].join(''),
   });
 
-// Sent when an admin creates an account from the Users page.
-const getInviteEmailHTML = ({ name, schoolName, invitedBy, role, url }) =>
-  renderEmail({
-    brand: SCHOOLMULE_BRAND,
-    heading: "You're invited to SchoolMule",
-    preheader: `${invitedBy} created an account for you at ${schoolName}.`,
+// How an invitation names the role: "as an administrator", "as a teacher".
+const INVITE_ROLE_WORDS = { ADMIN: 'an administrator', TEACHER: 'a teacher', PARENT: 'a parent' };
+const inviteRoleWords = (role) => INVITE_ROLE_WORDS[role] || 'a member of staff';
+
+/** Subject of an invitation to join a school: "You're invited to join Greenhill Islamic School as a teacher". */
+const inviteSubject = ({ schoolName, role }) => `You're invited to join ${schoolName} as ${inviteRoleWords(role)}`;
+
+/**
+ * Sent when someone is given an account at a school: by an admin on Admin
+ * Panel → Users, or by SchoolMule from Observe → Schools (`fromPlatform`, the
+ * inviter reads "SchoolMule" and replies go to SchoolMule). Co-branded: the
+ * school's logo beside SchoolMule's. `firstAdmin`: the school's first
+ * administrator, told they can invite their teachers.
+ */
+const getInviteEmailHTML = ({ name, schoolName, schoolInfo = null, invitedBy, role, url, email, firstAdmin = false, fromPlatform = false }) => {
+  const school = escapeHtml(schoolName);
+  const inviter = escapeHtml(fromPlatform ? 'SchoolMule' : invitedBy || schoolName);
+  const roleWords = inviteRoleWords(role);
+  const expired = fromPlatform
+    ? 'This link expires in 7 days. If it has expired, reply to this email and SchoolMule will send a new one.'
+    : 'This link expires in 7 days. If it has expired, ask your school office to resend it, or use "Forgot password" on the sign-in page.';
+  return renderEmail({
+    brand: coBrand(schoolInfo, schoolName),
+    heading: `You're invited to join ${schoolName}`,
+    preheader: `${fromPlatform ? 'SchoolMule' : invitedBy || schoolName} invited you to join ${schoolName} on SchoolMule as ${roleWords}.`,
     content: [
-      paragraph(`Hi ${escapeHtml(name)},`),
-      paragraph(`${escapeHtml(invitedBy)} created a <strong>${escapeHtml(String(role ?? '').toLowerCase())}</strong> account for you at <strong>${escapeHtml(schoolName)}</strong>. Set a password to get started.`),
-      button('Set your password', url),
-      finePrint('This link expires in 7 days. If it has expired, ask your school administrator to resend the invite, or use "Forgot password" on the sign-in page.'),
+      paragraph(`Hi ${escapeHtml(name || 'there')},`),
+      paragraph(`${inviter} invited you to join <strong>${school}</strong> on SchoolMule as <strong>${roleWords}</strong>.`),
+      firstAdmin ? paragraph("You're the school's first administrator. You can invite your teachers!") : '',
+      button('Set up my account', url),
+      email ? finePrint(`If ${escapeHtml(email)} is a Google account, you can use Continue with Google instead of a password.`) : '',
+      finePrint(expired),
     ].join(''),
+    footer: schoolContact(schoolInfo, schoolName),
   });
+};
 
 // ─── Student accounts (Admin Panel → Student accounts) ─────────────────────
 // Both speak in the school's voice. `invitedBy` / `requestedBy` is the admin
@@ -738,6 +762,8 @@ module.exports = {
   getDeclineEmailHTML,
   getResetEmailHTML,
   getInviteEmailHTML,
+  inviteSubject,
+  inviteRoleWords,
   getStudentInviteEmailHTML,
   getStudentAccountReadyEmailHTML,
   getStudentPasswordResetEmailHTML,

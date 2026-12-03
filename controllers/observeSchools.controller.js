@@ -1,0 +1,209 @@
+// Observe → Schools: every school on SchoolMule, its place on the public
+// /signup directory, its uploaded logo and its administrators. Owner-only
+// (mounted behind requirePlatformOwner). Each change is written to that
+// school's audit_log; audit rows never carry an email address.
+const logger = require('../logger');
+const audit = require('../services/audit/auditLog');
+const schools = require('../services/schools/schools');
+const logos = require('../services/schools/logo');
+const admins = require('../services/schools/admins');
+
+const { SchoolError } = schools;
+
+const fail = (res, err, what) => {
+  if (err instanceof SchoolError) {
+    return res.status(err.status).json({ status: 'failed', code: err.code, message: err.message });
+  }
+  logger.error({ err }, `Observe schools: ${what} failed`);
+  return res.status(500).json({ status: 'failed', message: `Could not ${what}. Try again.` });
+};
+
+const record = (req, school, action, summary, extra = {}) => audit.record({
+  school,
+  action,
+  entityType: 'school',
+  summary,
+  source: 'ui',
+  actorUserId: req.user?.userId ?? null,
+  actorView: req.user?.role ?? null,
+  requestId: req.id ? String(req.id) : null,
+  ...extra,
+});
+
+// GET /api/observe/schools
+const listSchools = async (req, res) => {
+  try {
+    return res.json({ status: 'success', data: await schools.listSchools() });
+  } catch (err) {
+    return fail(res, err, 'load the schools');
+  }
+};
+
+// POST /api/observe/schools { name, showOnSignup?, position?, admins?: [{ honorific?, firstName, lastName, email }] }
+// The logo is a second request (PUT /:code/logo). Admin invites are checked
+// before the school is made, so a typo in an email doesn't leave a school behind.
+const createSchool = async (req, res) => {
+  const body = req.body ?? {};
+  const adminInputs = Array.isArray(body.admins) ? body.admins : [];
+  if (adminInputs.length > 10) {
+    return res.status(400).json({ status: 'failed', code: 'BAD_INPUT', message: 'Invite at most 10 admins at a time.' });
+  }
+  try {
+    adminInputs.forEach((a) => admins.readAdminInput(a));
+    const position = body.position === undefined || body.position === null ? null : Number(body.position);
+    const school = await schools.createSchool({
+      name: body.name,
+      showOnSignup: body.showOnSignup !== false,
+      position: Number.isInteger(position) ? position : null,
+    });
+    await record(req, school.code, 'school.create', `School created from Observe: ${school.name}`);
+
+    const invites = [];
+    for (const input of adminInputs) {
+      try {
+        const { admin, inviteSent } = await admins.inviteAdmin(school.code, input);
+        invites.push({ userId: admin.userId, email: admin.email, inviteSent });
+        await record(req, school.code, 'school.admin_invite', 'Administrator invited from Observe', { entityId: admin.userId });
+      } catch (err) {
+        invites.push({ email: String(input.email || ''), inviteSent: false, error: err instanceof SchoolError ? err.message : 'Could not invite.' });
+      }
+    }
+    return res.status(201).json({ status: 'success', data: { school: await schools.getSchool(school.code), invites } });
+  } catch (err) {
+    return fail(res, err, 'create the school');
+  }
+};
+
+// PATCH /api/observe/schools/:code { name?, showOnSignup? }
+const updateSchool = async (req, res) => {
+  const { name, showOnSignup } = req.body ?? {};
+  try {
+    const { before, after } = await schools.updateSchool(req.params.code, { name, showOnSignup });
+    const changes = [];
+    if (before.name !== after.name) changes.push({ key: 'name', label: 'Name', before: before.name, after: after.name });
+    if (before.showOnSignup !== after.showOnSignup) {
+      changes.push({ key: 'signup', label: 'On the signup page', before: before.showOnSignup, after: after.showOnSignup });
+    }
+    if (changes.length) await record(req, after.code, 'school.update', 'School changed from Observe', { changes });
+    return res.json({ status: 'success', data: after });
+  } catch (err) {
+    return fail(res, err, 'save the school');
+  }
+};
+
+// POST /api/observe/schools/:code/move { direction: 'up' | 'down' }
+const moveSchool = async (req, res) => {
+  try {
+    const school = await schools.moveSchool(req.params.code, req.body?.direction);
+    return res.json({ status: 'success', data: school });
+  } catch (err) {
+    return fail(res, err, 'move the school');
+  }
+};
+
+// DELETE /api/observe/schools/:code (an empty school only)
+const deleteSchool = async (req, res) => {
+  try {
+    const row = await schools.deleteSchool(req.params.code);
+    await logos.removeAllLogoFiles(row.code);
+    logger.info({ code: row.code, userId: req.user?.userId }, 'School deleted from Observe');
+    return res.json({ status: 'success', data: { code: row.code } });
+  } catch (err) {
+    return fail(res, err, 'delete the school');
+  }
+};
+
+// PUT /api/observe/schools/:code/logo (multipart "logo": JPEG, PNG or WebP)
+const setLogo = async (req, res) => {
+  try {
+    const out = await logos.setSchoolLogo(req.params.code, req.image.buffer);
+    if (!out) return res.status(404).json({ status: 'failed', code: 'SCHOOL_NOT_FOUND', message: "That school doesn't exist." });
+    await record(req, req.params.code, 'school.logo_set', 'School logo uploaded from Observe');
+    return res.json({ status: 'success', data: out });
+  } catch (err) {
+    return fail(res, err, 'save the logo');
+  }
+};
+
+// DELETE /api/observe/schools/:code/logo
+const removeLogo = async (req, res) => {
+  try {
+    const removed = await logos.removeSchoolLogo(req.params.code);
+    if (!removed) return res.status(404).json({ status: 'failed', code: 'SCHOOL_NOT_FOUND', message: "That school doesn't exist." });
+    await record(req, req.params.code, 'school.logo_remove', 'Uploaded school logo removed from Observe');
+    return res.json({ status: 'success', data: { logoUrl: null } });
+  } catch (err) {
+    return fail(res, err, 'remove the logo');
+  }
+};
+
+// GET /api/observe/schools/:code/admins
+const listAdmins = async (req, res) => {
+  try {
+    return res.json({ status: 'success', data: await admins.listAdmins(req.params.code) });
+  } catch (err) {
+    return fail(res, err, 'load the administrators');
+  }
+};
+
+// POST /api/observe/schools/:code/admins { honorific?, firstName, lastName, email }
+const inviteAdmin = async (req, res) => {
+  try {
+    const { admin, inviteSent } = await admins.inviteAdmin(req.params.code, req.body);
+    await record(req, req.params.code, 'school.admin_invite', 'Administrator invited from Observe', { entityId: admin.userId });
+    return res.status(201).json({
+      status: 'success',
+      message: inviteSent ? 'Invite sent' : 'The account was made, but the email could not be sent. Try sending it again.',
+      data: { admin, inviteSent },
+    });
+  } catch (err) {
+    return fail(res, err, 'invite the administrator');
+  }
+};
+
+// POST /api/observe/schools/:code/admins/:userId/resend
+const resendAdminInvite = async (req, res) => {
+  try {
+    const admin = await admins.resendAdminInvite(req.params.code, req.params.userId);
+    return res.json({ status: 'success', message: 'Invite sent again', data: admin });
+  } catch (err) {
+    return fail(res, err, 'send the invite again');
+  }
+};
+
+// DELETE /api/observe/schools/:code/admins/:userId (an invitation not taken up)
+const revokeAdminInvite = async (req, res) => {
+  try {
+    const admin = await admins.revokeAdminInvite(req.params.code, req.params.userId);
+    await record(req, req.params.code, 'school.admin_revoke', 'Administrator invitation withdrawn from Observe', { entityId: admin.userId });
+    return res.json({ status: 'success', message: 'Invite revoked', data: { userId: admin.userId } });
+  } catch (err) {
+    return fail(res, err, 'revoke the invite');
+  }
+};
+
+// GET /api/public/schools (no sign-in): the /signup directory.
+const listDirectory = async (req, res) => {
+  try {
+    res.set('Cache-Control', 'public, max-age=60');
+    return res.json({ status: 'success', data: await schools.listDirectory() });
+  } catch (err) {
+    logger.error({ err }, 'Public school directory failed');
+    return res.status(500).json({ status: 'failed', message: 'Could not load the schools.' });
+  }
+};
+
+module.exports = {
+  listSchools,
+  createSchool,
+  updateSchool,
+  moveSchool,
+  deleteSchool,
+  setLogo,
+  removeLogo,
+  listAdmins,
+  inviteAdmin,
+  resendAdminInvite,
+  revokeAdminInvite,
+  listDirectory,
+};

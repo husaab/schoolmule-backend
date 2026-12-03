@@ -133,6 +133,9 @@ const inviteTokenLimiter = failedSignInLimiter({ max: 10, key: inviteLink });
 const inviteNetworkLimiter = failedSignInLimiter({ max: 300, key: () => 'invites' });
 // Per network, failed uses of password links (unknown, expired or refused).
 const resetTokenLimiter = failedSignInLimiter({ max: 20, key: () => 'reset' });
+// Settings → password, per signed-in account: a wrong current password is a
+// guessing oracle for whoever holds an open session.
+const passwordChangeLimiter = failedSignInLimiter({ max: 10, key: (req) => `password:${req.user?.userId || 'none'}` });
 
 // A student's account request (public, POST /api/auth/student-request). A
 // request is usually a success, so every one counts: 60 per 15 minutes per
@@ -232,6 +235,7 @@ module.exports = {
   inviteTokenLimiter,
   inviteNetworkLimiter,
   resetTokenLimiter,
+  passwordChangeLimiter,
   studentRequestNetworkLimiter,
   studentRequestAddressLimiter,
   honeypotValidation,

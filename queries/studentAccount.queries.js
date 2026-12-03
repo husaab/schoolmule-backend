@@ -200,7 +200,7 @@ WHERE s.school = $1 AND s.student_id = ANY($2::uuid[]) AND s.is_archived IS NOT 
   //  ends and the account reads as never activated. $1 = user_id, $2 = school
   resetStudentSignIn: `
     WITH u AS (
-      UPDATE users SET password = '!', google_sub = NULL, last_modified_at = NOW()
+      UPDATE users SET password = '!', password_set_at = NULL, google_sub = NULL, last_modified_at = NOW()
       WHERE user_id = $1 AND school = $2 AND role::text = 'STUDENT'
       RETURNING user_id
     )

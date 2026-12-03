@@ -30,6 +30,9 @@ const {
   assertStudentCanSignIn, parseQrToken, secretMatches, qrCardFingerprint, qrCardLive, sessionRevoked, MESSAGES: STUDENT_MESSAGES,
 } = require('../services/classroom/studentLogin');
 const { photoUrlFor } = require('../services/profile/photos');
+const { sessionExtras } = require('../services/account/sessionExtras');
+const { logoUrlsFor } = require('../services/schools/brand');
+const { getSchoolName } = require('../utils/schoolUtils');
 const studentAccountQueries = require('../queries/studentAccount.queries');
 const { getSettings: getClassroomSettings } = require('../services/classroom/classroomSettings');
 const {
@@ -47,10 +50,14 @@ const STUDENT_SESSION_TTL = '12h';
 // roles [TEACHER, PARENT] and flips `role` through POST /auth/view.
 // `qrCard`: a session opened with a QR card names the card (its hash's
 // first 16 hex), so it ends once that card is voided or reprinted.
-const signSessionToken = ({ user, role, roles, activeTerm, qrCard = null }) =>
+// `authAt` (epoch seconds) is when the person last proved who they are: a
+// reissue (view switch, claims refresh) carries it over, so Settings can ask
+// for a recent sign-in before a first password is set (user.controller).
+const signSessionToken = ({ user, role, roles, activeTerm, qrCard = null, authAt = null }) =>
   jwt.sign(
     {
       ...(qrCard && { qrCard }),
+      authAt: authAt ?? Math.floor(Date.now() / 1000),
       userId: user.user_id,
       username: user.username,
       email: user.email,
@@ -205,6 +212,7 @@ const openSession = async (req, user, { email, message, via = 'password', qrCard
     data: {
       ...sessionIdentity(user, user.role, roles, photoUrl),
       ...(await sessionAccessFor(user, user.role)),
+      ...(await sessionExtras(user)),
       activeTerm: activeTerm ? activeTerm.name : false,
       activeSchoolYear: yearContext.activeSchoolYear,
       schoolYears: yearContext.schoolYears,
@@ -548,6 +556,11 @@ const linkProviderAccount = async (user, identity, provider) => {
     replacePassword ? await unusablePasswordHash() : null,
   ]);
   const linked = rows[0];
+  // Joining with Google or Apple accepts the invite: its emailed link must not
+  // stay open for whoever reads that inbox next.
+  if (user.password === '!') {
+    await db.query('DELETE FROM password_reset_tokens WHERE user_id = $1', [user.user_id]);
+  }
 
   // The provider just did what the verification link would have done, so
   // send what the link would have sent.
@@ -1156,7 +1169,24 @@ const resetLinkVerdict = async (token) => {
       };
     }
   }
-  return { user };
+  // An invitation: the account was made for them and they have never set a
+  // password ('!'). Staff and parents only; students join through /student-invite.
+  return { user, isInvite: user.password === '!' && user.role !== 'STUDENT' };
+};
+
+const selectInviteSchool = 'SELECT name, logo_path, logo_email_path, last_updated_at FROM schools WHERE school_code = $1';
+
+// What the join page shows for an invitation: the school, its logo and the role.
+const inviteDetails = async (user) => {
+  const { rows: [school] } = await db.query(selectInviteSchool, [user.school]);
+  return {
+    schoolName: school?.name || getSchoolName(user.school),
+    schoolCode: user.school,
+    schoolLogoUrl: logoUrlsFor(school).logoUrl,
+    email: user.email,
+    firstName: user.first_name || null,
+    role: user.role,
+  };
 };
 
 const validateResetToken = async (req, res) => {
@@ -1169,7 +1199,10 @@ const validateResetToken = async (req, res) => {
     res.json({
       success: true,
       message: 'Token is valid.',
-      data: { passwordRule: verdict.user.role === 'STUDENT' ? 'student' : 'standard' },
+      data: {
+        passwordRule: verdict.user.role === 'STUDENT' ? 'student' : 'standard',
+        ...(verdict.isInvite && { invite: await inviteDetails(verdict.user) }),
+      },
     });
   } catch (err) {
     logger.error({ err }, "Reset token validation failed");
@@ -1197,9 +1230,22 @@ const resetPassword = async (req, res) => {
 
     const hashedPassword = await bcrypt.hash(newPassword, 10);
 
-    await db.query(userQueries.updatePassword, [hashedPassword, user.user_id]);
+    const { rows: [updated] } = await db.query(userQueries.updatePassword, [hashedPassword, user.user_id]);
     // Every open link of this user dies, not just the one used.
     await db.query('DELETE FROM password_reset_tokens WHERE user_id = $1', [user.user_id]);
+
+    // An invitation signs them straight in: the link proved the address, and
+    // the account was approved when it was made. A plain reset still sends
+    // them to sign in. If the session can't open (archived meanwhile), the
+    // password is set all the same and they sign in as usual.
+    if (verdict.isInvite && updated) {
+      try {
+        const session = await openSession(req, updated, { email: updated.email, message: 'Account set up.' });
+        return res.json({ success: true, message: 'Account set up.', data: session.data });
+      } catch (v) {
+        if (!v || !v.status) throw v;
+      }
+    }
 
     res.json({ success: true, message: 'Password updated successfully.' });
   } catch (err) {
@@ -1293,7 +1339,7 @@ const validateSession = async (req, res) => {
         !viewStillHeld ||
         (decoded.baseRole ?? decoded.role) !== user.role);
     const role = viewStillHeld ? decoded.role : user.role;
-    const refreshedToken = claimsDrifted ? signSessionToken({ user, role, roles, activeTerm, qrCard: decoded.qrCard }) : undefined;
+    const refreshedToken = claimsDrifted ? signSessionToken({ user, role, roles, activeTerm, qrCard: decoded.qrCard, authAt: decoded.authAt ?? decoded.iat }) : undefined;
     const photoUrl = await photoUrlFor(user);
 
     return res.status(200).json({
@@ -1304,6 +1350,7 @@ const validateSession = async (req, res) => {
         ...(refreshedToken && { token: refreshedToken }),
         ...sessionIdentity(user, role, roles, photoUrl),
         ...(await sessionAccessFor(user, role)),
+        ...(await sessionExtras(user)),
         activeTerm: activeTerm ? activeTerm.name : false,
         activeSchoolYear: yearContext.activeSchoolYear,
         schoolYears: yearContext.schoolYears,
@@ -1373,10 +1420,11 @@ const switchView = async (req, res) => {
       data: {
         ...sessionIdentity(user, view, roles, photoUrl),
         ...(await sessionAccessFor(user, view)),
+        ...(await sessionExtras(user)),
         activeTerm: activeTerm ? activeTerm.name : false,
         activeSchoolYear: yearContext.activeSchoolYear,
         schoolYears: yearContext.schoolYears,
-        token: signSessionToken({ user, role: view, roles, activeTerm, qrCard: req.user.qrCard }),
+        token: signSessionToken({ user, role: view, roles, activeTerm, qrCard: req.user.qrCard, authAt: req.user.authAt ?? req.user.iat }),
       },
     });
   } catch (error) {

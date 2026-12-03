@@ -1,9 +1,15 @@
 // Backend school utilities for normalizing school names
 
+// Only the fallback when the schools table can't be read: names come from
+// schools.name (Observe → Schools names a new school; no entry needed here).
 const schoolDisplayNames = {
   PLAYGROUND: 'Playground School',
   ALHAADIACADEMY: 'Al Haadi Academy',
-  // add more enum name mappings here as needed
+  JCC: 'Jaffari Community Centre',
+  ALZAHRAINSTITUTE: 'Al-Zahra Institute',
+  PETERBOROUGHMONTESSORI: 'Peterborough Montessori',
+  BLISSCARMANPS: 'Bliss Carman Public School',
+  GREENHILLISLAMICSCHOOL: 'Greenhill Islamic School',
 };
 
 /**

@@ -139,7 +139,7 @@ describe('Integration: User Routes', () => {
   describe('PUT /api/users/:id/password', () => {
     it('updates password when old password is correct', async () => {
       const hashedPassword = await bcrypt.hash('oldpassword', 10);
-      await pool.query('UPDATE users SET password = $1 WHERE user_id = $2', [hashedPassword, TEST_USER_ID]);
+      await pool.query('UPDATE users SET password = $1, password_set_at = NOW() WHERE user_id = $2', [hashedPassword, TEST_USER_ID]);
 
       const res = await authenticatedRequest('put', `/api/users/${TEST_USER_ID}/password`)
         .send({
@@ -156,9 +156,9 @@ describe('Integration: User Routes', () => {
       expect(isMatch).toBe(true);
     });
 
-    it('returns 401 when old password is incorrect', async () => {
+    it('returns 400 CURRENT_PASSWORD_WRONG (not 401, which signs the person out) when old password is incorrect', async () => {
       const hashedPassword = await bcrypt.hash('correctpassword', 10);
-      await pool.query('UPDATE users SET password = $1 WHERE user_id = $2', [hashedPassword, TEST_USER_ID]);
+      await pool.query('UPDATE users SET password = $1, password_set_at = NOW() WHERE user_id = $2', [hashedPassword, TEST_USER_ID]);
 
       const res = await authenticatedRequest('put', `/api/users/${TEST_USER_ID}/password`)
         .send({
@@ -166,7 +166,8 @@ describe('Integration: User Routes', () => {
           newPassword: 'newpassword123',
         });
 
-      expect(res.status).toBe(401);
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('CURRENT_PASSWORD_WRONG');
     });
 
     it('returns 403 when changing another user\'s password', async () => {

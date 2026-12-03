@@ -26,6 +26,7 @@ const ID = '00000000-0000-4000-8000-000000000001';
 // here with the reason.
 const UNFENCED_ROUTES = [
   'GET /api/health',                                              // liveness probe
+  'GET /api/public/schools',                                      // the /signup directory (names and logos only)
   'POST /api/auth/register',                                      // public signup
   'POST /api/auth/login',                                         // public sign-in
   'POST /api/auth/email-link',

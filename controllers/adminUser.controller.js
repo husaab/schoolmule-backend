@@ -16,14 +16,13 @@ const logger = require("../logger");
 const adminUserQueries = require("../queries/adminUser.queries");
 const schoolYearQueries = require("../queries/schoolYear.queries");
 const { getActiveTermForSchool, getSchoolYearContext, getRolesForUser } = require("../utils/sessionContext");
-const { getInviteEmailHTML } = require("../templates/emailTemplate");
+const invites = require("../services/invites/sendInvite");
 const { toUser } = require("../utils/userMapper");
 const { withPhotoUrls, photoUrlFor } = require("../services/profile/photos");
-const { getResend, sendOrThrow } = require("../utils/emailUtils");
-const { platformSender } = require("../services/email/senderIdentity");
 const { assertStudentCanSignIn } = require("../services/classroom/studentLogin");
 const escalation = require("../services/access/escalation");
 const { sessionAccess } = require("../services/access/access");
+const { sessionExtras } = require("../services/account/sessionExtras");
 const { invalidateUser } = require("../services/access/accessStore");
 const staffRoleQueries = require("../queries/staffRole.queries");
 const { readPhone } = require("../utils/phone");
@@ -92,28 +91,11 @@ const loadArchiveBlockers = async (userId, role, school) => {
   return toBlockers(rows[0]);
 };
 
-const sendInvite = async (user, invitedBy) => {
-  const [{ rows: tokenRows }, { rows: schoolRows }] = await Promise.all([
-    db.query(adminUserQueries.createInviteToken, [user.user_id]),
-    db.query(adminUserQueries.selectSchoolName, [user.school]),
-  ]);
-
-  const url = `${process.env.FRONTEND_URL}/reset-password?token=${tokenRows[0].token}&invite=1`;
-  const html = getInviteEmailHTML({
-    name: user.first_name,
-    schoolName: schoolRows[0]?.name || user.school,
-    invitedBy,
-    role: user.role,
-    url,
-  });
-
-  // Throws when Resend rejects the email, so inviteUser/resendInvite report it.
-  await sendOrThrow(getResend(), {
-    ...platformSender("verify"),
-    to: user.email,
-    subject: "You're invited to SchoolMule",
-    html,
-  });
+// The invite email itself lives in services/invites/sendInvite.js (shared with
+// Observe → Schools). It names the admin who sent it ("Mrs. Amal Haddad").
+const sendInvite = async (user, req) => {
+  const invitedBy = (await invites.inviterName(req.user.userId)) || req.user.username;
+  await invites.sendInvite({ user, invitedBy });
 };
 
 // GET /api/admin/users
@@ -260,7 +242,7 @@ const inviteUser = async (req, res) => {
   // The account exists either way; a failed email is recoverable via "Resend invite".
   let inviteSent = true;
   try {
-    await sendInvite(created, req.user.username);
+    await sendInvite(created, req);
   } catch (error) {
     inviteSent = false;
     logger.error({ err: error, userId: created.user_id }, "Failed to send invite email");
@@ -291,7 +273,7 @@ const resendInvite = async (req, res) => {
 
     // Only the newest link should work.
     await db.query(adminUserQueries.deleteTokensForUser, [id]);
-    await sendInvite(rows[0], req.user.username);
+    await sendInvite(rows[0], req);
 
     return res.status(200).json({ status: "success", message: "Invite resent" });
   } catch (error) {
@@ -621,6 +603,7 @@ const impersonateUser = async (req, res) => {
         activeSchoolYear: yearContext.activeSchoolYear,
         schoolYears: yearContext.schoolYears,
         ...access,
+        ...(await sessionExtras(user)),
         impersonator,
         token,
       },

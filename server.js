@@ -72,6 +72,8 @@ const assistantRoutes = require("./routes/assistant.routes");
 const resolveSchoolYear = require("./middleware/resolveSchoolYear");
 const observeRoutes = require("./routes/observe.routes");
 const observeAlertsRoutes = require("./routes/observeAlerts.routes");
+const observeSchoolsRoutes = require("./routes/observeSchools.routes");
+const publicSchoolsRoutes = require("./routes/publicSchools.routes");
 const alertRequestCounter = require("./middleware/alertRequestCounter");
 const observeClientEventsRoutes = require("./routes/observeClientEvents.routes");
 const healthRoutes = require("./routes/health.routes");
@@ -140,6 +142,8 @@ app.use("/api/health", healthRoutes);
 app.use("/api/auth", authRoutes);
 app.use("/api/email", emailRoutes);
 app.use("/api/registration/public", registrationPublicRoutes);
+// The /signup directory: no sign-in, listed schools' names and logos only.
+app.use("/api/public/schools", publicSchoolsRoutes);
 // Google's OAuth callback lands here with no Authorization header, so it must
 // be mounted ahead of verifyUser. Non-matching /google/* paths fall through to
 // the authenticated registration router below.
@@ -171,6 +175,7 @@ app.use(attachAccess);
 app.use(parentApiGate);
 // Owner-gated console. Cross-school by design: mounted before resolveSchoolYear.
 app.use("/api/observe/alerts", requirePlatformOwner, observeAlertsRoutes);
+app.use("/api/observe/schools", requirePlatformOwner, observeSchoolsRoutes);
 app.use("/api/observe", requirePlatformOwner, observeRoutes);
 
 app.use("/api/school-years", schoolYearRoutes); // year mgmt itself needs no year context

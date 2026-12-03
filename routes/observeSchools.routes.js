@@ -1,0 +1,21 @@
+// Mounted at /api/observe/schools behind verifyUser + requirePlatformOwner (server.js).
+const express = require('express');
+const c = require('../controllers/observeSchools.controller');
+const { singleImage } = require('../utils/imageUpload');
+
+const router = express.Router();
+const LOGO_MAX_BYTES = 5 * 1024 * 1024;
+
+router.get('/', c.listSchools);
+router.post('/', c.createSchool);
+router.patch('/:code', c.updateSchool);
+router.delete('/:code', c.deleteSchool);
+router.post('/:code/move', c.moveSchool);
+router.put('/:code/logo', singleImage({ field: 'logo', maxBytes: LOGO_MAX_BYTES }), c.setLogo);
+router.delete('/:code/logo', c.removeLogo);
+router.get('/:code/admins', c.listAdmins);
+router.post('/:code/admins', c.inviteAdmin);
+router.post('/:code/admins/:userId/resend', c.resendAdminInvite);
+router.delete('/:code/admins/:userId', c.revokeAdminInvite);
+
+module.exports = router;

@@ -30,6 +30,10 @@ CREATE TABLE schools (
   email_reply_to         TEXT[] NOT NULL DEFAULT '{}',
   principal_name         TEXT,
   board_name             TEXT,
+  signup_listed          BOOLEAN NOT NULL DEFAULT FALSE,  -- school_onboarding_2026_12_migration.sql
+  signup_position        INTEGER,
+  logo_path              TEXT,
+  logo_email_path        TEXT,
   created_at             TIMESTAMPTZ DEFAULT NOW(),
   last_updated_at        TIMESTAMPTZ DEFAULT NOW()
 );
@@ -58,6 +62,7 @@ CREATE TABLE users (
   apple_sub              TEXT,
   phone                  TEXT CONSTRAINT users_phone_ck CHECK (phone IS NULL OR length(phone) BETWEEN 7 AND 40),  -- user_phone_migration.sql
   apple_refresh_token    TEXT,
+  password_set_at        TIMESTAMPTZ,  -- school_onboarding_2026_12_migration.sql
   created_at             TIMESTAMPTZ DEFAULT NOW(),
   last_modified_at       TIMESTAMPTZ DEFAULT NOW(),
   CONSTRAINT users_duplicate_email_key UNIQUE(email)

@@ -301,7 +301,7 @@ describe('User Controller', () => {
       expect(res.body.status).toBe('failed');
     });
 
-    it('should return 401 when old password is incorrect', async () => {
+    it('should return 400 CURRENT_PASSWORD_WRONG (never 401, which signs the person out) when old password is incorrect', async () => {
       const bcrypt = require('bcrypt');
       const hashedOld = await bcrypt.hash('CorrectPassword1!', 10);
 
@@ -313,7 +313,8 @@ describe('User Controller', () => {
         oldPassword: 'WrongPassword1!',
         newPassword: 'NewPassword1!',
       });
-      expect(res.status).toBe(401);
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('CURRENT_PASSWORD_WRONG');
       expect(res.body.status).toBe('failed');
     });
 
