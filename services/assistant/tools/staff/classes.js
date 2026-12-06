@@ -8,6 +8,7 @@
 const { defineTool } = require('../registry');
 const { ToolError } = require('../../errors');
 const { dayLabel } = require('../shape/format');
+const { currentTermOrNull } = require('./term');
 
 const STAFF = ['ADMIN', 'TEACHER'];
 const REF = { type: 'string', description: 'A ref from an earlier tool result, such as "c1".' };
@@ -45,7 +46,7 @@ defineTool({
   name: 'list_classes',
   doing: 'Looking up classes',
   description:
-    'Find classes and get a ref for each to use in other tools. scope "mine" lists the classes this person teaches (what "my classes" or "the classes I teach" means); "all" searches every class they can open. Narrow with grade and subject when the person names a class ("Grade 6 Math": grade "6", subject "Math"). Each class says its teacher, and whether it is theirs. You do not need it for the class the person is looking at: that one\'s ref is given to you.',
+    'Find classes and get a ref for each to use in other tools. scope "mine" lists the classes this person teaches (what "my classes" or "the classes I teach" means); "all" searches every class they can open. Narrow with grade and subject when the person names a class ("Grade 6 Math": grade "6", subject "Math"). Each class says its teacher, and whether it is theirs; when classes from several terms are listed, each says its term and whether it is this term\'s. You do not need it for the class the person is looking at (that one\'s ref is given to you), nor to rank students or subjects (get_top_students and get_subject_averages read every class themselves).',
   parameters: {
     type: 'object',
     properties: {
@@ -67,19 +68,25 @@ defineTool({
       .filter(({ c, mine }) => (args.scope === 'all' || mine)
         && (!grade || gradeKey(c.grade) === grade)
         && (!subject || String(c.subject || '').toLowerCase().includes(subject)));
-    // The person's own classes first, so a long list still leads with them.
-    found.sort((a, b) => Number(b.mine) - Number(a.mine) || classLabel(a.c).localeCompare(classLabel(b.c)));
-    // The term is said only when two terms' classes would read the same.
+    // The term is said only when two terms' classes would read the same; then
+    // the one in this term is marked, since that is the one people mean.
     const terms = new Set(found.map(({ c }) => c.termName || null));
+    const term = terms.size > 1 ? await currentTermOrNull(ctx) : null;
+    const isThisTerm = (c) => Boolean(term && c.termId === term.id);
+    // The person's own classes first, so a long list still leads with them; this term's before another's.
+    found.sort((a, b) => Number(b.mine) - Number(a.mine) || classLabel(a.c).localeCompare(classLabel(b.c)) || Number(isThisTerm(b.c)) - Number(isThisTerm(a.c)));
     const classes = found.map(({ c, mine }) => ({
       ref: ctx.refs.mint('class', c.classId, classLabel(c)),
       name: classLabel(c),
       teacher: c.teacherName || null,
       mine,
-      ...(terms.size > 1 ? { term: c.termName || null } : {}),
+      ...(terms.size > 1 ? { term: c.termName || null, ...(term && { thisTerm: isThisTerm(c) }) } : {}),
     }));
     const n = classes.length;
     let note = null;
+    if (term && n > 1) {
+      note = `These are from more than one term. ${term.name} is this term: when two classes have the same name, the one with thisTerm true is the one they mean, unless they named a term. Don't ask which term.`;
+    }
     if (n === 0) {
       note = args.scope === 'mine' && !grade && !subject
         ? 'This person teaches no classes. Say so, and offer to look across the school (scope "all") if they meant that.'

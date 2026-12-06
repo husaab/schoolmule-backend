@@ -235,6 +235,99 @@ describe('Muley: how a class and a student are doing', () => {
     expect(answerOf(fake, 'sci')).toMatchObject({ error: expect.objectContaining({ code: 'NO_CLASSES' }) });
   });
 
+  it('tells the model the school\'s subjects when a subject has no classes', async () => {
+    const fake = script([[toolCall('get_top_students', { grade: null, subject: 'not Gym and Art', order: 'highest', limit: 10 }, 'bad')], [text('Done.')]]);
+    await turn({ message: 'top students except gym' });
+    expect(answerOf(fake, 'bad').error).toMatchObject({ code: 'NO_CLASSES', message: expect.stringContaining("This school's subjects are: Math") });
+  });
+
+  // Two more subjects this term: Science in Grade 6 and Physical Education in Grade 5.
+  const moreSubjects = async () => {
+    const { rows: [mine] } = await pool.query('SELECT term_id, school_year_id FROM classes WHERE class_id = $1', [classId]);
+    const add = async (grade, subject, scores) => {
+      const cls = (await pool.query(
+        `INSERT INTO classes (school, grade, subject, teacher_name, teacher_id, term_id, term_name, school_year_id) VALUES ('ALHAADIACADEMY', $1, $2, 'Tess Teacher', $3, $4, 'Term 1', $5) RETURNING class_id`,
+        [grade, subject, TEACHER.userId, mine.term_id, mine.school_year_id])).rows[0].class_id;
+      const test = (await pool.query(
+        `INSERT INTO assessments (class_id, name, weight_percent, is_parent, max_score, weight_points) VALUES ($1, 'Unit test', 100, false, 100, 100) RETURNING assessment_id`, [cls])).rows[0].assessment_id;
+      for (const [name, score] of scores) {
+        let id = ids[name];
+        if (!id) {
+          id = (await pool.query(`INSERT INTO students (name, grade, school, school_year_id) VALUES ($1, $2, 'ALHAADIACADEMY', $3) RETURNING student_id`, [name, grade, mine.school_year_id])).rows[0].student_id;
+          ids[name] = id;
+        }
+        await pool.query('INSERT INTO class_students (class_id, student_id) VALUES ($1, $2)', [cls, id]);
+        await pool.query(`INSERT INTO student_assessments (student_id, assessment_id, score, status) VALUES ($1, $2, $3, 'graded')`, [id, test, score]);
+      }
+    };
+    await add('6', 'Science', [['Sara Malik', 90], ['Yusuf Rahman', 80]]);
+    await add('5', 'Physical Education', [['Hana Five', 99], ['Ziad Five', 97]]);
+  };
+
+  it('ranks subjects by their average this term, leaving out the ones the person named', async () => {
+    await moreSubjects();
+    const fake = script([
+      [toolCall('get_subject_averages', { grade: null, order: 'highest', only: [], exclude: [] }, 'all')],
+      [toolCall('get_subject_averages', { grade: null, order: 'highest', only: [], exclude: ['Physical Education', 'Art'] }, 'some')],
+      [text('Science leads.')],
+    ]);
+    const { of } = await turn({ message: 'what are the top performing subjects, except gym and art?' });
+
+    const all = answerOf(fake, 'all');
+    expect(all).toMatchObject({ scope: 'Whole school', term: 'Term 1' });
+    // Math counts every student with a grade: 85, 20 and 70.
+    expect(all.subjects.map((s) => [s.place, s.subject, s.average])).toEqual([[1, 'Physical Education', 98], [2, 'Science', 85], [3, 'Math', 58.3]]);
+    expect(all.subjects[2]).toMatchObject({ classes: 1, students: 3 });
+
+    const some = answerOf(fake, 'some');
+    expect(some.subjects.map((s) => s.subject)).toEqual(['Science', 'Math']);
+    expect(some.leftOut).toEqual(['Physical Education']);
+    expect(some.notFound).toEqual(['Art']);
+    const card = of('card').find((c) => c.id === 'some').card;
+    expect(card).toMatchObject({ type: 'table', title: 'Subjects by average · Whole school' });
+    expect(card.subtitle).toContain('Leaving out Physical Education');
+    expect(card.rows[0]).toEqual({ place: 1, subject: 'Science', average: '85%', classes: 1 });
+    for (const id of Object.values(ids)) expect(fake.seen()).not.toContain(id);
+  });
+
+  it('ranks one grade\'s subjects, weakest first when asked', async () => {
+    await moreSubjects();
+    const fake = script([[toolCall('get_subject_averages', { grade: 'Grade 6', order: 'lowest', only: [], exclude: [] }, 'six')], [text('Math.')]]);
+    await turn({ message: 'which subject is weakest in grade 6?' });
+    const six = answerOf(fake, 'six');
+    expect(six.scope).toBe('Grade 6');
+    expect(six.subjects.map((s) => [s.subject, s.average])).toEqual([['Math', 58.3], ['Science', 85]]);
+  });
+
+  it('compares only the subjects the person named, and says when none are left', async () => {
+    await moreSubjects();
+    const fake = script([
+      [toolCall('get_subject_averages', { grade: null, order: 'highest', only: ['Math', 'Science'], exclude: [] }, 'two'),
+        toolCall('get_subject_averages', { grade: null, order: 'highest', only: ['Math'], exclude: ['Math'] }, 'none')],
+      [text('Science is ahead.')],
+    ]);
+    const { of } = await turn({ message: 'how does math compare with science?' });
+    const two = answerOf(fake, 'two');
+    expect(two.subjects.map((s) => s.subject)).toEqual(['Science', 'Math']);
+    expect(two.leftOut).toEqual([]);
+    expect(answerOf(fake, 'none')).toMatchObject({ subjects: [], note: expect.stringContaining('No subject is left') });
+    expect(of('tool').find((e) => e.id === 'none' && e.state === 'finished').summary).toBe('No subjects left to compare');
+  });
+
+  it('marks the class in this term, so "Grade 6 Math" needs no "which term?"', async () => {
+    const { rows: [mine] } = await pool.query('SELECT school_year_id FROM classes WHERE class_id = $1', [classId]);
+    const { rows: [later] } = await pool.query(
+      `INSERT INTO terms (school, name, start_date, end_date, academic_year, is_active) VALUES ('ALHAADIACADEMY', 'Term 2', '2026-07-01', '2026-08-30', '2025-2026', false) RETURNING term_id`);
+    await pool.query(
+      `INSERT INTO classes (school, grade, subject, teacher_name, teacher_id, term_id, term_name, school_year_id) VALUES ('ALHAADIACADEMY', '6', 'Math', 'Tess Teacher', $1, $2, 'Term 2', $3)`,
+      [TEACHER.userId, later.term_id, mine.school_year_id]);
+    const fake = script([[toolCall('list_classes', { scope: 'all', grade: '6', subject: 'Math' }, 'two')], [text('Math.')]]);
+    await turn({ message: 'how is grade 6 math doing?' });
+    const answer = answerOf(fake, 'two');
+    expect(answer.classes.map((c) => [c.ref, c.term, c.thisTerm])).toEqual([['c1', 'Term 1', true], ['c2', 'Term 2', false]]);
+    expect(answer.note).toMatch(/this term/);
+  });
+
   it('says plainly when nobody matches the name', async () => {
     const fake = script([[toolCall('find_student', { name: 'zzz nobody' }, 'none')], [text('No one by that name.')]]);
     const { of } = await turn({ message: 'how is zzz doing?' });

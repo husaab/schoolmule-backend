@@ -60,6 +60,8 @@ const MESSAGES = {
   unavailable: "Muley can't answer right now. Try again in a moment.",
   busy: 'Muley is busy right now. Try again in a moment.',
   limit: 'That took more steps than one request allows. Try asking for a smaller piece.',
+  // Told to the model before a turn's last request, which may only answer in words.
+  lastStep: 'You have used every step this turn allows. Answer now with what you found, and say plainly what you could not get, so the person can ask for it next.',
   cut: 'The answer was cut short. Ask again, or ask for less at once.',
 };
 
@@ -82,10 +84,12 @@ async function runTurn({ who, access, token, schoolYear, conversation, turnId, t
   const usageOf = (usage) => aiUsage.record({ school: who.school, userId: who.userId, feature: 'assistant', inputTokens: usage.input, cachedInputTokens: usage.cachedInput, outputTokens: usage.output });
 
   try {
-    const [history, firstName, page] = await Promise.all([
+    const [history, firstName, page, subjects] = await Promise.all([
       store.transcript(conversation.id),
       store.firstNameOf(who.userId),
       view === 'PARENT' ? null : pageOf(pageContext, read, refs),
+      // The school's own subject names, so "gym" can be matched to "Physical Education".
+      view === 'PARENT' ? [] : store.subjectsOf(who.school, schoolYear ? schoolYear.schoolYearId : null).catch(() => []),
     ]);
     const messages = recent(history, caps.historyMessages);
     // The panel's "On this page: …": only a class this person can open.
@@ -108,7 +112,7 @@ async function runTurn({ who, access, token, schoolYear, conversation, turnId, t
       messages.push({ role: 'event', content: note });
     }
 
-    const system = assemble({ firstName, view, access, schoolYearLabel: schoolYear ? schoolYear.label : null, today, page, allowWrites });
+    const system = assemble({ firstName, view, access, schoolYearLabel: schoolYear ? schoolYear.label : null, today, page, allowWrites, subjects });
     const tools = registry.definitionsFor(view, { allowWrites });
     const offered = new Set(tools.map((tool) => tool.name));
     // offers(name): whether this conversation has that tool (a change tool only where the school allows changes).
@@ -127,6 +131,12 @@ async function runTurn({ who, access, token, schoolYear, conversation, turnId, t
 
     let toolRuns = 0;
     for (let call = 0; call < caps.providerCalls; call += 1) {
+      // The last request may only answer in words: a turn ends in an answer, never only in the limit.
+      const last = call === caps.providerCalls - 1 && caps.providerCalls > 1;
+      if (last) {
+        await store.append(conversation.id, turnId, { role: 'event', content: MESSAGES.lastStep });
+        messages.push({ role: 'event', content: MESSAGES.lastStep });
+      }
       let answer = '';
       let usage = null;
       let finish = 'stop';
@@ -137,7 +147,7 @@ async function runTurn({ who, access, token, schoolYear, conversation, turnId, t
           const stream = getAdapter().stream({
             apiKey, model: config.model(), system, messages, tools,
             maxOutputTokens: caps.maxOutputTokens, reasoningEffort: config.reasoningEffort(),
-            cacheKey: `muley:${who.school}:${view}`, signal,
+            cacheKey: `muley:${who.school}:${view}`, signal, ...(last && { toolChoice: 'none' }),
           });
           for await (const event of stream) {
             if (event.type === 'text') {
@@ -167,6 +177,10 @@ async function runTurn({ who, access, token, schoolYear, conversation, turnId, t
         }
       }
 
+      // Held to words, it asked for tools anyway: none are run, and none are kept
+      // (a call with no answer would break the next turn's replay).
+      const refused = last && toolCalls.length > 0;
+      if (refused) toolCalls.length = 0;
       await store.append(conversation.id, turnId, {
         role: 'assistant', content: answer || null, toolCalls: toolCalls.length ? toolCalls : null, model: config.model(), usage,
       });
@@ -176,6 +190,11 @@ async function runTurn({ who, access, token, schoolYear, conversation, turnId, t
         emit({ t: 'usage', in: usage.input, cachedIn: usage.cachedInput, out: usage.output });
       }
 
+      // Asked for more after all: an answer already written ends the turn; without one, the limit is said.
+      if (refused) {
+        if (answer) return 'end';
+        break;
+      }
       if (toolCalls.length === 0) {
         if (finish === 'length') emit({ t: 'error', code: 'cut', message: MESSAGES.cut, retryable: true });
         return 'end';

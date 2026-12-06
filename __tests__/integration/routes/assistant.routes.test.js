@@ -445,6 +445,40 @@ describe('Muley: turns, tools and who it answers', () => {
       expect(fake.calls).toHaveLength(8);
     });
 
+    it('holds the last allowed step to an answer in words, built from what was found', async () => {
+      const fake = script([
+        ...Array.from({ length: 7 }, () => [toolCall('list_classes', { scope: 'all', grade: null, subject: null })]),
+        [text('Here is what I found so far.')],
+      ]);
+      const { done, of } = await turn({ message: 'compare every subject one by one' });
+      expect(fake.calls).toHaveLength(8);
+      expect(fake.calls.slice(0, 7).every((c) => c.toolChoice === null)).toBe(true);
+      expect(fake.calls[7].toolChoice).toBe('none');
+      expect(fake.calls[7].tools.length).toBeGreaterThan(0); // still described, so the cached prompt is the same
+      expect(fake.calls[7].messages.at(-1)).toMatchObject({ role: 'event', content: expect.stringContaining('Answer now with what you found') });
+      expect(done.reason).toBe('end');
+      expect(of('error')).toEqual([]);
+      expect(of('text').map((e) => e.d).join('')).toBe('Here is what I found so far.');
+    });
+
+    it('ends on the answer when the last step writes one and asks for tools anyway', async () => {
+      const fake = script([
+        ...Array.from({ length: 7 }, () => [toolCall('list_classes', { scope: 'all', grade: null, subject: null })]),
+        [text('Math leads so far.'), toolCall('list_classes', { scope: 'all', grade: null, subject: null }, 'extra')],
+      ]);
+      const { done, of } = await turn({ message: 'compare every subject one by one' });
+      expect(fake.calls).toHaveLength(8);
+      expect(done.reason).toBe('end');
+      expect(of('error')).toEqual([]);
+      expect(of('tool').some((e) => e.id === 'extra')).toBe(false);
+    });
+
+    it('lists the school\'s own subjects for the model, once per turn', async () => {
+      const fake = script([[text('Hi.')]]);
+      await turn({ message: 'hello' });
+      expect(fake.calls[0].system[1]).toMatch(/This school's subjects are: [^\n]*Math/);
+    });
+
     it('says so when the model cannot be reached, and keeps the conversation usable', async () => {
       script([new ProviderError('overloaded', 'down', { status: 503, retryable: true }), new ProviderError('overloaded', 'down', { status: 503, retryable: true })]);
       const failedTurn = await turn({ message: 'hello' });

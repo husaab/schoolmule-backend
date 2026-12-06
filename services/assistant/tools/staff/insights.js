@@ -11,6 +11,7 @@ const { defineTool } = require('../registry');
 const { ToolError } = require('../../errors');
 const { teaches, gradeKey } = require('./classes');
 const { atRisk } = require('../shape/atRisk');
+const { currentTerm, currentTermOrNull } = require('./term');
 
 const STAFF = ['ADMIN', 'TEACHER'];
 const REF = { type: 'string', description: 'A ref from an earlier tool result, such as "c1".' };
@@ -20,6 +21,11 @@ const MAX_CLASSES_READ = 24;
 const pct = (value) => (value === null || value === undefined ? null : Math.round(Number(value) * 10) / 10);
 const shown = (value) => (value === null || value === undefined ? '—' : `${pct(value)}%`);
 const classLabel = (c) => `${c.subject} · Grade ${c.grade}`;
+/** The school's subjects as the classes name them, for a model that guessed a name wrong. */
+const subjectsLine = (classes) => {
+  const names = [...new Set((classes || []).filter((c) => !c.archivedAt && c.subject).map((c) => String(c.subject).trim()))].sort();
+  return names.length ? `This school's subjects are: ${names.join(', ')}. Use one of those names (several calls for several subjects).` : '';
+};
 
 /** The students in the classes this person teaches (owns or co-teaches), from the class lists, read with their access. */
 async function studentsTaughtBy(ctx) {
@@ -28,19 +34,6 @@ async function studentsTaughtBy(ctx) {
   const classes = taught.slice(0, MAX_CLASSES_READ);
   const rosters = await Promise.all(classes.map((c) => ctx.read('classStudents', { params: { classId: c.classId } })));
   return { classes: classes.length, of: taught.length, students: new Set(rosters.flatMap(({ data: roster }) => (roster || []).map((s) => s.studentId))) };
-}
-
-/** The term analytics are read for: the school's active term, else the one today falls in. */
-async function currentTerm(ctx) {
-  for (const routeId of ['activeTerm', 'currentTerm']) {
-    try {
-      const { data } = await ctx.read(routeId);
-      if (data && data.termId) return { id: data.termId, name: data.name || 'This term' };
-    } catch (err) {
-      if (!(err instanceof ToolError) || err.code !== 'NOT_FOUND') throw err;
-    }
-  }
-  throw new ToolError('NO_TERM', 'The school has no current term set up, so there are no term results to read yet.');
 }
 
 defineTool({
@@ -298,12 +291,11 @@ defineTool({
       const wanted = String(args.subject).trim().toLowerCase();
       const { data: classes } = await ctx.read('classes');
       let matching = (classes || []).filter((c) => !c.archivedAt && String(c.subject || '').toLowerCase().includes(wanted) && (!grade || gradeKey(c.grade) === grade));
-      if (matching.length === 0) throw new ToolError('NO_CLASSES', `No ${args.subject} classes${grade ? ` in Grade ${grade}` : ''} were found.`);
+      if (matching.length === 0) {
+        throw new ToolError('NO_CLASSES', `No ${args.subject} classes${grade ? ` in Grade ${grade}` : ''} were found. ${subjectsLine(classes)}`);
+      }
       // A class belongs to one term: rank this term's classes when there are any.
-      const term = await currentTerm(ctx).catch((err) => {
-        if (err instanceof ToolError && err.code === 'NO_TERM') return null;
-        throw err;
-      });
+      const term = await currentTermOrNull(ctx);
       if (term && matching.some((c) => c.termId === term.id)) matching = matching.filter((c) => c.termId === term.id);
       partial = matching.length > MAX_CLASSES_READ;
       const rows = [];
@@ -384,3 +376,102 @@ defineTool({
   },
 });
 
+
+/** The school's subject names that the person's words name: an exact name first, else a name containing the word. */
+function subjectsNamed(words, subjects) {
+  const leftOut = new Set();
+  const notFound = [];
+  for (const word of words) {
+    const w = String(word || '').trim().toLowerCase();
+    if (!w) continue;
+    const exact = subjects.filter((s) => s.toLowerCase() === w);
+    const partial = exact.length > 0 || w.length < 3 ? exact : subjects.filter((s) => s.toLowerCase().includes(w));
+    if (partial.length === 0) notFound.push(String(word).trim());
+    for (const s of partial) leftOut.add(s);
+  }
+  return { leftOut: subjects.filter((s) => leftOut.has(s)), notFound };
+}
+
+defineTool({
+  name: 'get_subject_averages',
+  doing: 'Comparing subjects',
+  description:
+    'Rank subjects by their average this term, as the Analytics page\'s subject figures count them: every student with a grade in that subject\'s classes, across the school or in one grade. Use it for "what are our top performing subjects", "which subject is weakest in Grade 6" or "how does Math compare with Science". only and exclude take the school\'s own subject names (gym or PE is "Physical Education"; include every subject their word fits): only to compare just the subjects they named, exclude to leave some out.',
+  parameters: {
+    type: 'object',
+    properties: {
+      grade: { type: ['string', 'null'], description: 'One grade (such as "6"), or null for the whole school.' },
+      order: { type: 'string', enum: ['highest', 'lowest'] },
+      only: { type: 'array', items: { type: 'string' }, maxItems: 20, description: 'Compare just these subjects, by the school\'s own names. Empty for every subject.' },
+      exclude: { type: 'array', items: { type: 'string' }, maxItems: 20, description: 'Subjects to leave out, by the school\'s own names. Empty to keep every subject.' },
+    },
+    required: ['grade', 'order', 'only', 'exclude'],
+    additionalProperties: false,
+  },
+  views: STAFF,
+  handler: async (args, ctx) => {
+    const term = await currentTerm(ctx);
+    const grade = args.grade ? gradeKey(args.grade) : null;
+    const { data } = await ctx.read('analyticsOverview', { query: { termId: term.id } });
+    const bySubject = (data && data.bySubject) || [];
+    const names = bySubject.map((s) => s.subject);
+    const { leftOut, notFound: notFoundOut } = subjectsNamed(args.exclude || [], names);
+    const wanted = (args.only || []).length > 0 ? subjectsNamed(args.only, names) : null;
+    const notFound = [...(wanted ? wanted.notFound : []), ...notFoundOut];
+
+    const rows = [];
+    for (const s of bySubject) {
+      if (leftOut.includes(s.subject) || (wanted && !wanted.leftOut.includes(s.subject))) continue;
+      if (!grade) {
+        if (s.stats && s.stats.avg !== null && s.stats.avg !== undefined) rows.push({ subject: s.subject, average: pct(s.stats.avg), students: s.stats.count, classes: s.classCount });
+        continue;
+      }
+      // One grade: its classes' averages, each weighted by how many students have a grade in it.
+      const classes = (s.classes || []).filter((c) => gradeKey(c.grade) === grade && c.gradedCount > 0 && c.classAvgAll !== null && c.classAvgAll !== undefined);
+      const students = classes.reduce((n, c) => n + c.gradedCount, 0);
+      if (students === 0) continue;
+      rows.push({ subject: s.subject, average: pct(classes.reduce((sum, c) => sum + c.classAvgAll * c.gradedCount, 0) / students), students, classes: classes.length });
+    }
+    const scope = grade ? `Grade ${grade}` : 'Whole school';
+    if (rows.length === 0) {
+      // Nothing graded, or nothing left once the subjects named were kept or left out.
+      const filtered = bySubject.some((s) => s.stats && s.stats.count > 0) && (leftOut.length > 0 || wanted);
+      return filtered
+        ? { summary: 'No subjects left to compare', forModel: { scope, term: term.name, subjects: [], leftOut, notFound, note: 'No subject is left once those are kept or left out: check the names against the school\'s subjects and call again.' } }
+        : { summary: 'No subject grades yet', forModel: { scope, term: term.name, subjects: [], leftOut, notFound, note: `No subject has graded work in ${scope === 'Whole school' ? 'the school' : scope} this term yet. Say so.` } };
+    }
+    rows.sort((a, b) => (args.order === 'lowest' ? a.average - b.average : b.average - a.average) || a.subject.localeCompare(b.subject));
+    let place = 0;
+    const subjects = rows.map((r, i) => {
+      if (i === 0 || r.average !== rows[i - 1].average) place = i + 1;
+      return { place, ...r };
+    });
+    const without = leftOut.length ? `Leaving out ${leftOut.join(', ')}` : null;
+    return {
+      summary: `${subjects.length} ${subjects.length === 1 ? 'subject' : 'subjects'} compared · ${scope}`,
+      forModel: {
+        scope,
+        term: term.name,
+        order: args.order,
+        basis: 'Each subject\'s average this term over every student with a grade in its classes, as the Analytics page counts subject figures.',
+        subjects,
+        leftOut,
+        ...(notFound.length > 0 && { notFound, notFoundNote: 'No subject has these names, so nothing was left out for them. Say so if it matters.' }),
+        howToSay: 'Say which subjects lead and trail, with their averages and that it is this term so far. A subject with few students graded can move a lot.',
+      },
+      card: {
+        type: 'table',
+        title: `Subjects by average · ${scope}`,
+        subtitle: [term.name, without].filter(Boolean).join(' · '),
+        tier: 'read',
+        columns: [
+          { key: 'place', label: '#', align: 'right' },
+          { key: 'subject', label: 'Subject' },
+          { key: 'average', label: 'Average', align: 'right', format: 'percent' },
+          { key: 'classes', label: 'Classes', align: 'right' },
+        ],
+        rows: subjects.map((s) => ({ place: s.place, subject: s.subject, average: shown(s.average), classes: s.classes })),
+      },
+    };
+  },
+});

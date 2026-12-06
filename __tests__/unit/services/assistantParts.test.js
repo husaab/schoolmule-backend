@@ -10,7 +10,7 @@ const guide = require('../../../services/assistant/guide/find');
 const { ENTRIES } = require('../../../services/assistant/guide/catalog');
 const { KEYS } = require('../../../config/permissions');
 const registry = require('../../../services/assistant/tools');
-const { toInput, toTools, sseEvents } = require('../../../services/assistant/provider/openaiAdapter');
+const { toInput, toTools, sseEvents, requestBody } = require('../../../services/assistant/provider/openaiAdapter');
 const { createDispatcher } = require('../../../services/assistant/tools/dispatcher');
 const { ROUTES } = require('../../../services/assistant/tools/routes');
 const { recent } = require('../../../services/assistant/agentLoop');
@@ -380,6 +380,14 @@ describe('the OpenAI adapter', () => {
     expect(toTools([{ name: 'a', description: 'd', parameters: { type: 'object' } }])).toEqual([{ type: 'function', name: 'a', description: 'd', parameters: { type: 'object' }, strict: true }]);
   });
 
+  it('can hold the model to words only, with the tools still described', () => {
+    const tools = [{ name: 'a', description: 'd', parameters: { type: 'object' } }];
+    const base = { model: 'm', system: ['S'], messages: [], tools, maxOutputTokens: 10 };
+    expect(requestBody(base)).not.toHaveProperty('tool_choice');
+    expect(requestBody(base).parallel_tool_calls).toBe(true);
+    expect(requestBody({ ...base, toolChoice: 'none' })).toMatchObject({ tool_choice: 'none', tools: [expect.objectContaining({ name: 'a' })] });
+  });
+
   it('reads server-sent events across chunk boundaries', async () => {
     const encoder = new TextEncoder();
     async function* chunks() {
@@ -407,6 +415,16 @@ describe('the prompt and the transcript window', () => {
     expect(sara[1]).toContain('Analytics');
     expect(omar[1]).toContain('full administrator');
     expect(omar[1]).toContain('Its ref is c1');
+  });
+
+  it('names the school\'s own subjects for this person only, so everyday words can be matched to them', () => {
+    const access = { isFullAdmin: true, permissions: new Set() };
+    const today = { date: '2026-12-06', weekday: 'Sunday' };
+    const [fixed, mine] = assemble({ firstName: 'Sara', view: 'TEACHER', access, schoolYearLabel: null, today, page: null, subjects: ['Art', 'Math', 'Physical Education'] });
+    expect(mine).toContain('This school\'s subjects are: Art, Math, Physical Education.');
+    expect(fixed).not.toContain('Physical Education.');
+    expect(fixed).toMatch(/gym/i);
+    expect(assemble({ firstName: 'Sara', view: 'TEACHER', access, schoolYearLabel: null, today, page: null, subjects: [] })[1]).not.toContain('subjects are');
   });
 
   it('replays a recent window that starts on a person\'s message, never mid tool call', () => {

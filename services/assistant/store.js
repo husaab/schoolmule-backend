@@ -107,4 +107,15 @@ async function firstNameOf(userId) {
   return rows[0]?.first_name || null;
 }
 
-module.exports = { create, find, list, rename, remove, claimTurn, releaseTurn, touch, append, transcript, firstNameOf };
+/** The school's subject names in the year in use, each once whatever its capitals ("JK" and "jk"). */
+async function subjectsOf(school, schoolYearId) {
+  const { rows } = await db.query(queries.selectSubjects, [school, schoolYearId || null]);
+  const seen = new Map();
+  for (const { subject } of rows) {
+    const key = subject.toLowerCase();
+    if (!seen.has(key)) seen.set(key, subject);
+  }
+  return [...seen.values()];
+}
+
+module.exports = { create, find, list, rename, remove, claimTurn, releaseTurn, touch, append, transcript, firstNameOf, subjectsOf };

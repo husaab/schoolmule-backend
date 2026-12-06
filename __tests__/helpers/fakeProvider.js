@@ -24,7 +24,7 @@ function fakeProvider(script) {
     /** Everything any request showed the model, as one string. */
     seen: () => JSON.stringify(calls),
     async *stream(request) {
-      calls.push(JSON.parse(JSON.stringify({ model: request.model, system: request.system, messages: request.messages, tools: request.tools })));
+      calls.push(JSON.parse(JSON.stringify({ model: request.model, system: request.system, messages: request.messages, tools: request.tools, toolChoice: request.toolChoice || null })));
       const next = script[step];
       step += 1;
       if (next === undefined) throw new Error(`fakeProvider: the script has no step ${step}`);

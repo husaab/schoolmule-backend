@@ -19,10 +19,11 @@ function todayIn(timezone, now = new Date()) {
 
 /**
  * @param {{ firstName?: string|null, view: string, access: object, schoolYearLabel?: string|null,
- *   today: { date: string, weekday: string }, page?: { label: string, classRef?: string|null } | null }} context
+ *   today: { date: string, weekday: string }, page?: { label: string, classRef?: string|null } | null,
+ *   subjects?: string[] }} context  subjects: the school's own subject names, so everyday words can be matched to them
  * @returns {string[]} system instructions, static part first
  */
-function assemble({ firstName, view, access, schoolYearLabel, today, page, allowWrites = false }) {
+function assemble({ firstName, view, access, schoolYearLabel, today, page, allowWrites = false, subjects = [] }) {
   const lines = ['# This conversation'];
   if (view === 'PARENT') {
     lines.push(`You are helping ${firstName ? `${firstName}, ` : ''}a parent or guardian in the parent portal.`);
@@ -39,6 +40,7 @@ function assemble({ firstName, view, access, schoolYearLabel, today, page, allow
     if (held.length > 0) lines.push(`Beyond their own classes it has: ${held.join('; ')}.`);
   }
   lines.push(`Today is ${today.weekday}, ${today.date}.${schoolYearLabel ? ` The school year in use is ${schoolYearLabel}.` : ''}`);
+  if (subjects.length > 0) lines.push(`This school's subjects are: ${subjects.join(', ')}. Use these names with tools.`);
   lines.push(allowWrites
     ? 'This school lets you prepare changes for this person to save, with the tools that prepare them (attendance, marks, report card comments, who counts in the class average, the school\'s stamp, logo or signature). Nothing else can be changed through you.'
     : 'This school has not switched on preparing changes: you can only read, explain and show where things are.');

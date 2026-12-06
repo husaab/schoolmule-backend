@@ -190,6 +190,17 @@ module.exports = {
 
   selectFirstName: `SELECT first_name FROM users WHERE user_id = $1`,
 
+  // The school's subject names in the year in use (the names, nothing else),
+  // so Muley can match "gym" to the school's own "Physical Education".
+  selectSubjects: `
+    SELECT DISTINCT btrim(subject) AS subject
+    FROM classes
+    WHERE school = $1 AND archived_at IS NULL AND ($2::uuid IS NULL OR school_year_id = $2)
+      AND subject IS NOT NULL AND btrim(subject) <> ''
+    ORDER BY 1
+    LIMIT 80
+  `,
+
   // ── Actions (a change Muley prepared; nothing is written until it is applied) ──
   // $1 conversation, $2 school, $3 year, $4 user, $5 kind, $6 tier, $7 title,
   // $8 args, $9 preview, $10 before, $11 hash, $12 tool call, $13 expires

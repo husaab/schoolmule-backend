@@ -84,10 +84,11 @@ async function* sseEvents(body) {
 }
 
 /**
- * @param {{ apiKey: string, model: string, system: string[], messages: object[], tools: object[],
- *   maxOutputTokens: number, reasoningEffort?: string, cacheKey?: string, signal?: AbortSignal }} request
+ * The request as the Responses API takes it. toolChoice 'none' keeps the
+ * tools described (so the cached prompt is unchanged) but holds the model to
+ * an answer in words: the agent loop asks for that on a turn's last request.
  */
-async function* stream({ apiKey, model, system, messages, tools, maxOutputTokens, reasoningEffort = 'none', cacheKey, signal }) {
+function requestBody({ model, system, messages, tools, maxOutputTokens, reasoningEffort = 'none', cacheKey, toolChoice }) {
   const body = {
     model,
     input: toInput(system, messages),
@@ -99,8 +100,18 @@ async function* stream({ apiKey, model, system, messages, tools, maxOutputTokens
   if (tools && tools.length > 0) {
     body.tools = toTools(tools);
     body.parallel_tool_calls = true;
+    if (toolChoice === 'none') body.tool_choice = 'none';
   }
   if (cacheKey) body.prompt_cache_key = cacheKey;
+  return body;
+}
+
+/**
+ * @param {{ apiKey: string, model: string, system: string[], messages: object[], tools: object[],
+ *   maxOutputTokens: number, reasoningEffort?: string, cacheKey?: string, toolChoice?: 'none', signal?: AbortSignal }} request
+ */
+async function* stream({ apiKey, signal, ...request }) {
+  const body = requestBody(request);
 
   let response;
   try {
@@ -151,4 +162,4 @@ async function* stream({ apiKey, model, system, messages, tools, maxOutputTokens
   throw new ProviderError('failed', 'The answer ended early');
 }
 
-module.exports = { stream, toInput, toTools, sseEvents };
+module.exports = { stream, toInput, toTools, sseEvents, requestBody };

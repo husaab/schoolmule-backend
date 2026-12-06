@@ -93,6 +93,9 @@ function buildBySubject(matrix) {
       grade: cls.grade,
       teacherName: cls.teacherName,
       studentCount: cls.students.size,
+      // How many students have a grade in the class (the roll-up's pool), so a
+      // grade's subject average can be weighted by it (Muley's get_subject_averages).
+      gradedCount: classStats.everyonePcts(cls).length,
       ...classFigures(cls),
       termId: cls.termId,
     });
