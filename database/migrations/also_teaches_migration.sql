@@ -7,7 +7,8 @@
 -- planner account link) and get their own day, schedule, classes and
 -- "My threads" inbox. It grants no permission. Ignored for any other role.
 --
--- Backfill: admins who already lead or co-teach an active-year class, or
+-- Backfill: admins who already lead or co-teach an active-year class (not
+-- archived), or
 -- homeroom an active-year student (only the PLAYGROUND test school has any).
 --
 -- Additive only. Apply BEFORE the backend that reads users.also_teaches.
@@ -30,8 +31,9 @@ UPDATE users u
      EXISTS (SELECT 1
                FROM classes c
                JOIN school_years sy ON sy.school_year_id = c.school_year_id AND sy.is_active = TRUE
-              WHERE c.teacher_id = u.user_id
-                 OR EXISTS (SELECT 1 FROM class_teachers ct WHERE ct.class_id = c.class_id AND ct.teacher_id = u.user_id))
+              WHERE c.archived_at IS NULL
+                AND (c.teacher_id = u.user_id
+                 OR EXISTS (SELECT 1 FROM class_teachers ct WHERE ct.class_id = c.class_id AND ct.teacher_id = u.user_id)))
      OR EXISTS (SELECT 1
                   FROM students s
                   JOIN school_years sy ON sy.school_year_id = s.school_year_id AND sy.is_active = TRUE

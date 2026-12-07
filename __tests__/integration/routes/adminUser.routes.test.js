@@ -270,6 +270,11 @@ describe('Integration: Admin Users Routes', () => {
         await pool.query(`UPDATE users SET role = 'TEACHER', also_teaches = FALSE WHERE user_id = $1`, [TEACHER_ID]);
         const promote = await authenticatedRequest('patch', `/api/admin/users/${TEACHER_ID}`).send({ ...asAdmin, alsoTeaches: false });
         expect(promote.status).toBe(409);
+        // An archived class isn't taught any more: it doesn't hold the switch on.
+        await pool.query(`UPDATE classes SET archived_at = NOW() WHERE class_id = $1`, [cls.class_id]);
+        const office = await authenticatedRequest('patch', `/api/admin/users/${TEACHER_ID}`).send({ ...asAdmin, alsoTeaches: false });
+        expect(office.status).toBe(200);
+        expect(await stored()).toBe(false);
       });
 
       it('can be set on invite, for admins only', async () => {

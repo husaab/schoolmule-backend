@@ -171,6 +171,7 @@ const adminUserQueries = {
                 ORDER BY c.grade, c.subject), '[]'::json)
          FROM classes c
         WHERE c.school_year_id = $2
+          AND c.archived_at IS NULL -- an archived class isn't taught any more
           AND (c.teacher_id = $1
                OR EXISTS (SELECT 1 FROM class_teachers ct WHERE ct.class_id = c.class_id AND ct.teacher_id = $1))) AS classes,
       (SELECT COUNT(*)::int
