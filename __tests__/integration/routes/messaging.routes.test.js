@@ -189,6 +189,39 @@ describe('Integration: Messaging routes', () => {
     expect(unread.body.data).toEqual({ unreadConversations: 1, unreadMessages: 1, needsReply: 1, attentionConversations: 1, unreadAnnouncements: 0 });
   });
 
+  it('an admin who teaches: a teacher to the family, and "My threads" is exactly what the badge counts', async () => {
+    // The principal (titled) also teaches Amina Science.
+    await pool.query(`UPDATE users SET also_teaches = TRUE WHERE user_id = $1`, [PRINCIPAL_ID]);
+    const sci = await pool.query(
+      `INSERT INTO classes (school, grade, subject, teacher_name, teacher_id, school_year_id)
+       VALUES ('ALHAADIACADEMY', '6', 'Science', 'Pat Principal', $1, $2) RETURNING class_id`, [PRINCIPAL_ID, yearId]);
+    await pool.query(`INSERT INTO class_students (class_id, student_id) VALUES ($1, $2)`, [sci.rows[0].class_id, studentId]);
+
+    // Listed by what they teach the child, not as the school office.
+    const targets = await authenticatedRequest('get', `/api/messaging/conversations/targets?studentId=${studentId}`, asMom);
+    const principal = targets.body.data.teachers.find((t) => t.userId === PRINCIPAL_ID);
+    expect(principal).toMatchObject({ via: 'Science', role: 'ADMIN', office: false });
+    expect(targets.body.data.teachers.find((t) => t.userId === HOMEROOM_ID)).toMatchObject({ office: false });
+
+    const toPrincipal = await authenticatedRequest('post', '/api/messaging/conversations', asMom)
+      .field('studentId', studentId).field('teacherId', PRINCIPAL_ID).field('title', 'Science project').field('body', 'A question');
+    expect(toPrincipal.status).toBe(201);
+    const mine = toPrincipal.body.data.conversation.conversationId;
+    const others = (await start(asMom, publishedId, 'About the quiz')).body.data.conversation.conversationId;
+
+    const ids = async (query) =>
+      (await authenticatedRequest('get', `/api/messaging/conversations${query}`, asPrincipal)).body.data.map((c) => c.conversationId).sort();
+    expect(await ids('')).toEqual([mine, others].sort()); // whole school, as before
+    expect(await ids('?scope=mine')).toEqual([mine]);
+
+    const badge = await authenticatedRequest('get', '/api/messaging/conversations/unread-count', asPrincipal);
+    expect(badge.body.data).toMatchObject({ unreadConversations: 1, needsReply: 1, attentionConversations: 1 });
+
+    // A teacher is never widened by the param.
+    const teacherIds = (await authenticatedRequest('get', '/api/messaging/conversations?scope=school', asTeacher)).body.data.map((c) => c.conversationId);
+    expect(teacherIds).toEqual([others]);
+  });
+
   it('refuses a parent on an unpublished assessment but lets the teacher start it, hiding the score from the parent', async () => {
     expect((await start(asMom, draftId)).status).toBe(403);
     const res = await start(asTeacher, draftId, 'Heads up before I publish');

@@ -199,6 +199,12 @@ const listBody = (scopeSql) => `
 // A guardian's threads: their children's, minus item threads the school keeps from guardians.
 const PARENT_SCOPE = `EXISTS (SELECT 1 FROM parent_students ps WHERE ps.student_id = c.student_id AND ps.parent_id = $1) AND NOT ${GUARDIANS_HIDDEN}`;
 const TEACHER_SCOPE = `cl.teacher_id = $1 OR c.teacher_id = $1 OR EXISTS (SELECT 1 FROM class_teachers ct WHERE ct.class_id = c.class_id AND ct.teacher_id = $1)`;
+// "My threads" for someone who sees every thread (messages.all): the ones
+// they teach or are addressed to, plus any they joined by writing in. The
+// badge counts exactly these (selectUnreadSummary), so the list and the
+// badge never disagree.
+const MINE_SCOPE = `${TEACHER_SCOPE}
+  OR EXISTS (SELECT 1 FROM messages wm WHERE wm.conversation_id = c.conversation_id AND wm.sender_id = $1 AND wm.kind = 'message')`;
 // A student's threads: only those that include the student, through the
 // caller's own login (any year's link, so last year's threads stay theirs).
 // An older parent–teacher thread about them never matches.
@@ -280,6 +286,7 @@ const messagingQueries = {
   listForParent: listBody(PARENT_SCOPE),
   listForTeacher: listBody(TEACHER_SCOPE),
   listForAdmin: listBody('TRUE'),
+  listForAdminMine: listBody(MINE_SCOPE),
   listForStudent: listBody(STUDENT_SCOPE),
 
   // Badge. $1 user_id, $2 school, $3 role
@@ -292,9 +299,8 @@ const messagingQueries = {
       WHERE c.school = $2 AND (
         ($3 = 'PARENT' AND EXISTS (SELECT 1 FROM parent_students ps WHERE ps.student_id = c.student_id AND ps.parent_id = $1)
                        AND NOT ${GUARDIANS_HIDDEN})
-        OR ($3 = 'TEACHER' AND (cl.teacher_id = $1 OR c.teacher_id = $1 OR EXISTS (SELECT 1 FROM class_teachers ct WHERE ct.class_id = c.class_id AND ct.teacher_id = $1)))
-        OR ($3 = 'ADMIN' AND (cl.teacher_id = $1 OR c.teacher_id = $1 OR EXISTS (SELECT 1 FROM class_teachers ct WHERE ct.class_id = c.class_id AND ct.teacher_id = $1)
-                              OR EXISTS (SELECT 1 FROM messages wm WHERE wm.conversation_id = c.conversation_id AND wm.sender_id = $1 AND wm.kind = 'message')))
+        OR ($3 = 'TEACHER' AND (${TEACHER_SCOPE}))
+        OR ($3 = 'ADMIN' AND (${MINE_SCOPE}))
       )
     ),
     per AS (
@@ -717,8 +723,10 @@ const messagingQueries = {
   // who carry a staff title (principal, vice principal). Homeroom and admins
   // are not term-bound. $1 student_id, $2 school_year_id|null,
   // $3 current term_id|null, $4 current term name|null
+  // office = listed only for their title (pri 3): a titled admin who also
+  // teaches the child keeps the teaching row and is not office.
   selectParentTeacherTargets: `
-    SELECT user_id, name, via, role FROM (
+    SELECT user_id, name, via, role, (pri = 3) AS office FROM (
     SELECT DISTINCT ON (user_id) user_id, name, via, role, pri FROM (
       SELECT u.user_id, ${PERSON_NAME('u')} AS name, 'Homeroom' AS via, u.role, 0 AS pri
       FROM students s JOIN users u ON u.user_id = s.homeroom_teacher_id

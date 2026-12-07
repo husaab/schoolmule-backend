@@ -14,7 +14,7 @@ const cache = new Map(); // userId -> { row, at }
 // TEXT in the test seed, hence the casts.
 const SQL = `/* access:resolve */
   SELECT u.user_id, u.school::text AS school, u.role::text AS base_role,
-         u.is_archived, u.is_verified_school, u.staff_role_id,
+         u.is_archived, u.is_verified_school, u.staff_role_id, u.also_teaches,
          (r.role_id IS NOT NULL) AS role_found,
          r.name AS role_name, r.permissions
     FROM users u

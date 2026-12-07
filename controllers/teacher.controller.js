@@ -6,7 +6,8 @@ const logger = require("../logger");
 
 /**
  * GET /teachers?school={school}
- * → Returns [{ userId, fullName, email }, … ] for all teachers in that school.
+ * → Returns [{ userId, fullName, email, role }, … ] for the school's teaching
+ *   staff: every teacher, plus admins with "Also teaches" on (role 'ADMIN').
  */
 const getTeachersBySchool = async (req, res) => {
   const requestedSchool = req.user.school;
@@ -20,7 +21,8 @@ const getTeachersBySchool = async (req, res) => {
     const data = rows.map((t) => ({
       userId:   t.user_id,
       fullName: `${t.first_name} ${t.last_name}`,
-      email:    t.email
+      email:    t.email,
+      role:     t.role
     }));
 
     logger.info(`Fetched ${data.length} teachers for school="${requestedSchool}"`);
@@ -54,6 +56,7 @@ const getTeacherById = async (req, res) => {
         userId: t.user_id,
         fullName: `${t.first_name} ${t.last_name}`,
         email: t.email,
+        role: t.role,
       }
     });
   } catch (error) {

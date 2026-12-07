@@ -267,6 +267,10 @@ describe('announcement controller', () => {
       });
       const admin = await authenticatedRequest('get', '/api/announcements/targets', mockAdminUser());
       expect(admin.body.data.sender).toMatchObject({ includesAuthor: false, canEdit: true });
+      // An admin who also teaches is in Reply-To, like a teacher.
+      require('../../helpers/mockAccess').setRow(ADMIN, { also_teaches: true });
+      const teachingAdmin = await authenticatedRequest('get', '/api/announcements/targets', mockAdminUser());
+      expect(teachingAdmin.body.data.sender).toMatchObject({ includesAuthor: true, canEdit: true });
     });
   });
 

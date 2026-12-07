@@ -2,6 +2,8 @@
 // One camelCase shape for a users row, shared by the admin Users page and the
 // Approvals page so a user looks the same wherever an admin meets them.
 
+const { isTeachingStaffRow } = require('../services/access/teaching');
+
 const toUser = (row) => ({
   userId: row.user_id,
   username: row.username,
@@ -26,6 +28,10 @@ const toUser = (row) => ({
   /** RBAC access role (staff_roles); null = the built-in role for `role`. */
   accessRoleId: row.staff_role_id ?? null,
   accessRoleName: row.staff_role_name ?? null,
+  /** Admins only: "Also teaches" is on (users.also_teaches). Always false for other roles. */
+  alsoTeaches: row.role === 'ADMIN' && row.also_teaches === true,
+  /** Teaching staff (services/access/teaching.js): a teacher, or an admin who also teaches. */
+  isTeachingStaff: isTeachingStaffRow(row),
   /** An ADMIN on the built-in Admin role: only another full admin may change them. */
   isFullAdmin: row.role === 'ADMIN' && !row.staff_role_id,
   /** {style, skin, bg}; null = the neutral avatar (and for rows from queries that do not select it). */

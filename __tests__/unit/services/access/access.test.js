@@ -1,7 +1,7 @@
 const perms = require('../../../../config/permissions');
 const store = require('../../../../services/access/accessStore');
 const {
-  buildAccess, ensureAccess, accessForSession, can, canAny, isFullAdmin, effectiveRole, accessPayload,
+  buildAccess, ensureAccess, accessForSession, can, canAny, isFullAdmin, isTeachingStaff, effectiveRole, accessPayload,
   AccessRevokedError,
 } = require('../../../../services/access/access');
 const { giveRole, giveDanglingRole, archive, setRow, ROLE_ID } = require('../../../helpers/mockAccess');
@@ -49,6 +49,22 @@ describe('buildAccess', () => {
   it('drops unknown stored keys', () => {
     const a = buildAccess(row({ staff_role_id: ROLE_ID, role_found: true, permissions: ['students', 'roles.manage'] }), 'ADMIN');
     expect([...a.permissions]).toEqual(['students']);
+  });
+
+  it('makes every teacher, and an admin with "Also teaches" on, teaching staff', () => {
+    expect(buildAccess(row({ base_role: 'TEACHER' }), 'TEACHER').isTeachingStaff).toBe(true);
+    expect(buildAccess(row({ also_teaches: true }), 'ADMIN').isTeachingStaff).toBe(true);
+    expect(buildAccess(row({ also_teaches: false }), 'ADMIN').isTeachingStaff).toBe(false);
+    expect(buildAccess(row(), 'ADMIN').isTeachingStaff).toBe(false);
+    // On a custom access role too: teaching isn't a permission, so the role doesn't change it.
+    expect(buildAccess(row({ also_teaches: true, staff_role_id: ROLE_ID, role_found: true, permissions: ['forms'] }), 'ADMIN').isTeachingStaff).toBe(true);
+    // ...and it grants nothing.
+    expect([...buildAccess(row({ base_role: 'TEACHER', also_teaches: true }), 'TEACHER').permissions]).toEqual([...perms.TEACHER_DEFAULT]);
+  });
+
+  it('never makes a parent or student view teaching staff', () => {
+    expect(buildAccess(row({ also_teaches: true }), 'PARENT').isTeachingStaff).toBe(false);
+    expect(buildAccess(row({ base_role: 'TEACHER' }), 'PARENT').isTeachingStaff).toBe(false);
   });
 
   it('gives parent and student views nothing', () => {
@@ -116,12 +132,12 @@ describe('accessForSession', () => {
     giveRole('u1', ['forms'], 'Office Staff');
     const a = await accessForSession({ userId: 'u1', school: 'ALHAADIACADEMY', baseRole: 'ADMIN' }, 'ADMIN');
     expect(store.fetchAccessRow).toHaveBeenCalledWith(expect.objectContaining({ userId: 'u1' }), { fresh: true });
-    expect(accessPayload(a)).toEqual({ permissions: ['forms'], isFullAdmin: false, accessRole: { id: ROLE_ID, name: 'Office Staff' } });
+    expect(accessPayload(a)).toEqual({ permissions: ['forms'], isFullAdmin: false, isTeachingStaff: false, accessRole: { id: ROLE_ID, name: 'Office Staff' } });
   });
 
   it('is empty for a parent view without a lookup', async () => {
     const a = await accessForSession({ userId: 'u1', school: 'ALHAADIACADEMY', baseRole: 'ADMIN' }, 'PARENT');
-    expect(accessPayload(a)).toEqual({ permissions: [], isFullAdmin: false, accessRole: null });
+    expect(accessPayload(a)).toEqual({ permissions: [], isFullAdmin: false, isTeachingStaff: false, accessRole: null });
     expect(store.fetchAccessRow).not.toHaveBeenCalled();
   });
 });
@@ -130,6 +146,7 @@ describe('can and friends', () => {
   it('fail closed without req.access', () => {
     expect(can({}, 'students')).toBe(false);
     expect(isFullAdmin({})).toBe(false);
+    expect(isTeachingStaff({})).toBe(false);
   });
 
   it('throw on a mistyped key', () => {

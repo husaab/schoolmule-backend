@@ -46,7 +46,7 @@ describe('Integration: Teacher Routes', () => {
 
       expect(res.status).toBe(200);
       expect(res.body.status).toBe('success');
-      // Only TEACHER role users should be returned
+      // Teaching staff only: the seeded admin doesn't have "Also teaches" on
       expect(res.body.data.length).toBeGreaterThanOrEqual(2);
       expect(res.body.data[0]).toHaveProperty('userId');
       expect(res.body.data[0]).toHaveProperty('fullName');
@@ -62,6 +62,29 @@ describe('Integration: Teacher Routes', () => {
       const ids = res.body.data.map((t) => t.userId);
       expect(ids).toContain(TEACHER_USER_ID);
       expect(ids).not.toContain(TEACHER2_USER_ID);
+    });
+
+    it('lists an admin with "Also teaches" on as a teacher, and leaves other admins out', async () => {
+      const TEACHING_ADMIN_ID = '550e8400-e29b-41d4-a716-446655440009';
+      await pool.query(
+        `INSERT INTO users (user_id, email, username, password, first_name, last_name, school, role, is_verified, is_verified_school, also_teaches)
+         VALUES ($1, 'principal@test.com', 'Pat Principal', 'hashed', 'Pat', 'Principal', 'ALHAADIACADEMY', 'ADMIN', true, true, true)`,
+        [TEACHING_ADMIN_ID]
+      );
+
+      const res = await authenticatedRequest('get', '/api/teachers');
+
+      expect(res.status).toBe(200);
+      const byId = Object.fromEntries(res.body.data.map((t) => [t.userId, t]));
+      expect(byId[TEACHING_ADMIN_ID]).toMatchObject({ fullName: 'Pat Principal', role: 'ADMIN' });
+      expect(byId[TEACHER_USER_ID]).toMatchObject({ role: 'TEACHER' });
+      // The caller is an admin without "Also teaches": not a teacher.
+      expect(byId[TEST_USER_ID]).toBeUndefined();
+
+      const one = await authenticatedRequest('get', `/api/teachers/${TEACHING_ADMIN_ID}`);
+      expect(one.status).toBe(200);
+      expect(one.body.data.role).toBe('ADMIN');
+      expect((await authenticatedRequest('get', `/api/teachers/${TEST_USER_ID}`)).status).toBe(404);
     });
 
     it('uses the JWT school even without a query param', async () => {

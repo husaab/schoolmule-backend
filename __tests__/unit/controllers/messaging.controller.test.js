@@ -230,21 +230,24 @@ describe('messaging controller', () => {
       expect(res.status).toBe(400);
     });
 
-    it('parent targets list the teachers they may write to', async () => {
+    it('parent targets list the teachers they may write to, an admin who teaches the child among them', async () => {
+      const VP = '660e8400-e29b-41d4-a716-4466554400aa';
       makeRouter({
         'SELECT 1 FROM parent_students WHERE student_id = $1 AND parent_id = $2': [{ ok: 1 }],
         "'Homeroom' AS via": [
-          { user_id: HOMEROOM, name: 'Sana Rahman', via: 'Homeroom', role: 'TEACHER' },
-          { user_id: TEACHER, name: 'Ahmed Khan', via: 'Math', role: 'TEACHER' },
-          { user_id: ADMIN, name: 'Pat Principal', via: 'Principal', role: 'ADMIN' },
+          { user_id: HOMEROOM, name: 'Sana Rahman', via: 'Homeroom', role: 'TEACHER', office: false },
+          { user_id: TEACHER, name: 'Ahmed Khan', via: 'Math', role: 'TEACHER', office: false },
+          { user_id: VP, name: 'Yusuf Rahim', via: 'Science', role: 'ADMIN', office: false },
+          { user_id: ADMIN, name: 'Pat Principal', via: 'Principal', role: 'ADMIN', office: true },
         ],
       });
       const res = await authenticatedRequest('get', `/api/messaging/conversations/targets?studentId=${STUDENT}`, mockParentUser());
       expect(res.status).toBe(200);
       expect(res.body.data.teachers).toEqual([
-        { userId: HOMEROOM, name: 'Sana Rahman', via: 'Homeroom', role: 'TEACHER' },
-        { userId: TEACHER, name: 'Ahmed Khan', via: 'Math', role: 'TEACHER' },
-        { userId: ADMIN, name: 'Pat Principal', via: 'Principal', role: 'ADMIN' },
+        { userId: HOMEROOM, name: 'Sana Rahman', via: 'Homeroom', role: 'TEACHER', office: false },
+        { userId: TEACHER, name: 'Ahmed Khan', via: 'Math', role: 'TEACHER', office: false },
+        { userId: VP, name: 'Yusuf Rahim', via: 'Science', role: 'ADMIN', office: false },
+        { userId: ADMIN, name: 'Pat Principal', via: 'Principal', role: 'ADMIN', office: true },
       ]);
     });
 
@@ -1029,7 +1032,7 @@ describe('messaging controller', () => {
       });
       const res = await authenticatedRequest('get', `/api/messaging/conversations/targets?studentId=${STUDENT}`, mockParentUser());
       expect(res.status).toBe(200);
-      expect(res.body.data.teachers).toEqual([{ userId: TEACHER, name: 'Ahmed Khan', via: 'Math', role: 'TEACHER' }]);
+      expect(res.body.data.teachers).toEqual([{ userId: TEACHER, name: 'Ahmed Khan', via: 'Math', role: 'TEACHER', office: false }]);
     });
 
     it('links a guardian email that belongs to a staff account instead of skipping it', async () => {

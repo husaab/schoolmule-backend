@@ -102,6 +102,7 @@ const selectStaffForAccount = `
 const selectStaffAccounts = `
   SELECT u.user_id, NULLIF(${PERSON_NAME("u")}, '') AS account_name, u.first_name, u.last_name,
          u.email AS account_email, u.role::text AS account_role, u.staff_title AS account_staff_title,
+         u.also_teaches AS account_also_teaches,
          (u.password = '!') AS invite_pending,
          cls.classes AS account_classes, hr.grades AS account_homeroom,
          linked.staff_id AS linked_staff_id,

@@ -134,7 +134,11 @@ describe('Integration: Staff directory', () => {
         teachingAssignments: ['SK Arabic', 'Grade 4 Math', 'Grade 5 Science'], homeroomGrade: '4',
         staffRole: 'Grade 4 Teacher', linkedStaffId: null, emailStaffId: null,
       });
-      expect(list.find((a) => a.userId === PRINCIPAL_ID)).toMatchObject({ fullName: 'Dr. Test Principal', staffRole: 'Principal', accountRole: 'ADMIN' });
+      expect(list.find((a) => a.userId === PRINCIPAL_ID)).toMatchObject({ fullName: 'Dr. Test Principal', staffRole: 'Principal', accountRole: 'ADMIN', isTeachingStaff: false });
+      expect(rana.isTeachingStaff).toBe(true);
+      // An admin who also teaches is teaching staff, so Sync ticks them like a teacher.
+      await pool.query(`UPDATE users SET also_teaches = TRUE WHERE user_id = $1`, [PRINCIPAL_ID]);
+      expect((await accounts()).find((a) => a.userId === PRINCIPAL_ID).isTeachingStaff).toBe(true);
 
       expect((await sync({ add: [TEACHER_ID, PRINCIPAL_ID, TEACHER_ID] })).data).toEqual({ added: 2, linked: 0, skipped: 0 });
 

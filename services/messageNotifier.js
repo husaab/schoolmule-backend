@@ -31,6 +31,7 @@ const meetingsScheduler = require('./meetings/scheduler');
 const push = require('./push/pushQueue');
 const { threadPath } = require('../utils/appPaths');
 const { isEffectivelyModified } = require('../utils/modifiedMark');
+const { isTeachingStaffRow } = require('./access/teaching');
 
 const DEFAULT_INTERVAL_MS = 30000;
 const MAX_ATTEMPTS = 3;
@@ -368,10 +369,12 @@ async function processAnnouncementJob(job) {
     schoolInfo,
   });
   // A reply to a teacher's post should reach the teacher as well as the office.
-  // Admin authors are the office; an archived author has no inbox to reach.
+  // That includes an admin who also teaches (teaching staff); other admin
+  // authors are the office. An archived author has no inbox to reach.
   // Never for a student: a student must not open an email side-channel to a
   // teacher without the parents (D14); students ask in SchoolMule.
-  const extraReplyTo = !isStudent && ctx.author_role === 'TEACHER' && !ctx.author_archived && ctx.author_email ? [ctx.author_email] : [];
+  const authorTeaches = isTeachingStaffRow({ role: ctx.author_role, also_teaches: ctx.author_also_teaches });
+  const extraReplyTo = !isStudent && authorTeaches && !ctx.author_archived && ctx.author_email ? [ctx.author_email] : [];
   await sendOrThrow(getResend(), {
     ...schoolSender({ school: ctx.school, schoolInfo, role: 'messages', extraReplyTo }),
     to: [ctx.recipient_email],

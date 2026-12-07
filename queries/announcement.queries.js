@@ -392,6 +392,7 @@ const announcementQueries = {
       cl.subject AS class_subject, cl.grade AS class_grade,
       ${PERSON_NAME('au')} AS author_name,
       au.email AS author_email, COALESCE(au.is_archived, FALSE) AS author_archived, au.avatar AS author_avatar,
+      COALESCE(au.also_teaches, FALSE) AS author_also_teaches,
       -- Student jobs: is the recipient's student row still in the audience, does
       -- the school still email that grade, and the student's first name.
       EXISTS (SELECT 1 FROM student_account_links sal JOIN students s ON s.student_id = sal.student_id

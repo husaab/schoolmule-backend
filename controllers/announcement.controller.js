@@ -12,7 +12,7 @@ const db = require('../config/database');
 const supabase = require('../config/supabaseClient');
 const logger = require('../logger');
 const pushEvents = require('../services/push/pushEvents');
-const { can, effectiveRole } = require('../services/access/access');
+const { can, effectiveRole, isTeachingStaff } = require('../services/access/access');
 
 // RBAC: posting to the whole school, a grade, any class or a custom audience,
 // seeing every announcement and retrying failed emails is the
@@ -311,8 +311,9 @@ const targets = async (req, res) => {
         sender: {
           from: senderAddress(sender.from),
           replyTo: replyTo.map((email) => ({ email, name: nameOf.get(email) ?? null })),
-          // Identity, not access: a teacher author is added to Reply-To.
-          includesAuthor: req.user.role === 'TEACHER',
+          // Identity, not access: a teaching author (a teacher, or an admin
+          // who also teaches) is added to Reply-To.
+          includesAuthor: isTeachingStaff(req),
           canEdit: role === 'ADMIN',
         },
       },

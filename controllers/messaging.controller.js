@@ -485,7 +485,11 @@ const listConversations = async (req, res) => {
   const role = threadRole(req);
   const status = req.query.status === 'all' ? null : req.query.status === 'resolved' ? 'resolved' : 'open';
   const limit = Math.min(parseInt(req.query.limit, 10) || 50, 200);
-  const sql = role === 'PARENT' ? q.listForParent : role === 'ADMIN' ? q.listForAdmin : q.listForTeacher;
+  // Someone who sees every thread (messages.all) may ask for just their own:
+  // ?scope=mine. Without it the list is the whole school, as before, so an
+  // older app keeps working; the web and app send the user's default.
+  const adminSql = req.query.scope === 'mine' ? q.listForAdminMine : q.listForAdmin;
+  const sql = role === 'PARENT' ? q.listForParent : role === 'ADMIN' ? adminSql : q.listForTeacher;
   if (badId(req.query.classId, req.query.studentId)) return failed(res, 400, 'Invalid id');
   try {
     const { rows } = await db.query(sql, [
@@ -606,7 +610,9 @@ const getTargets = async (req, res) => {
           // A parent who teaches their own child is never offered themself.
           teachers: teacherRows
             .filter((t) => t.user_id !== user.userId)
-            .map((t) => ({ userId: t.user_id, name: t.name, via: t.via, role: t.role })),
+            // office: listed for their title (Principal), not because they
+            // teach this child; an admin who teaches the child is a teacher here.
+            .map((t) => ({ userId: t.user_id, name: t.name, via: t.via, role: t.role, office: t.office === true })),
         },
       });
     }

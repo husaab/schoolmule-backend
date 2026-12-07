@@ -13,6 +13,10 @@ const { copyAttachments, copyQuizContent } = require("../services/classroom/clas
 const { removeObjects } = require("../utils/attachmentUpload");
 const { canAny } = require("../services/access/access");
 const { withPhotoUrls } = require("../services/profile/photos");
+// Only teaching staff (a teacher, or an admin with "Also teaches" on) can be
+// given a class to lead or co-teach: the class guard proves the caller may
+// change the class, and this proves the person named teaches at its school.
+const { isTeachingStaffOfSchool } = require("../services/access/teaching");
 
 // RBAC. Class lists (names, grades, teachers) show the whole school to every
 // area that works across classes; anyone else sees the classes they teach.
@@ -26,17 +30,6 @@ const CLASS_LIST_KEYS = [
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isUuid = (value) => typeof value === "string" && UUID_RE.test(value);
 const TEACHER_NOT_FOUND = { status: "failed", message: "Teacher not found" };
-
-/**
- * Whether `userId` is a current teacher or admin of `school`. Only they can
- * lead or co-teach a class there: the class guard proves the caller may
- * change the class, and this proves the person named belongs to its school.
- */
-const isStaffOfSchool = async (userId, school) => {
-  if (!isUuid(userId)) return false;
-  const { rows } = await db.query(classQueries.selectStaffOfSchool, [userId, school]);
-  return rows.length > 0;
-};
 
 const seesAllClasses = (req) => canAny(req, ...CLASS_LIST_KEYS);
 const managesClasses = (req) => canAny(req, "classes.manage", "classes.all");
@@ -270,8 +263,8 @@ const createClass = async (req, res) => {
   if (teacherId !== req.user.userId && !managesClasses(req)) {
     return res.status(403).json(NOT_YOURS);
   }
-  // Giving it to someone else: they must be staff of this school.
-  if (teacherId !== req.user.userId && !(await isStaffOfSchool(teacherId, school))) {
+  // Giving it to someone else: they must be teaching staff of this school.
+  if (teacherId !== req.user.userId && !(await isTeachingStaffOfSchool(teacherId, school))) {
     return res.status(404).json(TEACHER_NOT_FOUND);
   }
 
@@ -353,8 +346,8 @@ const updateClass = async (req, res) => {
   if (teacherId && req.class && teacherId !== req.class.teacherId && !managesClasses(req)) {
     return res.status(403).json(NOT_YOURS);
   }
-  // The new lead must be staff of the class's school.
-  if (teacherId && req.class && teacherId !== req.class.teacherId && !(await isStaffOfSchool(teacherId, req.class.school))) {
+  // The new lead must be teaching staff of the class's school.
+  if (teacherId && req.class && teacherId !== req.class.teacherId && !(await isTeachingStaffOfSchool(teacherId, req.class.school))) {
     return res.status(404).json(TEACHER_NOT_FOUND);
   }
 
@@ -808,7 +801,7 @@ const duplicateClass = async (req, res) => {
   if (teacherId !== req.user.userId && !managesClasses(req)) {
     return res.status(403).json(NOT_YOURS);
   }
-  if (teacherId !== req.user.userId && !(await isStaffOfSchool(teacherId, req.user.school))) {
+  if (teacherId !== req.user.userId && !(await isTeachingStaffOfSchool(teacherId, req.user.school))) {
     return res.status(404).json(TEACHER_NOT_FOUND);
   }
 
@@ -1046,8 +1039,8 @@ const addTeacherToClass = async (req, res) => {
         message: "This teacher is already the primary teacher for this class",
       });
     }
-    // A co-teacher is staff of the class's school.
-    if (!(await isStaffOfSchool(teacherId, classRows[0].school))) {
+    // A co-teacher is teaching staff of the class's school.
+    if (!(await isTeachingStaffOfSchool(teacherId, classRows[0].school))) {
       return res.status(404).json(TEACHER_NOT_FOUND);
     }
 

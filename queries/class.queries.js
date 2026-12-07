@@ -393,16 +393,6 @@ const classQueries = {
       WHERE c.class_id = $1
     `,
 
-    // A current teacher or admin account of the school ($1 user, $2 school).
-    selectStaffOfSchool: `
-      SELECT 1
-      FROM users
-      WHERE user_id = $1
-        AND school = $2
-        AND role IN ('TEACHER', 'ADMIN')
-        AND is_archived = FALSE
-    `,
-
     insertClassTeacher: `
       INSERT INTO class_teachers (class_id, teacher_id)
       VALUES ($1, $2)

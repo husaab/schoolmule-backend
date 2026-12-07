@@ -400,6 +400,20 @@ describe('GET /api/analytics/classes-health', () => {
     expect(res.body.data.classes.map((c) => c.classId)).toEqual(['c2']);
   });
 
+  it("gives an admin only their own classes when asked (?scope=mine: an admin who also teaches)", async () => {
+    mockMatrixRows(healthRows); // matrix
+    mockQueryResponse([{ class_id: 'c1' }]); // their own class ids
+
+    const res = await request(app)
+      .get(url)
+      .set({ Authorization: `Bearer ${mockAdminUser()}` })
+      .query({ termId: 't1', scope: 'mine' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.scope).toBe('mine');
+    expect(res.body.data.classes.map((c) => c.classId)).toEqual(['c1']);
+  });
+
   it('refuses parents', async () => {
     const res = await request(app)
       .get(url)

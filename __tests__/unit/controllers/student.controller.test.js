@@ -95,12 +95,20 @@ describe('Student Controller', () => {
   describe('POST /api/students', () => {
     it('should return 201 on successful creation', async () => {
       const row = buildStudentRow();
+      mockQueryResponse([{ '?column?': 1 }]); // the homeroom teacher is teaching staff of the school
       mockQueryResponse([row]);
       const body = buildCreateStudentBody();
       const res = await authPost('/api/students').send(body);
       expect(res.status).toBe(201);
       expect(res.body.status).toBe('success');
       expect(res.body.data.studentId).toBe(row.student_id);
+    });
+
+    it('refuses a homeroom teacher who is not teaching staff of the school', async () => {
+      mockQueryResponse([]);
+      const res = await authPost('/api/students').send(buildCreateStudentBody());
+      expect(res.status).toBe(400);
+      expect(res.body.message).toMatch(/homeroom teacher/);
     });
 
     it('should return 400 when required fields are missing', async () => {

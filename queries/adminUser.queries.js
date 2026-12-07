@@ -2,9 +2,11 @@
 // pinned to a school so an admin can only ever see or touch their own tenant.
 
 // The account's access role (RBAC staff role): id and name, for every row the
-// Users page shows. A subquery so it also works in RETURNING.
+// Users page shows, and whether an admin also teaches (users.also_teaches,
+// see queries/teachingStaff.js). A subquery so it also works in RETURNING.
 const ACCESS_ROLE_COLS = `staff_role_id,
-      (SELECT r.name FROM staff_roles r WHERE r.role_id = users.staff_role_id) AS staff_role_name`;
+      (SELECT r.name FROM staff_roles r WHERE r.role_id = users.staff_role_id) AS staff_role_name,
+      also_teaches`;
 
 const adminUserQueries = {
   //  $1 = school. Student logins are managed on Student accounts, not here.
@@ -19,6 +21,14 @@ const adminUserQueries = {
     FROM users
     WHERE school = $1 AND role::text <> 'STUDENT'
     ORDER BY is_archived, lower(last_name), lower(first_name)
+  `,
+
+  //  "Also teaches" on a new invite (an admin who teaches), like the phone.
+  //  $1 user_id, $2 school
+  setAlsoTeachesInSchool: `
+    UPDATE users SET also_teaches = TRUE, last_modified_at = NOW()
+    WHERE user_id = $1 AND school = $2 AND role::text = 'ADMIN'
+    RETURNING also_teaches
   `,
 
   //  $1 = user_id, $2 = school. Any role: the controller answers 404 for a
@@ -109,6 +119,8 @@ const adminUserQueries = {
   //  $10 = whether to set the title, $11 = honorific|null (a form that
   //  doesn't send one keeps the stored title).
   //  $12 = whether to set the phone, $13 = phone|null (likewise kept when not sent).
+  //  $14 = also_teaches (the controller works out the value: false for any
+  //  role but ADMIN, on when a teacher is made an admin, else as sent or kept).
   updateUserInSchool: `
     UPDATE users
     SET first_name = $1::text,
@@ -120,6 +132,7 @@ const adminUserQueries = {
         staff_role_id = CASE WHEN $8::boolean THEN $9::uuid ELSE staff_role_id END,
         honorific = CASE WHEN $10::boolean THEN $11::text ELSE honorific END,
         phone = CASE WHEN $12::boolean THEN $13::text ELSE phone END,
+        also_teaches = $14::boolean,
         last_modified_at = NOW()
     WHERE user_id = $5 AND school = $6 AND is_archived = false AND role::text <> 'STUDENT'
     RETURNING user_id, email, username, first_name, last_name, school, role, staff_title, honorific, phone,
@@ -140,6 +153,26 @@ const adminUserQueries = {
                 ORDER BY grade, subject), '[]'::json)
          FROM classes
         WHERE teacher_id = $1 AND school_year_id = $2) AS classes,
+      (SELECT COUNT(*)::int
+         FROM students
+        WHERE homeroom_teacher_id = $1 AND school_year_id = $2 AND is_archived = false) AS homeroom_students
+  `,
+
+  //  What stops an admin's "Also teaches" being turned off: classes they lead
+  //  or co-teach and homeroom students in the given school year. Off, they
+  //  drop out of every teacher picker and their own day, so nothing in the
+  //  current year should still have them as its teacher.
+  //  $1 = user_id, $2 = school_year_id
+  selectTeachingBlockers: `
+    SELECT
+      (SELECT COALESCE(json_agg(json_build_object(
+                'classId', c.class_id, 'grade', c.grade, 'subject', c.subject, 'termName', c.term_name,
+                'isLead', c.teacher_id = $1)
+                ORDER BY c.grade, c.subject), '[]'::json)
+         FROM classes c
+        WHERE c.school_year_id = $2
+          AND (c.teacher_id = $1
+               OR EXISTS (SELECT 1 FROM class_teachers ct WHERE ct.class_id = c.class_id AND ct.teacher_id = $1))) AS classes,
       (SELECT COUNT(*)::int
          FROM students
         WHERE homeroom_teacher_id = $1 AND school_year_id = $2 AND is_archived = false) AS homeroom_students

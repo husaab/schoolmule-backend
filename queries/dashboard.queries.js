@@ -1,5 +1,7 @@
 // src/queries/dashboardQueries.js
 
+const { TEACHING_STAFF } = require('./teachingStaff');
+
 const dashboardQueries = {
   /**
    * Total Students: count of students in the given school
@@ -12,13 +14,14 @@ const dashboardQueries = {
   `,
 
   /**
-   * Total Teachers: count of approved teachers in the given school
+   * Total Teachers: count of approved teaching staff in the given school
+   * (teachers, plus admins with "Also teaches" on).
    * Params: school (public.school enum)
    */
   selectTotalTeachers: `
     SELECT COUNT(*)::int AS count
     FROM users
-    WHERE role = 'TEACHER'
+    WHERE ${TEACHING_STAFF('users')}
       AND school = $1
       AND is_verified = TRUE
       AND is_verified_school = TRUE

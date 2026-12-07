@@ -70,6 +70,43 @@ describe('Integration: Student Routes', () => {
     });
   });
 
+  describe('homeroom teacher', () => {
+    const PRINCIPAL_ID = '550e8400-e29b-41d4-a716-446655440007';
+    const ELSEWHERE_ID = '550e8400-e29b-41d4-a716-446655440006';
+    beforeEach(async () => {
+      await pool.query(
+        `INSERT INTO users (user_id, email, username, password, first_name, last_name, school, role, is_verified, is_verified_school)
+         VALUES ($1, 'principal@test.com', 'Pat Principal', 'hashed', 'Pat', 'Principal', 'ALHAADIACADEMY', 'ADMIN', true, true),
+                ($2, 'elsewhere@test.com', 'Eli Elsewhere', 'hashed', 'Eli', 'Elsewhere', 'PLAYGROUND', 'TEACHER', true, true)`,
+        [PRINCIPAL_ID, ELSEWHERE_ID]
+      );
+    });
+
+    it('must be teaching staff of the school: a teacher elsewhere or an admin who does not teach is refused', async () => {
+      const body = { name: 'Hana Homeroom', grade: 3 };
+      expect((await authenticatedRequest('post', '/api/students').send({ ...body, homeroomTeacherId: ELSEWHERE_ID })).status).toBe(400);
+      expect((await authenticatedRequest('post', '/api/students').send({ ...body, homeroomTeacherId: PRINCIPAL_ID })).status).toBe(400);
+
+      await pool.query(`UPDATE users SET also_teaches = TRUE WHERE user_id = $1`, [PRINCIPAL_ID]);
+      const res = await authenticatedRequest('post', '/api/students').send({ ...body, homeroomTeacherId: PRINCIPAL_ID });
+      expect(res.status).toBe(201);
+      expect(res.body.data.homeroomTeacherId).toBe(PRINCIPAL_ID);
+    });
+
+    it('is checked on edit only when it changes', async () => {
+      const { rows: [st] } = await pool.query(
+        `INSERT INTO students (name, school, grade, homeroom_teacher_id, school_year_id)
+         VALUES ('Omar Oldroom', 'ALHAADIACADEMY', '3', $1, $2) RETURNING student_id`,
+        [PRINCIPAL_ID, activeYearId]
+      );
+      // Set before "Also teaches" existed: an unrelated edit still saves.
+      const keep = await authenticatedRequest('patch', `/api/students/${st.student_id}`).send({ name: 'Omar O', homeroomTeacherId: PRINCIPAL_ID });
+      expect(keep.status).toBe(200);
+      const moved = await authenticatedRequest('patch', `/api/students/${st.student_id}`).send({ homeroomTeacherId: ELSEWHERE_ID });
+      expect(moved.status).toBe(400);
+    });
+  });
+
   describe('GET /api/students', () => {
     it('returns all students for a school', async () => {
       await pool.query(

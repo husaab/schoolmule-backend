@@ -24,6 +24,7 @@ const escalation = require("../services/access/escalation");
 const { sessionAccess } = require("../services/access/access");
 const { sessionExtras } = require("../services/account/sessionExtras");
 const { invalidateUser } = require("../services/access/accessStore");
+const { isTeachingStaffRow } = require("../services/access/teaching");
 const staffRoleQueries = require("../queries/staffRole.queries");
 const { readPhone } = require("../utils/phone");
 const staffQueries = require("../queries/staff.queries");
@@ -88,6 +89,33 @@ const loadArchiveBlockers = async (userId, role, school) => {
   const { rows: years } = await db.query(schoolYearQueries.selectActiveYearBySchool, [school]);
   if (years.length === 0) return toBlockers(null);
   const { rows } = await db.query(adminUserQueries.selectArchiveBlockers, [userId, years[0].school_year_id]);
+  return toBlockers(rows[0]);
+};
+
+// "Also teaches" from a request body (users.also_teaches; admins only).
+// { provided: false } when absent. -> { error } | { provided, value }
+const readAlsoTeaches = (body) => {
+  if (!body || !Object.prototype.hasOwnProperty.call(body, "alsoTeaches")) return { provided: false };
+  if (typeof body.alsoTeaches !== "boolean") return { error: "Invalid \"Also teaches\" value" };
+  return { provided: true, value: body.alsoTeaches };
+};
+
+// What an edit stores in users.also_teaches. Only an admin carries it (a
+// teacher's role already makes them teaching staff). Making a teacher an
+// admin keeps them teaching unless the form says otherwise.
+const nextAlsoTeaches = (role, target, sent) => {
+  if (role !== "ADMIN") return false;
+  if (sent.provided) return sent.value;
+  if (target.role !== "ADMIN") return true;
+  return target.also_teaches === true;
+};
+
+// Classes they lead or co-teach and homeroom students in the active year
+// (not the year the admin has selected), the same rule as archive blockers.
+const loadTeachingBlockers = async (userId, school) => {
+  const { rows: years } = await db.query(schoolYearQueries.selectActiveYearBySchool, [school]);
+  if (years.length === 0) return toBlockers(null);
+  const { rows } = await db.query(adminUserQueries.selectTeachingBlockers, [userId, years[0].school_year_id]);
   return toBlockers(rows[0]);
 };
 
@@ -195,7 +223,7 @@ const readHonorific = (body, role) => {
   return { provided: true, value };
 };
 
-// POST /api/admin/users  { firstName, lastName, email, role, honorific?, accessRoleId? }
+// POST /api/admin/users  { firstName, lastName, email, role, honorific?, accessRoleId?, alsoTeaches? }
 const inviteUser = async (req, res) => {
   const firstName = req.body?.firstName?.trim();
   const lastName = req.body?.lastName?.trim();
@@ -217,6 +245,8 @@ const inviteUser = async (req, res) => {
   if (honorific.error) return res.status(400).json({ status: "failed", message: honorific.error });
   const phone = readPhone(req.body);
   if (phone.error) return res.status(400).json({ status: "failed", message: phone.error });
+  const alsoTeaches = readAlsoTeaches(req.body);
+  if (alsoTeaches.error) return res.status(400).json({ status: "failed", message: alsoTeaches.error });
 
   let created;
   try {
@@ -227,6 +257,10 @@ const inviteUser = async (req, res) => {
       honorific.value ?? null,
     ]);
     created = rows[0];
+    if (role === "ADMIN" && alsoTeaches.value === true) {
+      const { rows: [set] } = await db.query(adminUserQueries.setAlsoTeachesInSchool, [created.user_id, req.user.school]);
+      created = { ...created, also_teaches: set?.also_teaches === true };
+    }
     if (phone.provided && phone.value) {
       const { rows: [withPhone] } = await db.query(adminUserQueries.updatePhoneInSchool, [created.user_id, req.user.school, phone.value]);
       created = { ...created, phone: withPhone?.phone ?? null };
@@ -282,7 +316,7 @@ const resendInvite = async (req, res) => {
   }
 };
 
-// PATCH /api/admin/users/:id  { firstName, lastName, role, isVerifiedSchool, staffTitle?, accessRoleId? }
+// PATCH /api/admin/users/:id  { firstName, lastName, role, isVerifiedSchool, staffTitle?, accessRoleId?, alsoTeaches? }
 const MAX_STAFF_TITLE = 60;
 const updateUser = async (req, res) => {
   const { id } = req.params;
@@ -309,6 +343,8 @@ const updateUser = async (req, res) => {
   if (honorific.error) return res.status(400).json({ status: "failed", message: honorific.error });
   const phone = readPhone(req.body);
   if (phone.error) return res.status(400).json({ status: "failed", message: phone.error });
+  const sentAlsoTeaches = readAlsoTeaches(req.body);
+  if (sentAlsoTeaches.error) return res.status(400).json({ status: "failed", message: sentAlsoTeaches.error });
   try {
     const { rows: found } = await db.query(adminUserQueries.selectUserInSchool, [id, school]);
     const target = found[0];
@@ -333,16 +369,36 @@ const updateUser = async (req, res) => {
     // A parent can't hold an access role; moving someone to PARENT drops it.
     const setRole = role === "PARENT" ? { provided: true, id: null } : accessRole;
 
+    // An admin who teaches this year keeps "Also teaches" until their classes
+    // and homeroom have another teacher: off, they'd vanish from every teacher
+    // picker while still teaching.
+    const alsoTeaches = nextAlsoTeaches(role, target, sentAlsoTeaches);
+    const wasTeaching = isTeachingStaffRow(target);
+    if (role === "ADMIN" && wasTeaching && !alsoTeaches) {
+      const blockers = await loadTeachingBlockers(id, school);
+      if (blockers.classes.length > 0 || blockers.homeroomStudents > 0) {
+        return res.status(409).json({
+          status: "failed",
+          message: "They still teach classes or homeroom students this year. Reassign those first.",
+          data: { blockers },
+        });
+      }
+    }
+
     const { rows } = await db.query(adminUserQueries.updateUserInSchool, [
       firstName, lastName, role, isVerifiedSchool, id, school, role === "ADMIN" ? staffTitle : null,
       setRole.provided, setRole.id ?? null,
       honorific.provided, honorific.value ?? null,
       phone.provided, phone.value ?? null,
+      alsoTeaches,
     ]);
     if (rows.length === 0) {
       return res.status(404).json({ status: "failed", message: "User not found" });
     }
     invalidateUser(id);
+    if (rows[0].also_teaches !== (target.also_teaches === true)) {
+      logger.info({ actor: selfId, target: id, school, alsoTeaches: rows[0].also_teaches }, "User \"Also teaches\" changed");
+    }
     if ((rows[0].staff_role_id ?? null) !== (target.staff_role_id ?? null) || rows[0].role !== target.role) {
       logger.info(
         { actor: selfId, target: id, school, fromRole: target.role, toRole: rows[0].role, fromAccessRole: target.staff_role_id ?? null, toAccessRole: rows[0].staff_role_id ?? null },

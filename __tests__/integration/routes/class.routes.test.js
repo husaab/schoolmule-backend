@@ -330,6 +330,28 @@ describe('Integration: Class Routes', () => {
       expect(res.body.data.teacherId).toBe(TEACHER2_USER_ID);
     });
 
+    it('takes an admin only once "Also teaches" is on for them', async () => {
+      const PRINCIPAL_ID = '550e8400-e29b-41d4-a716-446655440008';
+      await pool.query(
+        `INSERT INTO users (user_id, email, username, password, first_name, last_name, school, role, is_verified, is_verified_school)
+         VALUES ($1, 'principal@test.com', 'Pat Principal', 'hashed', 'Pat', 'Principal', 'ALHAADIACADEMY', 'ADMIN', true, true)`,
+        [PRINCIPAL_ID]
+      );
+      const termId = await seedTerm();
+      const cls = await seedClass(termId);
+
+      const refused = await authenticatedRequest('post', `/api/classes/${cls.class_id}/teachers`).send({ teacherId: PRINCIPAL_ID });
+      expect(refused.status).toBe(404);
+
+      await pool.query(`UPDATE users SET also_teaches = TRUE WHERE user_id = $1`, [PRINCIPAL_ID]);
+      const added = await authenticatedRequest('post', `/api/classes/${cls.class_id}/teachers`).send({ teacherId: PRINCIPAL_ID });
+      expect(added.status).toBe(201);
+
+      // ...and can then lead it.
+      const lead = await authenticatedRequest('patch', `/api/classes/${cls.class_id}`).send({ teacherId: PRINCIPAL_ID, teacherName: 'Pat Principal' });
+      expect(lead.status).toBe(200);
+    });
+
     it('returns 409 when adding the primary teacher as additional', async () => {
       const termId = await seedTerm();
       const cls = await seedClass(termId);

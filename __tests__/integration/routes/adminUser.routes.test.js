@@ -213,6 +213,80 @@ describe('Integration: Admin Users Routes', () => {
       }));
     });
 
+    describe('"Also teaches" (admins who teach)', () => {
+      const asAdmin = { firstName: 'Tina', lastName: 'Teacher', role: 'ADMIN', isVerifiedSchool: true };
+      const stored = async () =>
+        (await pool.query(`SELECT also_teaches FROM users WHERE user_id = $1`, [TEACHER_ID])).rows[0].also_teaches;
+
+      it('keeps a teacher teaching when they are made an admin, and clears it when they go back', async () => {
+        const promoted = await authenticatedRequest('patch', `/api/admin/users/${TEACHER_ID}`).send(asAdmin);
+        expect(promoted.status).toBe(200);
+        expect(promoted.body.data).toEqual(expect.objectContaining({ role: 'ADMIN', alsoTeaches: true, isTeachingStaff: true }));
+        expect(await stored()).toBe(true);
+
+        const back = await authenticatedRequest('patch', `/api/admin/users/${TEACHER_ID}`).send({ ...asAdmin, role: 'TEACHER' });
+        expect(back.body.data).toEqual(expect.objectContaining({ role: 'TEACHER', alsoTeaches: false, isTeachingStaff: true }));
+        expect(await stored()).toBe(false);
+      });
+
+      it('turns on and off for an admin, and a form that does not send it keeps it', async () => {
+        await authenticatedRequest('patch', `/api/admin/users/${TEACHER_ID}`).send({ ...asAdmin, alsoTeaches: false });
+        expect(await stored()).toBe(false);
+
+        const on = await authenticatedRequest('patch', `/api/admin/users/${TEACHER_ID}`).send({ ...asAdmin, alsoTeaches: true });
+        expect(on.body.data.alsoTeaches).toBe(true);
+        await authenticatedRequest('patch', `/api/admin/users/${TEACHER_ID}`).send(asAdmin);
+        expect(await stored()).toBe(true);
+
+        const off = await authenticatedRequest('patch', `/api/admin/users/${TEACHER_ID}`).send({ ...asAdmin, alsoTeaches: false });
+        expect(off.status).toBe(200);
+        expect(off.body.data).toEqual(expect.objectContaining({ alsoTeaches: false, isTeachingStaff: false }));
+      });
+
+      it('is never stored for a teacher or parent, and rejects a non-boolean', async () => {
+        await authenticatedRequest('patch', `/api/admin/users/${TEACHER_ID}`)
+          .send({ firstName: 'Tina', lastName: 'Teacher', role: 'TEACHER', isVerifiedSchool: true, alsoTeaches: true });
+        expect(await stored()).toBe(false);
+        const bad = await authenticatedRequest('patch', `/api/admin/users/${TEACHER_ID}`).send({ ...asAdmin, alsoTeaches: 'yes' });
+        expect(bad.status).toBe(400);
+      });
+
+      it('409s turning it off while they still lead, co-teach or homeroom this year', async () => {
+        await authenticatedRequest('patch', `/api/admin/users/${TEACHER_ID}`).send(asAdmin);
+        const { rows: [cls] } = await pool.query(
+          `INSERT INTO classes (school, grade, subject, teacher_name, teacher_id, school_year_id)
+           VALUES ('ALHAADIACADEMY', '4', 'Science', 'Someone Else', $1, $2) RETURNING class_id`,
+          [ADMIN_ID, yearId]
+        );
+        await pool.query(`INSERT INTO class_teachers (class_id, teacher_id) VALUES ($1, $2)`, [cls.class_id, TEACHER_ID]);
+
+        const res = await authenticatedRequest('patch', `/api/admin/users/${TEACHER_ID}`).send({ ...asAdmin, alsoTeaches: false });
+
+        expect(res.status).toBe(409);
+        expect(res.body.message).toMatch(/still teach/);
+        expect(res.body.data.blockers.classes).toEqual([expect.objectContaining({ subject: 'Science', isLead: false })]);
+        expect(await stored()).toBe(true);
+        // Promoting a teacher who teaches while saying "doesn't teach" is held back the same way.
+        await pool.query(`UPDATE users SET role = 'TEACHER', also_teaches = FALSE WHERE user_id = $1`, [TEACHER_ID]);
+        const promote = await authenticatedRequest('patch', `/api/admin/users/${TEACHER_ID}`).send({ ...asAdmin, alsoTeaches: false });
+        expect(promote.status).toBe(409);
+      });
+
+      it('can be set on invite, for admins only', async () => {
+        const admin = await authenticatedRequest('post', '/api/admin/users').send({
+          firstName: 'Pat', lastName: 'Principal', email: 'pat.principal@example.com', role: 'ADMIN', alsoTeaches: true,
+        });
+        expect(admin.status).toBe(201);
+        expect(admin.body.data).toEqual(expect.objectContaining({ alsoTeaches: true, isTeachingStaff: true }));
+
+        const teacher = await authenticatedRequest('post', '/api/admin/users').send({
+          firstName: 'Tom', lastName: 'Teach', email: 'tom.teach@example.com', role: 'TEACHER', alsoTeaches: true,
+        });
+        const { rows } = await pool.query(`SELECT also_teaches FROM users WHERE user_id = $1`, [teacher.body.data.userId]);
+        expect(rows[0].also_teaches).toBe(false);
+      });
+    });
+
     it('takes a phone number on invite too', async () => {
       const res = await authenticatedRequest('post', '/api/admin/users').send({
         firstName: 'Rana', lastName: 'Phone', email: 'rana.phone@example.com', role: 'TEACHER', phone: '416-555-0177',

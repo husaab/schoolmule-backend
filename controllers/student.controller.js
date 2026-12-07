@@ -5,6 +5,7 @@ const { checkStudentEmails } = require("../services/classroom/emailProblems");
 const { getSettings } = require("../services/classroom/classroomSettings");
 const logger = require("../logger");
 const { can } = require("../services/access/access");
+const { isTeachingStaffOfSchool } = require("../services/access/teaching");
 const { withPhotoUrls } = require("../services/profile/photos");
 const { loadLiveFields, fieldsById } = require("../services/customFields/fields");
 const { normalizeCustomFieldsInput, readCustomFields, emptyCustomFields } = require("../services/customFields/values");
@@ -154,6 +155,10 @@ const getStudentById = async (req, res) => {
   }
 };
 
+// A homeroom teacher is teaching staff of the student's school (a teacher,
+// or an admin with "Also teaches" on): the people the homeroom picker lists.
+const BAD_HOMEROOM = { status: "failed", message: "Choose a homeroom teacher from your school's teachers" };
+
 const createStudent = async (req, res) => {
   const {
     name,
@@ -192,6 +197,9 @@ const createStudent = async (req, res) => {
   }
 
   try {
+    if (homeroomTeacherId && !(await isTeachingStaffOfSchool(homeroomTeacherId, school))) {
+      return res.status(400).json(BAD_HOMEROOM);
+    }
     const custom = await readCustomFieldsBody(req);
     if (custom.error) {
       return res.status(400).json({ status: "failed", message: custom.error });
@@ -309,6 +317,15 @@ const updateStudent = async (req, res) => {
   ];
 
   try {
+    // Checked only when it changes, so an edit never trips over a homeroom
+    // teacher who was set before (and has since, say, been archived).
+    if (homeroomTeacherId) {
+      const { rows: [current] } = await db.query(studentQueries.selectHomeroomTeacherId, [id, req.user.school]);
+      if (current && current.homeroom_teacher_id !== homeroomTeacherId
+          && !(await isTeachingStaffOfSchool(homeroomTeacherId, req.user.school))) {
+        return res.status(400).json(BAD_HOMEROOM);
+      }
+    }
     if (carriesEmail) {
       // Only a student of the admin's own school.
       const { rows: found } = await db.query(studentAccountQueries.selectStudentWithLogin, [id, req.user.school]);

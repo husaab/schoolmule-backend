@@ -8,6 +8,7 @@
 //   buildAccess(row, view)  pure: the permission set for an account row
 //   ensureAccess(req)       resolves once per request onto req.access
 //   can / canAny / isFullAdmin   sync checks once req.access is set
+//   isTeachingStaff(req)    a TEACHER, or an ADMIN with "Also teaches" on
 //
 // Only staff views carry permissions. A PARENT or STUDENT view has none and
 // skips the database: those portals have their own guards (requireParent,
@@ -15,6 +16,7 @@
 
 const perms = require('../../config/permissions');
 const store = require('./accessStore');
+const { isTeachingStaffRow } = require('./teaching');
 const logger = require('../../logger');
 
 const STAFF_BASES = new Set(['ADMIN', 'TEACHER']);
@@ -35,6 +37,9 @@ const make = (fields) => Object.freeze({
   view: null,
   isStaffView: false,
   isFullAdmin: false,
+  // Teaching staff (services/access/teaching.js): their own day, classes and
+  // inbox, and a place in teacher pickers. Grants no permission.
+  isTeachingStaff: false,
   permissions: new Set(),
   staffRoleId: null,
   roleName: null,
@@ -47,7 +52,7 @@ function buildAccess(row, view) {
   const common = { userId: row?.user_id ?? null, school: row?.school ?? null, baseRole: base, view };
   if (!row || NON_STAFF_VIEWS.has(view) || !STAFF_BASES.has(base)) return make(common);
 
-  const staff = { ...common, isStaffView: true };
+  const staff = { ...common, isStaffView: true, isTeachingStaff: isTeachingStaffRow({ role: base, also_teaches: row.also_teaches }) };
   if (row.staff_role_id) {
     // A role that went missing (or belongs to another school) grants nothing:
     // fail closed, never fall back to the built-in.
@@ -101,6 +106,7 @@ const can = (req, key) => {
 const canAny = (req, ...keys) => keys.some((k) => can(req, k));
 const isFullAdmin = (req) => Boolean(req.access && req.access.isFullAdmin);
 const isStaffView = (req) => Boolean(req.access && req.access.isStaffView);
+const isTeachingStaff = (req) => Boolean(req.access && req.access.isTeachingStaff);
 
 /**
  * Some SQL still branches on "$role = 'ADMIN'" to mean "sees the whole
@@ -117,6 +123,7 @@ const effectiveRole = (req, key) => {
 const accessPayload = (access) => ({
   permissions: [...access.permissions],
   isFullAdmin: access.isFullAdmin,
+  isTeachingStaff: access.isTeachingStaff,
   // "access role" in the API: the frontend already uses staffRole for a job title.
   accessRole: access.staffRoleId ? { id: access.staffRoleId, name: access.roleName } : null,
 });
@@ -155,6 +162,7 @@ module.exports = {
   canAny,
   isFullAdmin,
   isStaffView,
+  isTeachingStaff,
   effectiveRole,
   accessPayload,
   sessionAccess,

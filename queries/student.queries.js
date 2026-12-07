@@ -105,6 +105,12 @@ const studentQueries = {
     WHERE student_id = $1
   `,
 
+  // The stored homeroom teacher, to tell whether an edit changes it.
+  // $1 student_id, $2 school
+  selectHomeroomTeacherId: `
+    SELECT homeroom_teacher_id FROM students WHERE student_id = $1 AND school = $2
+  `,
+
   // GET /students/:id and the archive checks: a student of the caller's
   // school only. $1 = student_id, $2 = school
   selectStudentInSchool: `

@@ -464,8 +464,9 @@ const getAiSnapshot = async (req, res) => {
 // GET /api/analytics/classes-health?termId=&engine=
 // Per-class grading health for the dashboard: average, missing work,
 // ungraded and unpublished assessments. Holders of classes.all see every
-// class; anyone else only the classes they own or co-teach (server-enforced,
-// mirroring requireClassOwnership), so the same route serves both dashboards.
+// class (unless they ask for ?scope=mine); anyone else only the classes they
+// own or co-teach (server-enforced, mirroring requireClassOwnership), so the
+// same route serves both dashboards.
 // ────────────────────────────────────────────────────────────────────
 const getClassesHealth = async (req, res) => {
   const { school, userId } = req.user;
@@ -482,7 +483,9 @@ const getClassesHealth = async (req, res) => {
     const matrix = await engine.buildAnalyticsMatrix(school, termId, eng);
 
     let allowed = null; // null = every class in the school
-    if (!can(req, 'classes.all')) {
+    // ?scope=mine: only their own, even for classes.all (an admin who also
+    // teaches: the dashboard's My classes).
+    if (req.query.scope === 'mine' || !can(req, 'classes.all')) {
       const { rows } = await db.query(q.selectClassIdsForTeacher, [userId]);
       allowed = new Set(rows.map((r) => r.class_id));
     }

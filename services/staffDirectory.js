@@ -14,6 +14,7 @@
 // marked so they can unlink or delete it.
 
 const { selectDirectorySettings } = require('../queries/staff.queries');
+const { isTeachingStaffRow } = require('./access/teaching');
 
 const gradeLabel = (g) => (g === 'JK' || g === 'SK' ? g : `Grade ${g}`);
 const gradeRank = (g) => (g === 'JK' ? -2 : g === 'SK' ? -1 : Number.isFinite(Number(g)) ? Number(g) : 99);
@@ -119,6 +120,8 @@ const toAccount = (row) => {
     fullName: live.fullName,
     email: live.email,
     accountRole: row.account_role,
+    /** A teacher, or an admin who also teaches: Sync ticks these (and never office-only admins). */
+    isTeachingStaff: isTeachingStaffRow({ role: row.account_role, also_teaches: row.account_also_teaches }),
     invitePending: Boolean(row.invite_pending),
     teachingAssignments: live.teachingAssignments,
     homeroomGrade: live.homeroomGrade,

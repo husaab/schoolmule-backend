@@ -12,6 +12,7 @@ const customFieldQueries = require('../queries/studentCustomFields.queries');
 const target = require('../services/import/studentImportTarget');
 const engine = require('../services/import/engine');
 const { can } = require('../services/access/access');
+const { isTeachingStaffOfSchool } = require('../services/access/teaching');
 const { loadLiveFields, fieldsById, toField } = require('../services/customFields/fields');
 const { validateNewField, LIMITS, UUID_RE } = require('../services/customFields/values');
 
@@ -328,6 +329,10 @@ const executeImport = async (req, res) => {
     }
 
     const sideEffects = req.body?.sideEffects || {};
+    // The homeroom teacher is teaching staff of this school (the picker's list).
+    if (sideEffects.homeroomTeacherId && !(await isTeachingStaffOfSchool(sideEffects.homeroomTeacherId, school))) {
+      return res.status(400).json({ status: 'failed', message: "Choose a homeroom teacher from your school's teachers" });
+    }
     const result = await engine.runExecute(db, {
       formId,
       school,

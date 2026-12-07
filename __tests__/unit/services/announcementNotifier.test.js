@@ -118,6 +118,8 @@ describe('announcement notifier', () => {
     // A family with no account replies to the same people.
     expect(await run({ kind: 'signup', recipient_id: null })).toEqual(['akhan@example.com', 'office@example.org', 'info@example.org']);
     expect(await run({ author_role: 'ADMIN' })).toEqual(['office@example.org', 'info@example.org']);
+    // An admin who also teaches is reached like a teacher.
+    expect(await run({ author_role: 'ADMIN', author_also_teaches: true })).toEqual(['akhan@example.com', 'office@example.org', 'info@example.org']);
     expect(await run({ author_archived: true })).toEqual(['office@example.org', 'info@example.org']);
     expect(await run({ author_email: 'not-an-email' })).toEqual(['office@example.org', 'info@example.org']);
     expect(await run({ author_email: null })).toEqual(['office@example.org', 'info@example.org']);

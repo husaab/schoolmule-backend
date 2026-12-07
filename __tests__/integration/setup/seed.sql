@@ -56,6 +56,7 @@ CREATE TABLE users (
   archived_by            UUID REFERENCES users(user_id) ON DELETE SET NULL,
   declined_at            TIMESTAMPTZ,
   staff_title            TEXT,
+  also_teaches           BOOLEAN NOT NULL DEFAULT FALSE,  -- also_teaches_migration.sql
   last_seen_at           TIMESTAMPTZ,
   last_login_at          TIMESTAMPTZ,
   google_sub             TEXT,
