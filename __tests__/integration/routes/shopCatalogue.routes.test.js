@@ -93,6 +93,8 @@ describe('shop settings', () => {
       bannerSmallUrl: null,
       lowStockAlerts: true,
       lowStockAt: 3,
+      // Slice 8: no sibling price until the office sets one.
+      siblingPercent: null,
       canTakeCards: false,
       taxRates: [],
       // The school has no link name in this suite, so its shop has no page yet.
@@ -291,6 +293,7 @@ describe('products', () => {
       images: [],
       variants: [{
         variantId: expect.any(String), label: 'One size', priceCents: null, effectivePriceCents: null, stockQty: null, hidden: false, sortOrder: 0, soldCount: 0, optionValues: [],
+        staffPriceCents: null, effectiveStaffPriceCents: null,
       }],
       priceRange: null,
       soldCount: 0,
@@ -303,6 +306,9 @@ describe('products', () => {
       items: [],
       savingCents: null,
       inBundles: [],
+      // Slice 8: no staff price; the sibling percent and codes apply.
+      staffPriceCents: null,
+      discountable: true,
     });
     const second = await newProduct('Gym shorts');
     expect(second.sortOrder).toBe(1);

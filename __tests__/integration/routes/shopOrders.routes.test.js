@@ -184,7 +184,7 @@ describe('placing an order', () => {
     expect(new Date(view.order.payBy).getTime()).toBe(new Date(o.pay_by).getTime());
     expect(view.order.items[0]).toEqual({
       name: 'Polo shirt', sizeLabel: 'S', quantity: 2, unitPriceCents: 2800, amountCents: 5600, thumbUrl: expect.stringContaining(photo.thumbPath), studentName: null,
-      handedOver: 0, kind: 'item',
+      handedOver: 0, kind: 'item', listAmountCents: null, discountCents: 0, discountLabel: null,
     });
     expect(view.lines[0]).toMatchObject({ label: 'Polo shirt · S', quantity: 2, unitAmountCents: 2800, imageUrl: expect.stringContaining(photo.thumbPath) });
   });

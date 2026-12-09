@@ -11,8 +11,9 @@
 // (someone with only "Hand out shop orders"), the counter's New order
 // screen, (slice 6) a product in sizes and colours bought on a phone, and
 // (slice 7) a bundle bought on a phone, choosing its polo's size, then
-// handed over by the office item by item. Everyone signs in through the real
-// sign-in page.
+// handed over by the office item by item, and (slice 8) a code applied at
+// checkout on a phone, then the office's order screen showing what came off.
+// Everyone signs in through the real sign-in page.
 //
 //   node qa/shop/check-browser.js
 //
@@ -228,6 +229,9 @@ async function setUp() {
   Object.assign(state, {
     polo, agenda, colours, kit,
   });
+  // Slice 8: a code of this run's own, 10% off everything (deleted, or turned off once used, at the end).
+  const madeCode = await api.call('POST', '/shop/discounts', { body: { code: `QAB-${RUN.toUpperCase()}`, kind: 'percent', percent: 10 }, as: 'admin' });
+  if (madeCode.status === 201) state.code = madeCode.data;
   await api.ok('PUT', '/shop/settings', {
     as: 'admin',
     body: { offerPickup: true, offerSendHome: true, allowOffline: true, whoCanOrder: 'anyone', notifyMode: 'each', pickupNote: 'Pick up at the front office, 8 to 4.', closedMessage: 'Back in September.', isOpen: true },
@@ -947,8 +951,124 @@ async function bundle(browser) {
   await office.close();
 }
 
+// ─── Slice 8: a code at checkout ─────────────────────────────────────
+
+/**
+ * The code box on the page: the visible input asking for a code (by its
+ * placeholder, label, name or id), marked so it can be typed into. Answers
+ * its selector, or null.
+ */
+async function codeField(page) {
+  const found = await page.evaluate(() => {
+    const visible = (x) => x.offsetParent !== null || x.getClientRects().length;
+    const labelOf = (x) => [x.placeholder, x.getAttribute('aria-label'), x.name, x.id, x.labels && [...x.labels].map((l) => l.textContent).join(' ')].join(' ');
+    const input = [...document.querySelectorAll('input')].filter(visible).find((x) => /code/i.test(labelOf(x)) && !/post|zip/i.test(labelOf(x)));
+    if (!input) return false;
+    input.setAttribute('data-qa', 'code');
+    return true;
+  });
+  return found ? 'input[data-qa="code"]' : null;
+}
+
+/** The words of the elements drawn as crossed out (an ordinary price before what came off). */
+const crossedOut = (page) => page.evaluate(() => [...document.querySelectorAll('s, del, [style*="line-through"], .line-through')]
+  .filter((x) => x.offsetParent !== null || x.getClientRects().length).map((x) => x.textContent.trim()));
+
+async function discountCode(browser) {
+  const context = await browser.createBrowserContext();
+  const page = await guardedPage(context, PHONE, 'guest');
+  const { polo, code } = state;
+  if (!code) {
+    r.section('K. A code applied at checkout on a phone; the office\'s order screen shows what came off (slice 8)');
+    r.skip('The code for this run', 'it couldn\'t be made (see "Before anything")');
+    await context.close();
+    return;
+  }
+  await flow('K. A code applied at checkout on a phone; the office\'s order screen shows what came off (slice 8)', page, [
+    ['Into the cart; "Have a code?" says why a wrong code can\'t be used', async () => {
+      await page.goto(`${SHOP}/${polo.productId}`, { waitUntil: 'networkidle2', timeout: LONG });
+      await waitText(page, /Add to cart|Choose a size/, { timeout: LONG });
+      await press(page, 'Youth S');
+      await press(page, 'Add to cart');
+      await waitText(page, /View cart/, { timeout: 20000 });
+      await press(page, 'View cart');
+      await page.waitForFunction(() => /\/shop\/cart/.test(location.pathname) && /Total/.test(document.body.innerText), { timeout: LONG });
+      await press(page, 'Have a code?');
+      const field = await codeField(page);
+      expect(field, 'no box for a code after "Have a code?"');
+      await page.type(field, 'NOT-A-CODE');
+      await press(page, 'Apply');
+      await waitText(page, /We couldn't find that code\./, { timeout: 20000 });
+      return '"We couldn\'t find that code."';
+    }],
+    ['The code (typed in lower case) applies: a chip with Remove, the polo\'s $28.00 crossed out, a Discounts line', async () => {
+      const field = await codeField(page);
+      expect(field, 'the box for a code went away');
+      await setValue(page, field, code.code.toLowerCase());
+      await press(page, 'Apply');
+      // The totals hold a place for "Discounts" while the code is checked: wait for what came off (10% of $28.00).
+      await waitText(page, /2\.80/, { timeout: 20000 });
+      const t = await text(page);
+      expect(/Discounts/.test(t), 'no Discounts line in the totals');
+      expect(t.includes(code.code), `the applied code ${code.code} isn't shown`);
+      // Remove is an × on the code's chip, named "Remove" for screen readers.
+      const removable = await page.evaluate(() => [...document.querySelectorAll('button')]
+        .some((b) => (b.offsetParent !== null || b.getClientRects().length) && /^Remove$/.test((b.getAttribute('aria-label') || b.textContent || '').trim())));
+      expect(removable, 'no "Remove" beside the applied code');
+      const crossed = await crossedOut(page);
+      expect(crossed.some((x) => /\$28\.00/.test(x)), `the ordinary price isn't crossed out (crossed out: ${JSON.stringify(crossed)})`);
+      // 10% of $28.00 is $2.80.
+      expect(/2\.80/.test(t), 'what came off ($2.80) isn\'t shown');
+      return t.match(/Discounts[^A-Za-z]*\$?[\d.,]+/)?.[0] || 'Discounts shown';
+    }],
+    ['Checkout keeps the code; the order at the office has it, $2.80 off', async () => {
+      await press(page, 'Checkout');
+      await page.waitForFunction(() => /Place order/.test(document.body.innerText), { timeout: LONG });
+      const t = await text(page);
+      expect(t.includes(code.code) && /Discounts/.test(t), 'checkout doesn\'t show the code and the Discounts line');
+      await page.type('#co-name', 'Code Guest');
+      await page.type('#co-email', 'code.guest@example.com');
+      await page.type('#co-student', 'Sam Code');
+      await press(page, 'Pick up at the office');
+      await press(page, 'Pay at the office');
+      await press(page, 'Place order');
+      await page.waitForFunction(() => /^\/pay\//.test(location.pathname), { timeout: 90000 });
+      await waitText(page, /Order #\d+/, { timeout: 90000 });
+      const token = (await page.evaluate(() => location.pathname)).split('/').pop();
+      const { rows: [o] } = await db.query('SELECT order_id, order_number, discount_code, discount_cents, total_cents FROM shop_orders WHERE public_token = $1', [token]);
+      expect(o && o.discount_code === code.code && o.discount_cents === 280, `the order: ${JSON.stringify(o)}`);
+      const after = await text(page);
+      expect(after.includes(code.code) || /Discounts/.test(after), 'the order page doesn\'t say what came off');
+      state.codeOrder = o;
+      return `#${o.order_number}: ${o.discount_code}, $${(o.discount_cents / 100).toFixed(2)} off, $${(o.total_cents / 100).toFixed(2)}`;
+    }],
+  ]);
+  await context.close();
+  if (!state.codeOrder) return;
+  const office = await browser.createBrowserContext();
+  const desk = await guardedPage(office, DESKTOP, 'admin');
+  await flow('K2. The office\'s order screen shows the code and what came off', desk, [
+    ['The order names the code, the polo\'s ordinary price and what came off', async () => {
+      await signIn(desk, 'admin');
+      await desk.goto(`${WEB}/admin-panel/shop/orders/${state.codeOrder.order_id}`, { waitUntil: 'networkidle2', timeout: LONG });
+      await waitText(desk, /History/i, { timeout: LONG });
+      const t = await text(desk, 'main');
+      expect(t.includes(code.code), `the order screen doesn't name the code ${code.code}`);
+      expect(/2\.80/.test(t), 'the order screen doesn\'t show $2.80 off');
+      const crossed = await crossedOut(desk);
+      expect(crossed.some((x) => /\$28\.00/.test(x)) || /28\.00/.test(t), 'the ordinary price isn\'t on the order screen');
+      return `#${state.codeOrder.order_number}: ${code.code}`;
+    }],
+  ]);
+  await office.close();
+}
+
 async function cleanUp() {
   for (const id of state.products) await api.call('POST', `/shop/products/${id}/status`, { body: { status: 'archived' }, as: 'admin' }).catch(() => {});
+  if (state.code) {
+    const del = await api.call('DELETE', `/shop/discounts/${state.code.codeId}`, { as: 'admin' }).catch(() => ({ status: 0 }));
+    if (del.status === 409) await api.call('PATCH', `/shop/discounts/${state.code.codeId}`, { body: { active: false }, as: 'admin' }).catch(() => {});
+  }
   const b = state.settingsBefore;
   if (b) {
     await api.call('PUT', '/shop/settings', {
@@ -977,6 +1097,7 @@ async function main() {
   // E (the refund) needs A's card order, so ask for both: `A E`.
   const flows = {
     A: guestCard, B: guestOffice, C: parent, D: officeScreens, E: refund, F: teacher, G: handoutDoor, H: counterSale, I: twoOptions, J: bundle,
+    K: discountCode,
   };
   const asked = process.argv.slice(2).map((a) => a.toUpperCase()).filter((a) => flows[a]);
   for (const [letter, f] of Object.entries(flows)) {

@@ -26,8 +26,10 @@
 //                               hidden of combinations it already has, under
 //                               their own labels (else 409 HAS_OPTIONS).
 //
-// A row that leaves out priceCents, stockQty or hidden keeps what it has (a
-// new one: no own price, not counted, shown). A changed stock number is
+// A row that leaves out priceCents, stockQty, hidden or staffPriceCents
+// (slice 8: its own staff price, lower than its price, else 400
+// STAFF_PRICE) keeps what it has (a new one: no own price, not counted,
+// shown, no own staff price). A changed stock number is
 // written to the stock history as `set`. Combinations are kept in the
 // options' order (the first option's values outermost). A photo tied to a
 // choice follows a renamed choice or option, and is untied when its choice
@@ -88,6 +90,7 @@ function cleanRow(row, { withLabel, what = 'size' }) {
     priceCents: has(row, 'priceCents') ? catalog.cleanPrice(row.priceCents) : undefined,
     stockQty: has(row, 'stockQty') ? cleanStock(row.stockQty) : undefined,
     hidden: undefined,
+    staffPriceCents: has(row, 'staffPriceCents') ? catalog.cleanStaffPrice(row.staffPriceCents) : undefined,
   };
   if (has(row, 'hidden')) {
     if (typeof row.hidden !== 'boolean') throw new ShopError(400, what === 'size' ? 'Say whether each size is hidden.' : 'Say whether each combination is hidden.');
@@ -117,6 +120,7 @@ function planOneSize(existing, rows) {
       priceCents: pick(first.priceCents, keep ? keep.price_cents : null),
       stockQty: pick(first.stockQty, keep ? keep.stock_qty : null),
       hidden: false,
+      staffPriceCents: pick(first.staffPriceCents, keep ? keep.staff_price_cents : null),
     }],
     removed: existing.slice(1).map((v) => v.variant_id),
   };
@@ -139,6 +143,7 @@ const planned = (row, kept, values, index) => ({
   priceCents: pick(row.priceCents, kept ? kept.price_cents : null),
   stockQty: pick(row.stockQty, kept ? kept.stock_qty : null),
   hidden: pick(row.hidden, kept ? kept.is_hidden : false),
+  staffPriceCents: pick(row.staffPriceCents, kept ? kept.staff_price_cents : null),
 });
 
 /** Every combination's label is its own (values with " / " in them could make two the same). */
@@ -251,6 +256,7 @@ async function saveVariants({ school, productId, body = {}, user }) {
     const { rows: existing } = await tx.query(q.lockVariantsOf, [product.product_id]);
     const current = opts.optionsOf(product);
     const { options, plan, removed } = planOf(body, existing, current);
+    catalog.refuseStaffNotLower(product, plan.map((v) => ({ price_cents: v.priceCents, staff_price_cents: v.staffPriceCents })));
 
     if (product.status === 'active') {
       const pay = await payContext(school, tx);
@@ -265,9 +271,11 @@ async function saveVariants({ school, productId, body = {}, user }) {
     for (const [i, v] of plan.entries()) {
       let variantId = v.variantId;
       if (variantId) {
-        await tx.query(q.updateVariant, [variantId, product.product_id, v.label, v.priceCents, v.stockQty, v.hidden, i, v.optionValues]);
+        await tx.query(q.updateVariant, [variantId, product.product_id, v.label, v.priceCents, v.stockQty, v.hidden, i, v.optionValues, v.staffPriceCents]);
       } else {
-        ({ rows: [{ variant_id: variantId }] } = await tx.query(q.insertVariant, [product.product_id, v.label, v.priceCents, v.stockQty, v.hidden, i, v.optionValues]));
+        ({ rows: [{ variant_id: variantId }] } = await tx.query(q.insertVariant, [
+          product.product_id, v.label, v.priceCents, v.stockQty, v.hidden, i, v.optionValues, v.staffPriceCents,
+        ]));
       }
       const move = stockMovement(v.variantId ? before.get(variantId).stock_qty : null, v.stockQty);
       if (move) await tx.query(q.insertMovement, [school, variantId, move.delta, move.resultingQty, 'set', null, user?.userId || null]);

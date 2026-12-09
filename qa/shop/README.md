@@ -3,8 +3,8 @@
 This folder lets any computer check the whole School Shop on its own, with
 fake data, and then walks a person through what to check by hand.
 
-- **Automated checks** go through the shop's API (about 150 checks) and drive
-  a real Chrome window through the website (about 40 steps).
+- **Automated checks** go through the shop's API (about 170 checks) and drive
+  a real Chrome window through the website (about 45 steps).
 - **The manual checklist** (below) is for a person in a browser, with a tick
   box per step and a place to write down the results.
 
@@ -246,7 +246,20 @@ charge's one line, the office's, the family's, hand out's and the slips'
 shapes, handing over item by item, a swap whatever the price, cancelling
 and refunding with restock, totals and both CSVs, the counter, and a
 product in a bundle that can't be deleted and takes it off sale when
-archived), and the emails each of these queues.
+archived), discounts (slice 8: staff prices in the catalogue, refused when
+not lower than the price, and "no discounts"; the sibling percent in Shop
+settings; Tom, the teacher, seeing staff prices and ordering as himself
+with no student, read by the office as "Staff"; Tom linked for a moment to
+two students and switching to his parent view for real, where a child's
+cap at the sibling price beats its staff price; Layla's sibling price
+(which child pays full, a tie, one child, a second child with only "no
+discounts"); codes as a percent and as an amount spread to the cent, on
+chosen products, after a staff price, with a smallest order, every reason
+one is refused, three orders at once for the last use and a cancelled order
+giving it back, tax included, a bundle, a swap of a discounted line, the
+counter's code and "Staff price", the office's Discount codes routes, and
+with Stripe a discounted card order paid and refunded), and the emails each
+of these queues.
 
 Each run makes its own products named `QA <4 letters> ...`, archives them at
 the end and puts the shop's settings back. The orders stay, like in a real
@@ -286,7 +299,13 @@ A real Chrome, signing in through the real sign-in page:
   its card says "Bundle" and "Save $5.00", its page lists both items and asks
   for the polo's size before Add to cart, the cart shows the items under it,
   and the order has the bundle and its two items; then the office opens the
-  order and hands it over item by item.
+  order and hands it over item by item;
+- K. a guest on a phone puts the run's polo in the cart, opens **Have a
+  code?**, is told "We couldn't find that code." for a wrong one, applies the
+  run's own code (10% off, typed in lower case) and sees it as a chip with
+  Remove, the polo's $28.00 crossed out, $2.80 off and a Discounts line;
+  checkout keeps the code and the order at the office has it; then the
+  office's order screen names the code and what came off.
 
 *G and H were added with slice 5 and have not been run yet on the laptop
 the kit was made on (the website's screens for them were being built at
@@ -295,8 +314,10 @@ the same time). I (slice 6), and D's step "Options and stock" (it was
 and have never been run. J (slice 7), and D's "New product" step (it now
 taps "A product" first when New product asks "A product or a bundle"), were
 written before the website's bundle screens existed and have never been
-run either. If one fails, look at its screenshot first: the step may need
-the screen's exact words.*
+run either. K (slice 8) was written to the spec's words ("Have a code?",
+Apply, Remove, Discounts) before the website's discount screens existed and
+has never been run. If one fails, look at its screenshot first: the step may
+need the screen's exact words.*
 
 Every step saves a screenshot in `qa/shop/out/screens/` (look at them!) and
 says whether the page logged any errors. To watch it happen, set
@@ -862,6 +883,82 @@ keep that database's orders, apply
   bundle's name in "In bundle". New order: pick the bundle, choose each
   item's size, place it.
 
+### K. Discounts (slice 8)
+
+A kit database made before slice 8 doesn't have its tables (the kit's
+backend then fails on every product and order). After pulling this, stop
+the kit's backend, run `node qa/shop/setup-db.js --reset`, and start it
+again (or, to keep that database's orders, apply
+`database/migrations/shop_discounts_migration.sql` to it with psql and run
+`node qa/shop/setup-db.js` once more for the code below). The kit's seed
+makes one code to try by hand: **WELCOME10**, 10% off everything that can be
+discounted, no limits (setup-db puts it back that way each time).
+
+- [ ] **K1. Staff prices.** As Sara, make a new product "Staff polo" at
+  $28.00 in sizes S, M and L, and put it on sale: a **Staff price** box
+  beside Price ("Optional. What signed-in staff pay."). Set $28.00 or more:
+  "The staff price must be lower than the price."; set $20.00. Once it has
+  one, the combinations grid shows a staff price column; give L its own
+  $22.00. Make a "Hoodie" at $45.00 and tick **No discounts on this** (under
+  Who can buy it, with a line saying what it skips).
+- [ ] **K2. The sibling price.** Shop settings → **Sibling price**: tick it,
+  10%, and read the sentence families will see. 0 or 95: "Choose a percent
+  from 1 to 90."
+- [ ] **K3. Discount codes.** Shop → **Discount codes** (after Stock): WELCOME10
+  is listed with "10% off everything", on, used 0 times. **New code**: an
+  amount ($5.00) on two chosen products (the product search), with a limit
+  added ("Add a limit"): a smallest order of $50.00. Its summary reads "$5.00
+  off 2 products, on orders of $50.00 or more". Make WELCOME10 again in lower
+  case: "You already have a code called WELCOME10." Turn one off and on; a
+  code never used can be deleted.
+- [ ] **K4. A staff member shops.** Sign in as Tom (the teacher) and open the
+  shop: the staff polo shows "Staff price $20.00" with $28.00 crossed out, on its
+  card and its page. The families-only agenda says "For families" and can't
+  be added. Check out: his name and email are filled in, nothing asks for a
+  student, "Ordering as staff". As Nadia, the order has a "Staff" chip and
+  says "Staff" where it would name a student; each line shows $28.00 crossed
+  out and "Staff price".
+- [ ] **K5. A family with two children.** As Layla: the shop's home page says
+  "10% off for your second child, when you order for your children
+  together". A staff polo for Noor and two for Zayd: Zayd's (the most) are full
+  price, Noor's has 10% off with "Sibling 10%", and the totals have a
+  Discounts line. A hoodie (no discounts) for Noor changes nothing of hers.
+- [ ] **K6. A code at checkout (a phone-sized window).** As a guest, cart →
+  **Have a code?**: type "nope", Apply: "We couldn't find that code." Type
+  welcome10: it shows as a chip with Remove, each line its ordinary price
+  crossed out and what came off, a Discounts line in the totals. Go to
+  checkout: the code is still there. Place the order at the office. The
+  order page, the confirmation email (`jobs.js emails <number>`,
+  `render-emails.js`) and Nadia's order screen show what came off and why;
+  packing slips too.
+- [ ] **K7. Every reason a code is refused.** Make codes that are off, start
+  next week, ended yesterday, used up (one use, used once), "once per
+  family" (as a guest: "Sign in to use that code."; as Layla after one
+  order: "Your family has already used that code."), need a bigger order,
+  apply only to a product not in the cart, and $100 off a $15 scarf ("This
+  code would make the order free. Ask the office."). Each reason shows under
+  the code box, and the cart is priced without it.
+- [ ] **K8. Uses.** A code with one use: use it, then as Nadia cancel that
+  order: the code's uses go back to 0 and it can be used again. "Used on 1
+  order" opens the list with a link to the order. A code that was used can't
+  be deleted ("This code has been used, so it can only be turned off."); turn
+  it off.
+- [ ] **K9. The counter and the CSV.** New order: a code box and a **Staff
+  price** tick; with both, the lines show the staff price and the code's
+  share. Noor and Zayd on one counter order get the sibling price; Noor and
+  Adam (another family) don't. Orders → CSV: "List amount", "Discount",
+  "Why" and the order's "Code" at the end of each row; "Amount" is what was
+  paid.
+- [ ] **K10. Swaps and refunds.** On Tom's order, **Swap** the staff polo: S to
+  M works (the same price and staff price), L (its own staff price) is
+  refused with "That size has a different price…"; the line still shows
+  what was paid. *(Stripe)* Pay a discounted order by card and refund
+  it in full: the refund is what was paid.
+- [ ] **K11. The app before it is updated.** *(Optional, a phone with the
+  published app.)* As Layla in the app's shop, a polo for each child: the
+  cart and the order come to the discounted total (the published app doesn't
+  say why). The office's order in the app shows the amounts paid.
+
 ## Results
 
 Copy this into your notes, or fill it in here.
@@ -893,6 +990,7 @@ Copy this into your notes, or fill it in here.
 | H. Office extras (slice 5) | | |
 | I. Options and limits (slice 6) | | |
 | J. Bundles (slice 7) | | |
+| K. Discounts (slice 8) | | |
 
 Notes (step number, what you did, what you saw, a screenshot if you can):
 

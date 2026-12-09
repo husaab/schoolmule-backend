@@ -61,7 +61,8 @@ const shopOfficeQueries = {
                  'sizeLabel', l.variant_label, 'quantity', l.quantity, 'handedOver', l.handed_over_qty,
                  'unitPriceCents', l.unit_price_cents, 'amountCents', l.amount_cents,
                  'studentId', l.student_id, 'studentName', l.student_name, 'studentGrade', st.grade::text,
-                 'kind', l.kind, 'parentLineId', l.parent_line_id
+                 'kind', l.kind, 'parentLineId', l.parent_line_id,
+                 'listAmountCents', l.list_amount_cents, 'discountCents', l.discount_cents, 'discountLabel', l.discount_label
                ) ORDER BY l.sort_order, l.line_id) AS lines
           FROM shop_order_lines l
           LEFT JOIN students_all st ON st.student_id = l.student_id
@@ -136,6 +137,7 @@ const shopOfficeQueries = {
     SELECT l.line_id, l.product_id, l.variant_id, l.product_name, l.variant_label, l.image_path, l.quantity,
            l.unit_price_cents, l.amount_cents, l.tax_cents, l.tax_name, l.tax_rate_milli, l.tax_included,
            l.student_id, l.student_name, st.grade::text AS student_grade, l.sort_order, l.kind, l.parent_line_id,
+           l.list_amount_cents, l.discount_cents, l.discount_label,
            l.handed_over_qty, l.handed_over_at, ${STAFF_NAME('u')} AS handed_over_by_name,
            (SELECT COUNT(*) FROM shop_variants v JOIN shop_products p ON p.product_id = v.product_id
              WHERE v.product_id = l.product_id AND p.has_sizes AND NOT v.is_hidden
@@ -188,18 +190,24 @@ const shopOfficeQueries = {
      WHERE line_id = $1
   `,
 
-  /** The sizes a line can be swapped to: the product's other sizes that aren't hidden. $3 the school. */
+  /**
+   * The sizes a line can be swapped to: the product's other sizes that aren't
+   * hidden. $3 the school. staff_price_cents is the staff price each would
+   * have (its own, else its product's; slice 8).
+   */
   selectSwapOptions: `
-    SELECT v.variant_id, v.label, v.stock_qty, COALESCE(v.price_cents, p.price_cents) AS price_cents, v.sort_order, v.option_values
+    SELECT v.variant_id, v.label, v.stock_qty, COALESCE(v.price_cents, p.price_cents) AS price_cents, v.sort_order, v.option_values,
+           COALESCE(v.staff_price_cents, p.staff_price_cents) AS staff_price_cents
       FROM shop_variants v
       JOIN shop_products p ON p.product_id = v.product_id
      WHERE v.product_id = $1 AND p.school = $3 AND p.has_sizes AND NOT v.is_hidden AND v.variant_id IS DISTINCT FROM $2
      ORDER BY v.sort_order, v.created_at, v.variant_id
   `,
 
-  /** One size of the school's, with its price (its own, else its product's). */
+  /** One size of the school's, with its price and its staff price (each its own, else its product's). */
   selectVariant: `
     SELECT v.variant_id, v.label, v.stock_qty, v.is_hidden, COALESCE(v.price_cents, p.price_cents) AS price_cents,
+           COALESCE(v.staff_price_cents, p.staff_price_cents) AS staff_price_cents,
            p.product_id, p.has_sizes, p.name AS product_name
       FROM shop_variants v
       JOIN shop_products p ON p.product_id = v.product_id

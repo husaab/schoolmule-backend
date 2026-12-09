@@ -2,7 +2,7 @@
 // qa/shop/check-api.js
 //
 // One automated run over the whole School Shop through the real API of the
-// kit's backend (slices 1 to 7): the catalogue, photos, stock, opening the
+// kit's backend (slices 1 to 8): the catalogue, photos, stock, opening the
 // shop, the staff preview, what guests and parents see, quotes, orders by
 // card and at the office (no limit per network), the office's order tools,
 // refunds, the timed jobs, the parent's shop and My orders, permissions and
@@ -10,7 +10,8 @@
 // screen, selling at the counter and the pay link, options (a product in
 // sizes and colours) and limits on who can buy (grades, per student, per
 // family), bundles (slice 7: one price for several items, each with its own
-// choice), and the emails each event queues.
+// choice), discounts (slice 8: staff prices, the sibling percent, codes), and
+// the emails each event queues.
 //
 //   node qa/shop/check-api.js
 //
@@ -135,7 +136,7 @@ async function preflight() {
     body: {
       isOpen: false, name: null, intro: 'Uniforms and spirit wear, made by the QA kit.', closedMessage: 'Back in September.', whoCanOrder: 'anyone',
       offerPickup: true, offerSendHome: true, pickupNote: 'Pick up at the front office, 8 to 4.', allowOffline: true, holdDays: 7,
-      notifyMode: 'each', notifyExtraEmails: ['orders@maple.example'], taxMode: 'added', lowStockAlerts: true, lowStockAt: 3,
+      notifyMode: 'each', notifyExtraEmails: ['orders@maple.example'], taxMode: 'added', lowStockAlerts: true, lowStockAt: 3, siblingPercent: null,
     },
   });
 }
@@ -451,12 +452,12 @@ async function storefront() {
     expectEqual(find(shop, agenda).blocked, null, 'agenda for a parent');
     return shop.viewer.children.map((c) => `${c.name} (${c.grade})`).join(', ');
   });
-  await r.check('Staff and another school\'s people count as guests in an open shop', async () => {
+  await r.check('Staff aren\'t a signed-in family (staff of this school are staff: slice 8); another school\'s people are guests', async () => {
     const asAdmin = await api.ok('GET', pub, { as: 'admin', ip: someNetwork() });
     const asOther = await api.ok('GET', pub, { as: 'otherAdmin', ip: someNetwork() });
-    expect(!asAdmin.viewer.signedIn && asAdmin.viewer.ordersPath === null && !asAdmin.preview, `admin viewer ${JSON.stringify(asAdmin.viewer)}`);
-    expect(!asOther.viewer.signedIn, 'other school admin is signed in here');
-    return 'viewer.signedIn false';
+    expect(!asAdmin.viewer.signedIn && asAdmin.viewer.ordersPath === null && !asAdmin.preview && asAdmin.viewer.staff === true, `admin viewer ${JSON.stringify(asAdmin.viewer)}`);
+    expect(!asOther.viewer.signedIn && asOther.viewer.staff === false, 'other school admin is signed in or staff here');
+    return 'viewer.signedIn false; staff true here, false at the other school';
   });
   await r.check('The whole shop set to families only: a guest sees "Sign in to order" on everything', async () => {
     await api.ok('PUT', '/shop/settings', { body: { whoCanOrder: 'families' }, as: 'admin' });
@@ -1863,7 +1864,8 @@ async function bundlesSlice() {
     expectEqual([k && k.ordered, k && k.name], [sold.n, kit.name], 'the kits sold');
     const csv = await api.call('GET', `/shop/orders.csv?q=${a.order_number}`, { as: 'office' });
     const lines = csv.text.trim().split('\r\n');
-    expect(lines[0].endsWith(',In bundle') && lines.slice(1).filter((l) => l.endsWith(`,${kit.name}`)).length === 3, `orders.csv: ${lines.slice(0, 3).join(' / ')}`);
+    // "In bundle", then slice 8's four columns (List amount, Discount, Why, Code: empty on an item of a bundle).
+    expect(lines[0].endsWith(',In bundle,List amount,Discount,Why,Code') && lines.slice(1).filter((l) => l.endsWith(`,${kit.name},,,,`)).length === 3, `orders.csv: ${lines.slice(0, 3).join(' / ')}`);
     const totalsCsv = await api.call('GET', '/shop/reports/items.csv', { as: 'office' });
     expect(/\r\nBundle,,Sold,,,Amount\r\n/.test(totalsCsv.text), 'items.csv has no "Bundle" table');
     return `${bare(kit.name)}: ${k.ordered} sold, ${money(k.amountCents)}; Youth S ordered ${ys.ordered}`;
@@ -1896,8 +1898,344 @@ async function bundlesSlice() {
   });
 }
 
+// ─── Slice 8: discounts ──────────────────────────────────────────────
+
+async function discountsSlice() {
+  r.section('17. Discounts (slice 8)');
+  const SIZE = { name: 'Size', values: ['S', 'M', 'L'] };
+  const pp = (id) => `/shop/products/${id}`;
+  const op = (o) => `/shop/orders/${o.order_id}`;
+  const one1 = [{ label: 'One size', priceCents: null, stockQty: null, hidden: false }];
+  const tom = person('teacher');
+  const tomBuyer = { buyer: { name: 'Tom Okafor', email: tom.email }, student: undefined, note: null };
+  const parentBuyer = { buyer: { name: 'Layla Haddad', email: person('parent').email }, student: undefined, note: null };
+  /** Each line as [amount paid, what it would have cost, what came off, why]. */
+  const offs = (qd) => qd.lines.map((l) => [l.amountCents, l.listAmountCents, l.discountCents, l.discountLabel]);
+  const totalsOf = (qd) => [qd.listSubtotalCents, qd.discountCents, qd.subtotalCents, qd.taxCents, qd.totalCents];
+  const quoted = async (items, { code, as, token } = {}) => {
+    const res = await api.call('POST', `${pub}/quote`, { body: { items, ...(code !== undefined ? { code } : {}) }, ip: someNetwork(), as, token });
+    if (res.status !== 200) throw new Error(`quote answered ${res.status} ${res.message || ''}`);
+    return res.data;
+  };
+  /** Quotes (with the code), then orders at the quoted total; answers { quote, res, order }. */
+  const orderWith = async (items, over = {}, { code, as, token } = {}) => {
+    const qd = await quoted(items, { code, as, token });
+    const body = {
+      clientKey: crypto.randomUUID(), items, buyer: { name: 'Dana Guest', email: 'dana.guest@example.com' }, student: { name: 'Sam Guest', grade: '4' },
+      fulfilment: 'pickup', method: 'office', expectedTotalCents: qd.totalCents, ...(code !== undefined ? { code } : {}), ...over,
+    };
+    const res = await api.call('POST', `${pub}/orders`, { body, ip: someNetwork(), as, token });
+    const order = res.status === 201 ? await one('SELECT * FROM shop_orders WHERE public_token = $1', [res.data.token]) : null;
+    return { quote: qd, res, order };
+  };
+  const CODE = (suffix) => `QA${RUN.toUpperCase()}-${suffix}`;
+  const codes = [];
+  const newCode = async (body) => {
+    const made = await api.ok('POST', '/shop/discounts', { body: { ...body, code: CODE(body.code) }, as: 'office' });
+    codes.push(made);
+    return made;
+  };
+  let polo;
+  let hoodie;
+  let scarf;
+  let cap;
+  let gala;
+  const S = () => polo.v.S;
+  const M = () => polo.v.M;
+
+  await r.check('Staff prices in the catalogue: the product\'s, a combination\'s own, the one staff pay; not lower than the price is refused; "no discounts"', async () => {
+    polo = await makeProduct({
+      name: QA('Staff polo'), priceCents: 2800, taxRateId: TAX.taxRateId, options: [SIZE], extra: { staffPriceCents: 2000 },
+      variants: [{ optionValues: ['S'], stockQty: 40 }, { optionValues: ['M'], stockQty: 40 }, { optionValues: ['L'], staffPriceCents: 2200 }],
+    });
+    expectEqual([polo.staffPriceCents, polo.variants.map((x) => [x.label, x.staffPriceCents, x.effectiveStaffPriceCents])], [2000, [['S', null, 2000], ['M', null, 2000], ['L', 2200, 2200]]], 'the polo');
+    const bad = await api.call('PATCH', pp(polo.productId), { body: { staffPriceCents: 2800 }, as: 'office' });
+    expect(bad.status === 400 && bad.code === 'STAFF_PRICE' && bad.message === 'The staff price must be lower than the price.', `not lower: ${bad.status} ${bad.code} ${bad.message}`);
+    hoodie = await makeProduct({ name: QA('No-discount hoodie'), priceCents: 4500, variants: one1, extra: { discountable: false }, colour: '#22303f' });
+    scarf = await makeProduct({ name: QA('Spirit scarf'), priceCents: 1500, variants: one1, colour: '#f2a516' });
+    cap = await makeProduct({ name: QA('Staff cap'), priceCents: 1000, variants: one1, extra: { staffPriceCents: 950 }, colour: '#2bb3a0' });
+    gala = await makeProduct({ name: QA('Families gala'), priceCents: 2500, variants: one1, extra: { whoCanOrder: 'families' }, colour: '#b03a1f' });
+    expectEqual([hoodie.discountable, scarf.discountable, cap.staffPriceCents], [false, true, 950], 'the others');
+    return `"${bad.message}"`;
+  });
+  await r.check('Shop settings: the sibling percent, 1 to 90 or none', async () => {
+    const bad = await api.call('PUT', '/shop/settings', { body: { siblingPercent: 95 }, as: 'office' });
+    expect(bad.status === 400 && bad.message === 'Choose a percent from 1 to 90.', `95: ${bad.status} ${bad.message}`);
+    const s = await api.ok('PUT', '/shop/settings', { body: { siblingPercent: 10 }, as: 'office' });
+    expectEqual(s.siblingPercent, 10, 'saved');
+    return `"${bad.message}"`;
+  });
+  await r.check('Who sees staff prices: not a guest; the teacher (really signed in) does, with his name, and what needs a child says so', async () => {
+    const guest = (await api.ok('GET', pub, { ip: someNetwork() })).products.find((x) => x.productId === polo.productId);
+    expect(!('staffPriceRange' in guest) && guest.variants.every((x) => !('staffPriceCents' in x)), 'a guest sees staff prices');
+    const shop = await api.ok('GET', pub, { as: 'teacher', ip: someNetwork() });
+    expectEqual([shop.viewer.staff, shop.viewer.signedIn, shop.viewer.name, shop.viewer.email, shop.viewer.canSwitchToParent], [true, false, 'Tom Okafor', tom.email, false], 'the viewer');
+    const p = shop.products.find((x) => x.productId === polo.productId);
+    expectEqual([p.variants.map((x) => x.staffPriceCents), p.staffPriceRange], [[2000, 2000, 2200], { minCents: 2000, maxCents: 2200 }], 'the polo for staff');
+    expectEqual(shop.products.find((x) => x.productId === gala.productId).blocked, 'families', 'the families-only gala');
+    const qd = await quoted([{ variantId: gala.v['One size'], quantity: 1 }], { as: 'teacher' });
+    expectEqual(qd.lines[0].problem, { code: 'FAMILIES', message: 'This is for families.' }, 'its quote');
+    return `Staff price ${money(2000)} to ${money(2200)}; "${qd.lines[0].problem.message}"`;
+  });
+  let tomsOrder;
+  await r.check('A staff member\'s own order: no student, 2 polos at the staff price ($56.00 − $16.00 = $40.00, HST $5.20, $45.20); the office reads "Staff"', async () => {
+    const placed = await orderWith([{ variantId: S(), quantity: 2 }], tomBuyer, { as: 'teacher' });
+    expectEqual(placed.res.status, 201, `the order (${placed.res.code || ''} ${placed.res.message || ''})`);
+    tomsOrder = placed.order;
+    expectEqual([tomsOrder.staff_user_id, tomsOrder.student_name, tomsOrder.subtotal_cents, tomsOrder.tax_cents, tomsOrder.total_cents, tomsOrder.discount_cents], [tom.userId, null, 4000, 520, 4520, 1600], 'the order');
+    const line = await one('SELECT unit_price_cents, amount_cents, list_amount_cents, discount_cents, discount_label, tax_cents FROM shop_order_lines WHERE order_id = $1', [tomsOrder.order_id]);
+    expectEqual(Object.values(line), [2800, 4000, 5600, 1600, 'Staff price', 520], 'its line');
+    const cl = await one('SELECT cl.amount_cents, cl.tax_cents, c.amount_cents AS total FROM charge_lines cl JOIN charges c ON c.charge_id = cl.charge_id WHERE c.shop_order_id = $1', [tomsOrder.order_id]);
+    expectEqual([cl.amount_cents, cl.tax_cents, cl.total], [4000, 520, 4520], 'its charge');
+    const d = await api.ok('GET', op(tomsOrder), { as: 'office' });
+    expectEqual([d.staffOrder, d.forWhom, d.discountCents, d.discounts, d.lines[0].listAmountCents, d.lines[0].discountLabel], [true, 'Staff', 1600, [{ label: 'Staff price', cents: 1600 }], 5600, 'Staff price'], 'the office\'s order');
+    return `#${tomsOrder.order_number}: ${money(4520)}, "${d.forWhom}"`;
+  });
+  await r.check('A teacher who is also a parent (the real view switch): "Switch to your parent view"; in the parent view a child\'s cap at the sibling price beats its staff price', async () => {
+    const adam = STUDENTS.find((x) => x.name === 'Adam Brooks');
+    const mina = STUDENTS.find((x) => x.name === 'Mina Saleh');
+    try {
+      for (const kid of [adam, mina]) {
+        await db.query(`INSERT INTO parent_students (student_id, parent_id, parent_name, parent_email, relation, school) VALUES ($1, $2, 'Tom Okafor', $3, 'Parent', $4)`, [kid.studentId, tom.userId, tom.email, SCHOOL.code]);
+      }
+      const staffView = await api.ok('GET', pub, { as: 'teacher', ip: someNetwork() });
+      expectEqual(staffView.viewer.canSwitchToParent, true, 'canSwitchToParent');
+      expectEqual((await quoted([{ variantId: gala.v['One size'], quantity: 1 }], { as: 'teacher' })).lines[0].problem.message, 'Switch to your parent view to order this.', 'the gala in the staff view');
+      const switched = await api.call('POST', '/auth/view', { body: { view: 'PARENT' }, as: 'teacher' });
+      expectEqual(switched.status, 200, `the view switch (${switched.message || ''})`);
+      const token = switched.data.token;
+      const asParent = await api.ok('GET', pub, { token, ip: someNetwork() });
+      expectEqual([asParent.viewer.signedIn, asParent.viewer.staff, asParent.viewer.children.map((c) => c.name), asParent.siblingPercent], [true, true, ['Adam Brooks', 'Mina Saleh'], 10], 'the parent view');
+      const items = [{ variantId: cap.v['One size'], quantity: 1, studentId: adam.studentId }, { variantId: S(), quantity: 1, studentId: mina.studentId }];
+      // After staff prices Adam 950, Mina 2000: Mina pays full (2000, the staff price). Adam's cap: 10% off 1000 = 900 beats 950.
+      const placed = await orderWith(items, tomBuyer, { token });
+      expectEqual(offs(placed.quote), [[900, 1000, 100, 'Sibling 10%'], [2000, 2800, 800, 'Staff price']], 'the lines');
+      // HST on 2000 = 260: 900 + 2000 = 2900, 3160.
+      expectEqual(totalsOf(placed.quote), [3800, 900, 2900, 260, 3160], 'the totals');
+      expectEqual([placed.res.status, placed.order && placed.order.parent_user_id, placed.order && placed.order.staff_user_id], [201, tom.userId, null], 'ordered as a parent');
+      return `#${placed.order.order_number}: ${placed.quote.discounts.map((x) => `${x.label} ${money(x.cents)}`).join(', ')}`;
+    } finally {
+      await db.query('DELETE FROM parent_students WHERE parent_id = $1', [tom.userId]);
+    }
+  });
+  await r.check('The sibling percent (Layla: Noor, then Zayd): the child whose items come to the most pays full; a tie goes to Noor; one child, or only "no discounts", nothing off', async () => {
+    const shop = await api.ok('GET', pub, { as: 'parent', ip: someNetwork() });
+    const noor = shop.viewer.children.find((c) => c.name === 'Noor Haddad').studentId;
+    const zayd = shop.viewer.children.find((c) => c.name === 'Zayd Haddad').studentId;
+    expectEqual([shop.siblingPercent, (await api.ok('GET', pub, { as: 'parent2', ip: someNetwork() })).siblingPercent], [10, null], 'who is told (Layla, Karim with one child)');
+    const items = [
+      { variantId: S(), quantity: 2, studentId: zayd },
+      { variantId: hoodie.v['One size'], quantity: 1, studentId: noor },
+      { variantId: M(), quantity: 1, studentId: noor },
+    ];
+    // Zayd 5600, Noor 4500 + 2800 = 7300: Noor pays full. Zayd's polos 5600 − 560 = 5040 (HST 655.2 → 655), Noor's polo HST 364.
+    const placed = await orderWith(items, parentBuyer, { as: 'parent' });
+    expectEqual(offs(placed.quote), [[5040, 5600, 560, 'Sibling 10%'], [4500, null, 0, null], [2800, null, 0, null]], 'the lines');
+    expectEqual(totalsOf(placed.quote), [12900, 560, 12340, 1019, 13359], 'the totals');
+    expectEqual([placed.res.status, placed.order && placed.order.discount_cents], [201, 560], 'the order');
+    const tie = await quoted([{ variantId: S(), quantity: 1, studentId: zayd }, { variantId: S(), quantity: 1, studentId: noor }], { as: 'parent' });
+    expectEqual(offs(tie).map((x) => x[0]), [2520, 2800], 'a tie (Zayd 2800 − 280)');
+    expectEqual((await quoted([{ variantId: S(), quantity: 2, studentId: noor }], { as: 'parent' })).discountCents, 0, 'one child');
+    expectEqual((await quoted([{ variantId: S(), quantity: 3, studentId: noor }, { variantId: hoodie.v['One size'], quantity: 1, studentId: zayd }], { as: 'parent' })).discountCents, 0, 'the second child\'s hoodie has no discounts');
+    return `#${placed.order.order_number}: ${money(placed.quote.totalCents)} (${money(560)} off Zayd's polos)`;
+  });
+  await r.check('A code: 10% off what can be discounted (not the hoodie), typed in any case; an amount spread to the cent, the cent left on the largest line', async () => {
+    await newCode({ code: '10', kind: 'percent', percent: 10 });
+    await newCode({ code: 'FIVE', kind: 'amount', amountCents: 500 });
+    const pct = await quoted([{ variantId: S(), quantity: 2 }, { variantId: hoodie.v['One size'], quantity: 1 }], { code: ` ${CODE('10').toLowerCase()} ` });
+    expectEqual([offs(pct), totalsOf(pct), pct.code], [[[5040, 5600, 560, CODE('10')], [4500, null, 0, null]], [10100, 560, 9540, 655, 10195], {
+      code: CODE('10'), applied: true, cents: 560, message: null,
+    }], 'the percent');
+    // $5.00 over 2800 and 1500: 325.58 → 325 and 174.41 → 174, the 1 left on the polo. 2474 (HST 322) + 1326 + 4500 = 8300, 8622.
+    const amt = await quoted([{ variantId: S(), quantity: 1 }, { variantId: scarf.v['One size'], quantity: 1 }, { variantId: hoodie.v['One size'], quantity: 1 }], { code: CODE('FIVE') });
+    expectEqual([offs(amt), totalsOf(amt)], [[[2474, 2800, 326, CODE('FIVE')], [1326, 1500, 174, CODE('FIVE')], [4500, null, 0, null]], [8800, 500, 8300, 322, 8622]], 'the amount');
+    return `${money(560)} and ${money(500)} (${money(326)} + ${money(174)})`;
+  });
+  await r.check('Only on chosen products; after a staff price; the smallest order counted on what can be discounted', async () => {
+    await newCode({ code: 'POLO', kind: 'percent', percent: 15, productIds: [polo.productId] });
+    await newCode({ code: 'MIN', kind: 'amount', amountCents: 500, minSubtotalCents: 5000 });
+    expectEqual(offs(await quoted([{ variantId: S(), quantity: 1 }, { variantId: scarf.v['One size'], quantity: 1 }], { code: CODE('POLO') })), [[2380, 2800, 420, CODE('POLO')], [1500, null, 0, null]], 'the polo only');
+    expectEqual((await quoted([{ variantId: scarf.v['One size'], quantity: 1 }], { code: CODE('POLO') })).code.message, "That code doesn't apply to anything in your cart.", 'nothing it applies to');
+    const staff = await quoted([{ variantId: S(), quantity: 2 }], { code: CODE('10'), as: 'teacher' });
+    // Staff 4000, then 10% of 4000: 3600 (HST 468), 4068.
+    expectEqual([offs(staff), totalsOf(staff)], [[[3600, 5600, 2000, `Staff price + ${CODE('10')}`]], [5600, 2000, 3600, 468, 4068]], 'staff then the code');
+    const small = await quoted([{ variantId: S(), quantity: 1 }, { variantId: scarf.v['One size'], quantity: 1 }, { variantId: hoodie.v['One size'], quantity: 1 }], { code: CODE('MIN') });
+    expectEqual(small.code.message, 'That code needs an order of $50.00 or more.', '4300 (the hoodie doesn\'t count)');
+    const big = await quoted([{ variantId: S(), quantity: 2 }, { variantId: scarf.v['One size'], quantity: 1 }], { code: CODE('MIN') });
+    expectEqual(totalsOf(big), [7100, 500, 6600, 677, 7277], '7100: 5205 + 1395, HST 677');
+    return `"${small.code.message}"`;
+  });
+  await r.check('Every reason a code is refused, in the family\'s words, and the cart priced without it', async () => {
+    const day = (offset) => torontoDay(new Date(Date.now() + offset * 86400000));
+    const words = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-CA', { timeZone: 'UTC', month: 'long', day: 'numeric' });
+    await newCode({ code: 'OFF', kind: 'percent', percent: 10, active: false });
+    await newCode({ code: 'LATER', kind: 'percent', percent: 10, startsOn: day(5) });
+    await newCode({ code: 'PAST', kind: 'percent', percent: 10, endsOn: day(-1) });
+    await newCode({ code: 'ONCE', kind: 'percent', percent: 10, oncePerFamily: true });
+    await newCode({ code: 'BIG', kind: 'amount', amountCents: 10000 });
+    const items = [{ variantId: scarf.v['One size'], quantity: 1 }];
+    const said = async (code, opts = {}) => {
+      const qd = await quoted(opts.items || items, { code, ...opts });
+      return [qd.code.applied, qd.code.message, qd.totalCents];
+    };
+    expectEqual(await said('NOPE-NOPE'), [false, "We couldn't find that code.", 1500], 'not found');
+    expectEqual(await said(CODE('OFF')), [false, 'That code is no longer in use.', 1500], 'turned off');
+    expectEqual(await said(CODE('LATER')), [false, `That code starts on ${words(day(5))}.`, 1500], 'not started');
+    expectEqual(await said(CODE('PAST')), [false, `That code ended on ${words(day(-1))}.`, 1500], 'ended');
+    expectEqual(await said(CODE('ONCE')), [false, 'Sign in to use that code.', 1500], 'once per family, a guest');
+    expectEqual(await said(CODE('BIG')), [false, 'This code would make the order free. Ask the office.', 1500], 'never free');
+    const first = await orderWith(items, parentBuyer, { code: CODE('ONCE'), as: 'parent' });
+    expectEqual(first.res.status, 201, 'Layla uses it once');
+    expectEqual(await said(CODE('ONCE'), { as: 'parent' }), [false, 'Your family has already used that code.', 1500], 'once per family, again');
+    return 'not found, off, not started, ended, sign in, free, already used';
+  });
+  let lastWinner;
+  await r.check('The last use of a code: three orders at once, one placed, the others told it has been used up; cancelled, the use comes back', async () => {
+    const last = await newCode({ code: 'LAST', kind: 'percent', percent: 10, maxUses: 1 });
+    const items = [{ variantId: scarf.v['One size'], quantity: 1 }];
+    const body = () => ({
+      clientKey: crypto.randomUUID(), items, buyer: { name: 'Race Guest', email: 'race.guest@example.com' }, student: { name: 'Sam Race', grade: '4' },
+      fulfilment: 'pickup', method: 'office', expectedTotalCents: 1350, code: CODE('LAST'),
+    });
+    const all = await Promise.all([1, 2, 3].map(() => api.call('POST', `${pub}/orders`, { body: body(), ip: someNetwork() })));
+    expectEqual(all.map((x) => x.status).sort(), [201, 409, 409], 'answers');
+    expect(all.filter((x) => x.status === 409).every((x) => x.code === 'CART_CHANGED' && x.data.quote.code.message === 'That code has been used up.'), 'the others weren\'t told it was used up');
+    const won = all.find((x) => x.status === 201);
+    lastWinner = await one('SELECT * FROM shop_orders WHERE public_token = $1', [won.data.token]);
+    let listed = (await api.ok('GET', '/shop/discounts', { as: 'office' })).codes.find((c) => c.codeId === last.codeId);
+    expectEqual([listed.uses, listed.state], [1, 'used_up'], 'the code after');
+    await api.ok('POST', `${op(lastWinner)}/cancel`, { body: { restock: true, notify: false }, as: 'office' });
+    listed = (await api.ok('GET', '/shop/discounts', { as: 'office' })).codes.find((c) => c.codeId === last.codeId);
+    expectEqual([listed.uses, listed.state, listed.canDelete], [0, 'on', false], 'after the office cancelled it');
+    expectEqual((await quoted(items, { code: CODE('LAST') })).code.applied, true, 'usable again');
+    return `#${lastWinner.order_number} won; cancelled, ${listed.uses} uses`;
+  });
+  let coded;
+  await r.check('An order keeps the code, what came off and why; its charge the amounts paid; the family\'s page, the office and the CSV say so', async () => {
+    const placed = await orderWith([{ variantId: S(), quantity: 2 }, { variantId: hoodie.v['One size'], quantity: 1 }], {}, { code: CODE('10') });
+    expectEqual(placed.res.status, 201, 'the order');
+    coded = placed.order;
+    expectEqual([coded.discount_code, coded.discount_cents, coded.subtotal_cents, coded.tax_cents, coded.total_cents], [CODE('10'), 560, 9540, 655, 10195], 'the order');
+    const cl = await q('SELECT cl.amount_cents, cl.tax_cents FROM charge_lines cl JOIN charges c ON c.charge_id = cl.charge_id WHERE c.shop_order_id = $1 ORDER BY cl.sort_order', [coded.order_id]);
+    const charge = await one('SELECT amount_cents FROM charges WHERE shop_order_id = $1', [coded.order_id]);
+    expectEqual([cl.map((x) => x.amount_cents), cl.reduce((t, x) => t + x.amount_cents, 0) + 655, charge.amount_cents], [[5040, 4500], 10195, 10195], 'the charge (5040 + 4500 + HST 655)');
+    const page = (await orderPage(coded.public_token)).data;
+    expectEqual([page.order.discountCents, page.order.discounts, page.order.items.map((i) => [i.amountCents, i.listAmountCents, i.discountLabel])], [560, [{ label: CODE('10'), cents: 560 }], [[5040, 5600, CODE('10')], [4500, null, null]]], 'the family\'s page');
+    const d = await api.ok('GET', op(coded), { as: 'office' });
+    expectEqual([d.discountCode, d.discountCents, d.lines[0].discountLabel], [CODE('10'), 560, CODE('10')], 'the office\'s order');
+    const csv = await api.call('GET', `/shop/orders.csv?q=${coded.order_number}`, { as: 'office' });
+    const rows = csv.text.trim().split('\r\n');
+    expect(rows[0].endsWith(',In bundle,List amount,Discount,Why,Code'), `the CSV's header: ${rows[0].slice(-60)}`);
+    expect(rows[1].endsWith(`,$56.00,$5.60,${CODE('10')},${CODE('10')}`) && rows[2].endsWith(`,$45.00,,,${CODE('10')}`), `the CSV's lines: ${rows.slice(1).map((x) => x.slice(-50)).join(' / ')}`);
+    expectEqual(await emailCount(coded.order_id, 'shop_order_received'), 1, 'the confirmation queued');
+    return `#${coded.order_number}: ${money(coded.total_cents)}, ${money(560)} off`;
+  });
+  await r.check('Tax included in the prices is worked out on what is paid (the staff price $20.00 holds HST $2.30)', async () => {
+    await api.ok('PUT', '/shop/settings', { body: { taxMode: 'included' }, as: 'office' });
+    try {
+      const qd = await quoted([{ variantId: S(), quantity: 1 }], { as: 'teacher' });
+      expectEqual([totalsOf(qd), qd.taxSummary.map((t) => [t.cents, t.included])], [[2800, 800, 2000, 230, 2000], [[230, true]]], 'the quote (2000 − round(2000 × 100000 / 113000))');
+      return `HST ${money(230)} inside ${money(2000)}`;
+    } finally {
+      await api.ok('PUT', '/shop/settings', { body: { taxMode: 'added' }, as: 'office' });
+    }
+  });
+  await r.check('A bundle takes the staff price and a code like any product; its items carry no price', async () => {
+    const made = await api.ok('POST', '/shop/products', { body: { name: QA('Scarf pair'), kind: 'bundle' }, as: 'admin' });
+    state.products.push(made.productId);
+    await api.ok('PATCH', pp(made.productId), { body: { priceCents: 7000, staffPriceCents: 6000, taxRateId: TAX.taxRateId }, as: 'admin' });
+    await api.ok('PUT', `${pp(made.productId)}/items`, { body: { items: [{ productId: scarf.productId, quantity: 2 }] }, as: 'admin' });
+    const pair = await api.ok('POST', `${pp(made.productId)}/status`, { body: { status: 'active' }, as: 'admin' });
+    const items = [{ variantId: pair.variants[0].variantId, quantity: 1 }];
+    // Staff 6000, then 10%: 5400 (HST 702), 6102.
+    expectEqual(totalsOf(await quoted(items, { code: CODE('10'), as: 'teacher' })), [7000, 1600, 5400, 702, 6102], 'staff and the code');
+    const placed = await orderWith(items, {}, { code: CODE('10') });
+    const ls = await q('SELECT kind, amount_cents, list_amount_cents, discount_label FROM shop_order_lines WHERE order_id = $1 ORDER BY sort_order', [placed.order.order_id]);
+    expectEqual(ls.map((l) => [l.kind, l.amount_cents, l.list_amount_cents, l.discount_label]), [['bundle', 6300, 7000, CODE('10')], ['part', 0, null, null]], 'a guest\'s order (7000 − 700)');
+    return `#${placed.order.order_number}`;
+  });
+  await r.check('Swapping a discounted line: the same price as before; a staff-price line also needs the same staff price; what was paid stays', async () => {
+    const d = await api.ok('GET', op(tomsOrder), { as: 'office' });
+    const lineId = d.lines[0].lineId;
+    const opts = await api.ok('GET', `${op(tomsOrder)}/swap-options/${lineId}`, { as: 'office' });
+    expectEqual(opts.options.map((o) => [o.label, o.samePrice]), [['M', true], ['L', false]], 'the options (L\'s own staff price is $22.00)');
+    const toL = await api.call('POST', `${op(tomsOrder)}/swap`, { body: { lineId, variantId: polo.v.L }, as: 'office' });
+    expect(toL.status === 409 && toL.code === 'DIFFERENT_PRICE', `to L: ${toL.status} ${toL.code}`);
+    const after = await api.ok('POST', `${op(tomsOrder)}/swap`, { body: { lineId, variantId: M() }, as: 'office' });
+    expectEqual([after.lines[0].sizeLabel, after.lines[0].amountCents, after.lines[0].listAmountCents, after.lines[0].discountLabel, after.totalCents], ['M', 4000, 5600, 'Staff price', 4520], 'the line after');
+    return `"${toL.message}"`;
+  });
+  await r.check('The counter: a code and "Staff price" for a staff member standing there; the sibling percent only for two of one family\'s children', async () => {
+    const counterQ = (body) => api.ok('POST', '/shop/orders/quote', { body, as: 'office' });
+    const staff = await counterQ({ items: [{ variantId: S(), quantity: 2 }], code: CODE('10'), staffPrice: true });
+    expectEqual(totalsOf(staff), [5600, 2000, 3600, 468, 4068], 'staff and the code');
+    const noor = STUDENTS.find((x) => x.name === 'Noor Haddad').studentId;
+    const zayd = STUDENTS.find((x) => x.name === 'Zayd Haddad').studentId;
+    const adam = STUDENTS.find((x) => x.name === 'Adam Brooks').studentId;
+    const items = [{ variantId: S(), quantity: 1, studentId: noor }, { variantId: S(), quantity: 2, studentId: zayd }];
+    const fam = await counterQ({ items });
+    // Zayd 5600 pays full; Noor 2800 − 280 = 2520.
+    expectEqual(offs(fam), [[2520, 2800, 280, 'Sibling 10%'], [5600, null, 0, null]], 'Noor and Zayd');
+    expectEqual((await counterQ({ items: [{ variantId: S(), quantity: 1, studentId: noor }, { variantId: S(), quantity: 2, studentId: adam }] })).discountCents, 0, 'Noor and Adam (another family)');
+    const res = await api.call('POST', '/shop/orders', {
+      as: 'office',
+      body: {
+        clientKey: crypto.randomUUID(), items: [{ variantId: S(), quantity: 2 }], buyer: { name: 'Staff Walk-in' }, handover: 'now', payment: { method: 'cash' },
+        code: CODE('10'), staffPrice: true, expectedTotalCents: 4068,
+      },
+    });
+    expectEqual([res.status, res.data && res.data.discountCode, res.data && res.data.discountCents, res.data && res.data.payment], [201, CODE('10'), 2000, 'paid'], 'the counter order');
+    return `#${res.data.orderNumber}: ${money(4068)}`;
+  });
+  await r.check('The office\'s Discount codes: newest first with uses, state and summary; one never used deletes; a used one only turns off; the orders that used it', async () => {
+    const { codes: listed } = await api.ok('GET', '/shop/discounts', { as: 'office' });
+    const mine = listed.filter((c) => c.code.startsWith(CODE('')));
+    expectEqual(mine[0].code, CODE('LAST'), 'newest first');
+    const ten = mine.find((c) => c.code === CODE('10'));
+    expect(ten.uses >= 3 && ten.state === 'on' && ten.summary === '10% off everything' && !ten.canDelete, `the 10% code: ${JSON.stringify({ uses: ten.uses, state: ten.state, summary: ten.summary })}`);
+    expectEqual(mine.find((c) => c.code === CODE('MIN')).summary, '$5.00 off everything, on orders of $50.00 or more', 'the smallest-order code\'s summary');
+    expectEqual(mine.find((c) => c.code === CODE('POLO')).summary, `15% off ${polo.name}`, 'the polo code\'s summary');
+    const twice = await api.call('POST', '/shop/discounts', { body: { code: CODE('10').toLowerCase(), kind: 'percent', percent: 5 }, as: 'office' });
+    expect(twice.status === 409 && twice.code === 'CODE_EXISTS' && twice.message === `You already have a code called ${CODE('10')}.`, `twice: ${twice.status} ${twice.message}`);
+    const used = await api.call('DELETE', `/shop/discounts/${ten.codeId}`, { as: 'office' });
+    expect(used.status === 409 && used.code === 'USED' && used.message === 'This code has been used, so it can only be turned off.', `deleting a used one: ${used.status} ${used.message}`);
+    const orders = await api.ok('GET', `/shop/discounts/${ten.codeId}/orders`, { as: 'office' });
+    expect(orders.orders.some((o) => o.orderId === coded.order_id && o.discountCents === 560), 'the order isn\'t in its list');
+    const theirs = await api.ok('GET', '/shop/discounts', { as: 'otherAdmin' });
+    expect(!theirs.codes.some((c) => c.codeId === ten.codeId), 'the other school sees this school\'s code');
+    expectEqual((await api.call('GET', '/shop/discounts', { as: 'teacher' })).status, 403, 'a teacher without Shop');
+    return `${mine.length} codes this run; "${used.message}"`;
+  });
+  await r.check('A discounted card order: Stripe takes what is paid; a full refund gives back what was paid', async () => {
+    if (!state.stripe) throw new Skip('no Stripe sandbox in qa.env');
+    if (!state.chrome) throw new Skip('Chrome couldn\'t start earlier in this run');
+    const placed = await orderWith([{ variantId: S(), quantity: 2 }], { method: 'card', ui: 'hosted' }, { code: CODE('10') });
+    let sessionId;
+    try {
+      sessionId = await payOnStripePage(placed.res.data.payment.url, { frontendUrl: cfg.webUrl, headless: cfg.headless, screenshot: path.join(cfg.outDir, 'api-stripe-discount.png') });
+    } catch (error) {
+      if (error.noChrome) throw new Skip(error.message);
+      throw error;
+    }
+    await orderPage(placed.order.public_token, { sessionId });
+    const charge = await one('SELECT charge_id, amount_cents, amount_paid_cents FROM charges WHERE shop_order_id = $1', [placed.order.order_id]);
+    // 5040 + HST 655 = 5695.
+    expectEqual([charge.amount_cents, charge.amount_paid_cents], [5695, 5695], 'paid');
+    const c = await api.ok('POST', `/payments/charges/${charge.charge_id}/refund`, { body: { note: 'Returned', restock: true }, as: 'finance' });
+    expectEqual([c.status, c.amountRefundedCents], ['refunded', 5695], 'refunded');
+    return `#${placed.order.order_number}: ${money(5695)} paid and refunded`;
+  });
+
+  // This run's codes: deleted when never used, else turned off. The sibling percent goes back with the settings at the end.
+  for (const c of codes) {
+    const del = await api.call('DELETE', `/shop/discounts/${c.codeId}`, { as: 'office' });
+    if (del.status === 409) await api.call('PATCH', `/shop/discounts/${c.codeId}`, { body: { active: false }, as: 'office' });
+  }
+  await api.call('PUT', '/shop/settings', { body: { siblingPercent: null }, as: 'office' });
+}
+
 async function emailSummary() {
-  r.section('17. Emails queued in this run');
+  r.section('18. Emails queued in this run');
   await r.check('Every kind of shop email was queued (none is ever delivered by the kit)', async () => {
     const rows = await q(`SELECT kind, count(*)::int AS n FROM email_outbox WHERE school = $1 AND created_at >= $2
       AND (kind LIKE 'shop_%' OR kind IN ('payment_receipt', 'payment_refund')) GROUP BY kind ORDER BY kind`, [SCHOOL.code, state.startedAt]);
@@ -1921,7 +2259,7 @@ async function cleanUp() {
       body: {
         name: b.name, intro: b.intro, closedMessage: b.closedMessage, whoCanOrder: b.whoCanOrder, offerPickup: b.offerPickup, offerSendHome: b.offerSendHome,
         pickupNote: b.pickupNote, allowOffline: b.allowOffline, holdDays: b.holdDays, notifyMode: b.notifyMode, notifyExtraEmails: b.notifyExtraEmails, taxMode: b.taxMode,
-        lowStockAlerts: b.lowStockAlerts ?? true, lowStockAt: b.lowStockAt ?? 3,
+        lowStockAlerts: b.lowStockAlerts ?? true, lowStockAt: b.lowStockAt ?? 3, siblingPercent: b.siblingPercent ?? null,
       },
     });
     const open = await api.call('PUT', '/shop/settings', { body: { isOpen: b.isOpen }, as: 'admin' });
@@ -1931,6 +2269,8 @@ async function cleanUp() {
     await db.query('DELETE FROM parent_students WHERE parent_id = $1', [state.tempParent]);
     await db.query('DELETE FROM users WHERE user_id = $1', [state.tempParent]).catch(() => {});
   }
+  // Slice 8: the teacher's links to two students (a teacher who is also a parent), if a check stopped before taking them away.
+  await db.query('DELETE FROM parent_students WHERE parent_id = $1', [person('teacher').userId]).catch(() => {});
   r.write(`This run's products (named "QA ${RUN} …") are archived; the shop's settings are as they were${state.settingsBefore && state.settingsBefore.isOpen ? '' : ' (closed)'}. Its orders stay in Orders and Finance → Payments.`);
 }
 
@@ -1945,7 +2285,7 @@ async function main() {
   }
   const sections = [
     catalogue, opening, storefront, quotes, orders, office, refunds, timedJobs, families, permissions, banner, lowStock, handout, counterSales, optionsAndLimits,
-    bundlesSlice, emailSummary,
+    bundlesSlice, discountsSlice, emailSummary,
   ];
   for (const section of sections) {
     try {

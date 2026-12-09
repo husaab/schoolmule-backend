@@ -33,6 +33,10 @@
 //     in bundles). An item of a bundle swaps to another combination of the
 //     same product, in stock or not counted, whatever its price (the bundle
 //     carries the price); the bundle's own line can't be swapped.
+//   - A discounted line (slice 8) swaps by the same rule, on ordinary unit
+//     prices; one that had a staff price also needs the same staff price
+//     (officeOrders.samePriceAs). What was paid and what came off stay as
+//     they were: the line's amounts and its charge line's are not touched.
 
 const db = require('../../config/database');
 const logger = require('../../logger');
@@ -49,7 +53,9 @@ const {
   ShopError, inTransaction, optionalText, isUuid,
 } = require('./common');
 
-const { livemodeOf, NOT_FOUND, LINE_NOT_FOUND } = officeOrders;
+const {
+  livemodeOf, NOT_FOUND, LINE_NOT_FOUND, samePriceAs,
+} = officeOrders;
 const MAX_BULK = 100;
 const MAX_OFFICE_NOTE = 1000;
 const MAX_CANCEL_NOTE = 500;
@@ -284,7 +290,8 @@ async function swap({ school, orderId, body = {}, user }) {
       }
       // An item of a bundle has no price of its own: the bundle's is the same whatever its size.
       const part = line.kind === 'part';
-      if (!part && target.price_cents !== line.unit_price_cents) throw new ShopError(409, MESSAGES.differentPrice, 'DIFFERENT_PRICE');
+      const { rows: [from] } = line.variant_id ? await tx.query(officeQ.selectVariant, [line.variant_id, school]) : { rows: [] };
+      if (!samePriceAs(line, target, from)) throw new ShopError(409, MESSAGES.differentPrice, 'DIFFERENT_PRICE');
 
       // The new size takes the line's quantity; the old one gets back what the order holds of it. Sizes in id order.
       const { rows: held } = await tx.query(q.selectHeldStock, [o.order_id]);

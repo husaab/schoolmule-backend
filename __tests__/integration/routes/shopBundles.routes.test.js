@@ -595,6 +595,7 @@ describe('an order with bundles', () => {
     expect(page.order.items).toEqual([
       {
         name: 'Grade 1 starter kit', sizeLabel: null, quantity: 1, unitPriceCents: 7000, amountCents: 7000, thumbUrl: null, studentName: 'Aisha Khan', handedOver: 0, kind: 'bundle',
+        listAmountCents: null, discountCents: 0, discountLabel: null,
         parts: [
           {
             name: 'Polo shirt', sizeLabel: 'Youth S', quantity: 1, handedOver: 0, thumbUrl: null,
@@ -609,6 +610,7 @@ describe('an order with bundles', () => {
       },
       {
         name: 'Polo shirt', sizeLabel: 'Youth S', quantity: 1, unitPriceCents: 2800, amountCents: 2800, thumbUrl: null, studentName: 'Aisha Khan', handedOver: 0, kind: 'item',
+        listAmountCents: null, discountCents: 0, discountLabel: null,
       },
     ]);
     expect(page.lines.map((l) => [l.label, l.quantity, l.amountCents])).toEqual([['Grade 1 starter kit', 1, 7000], ['Polo shirt · Youth S', 1, 2800]]);
@@ -769,7 +771,8 @@ describe('totals, CSVs and emails', () => {
     expect(totalsCsv.text.split('\r\n').slice(-4)).toEqual(['', 'Bundle,,Sold,,,Amount', 'Grade 1 starter kit,,2,,,$140.00', '']);
 
     const [header, ...rows] = csvRows((await admin('get', '/api/shop/orders.csv')).text);
-    expect([header.length, header.pop()]).toEqual([24, 'In bundle']);
+    // Slice 8 adds "List amount", "Discount", "Why" and "Code" after "In bundle".
+    expect([header.length, header[23], header.slice(24)]).toEqual([28, 'In bundle', ['List amount', 'Discount', 'Why', 'Code']]);
     expect(rows.map((r) => [r[8], r[9], r[10], r[13], r[23]])).toEqual([
       ['Grade 1 starter kit', '', '2', '$140.00', ''],
       ['Polo shirt', 'Youth S', '2', '$0.00', 'Grade 1 starter kit'],

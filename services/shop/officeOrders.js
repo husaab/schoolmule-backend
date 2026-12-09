@@ -21,6 +21,14 @@
 //     its own line has nothing to swap to. Totals by item count its items
 //     under their own products and sizes, and list the bundles sold
 //     (`bundles`); the orders CSV says the bundle beside each of its items.
+//   - Discounts (slice 8): a line's amount is what was paid for it, its unit
+//     price the ordinary one. A line with a staff price swaps only to a
+//     combination of the same ordinary price and the same staff price (its
+//     own, else the product's, as both are now); a line with the sibling
+//     percent or a code keeps what came off (the same ordinary price comes
+//     to the same reduction). The orders CSV adds what each line would have
+//     cost, what came off and why, and the order's code; totals by item are
+//     what was paid.
 
 const db = require('../../config/database');
 const officeQ = require('../../queries/shopOffice.queries');
@@ -29,6 +37,7 @@ const charges = require('../payments/charges');
 const { formatCents } = require('../payments/paymentField');
 const view = require('./officeView');
 const { DEFAULTS, displayNameOf, lowMarkOf } = require('./settings');
+const { STAFF_LABEL } = require('./discounts');
 const { ShopError, isUuid, torontoDate } = require('./common');
 
 const PAGE = 50;
@@ -145,17 +154,34 @@ function swapStock(stockQty, needed, mark = DEFAULTS.low_stock_at) {
   return stockQty <= mark ? 'low' : 'in';
 }
 
+/** Did a staff price come off this order line (slice 8)? */
+const hadStaffPrice = (line) => String(line.discount_label || '').split(' + ').includes(STAFF_LABEL);
+
+/** A combination's staff price as staff pay it ({ price_cents, staff_price_cents }, each its own else its product's): null when it isn't lower. */
+const staffPaid = (v) => (v && v.staff_price_cents != null && v.price_cents != null && v.staff_price_cents < v.price_cents ? v.staff_price_cents : null);
+
+/**
+ * Can `line` be swapped to `target` without changing what it costs? The same
+ * ordinary unit price; and for a line that had a staff price (slice 8), the
+ * same staff price as its own combination has now (`from`). An item of a
+ * bundle has no price of its own: always.
+ */
+function samePriceAs(line, target, from) {
+  if (line.kind === 'part') return true;
+  if (target.price_cents == null || target.price_cents !== line.unit_price_cents) return false;
+  return !hadStaffPrice(line) || staffPaid(target) === staffPaid(from);
+}
+
 /** GET /api/shop/orders/:orderId/swap-options/:lineId: the product's other sizes (combinations), each with whether it can be chosen. */
 async function swapOptions(school, orderId, lineId) {
   const { lines } = await orderAndLines(school, orderId);
   const line = isUuid(lineId) ? lines.find((l) => l.line_id === lineId.toLowerCase()) : null;
   if (!line) throw new ShopError(404, LINE_NOT_FOUND);
   if (!line.product_id || line.kind === 'bundle') return { options: [] };
-  // An item of a bundle has no price of its own: any of its product's combinations will do.
-  const part = line.kind === 'part';
-  const [{ rows }, mark] = await Promise.all([
+  const [{ rows }, mark, { rows: [from] }] = await Promise.all([
     db.query(officeQ.selectSwapOptions, [line.product_id, line.variant_id, school]),
     lowMark(school),
+    line.variant_id ? db.query(officeQ.selectVariant, [line.variant_id, school]) : { rows: [] },
   ]);
   return {
     options: rows.map((v) => ({
@@ -164,7 +190,7 @@ async function swapOptions(school, orderId, lineId) {
       optionValues: v.option_values || [],
       stock: swapStock(v.stock_qty, line.quantity, mark),
       left: v.stock_qty ?? null,
-      samePrice: part || (v.price_cents != null && v.price_cents === line.unit_price_cents),
+      samePrice: samePriceAs(line, v, from),
     })),
   };
 }
@@ -216,12 +242,17 @@ const ORDER_HEADER = [
   'Order', 'Placed', 'Status', 'Payment', 'Buyer', 'Email', 'Phone', 'For', 'Item', 'Size', 'Quantity', 'Handed over',
   'Unit price', 'Amount', 'Student', 'Grade', 'Getting it', 'Order total', 'Still owed', 'Family note', 'Office note',
   'Placed at', 'Placed by', 'In bundle',
+  // Slice 8: what the line would have cost, what came off and why, and the order's code.
+  'List amount', 'Discount', 'Why', 'Code',
 ];
 
 /**
  * GET /api/shop/orders.csv?status&q&from&to: one row per order line. A
  * bundle's own line is a row with its price; each of its items a row of
- * its own (no price) with the bundle's name in "In bundle".
+ * its own (no price) with the bundle's name in "In bundle". "Amount" is what
+ * was paid for the line; "List amount" what it would have cost, "Discount"
+ * and "Why" what came off (empty for nothing), "Code" the order's code. A
+ * staff member's own order says "Staff" under "For" and "Student".
  */
 async function ordersCsv(school, query = {}) {
   const from = dayParam(query.from, 'start');
@@ -250,7 +281,7 @@ async function ordersCsv(school, query = {}) {
         l.handedOver || 0,
         formatCents(l.unitPriceCents),
         formatCents(l.amountCents),
-        l.studentName || r.student_name || '',
+        l.studentName || r.student_name || (row.staffOrder ? view.STAFF_WORD : ''),
         l.studentName ? l.studentGrade || '' : r.student_grade || '',
         r.fulfilment === 'pickup' ? 'Pickup' : 'Sent home',
         formatCents(r.total_cents),
@@ -260,6 +291,10 @@ async function ordersCsv(school, query = {}) {
         row.channel === 'counter' ? 'Counter' : 'Online',
         row.placedBy || '',
         l.kind === 'part' ? bundleNames.get(l.parentLineId) || '' : '',
+        l.kind === 'part' ? '' : formatCents(l.listAmountCents ?? l.amountCents),
+        l.discountCents ? formatCents(l.discountCents) : '',
+        l.discountLabel || '',
+        r.discount_code || '',
       ]);
     }
   }
@@ -351,6 +386,8 @@ module.exports = {
   csvCell,
   toCsv,
   swapStock,
+  samePriceAs,
+  hadStaffPrice,
   NOT_FOUND,
   LINE_NOT_FOUND,
   PAGE,

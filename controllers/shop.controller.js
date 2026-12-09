@@ -1,7 +1,7 @@
 // controllers/shop.controller.js
 //
 // HTTP surface for the School Shop's catalogue (services/shop): settings,
-// categories, products, sizes, photos and stock. Everything here needs the
+// categories, products, sizes, photos, stock and (slice 8) discount codes. Everything here needs the
 // `shop` permission (routes/shop.routes.js). The school always comes from
 // the token. Product photos on local disk (development only) are served by
 // localImage, without a token (routes/shopLocalImages.routes.js).
@@ -20,6 +20,7 @@ const photos = require('../services/shop/photos');
 const stock = require('../services/shop/stock');
 const images = require('../services/shop/images');
 const imageStore = require('../services/shop/imageStore');
+const discountCodes = require('../services/shop/discountCodes');
 
 function fail(res, error, action, req) {
   if (error instanceof ShopError || error instanceof ChargeError) {
@@ -128,6 +129,14 @@ const localImage = (req, res) => {
 
 const getQr = handle('shop QR code', (c) => settings.qr(c.school));
 
+// ─── Discount codes (slice 8) ────────────────────────────────────────
+
+const listDiscounts = handle('list discount codes', (c) => discountCodes.list(c.school));
+const createDiscount = handle('discount code added', (c) => discountCodes.create(c), { status: 201, log: true });
+const updateDiscount = handle('discount code changed', (c, p) => discountCodes.update({ ...c, codeId: p.codeId }), { log: true });
+const deleteDiscount = handle('discount code deleted', (c, p) => discountCodes.remove({ ...c, codeId: p.codeId }), { log: true });
+const discountOrders = handle('discount code orders', (c, p) => discountCodes.orders(c.school, p.codeId));
+
 module.exports = {
   handle, fail,
   getSettings, updateSettings, getQr, setBanner, removeBanner,
@@ -136,4 +145,5 @@ module.exports = {
   receivePhoto, addPhoto, updatePhoto, deletePhoto, orderPhotos,
   listStock, adjustStock, stockHistory, getSummary,
   localImage,
+  listDiscounts, createDiscount, updateDiscount, deleteDiscount, discountOrders,
 };

@@ -38,12 +38,26 @@
 //     size, in the same one update per size in id order; low stock and sold
 //     counts follow them. The charge has one line per item or bundle line
 //     (its sort_order the order line's), none for the parts.
+//   - Discounts (slice 8): every line is priced with its reductions
+//     (pricing.js); its `amount_cents`, and its charge line's, is what is paid,
+//     with its tax worked out on that, and `unit_price_cents` the ordinary
+//     price. The order keeps the code (its id, and its text as it was), what
+//     came off (all lines), and, in its `placed` history, what came off per
+//     reason (`discounts`). A code the order names is checked again inside the
+//     transaction under its lock (pricing.js, discountCodes.js): if it can't be
+//     used now, nothing is saved and the fresh quote comes back
+//     (CART_CHANGED), so two orders can't both take a code's last use.
+//   - A staff member ordering as themselves (slice 8; signed in with a staff
+//     account of the school, not in the parent view) needs no student: the
+//     order is theirs (staff_user_id) and the office reads it as "Staff".
 //
 // Counter sales (slice 5, POST /api/shop/orders) go through the same
 // saveOrder: the office sells to someone in front of them. The counter's
 // pricing (pricing.js `counter`: open or closed, no families-only, no
 // order-by date, no most per order, no grades or limits per student or
-// family; stock still counts), always a
+// family; stock still counts; slice 8: a code, "Staff price" ticked, and the
+// sibling percent only when the order names more than one of a found
+// family's children), always a
 // pay-at-the-office order (channel 'counter', placed_by the staff member),
 // and in the same transaction: cash, a cheque or other through the ledger
 // (charges.recordOfflineIn), and "taking it now" handing every line over.
@@ -69,6 +83,7 @@ const { HOLD_MINUTES } = require('./lifecycle');
 const { orderTitle } = require('./orderView');
 const officeOrders = require('./officeOrders');
 const fulfilment = require('./fulfilment');
+const discountCodes = require('./discountCodes');
 const {
   ShopError, inTransaction, plain, isUuid,
 } = require('./common');
@@ -95,6 +110,7 @@ const MESSAGES = Object.freeze({
   noCards: "Your school isn't taking card payments right now.",
   studentNotFound: "That student wasn't found.",
   tooMuch: (total) => `That's more than the total. It comes to ${formatCents(total)}.`,
+  staffPrice: 'Say whether it is at the staff price.',
 });
 
 /** How the counter is paid: cash, a cheque or other now; a card on their phone; or later at the office. */
@@ -137,6 +153,8 @@ function cleanOrder(body, settings) {
     items: cleanItems(body.items, { withStudents: true }),
     ui: body.ui === 'embedded' ? 'embedded' : 'hosted',
     expectedTotalCents: body.expectedTotalCents,
+    // Slice 8: the code as typed (checked when the cart is priced).
+    code: body.code ?? null,
   };
 }
 
@@ -253,10 +271,12 @@ async function finishAtCounter(tx, { order, charge, counter, livemode }) {
 /**
  * Everything the order saves, inside its transaction. `counter` (a counter
  * sale) is { user, handover, payment, officeNote }; `family` the signed-in
- * parent's { parentId, children } (limits per student or family).
+ * parent's { parentId, children } (limits per student or family). Slice 8:
+ * `discount` is { codeFamily, siblings } (pricing.priceCart's), and
+ * `staffUserId` the staff member whose own order it is.
  */
 async function saveOrder(tx, {
-  school, settings, viewer, clean, guestStudent, parent, pay, clientKey, counter = null, family = null,
+  school, settings, viewer, clean, guestStudent, parent, pay, clientKey, counter = null, family = null, discount = {}, staffUserId = null,
 }) {
   // A second request with the same key waits here for the first, then answers with its order.
   await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`shop-order:${school.school_code}:${clientKey}`]);
@@ -264,9 +284,21 @@ async function saveOrder(tx, {
   if (existing) return { existing };
 
   const priced = await priceCart(tx, {
-    school: school.school_code, settings, viewer, items: clean.items, counter: Boolean(counter), family, lockLimits: !counter,
+    school: school.school_code,
+    settings,
+    viewer,
+    items: clean.items,
+    counter: Boolean(counter),
+    family,
+    lockLimits: !counter,
+    code: clean.code,
+    codeFamily: discount.codeFamily || null,
+    siblings: discount.siblings || [],
+    lockCode: true,
   });
-  if (!priced.quote.canOrder || priced.quote.totalCents !== clean.expectedTotalCents) {
+  // A code the order names must still apply (its last use may have just gone), like any change to the total.
+  const codeRefused = Boolean(priced.quote.code && !priced.quote.code.applied);
+  if (!priced.quote.canOrder || codeRefused || priced.quote.totalCents !== clean.expectedTotalCents) {
     throw new ShopError(409, MESSAGES.cartChanged, 'CART_CHANGED', { quote: priced.quote });
   }
   if (counter) checkCounterAmount(counter.payment, priced.quote.totalCents);
@@ -303,6 +335,7 @@ async function saveOrder(tx, {
     guestStudent ? guestStudent.name : null, guestStudent ? guestStudent.grade : null, clean.note, settings.tax_mode,
     quote.subtotalCents, quote.taxCents, quote.totalCents, card ? HOLD_MINUTES : null, card ? null : settings.hold_days,
     counter ? 'counter' : 'online', staffId, counter ? counter.officeNote : null,
+    priced.codeRow ? priced.codeRow.code_id : null, priced.codeRow ? priced.codeRow.code : null, quote.discountCents, staffUserId,
   ]);
   for (const t of taken) {
     await tx.query(q.insertOrderMovement, [school.school_code, t.variantId, -t.quantity, t.left, 'order', orderId, staffId]);
@@ -327,6 +360,7 @@ async function saveOrder(tx, {
       orderId, l.row.product_id, l.row.variant_id, l.row.product_name, sizeLabel, l.row.thumb_path, l.unitPriceCents,
       l.quote.quantity, l.quote.amountCents, l.tax.taxCents, l.tax.taxName, l.tax.taxRateMilli, l.tax.taxIncluded,
       l.child?.studentId || null, l.child?.name || null, at, lineId, l.parts ? 'bundle' : 'item', null,
+      l.quote.listAmountCents, l.quote.discountCents, l.quote.discountLabel,
     ]);
     // The charge's line shares the order line's place (a swap finds it by it).
     await tx.query(chargeQueries.insertLine, charges.lineParams(charge.charge_id, {
@@ -343,6 +377,7 @@ async function saveOrder(tx, {
         orderId, p.row.product_id, p.row.variant_id, p.row.product_name, p.row.has_sizes ? p.row.label : null, p.row.thumb_path, 0,
         p.perBundle * l.quote.quantity, 0, 0, null, null, false,
         l.child?.studentId || null, l.child?.name || null, sortOrder, crypto.randomUUID(), 'part', lineId,
+        null, 0, null,
       ]);
       sortOrder += 1;
     }
@@ -352,6 +387,9 @@ async function saveOrder(tx, {
     method: clean.method, totalCents: quote.totalCents, items: thingsOn(lines),
     ...(counter ? { channel: 'counter' } : {}),
     ...(card && low.length ? { lowStock: low } : {}),
+    // What came off, per reason (the order and its lines keep the totals).
+    ...(quote.discounts.length ? { discounts: quote.discounts } : {}),
+    ...(priced.codeRow ? { code: priced.codeRow.code } : {}),
   }), staffId]);
   if (!card) {
     await orderEmails.queueOrderEmails(tx, order);
@@ -365,10 +403,13 @@ async function saveOrder(tx, {
 /**
  * POST /api/shop/public/:schoolSlug/orders.
  * `school` { school_code, name, slug }; `parent` the signed-in parent's token
- * (or null) and `children` theirs at this school this year.
+ * (or null) and `children` theirs at this school this year; `staff` the
+ * staff member signed in (slice 8, shopPublic.controller staffOf), or null.
  * @returns {{ status: 201|200, data: PlacedOrder }}
  */
-async function placeOrder({ school, body = {}, parent = null, children = [] }) {
+async function placeOrder({
+  school, body = {}, parent = null, children = [], staff = null,
+}) {
   const clientKey = String(body.clientKey || '');
   if (!isUuid(clientKey)) throw new ShopError(400, MESSAGES.clientKey);
   const ui = body.ui === 'embedded' ? 'embedded' : 'hosted';
@@ -379,20 +420,27 @@ async function placeOrder({ school, body = {}, parent = null, children = [] }) {
   if (!settings.is_open) throw new ShopError(403, MESSAGES.closed, 'SHOP_CLOSED');
   const clean = cleanOrder(body, settings);
   const signedIn = Boolean(parent) && children.length > 0;
+  // A staff member ordering as themselves: no student, the order is theirs.
+  const ownStaff = !signedIn && Boolean(staff);
   clean.items = assignChildren(clean.items, { parent, children });
-  const guestStudent = signedIn ? null : cleanStudent(body.student);
+  const guestStudent = signedIn || ownStaff ? null : cleanStudent(body.student);
 
   const pay = await charges.availability(school.school_code);
   if ((clean.method === 'card' && !pay.online) || (clean.method === 'office' && !settings.allow_offline)) {
     throw new ShopError(409, MESSAGES.noWayToPay, 'PAYMENTS_UNAVAILABLE');
   }
 
-  const viewer = { signedIn };
+  const viewer = { signedIn, staff: Boolean(staff), canSwitchToParent: ownStaff && staff.children.length > 0 };
   const family = signedIn ? { parentId: parent.userId, children } : null;
+  const childIds = children.map((c) => c.studentId);
+  let discount = { siblings: [], codeFamily: null };
+  if (signedIn) discount = { siblings: childIds, codeFamily: { parentIds: [parent.userId], studentIds: childIds } };
+  else if (ownStaff) discount = { siblings: [], codeFamily: { parentIds: [staff.userId], studentIds: staff.children.map((c) => c.studentId) } };
   let saved;
   try {
     saved = await inTransaction((tx) => saveOrder(tx, {
-      school, settings, viewer, clean, guestStudent, parent: signedIn ? parent : null, pay, clientKey, family,
+      school, settings, viewer, clean, guestStudent, parent: signedIn ? parent : null, pay, clientKey, family, discount,
+      staffUserId: ownStaff ? staff.userId : null,
     }));
   } catch (error) {
     // The same key placed an order at the same moment: that one is the answer.
@@ -401,7 +449,7 @@ async function placeOrder({ school, body = {}, parent = null, children = [] }) {
     if (error instanceof ShopError && error.code === 'OUT_OF_STOCK') {
       error.data = {
         quote: (await priceCart(db, {
-          school: school.school_code, settings, viewer, items: clean.items, family,
+          school: school.school_code, settings, viewer, items: clean.items, family, code: clean.code, ...discount,
         })).quote,
       };
     }
@@ -442,6 +490,7 @@ function cleanCounterOrder(body) {
     payment.note = optional(pay.note, 500, 'Keep the payment note to 500 characters.');
   }
   if (!Array.isArray(body.items) || body.items.length === 0) throw new ShopError(400, MESSAGES.counterEmpty);
+  if (body.staffPrice != null && typeof body.staffPrice !== 'boolean') throw new ShopError(400, MESSAGES.staffPrice);
   const typed = asObject(body.student);
   const student = plain(typed.name)
     ? {
@@ -457,6 +506,9 @@ function cleanCounterOrder(body) {
     payment,
     items: cleanItems(body.items, { withStudents: true, counter: true }),
     expectedTotalCents: body.expectedTotalCents,
+    // Slice 8: a code, and "Staff price" for a staff member standing there.
+    code: body.code ?? null,
+    staffPrice: body.staffPrice === true,
   };
 }
 
@@ -482,6 +534,17 @@ async function counterChildren(school, items, { strict = true } = {}) {
 }
 
 /**
+ * What a counter order's discounts count against (slice 8): the sibling
+ * percent's family (only when the order names more than one child of one
+ * found family) and "once per family" (the students named, and their linked
+ * parents).
+ */
+async function counterDiscount(byId) {
+  const { siblings, family } = await discountCodes.counterFamily([...byId.values()]);
+  return { siblings, codeFamily: family };
+}
+
+/**
  * Who a counter order is for: the school's students named on its lines (a
  * line without one is the only student's, when one is named), else the
  * typed student, else the buyer. Answers the order as saveOrder takes it
@@ -500,21 +563,24 @@ async function whoItIsFor(school, counter) {
       method: 'office',
       items,
       expectedTotalCents: counter.expectedTotalCents,
+      code: counter.code,
     },
     student,
+    discount: await counterDiscount(byId),
   };
 }
 
 /**
- * POST /api/shop/orders/quote { items }: ShopQuote by the counter's rules
- * (open or closed). Items may name a student (`studentId`), as the counter
- * order's do: the same size for two students is two lines.
+ * POST /api/shop/orders/quote { items, code?, staffPrice? }: ShopQuote by the
+ * counter's rules (open or closed). Items may name a student (`studentId`),
+ * as the counter order's do: the same size for two students is two lines.
  */
 async function counterQuote({ school, body = {} }) {
-  const { items } = await counterChildren(school, cleanItems(body.items ?? [], { withStudents: true, counter: true }), { strict: false });
-  const settings = await settingsOf(school);
+  if (body.staffPrice != null && typeof body.staffPrice !== 'boolean') throw new ShopError(400, MESSAGES.staffPrice);
+  const { items, byId } = await counterChildren(school, cleanItems(body.items ?? [], { withStudents: true, counter: true }), { strict: false });
+  const [settings, discount] = await Promise.all([settingsOf(school), counterDiscount(byId)]);
   return (await priceCart(db, {
-    school, settings, viewer: { signedIn: true }, items, counter: true,
+    school, settings, viewer: { signedIn: true, staff: body.staffPrice === true }, items, counter: true, code: body.code ?? null, ...discount,
   })).quote;
 }
 
@@ -539,7 +605,7 @@ async function placeCounterOrder({ school, body = {}, user }) {
   if (counter.payment.method === 'card_link' && !pay.online) throw new ShopError(409, MESSAGES.noCards, 'PAYMENTS_UNAVAILABLE');
 
   const shop = { school_code: school, name: schoolRow?.name || null };
-  const viewer = { signedIn: true };
+  const viewer = { signedIn: true, staff: counter.staffPrice };
   let saved;
   try {
     saved = await inTransaction((tx) => saveOrder(tx, {
@@ -554,6 +620,7 @@ async function placeCounterOrder({ school, body = {}, user }) {
       counter: {
         user, handover: counter.handover, payment: counter.payment, officeNote: counter.officeNote,
       },
+      discount: who.discount,
     }));
   } catch (error) {
     const { rows: [raced] } = await db.query(q.selectOrderByClientKey, [school, clientKey]);
@@ -561,7 +628,7 @@ async function placeCounterOrder({ school, body = {}, user }) {
     if (error instanceof ShopError && error.code === 'OUT_OF_STOCK') {
       error.data = {
         quote: (await priceCart(db, {
-          school, settings, viewer, items: who.clean.items, counter: true,
+          school, settings, viewer, items: who.clean.items, counter: true, code: who.clean.code, ...who.discount,
         })).quote,
       };
     }

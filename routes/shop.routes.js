@@ -85,6 +85,13 @@ router.post('/orders/:orderId/payment', orders.recordPayment);
 router.post('/orders/:orderId/cancel', orders.cancel);
 router.post('/orders/:orderId/resend', orders.resend);
 
+// Discount codes (slice 8)
+router.get('/discounts', controller.listDiscounts);
+router.post('/discounts', controller.createDiscount);
+router.patch('/discounts/:codeId', controller.updateDiscount);
+router.delete('/discounts/:codeId', controller.deleteDiscount);
+router.get('/discounts/:codeId/orders', controller.discountOrders);
+
 // Counter sales: who an order is for
 router.get('/counter/people', orders.counterPeople);
 
