@@ -34,6 +34,9 @@
 // its charge when it is sent, and none goes for an order cancelled since
 // (except the cancellation itself). A sent email is written to the order's
 // history (email_sent); one sent again was written when it was asked for.
+//
+// A bundle (slice 7) reads as its name and price, with its items under it
+// ("2 × Polo shirt · Youth M"), and counts as its items in "3 items".
 
 const db = require('../../config/database');
 const logger = require('../../logger');
@@ -206,12 +209,40 @@ async function load(job) {
   };
 }
 
-/** "2 × Polo shirt, navy · Youth M (for Aisha)  $56.00", one per line. */
-const itemsHtml = (lines, { amounts = true } = {}) => lines.map((l) => {
-  const child = l.student_name ? ` (for ${escapeHtml(l.student_name)})` : '';
-  const amount = amounts ? ` &nbsp;${escapeHtml(formatCents(l.amount_cents))}` : '';
-  return `${l.quantity} × ${escapeHtml(lineLabel(l))}${child}${amount}`;
-}).join('<br>');
+/** A bundle's items, by its line's id (selectOrderLines rows). */
+function partsByBundle(lines) {
+  const parts = new Map();
+  for (const l of lines) {
+    if (l.kind !== 'part' || !l.parent_line_id) continue;
+    if (!parts.has(l.parent_line_id)) parts.set(l.parent_line_id, []);
+    parts.get(l.parent_line_id).push(l);
+  }
+  return parts;
+}
+
+/**
+ * "2 × Polo shirt, navy · Youth M (for Aisha)  $56.00", one per line; a
+ * bundle as "1 × Grade 1 starter kit (for Aisha)  $70.00" with its items
+ * under it, indented, each with how many.
+ */
+function itemsHtml(lines, { amounts = true } = {}) {
+  const parts = partsByBundle(lines);
+  const bundleIds = new Set(lines.filter((l) => l.kind === 'bundle').map((l) => l.line_id));
+  return lines
+    .filter((l) => !(l.kind === 'part' && bundleIds.has(l.parent_line_id)))
+    .map((l) => {
+      const child = l.student_name ? ` (for ${escapeHtml(l.student_name)})` : '';
+      const amount = amounts ? ` &nbsp;${escapeHtml(formatCents(l.amount_cents))}` : '';
+      const head = `${l.quantity} × ${escapeHtml(lineLabel(l))}${child}${amount}`;
+      if (l.kind !== 'bundle') return head;
+      const inside = (parts.get(l.line_id) || []).map((p) => `&nbsp;&nbsp;&nbsp;&nbsp;${p.quantity} × ${escapeHtml(lineLabel(p))}`);
+      return [head, ...inside].join('<br>');
+    })
+    .join('<br>');
+}
+
+/** How many things the order is (a bundle counts as its items). */
+const thingsOn = (lines) => lines.filter((l) => l.kind !== 'bundle').reduce((n, l) => n + l.quantity, 0);
 
 /** The order's tax, from its own lines: added (a row per rate) and included (one line each). */
 function taxRows(lines) {
@@ -370,7 +401,7 @@ const placedHandler = {
     const skip = skipIfCancelled(ctx);
     if (skip) return skip;
     const { order } = ctx;
-    const count = ctx.lines.reduce((n, l) => n + l.quantity, 0);
+    const count = thingsOn(ctx.lines);
     const subject = `New order #${order.order_number}: ${count} ${count === 1 ? 'item' : 'items'}, ${formatCents(order.total_cents)}`;
     const owed = owedOn(ctx.charge);
     const from = [order.buyer_name, order.buyer_email, order.buyer_phone].filter(Boolean).map(escapeHtml).join('<br>');

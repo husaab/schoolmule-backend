@@ -16,6 +16,11 @@
 //     or email, and a student's name.
 //   - Dates are days in school time (America/Toronto), YYYY-MM-DD.
 //   - A size is "low" at the school's own mark (shop_settings.low_stock_at).
+//   - A bundle (slice 7): its items' lines swap to any other combination of
+//     their product (the price is the bundle's, so samePrice is always true);
+//     its own line has nothing to swap to. Totals by item count its items
+//     under their own products and sizes, and list the bundles sold
+//     (`bundles`); the orders CSV says the bundle beside each of its items.
 
 const db = require('../../config/database');
 const officeQ = require('../../queries/shopOffice.queries');
@@ -145,7 +150,9 @@ async function swapOptions(school, orderId, lineId) {
   const { lines } = await orderAndLines(school, orderId);
   const line = isUuid(lineId) ? lines.find((l) => l.line_id === lineId.toLowerCase()) : null;
   if (!line) throw new ShopError(404, LINE_NOT_FOUND);
-  if (!line.product_id) return { options: [] };
+  if (!line.product_id || line.kind === 'bundle') return { options: [] };
+  // An item of a bundle has no price of its own: any of its product's combinations will do.
+  const part = line.kind === 'part';
   const [{ rows }, mark] = await Promise.all([
     db.query(officeQ.selectSwapOptions, [line.product_id, line.variant_id, school]),
     lowMark(school),
@@ -157,7 +164,7 @@ async function swapOptions(school, orderId, lineId) {
       optionValues: v.option_values || [],
       stock: swapStock(v.stock_qty, line.quantity, mark),
       left: v.stock_qty ?? null,
-      samePrice: v.price_cents != null && v.price_cents === line.unit_price_cents,
+      samePrice: part || (v.price_cents != null && v.price_cents === line.unit_price_cents),
     })),
   };
 }
@@ -208,10 +215,14 @@ const placedDay = (value) => new Date(value).toLocaleDateString('en-CA', { timeZ
 const ORDER_HEADER = [
   'Order', 'Placed', 'Status', 'Payment', 'Buyer', 'Email', 'Phone', 'For', 'Item', 'Size', 'Quantity', 'Handed over',
   'Unit price', 'Amount', 'Student', 'Grade', 'Getting it', 'Order total', 'Still owed', 'Family note', 'Office note',
-  'Placed at', 'Placed by',
+  'Placed at', 'Placed by', 'In bundle',
 ];
 
-/** GET /api/shop/orders.csv?status&q&from&to: one row per order line. */
+/**
+ * GET /api/shop/orders.csv?status&q&from&to: one row per order line. A
+ * bundle's own line is a row with its price; each of its items a row of
+ * its own (no price) with the bundle's name in "In bundle".
+ */
 async function ordersCsv(school, query = {}) {
   const from = dayParam(query.from, 'start');
   const to = dayParam(query.to, 'end');
@@ -222,6 +233,7 @@ async function ordersCsv(school, query = {}) {
   const out = [ORDER_HEADER];
   for (const r of rows) {
     const row = view.toRow(r);
+    const bundleNames = new Map(r.lines.filter((l) => l.kind === 'bundle').map((l) => [l.lineId, l.name]));
     for (const l of r.lines) {
       out.push([
         `#${r.order_number}`,
@@ -247,6 +259,7 @@ async function ordersCsv(school, query = {}) {
         r.office_note || '',
         row.channel === 'counter' ? 'Counter' : 'Online',
         row.placedBy || '',
+        l.kind === 'part' ? bundleNames.get(l.parentLineId) || '' : '',
       ]);
     }
   }
@@ -262,10 +275,17 @@ function rangeOf(query = {}) {
   return { from, to };
 }
 
-/** GET /api/shop/reports/items?from&to */
+/**
+ * GET /api/shop/reports/items?from&to: each product and size (a bundle's
+ * items under their own, amount 0), their totals, and the bundles sold.
+ */
 async function itemTotals(school, query = {}) {
   const { from, to } = rangeOf(query);
-  const { rows } = await db.query(officeQ.selectItemTotals, [school, livemodeOf(), from, to]);
+  const livemode = livemodeOf();
+  const [{ rows }, { rows: bundleRows }] = await Promise.all([
+    db.query(officeQ.selectItemTotals, [school, livemode, from, to]),
+    db.query(officeQ.selectBundleTotals, [school, livemode, from, to]),
+  ]);
   const items = rows.map((r) => ({
     productId: r.product_id,
     variantId: r.variant_id,
@@ -282,17 +302,29 @@ async function itemTotals(school, query = {}) {
     toHandOver: t.toHandOver + i.toHandOver,
     amountCents: t.amountCents + i.amountCents,
   }), { ordered: 0, handedOver: 0, toHandOver: 0, amountCents: 0 });
-  return { from, to, items, totals };
+  const bundles = bundleRows.map((r) => ({
+    productId: r.product_id, name: r.product_name, ordered: r.ordered, amountCents: r.amount_cents,
+  }));
+  return {
+    from, to, items, totals, bundles,
+  };
 }
 
 /** GET /api/shop/reports/items.csv?from&to */
 async function itemTotalsCsv(school, query = {}) {
-  const { from, to, items, totals } = await itemTotals(school, query);
+  const {
+    from, to, items, totals, bundles,
+  } = await itemTotals(school, query);
   const out = [
     ['Item', 'Size', 'Ordered', 'Handed over', 'Still to hand over', 'Amount'],
     ...items.map((i) => [i.name, i.sizeLabel || '', i.ordered, i.handedOver, i.toHandOver, formatCents(i.amountCents)]),
     ['Total', '', totals.ordered, totals.handedOver, totals.toHandOver, formatCents(totals.amountCents)],
   ];
+  // The bundles sold, after the items (their items are counted above, under their own products).
+  if (bundles.length) {
+    out.push([], ['Bundle', '', 'Sold', '', '', 'Amount']);
+    for (const b of bundles) out.push([b.name, '', b.ordered, '', '', formatCents(b.amountCents)]);
+  }
   return { filename: `shop-totals-${from}-to-${to}.csv`, csv: toCsv(out) };
 }
 

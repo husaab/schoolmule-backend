@@ -15,6 +15,7 @@ const banner = require('../services/shop/banner');
 const categories = require('../services/shop/categories');
 const catalog = require('../services/shop/catalog');
 const variants = require('../services/shop/variants');
+const bundleItems = require('../services/shop/bundleItems');
 const photos = require('../services/shop/photos');
 const stock = require('../services/shop/stock');
 const images = require('../services/shop/images');
@@ -74,6 +75,7 @@ const createProduct = handle('product added', (c) => catalog.createProduct(c), {
 const getProduct = handle('load product', (c, p) => catalog.getProduct(c.school, p.productId));
 const updateProduct = handle('product edited', (c, p) => catalog.updateProduct({ ...c, productId: p.productId }));
 const saveVariants = handle('sizes saved', (c, p) => variants.saveVariants({ ...c, productId: p.productId }));
+const saveBundleItems = handle('bundle items saved', (c, p) => bundleItems.saveItems({ ...c, productId: p.productId }), { log: true });
 const setStatus = handle('product status changed', (c, p) => catalog.setStatus({ ...c, productId: p.productId }), { log: true });
 const duplicateProduct = handle('product duplicated', (c, p) => catalog.duplicateProduct({ ...c, productId: p.productId }), { status: 201, log: true });
 const deleteProduct = handle('product deleted', (c, p) => catalog.deleteProduct({ ...c, productId: p.productId }), { log: true });
@@ -130,7 +132,7 @@ module.exports = {
   handle, fail,
   getSettings, updateSettings, getQr, setBanner, removeBanner,
   listCategories, createCategory, renameCategory, deleteCategory, orderCategories,
-  listProducts, createProduct, getProduct, updateProduct, saveVariants, setStatus, duplicateProduct, deleteProduct, orderProducts,
+  listProducts, createProduct, getProduct, updateProduct, saveVariants, saveBundleItems, setStatus, duplicateProduct, deleteProduct, orderProducts,
   receivePhoto, addPhoto, updatePhoto, deletePhoto, orderPhotos,
   listStock, adjustStock, stockHistory, getSummary,
   localImage,

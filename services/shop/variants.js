@@ -32,6 +32,9 @@
 // options' order (the first option's values outermost). A photo tied to a
 // choice follows a renamed choice or option, and is untied when its choice
 // is gone (options.retie).
+//
+// A bundle (slice 7) has no options of its own: its items do. Any body for
+// one is refused (409 IS_A_BUNDLE).
 
 const q = require('../../queries/shop.queries');
 const orderQueries = require('../../queries/shopOrders.queries');
@@ -48,6 +51,7 @@ const MAX_STOCK = 100000;
 const UNKNOWN_SIZE = "One of those sizes isn't part of this product. Reload the page and try again.";
 const UNKNOWN_COMBINATION = "One of those combinations isn't part of this product. Reload the page and try again.";
 const HAS_OPTIONS = 'This product has more than one option. Change its options on the website, or update the app.';
+const IS_A_BUNDLE = 'A bundle has no options of its own. Its items do.';
 
 /**
  * What happens to the sizes a save leaves out. One that has never been
@@ -243,6 +247,7 @@ async function retiePhotos(tx, productId, { before, after, kept }) {
 async function saveVariants({ school, productId, body = {}, user }) {
   await inTransaction(async (tx) => {
     const product = await catalog.lockProduct(tx, school, productId);
+    if (product.kind === 'bundle') throw new ShopError(409, IS_A_BUNDLE, 'IS_A_BUNDLE');
     const { rows: existing } = await tx.query(q.lockVariantsOf, [product.product_id]);
     const current = opts.optionsOf(product);
     const { options, plan, removed } = planOf(body, existing, current);
@@ -278,5 +283,5 @@ async function saveVariants({ school, productId, body = {}, user }) {
 }
 
 module.exports = {
-  saveVariants, removeVariants, MAX_SIZES, MAX_LABEL, MAX_STOCK, HAS_OPTIONS,
+  saveVariants, removeVariants, MAX_SIZES, MAX_LABEL, MAX_STOCK, HAS_OPTIONS, IS_A_BUNDLE,
 };

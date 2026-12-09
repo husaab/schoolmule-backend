@@ -16,6 +16,11 @@
 //     number per student or family: slice 6), in that order.
 //   - Its options list only the values that have a combination shown
 //     (slice 6), in the office's order.
+//   - A bundle (slice 7) shows with its items, each with what can be chosen
+//     (no hidden combination) and each combination's stock judged for one
+//     bundle. It is sold out when an item has no combination with enough
+//     stock for one, and it doesn't appear without a price or when an item
+//     is archived or has nothing to choose (it couldn't be ordered).
 
 const db = require('../../config/database');
 const q = require('../../queries/shop.queries');
@@ -24,7 +29,8 @@ const imageStore = require('./imageStore');
 const { DEFAULTS, displayNameOf, bannerOf } = require('./settings');
 const { ONE_SIZE, limitsOf } = require('./catalog');
 const { optionsOf, isLimited } = require('./options');
-const { stockView, mayOrder } = require('./pricing');
+const { stockView, mayOrder, MAX_LINE } = require('./pricing');
+const bundles = require('./bundles');
 const { torontoDate } = require('./common');
 const { PARENT_SHOP_PATH } = require('../../utils/appPaths');
 
@@ -40,10 +46,35 @@ async function settingsOf(school, conn = db) {
   return row || DEFAULTS;
 }
 
-function toPublicProduct(row, { images, variants, settings, viewer, today }) {
+/**
+ * A bundle's one variant as families see it: its price, sold out when an
+ * item can't make one, and the most bundles one order can take (its most per
+ * order, what an order line can hold of each item, and the best choices'
+ * stock).
+ */
+function bundleVariant(row, variant, items) {
+  const soldOut = items.some((i) => bundles.bestFor(i) < 1);
+  const most = Math.min(row.max_per_order, ...items.map((i) => Math.floor(MAX_LINE / i.quantity)), ...items.map(bundles.bestFor));
+  return {
+    variantId: variant.variant_id,
+    label: ONE_SIZE,
+    priceCents: variant.price_cents ?? row.price_cents,
+    stock: soldOut ? 'out' : 'in',
+    left: null,
+    maxQuantity: soldOut ? 0 : most,
+    optionValues: [],
+  };
+}
+
+function toPublicProduct(row, {
+  images, variants, settings, viewer, today, items = [],
+}) {
+  const bundle = row.kind === 'bundle';
+  if (bundle && !bundles.allChoosable(items)) return null;
   const visible = variants
     .filter((v) => !v.is_hidden && (v.price_cents ?? row.price_cents) != null)
     .map((v) => {
+      if (bundle) return bundleVariant(row, v, items);
       const view = stockView(v.stock_qty, row.max_per_order);
       return {
         variantId: v.variant_id,
@@ -90,18 +121,23 @@ function toPublicProduct(row, { images, variants, settings, viewer, today }) {
     orderBy: row.order_by,
     availabilityNote: row.availability_note,
     blocked,
+    // Slice 7: a bundle's items, what can be chosen of each, and what it saves.
+    kind: bundle ? 'bundle' : 'product',
+    items: bundle ? items.map(bundles.toPublicItem) : [],
+    savingCents: bundle ? bundles.savingCents(row.price_cents, items) : null,
   };
 }
 
 /** Products on sale with a size to show, in the office's order; and the categories they use, in theirs. */
 async function productsOnShow(school, settings, viewer) {
-  const { rows } = await db.query(q.selectProducts, [school, 'active', null]);
+  const { rows } = await db.query(q.selectProducts, [school, 'active', null, null]);
   if (rows.length === 0) return { products: [], categories: [] };
   const ids = rows.map((r) => r.product_id);
-  const [{ rows: imageRows }, { rows: variantRows }, { rows: categoryRows }] = await Promise.all([
+  const [{ rows: imageRows }, { rows: variantRows }, { rows: categoryRows }, items] = await Promise.all([
     db.query(q.selectImagesOf, [ids]),
     db.query(q.selectVariantsOf, [ids]),
     db.query(q.selectCategories, [school]),
+    bundles.loadItems(db, school, rows.filter((r) => r.kind === 'bundle').map((r) => r.product_id)),
   ]);
   const images = groupBy(imageRows, 'product_id');
   const variants = groupBy(variantRows, 'product_id');
@@ -109,6 +145,7 @@ async function productsOnShow(school, settings, viewer) {
   const products = rows
     .map((row) => toPublicProduct(row, {
       images: images.get(row.product_id) || [], variants: variants.get(row.product_id) || [], settings, viewer, today,
+      items: items.get(row.product_id) || [],
     }))
     .filter(Boolean);
   const used = new Set(products.map((p) => p.categoryId).filter(Boolean));

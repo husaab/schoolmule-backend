@@ -60,7 +60,8 @@ const shopOfficeQueries = {
                  'lineId', l.line_id, 'productId', l.product_id, 'variantId', l.variant_id, 'name', l.product_name,
                  'sizeLabel', l.variant_label, 'quantity', l.quantity, 'handedOver', l.handed_over_qty,
                  'unitPriceCents', l.unit_price_cents, 'amountCents', l.amount_cents,
-                 'studentId', l.student_id, 'studentName', l.student_name, 'studentGrade', st.grade::text
+                 'studentId', l.student_id, 'studentName', l.student_name, 'studentGrade', st.grade::text,
+                 'kind', l.kind, 'parentLineId', l.parent_line_id
                ) ORDER BY l.sort_order, l.line_id) AS lines
           FROM shop_order_lines l
           LEFT JOIN students_all st ON st.student_id = l.student_id
@@ -126,11 +127,15 @@ const shopOfficeQueries = {
        FOR UPDATE OF o
   `,
 
-  /** An order's lines as the office sees them: the child's grade, who handed it over, and whether its product has other sizes. */
+  /**
+   * An order's lines as the office sees them: the child's grade, who handed
+   * it over, and whether its product has other sizes. In order: a bundle's
+   * line, then its parts.
+   */
   selectLines: `
     SELECT l.line_id, l.product_id, l.variant_id, l.product_name, l.variant_label, l.image_path, l.quantity,
            l.unit_price_cents, l.amount_cents, l.tax_cents, l.tax_name, l.tax_rate_milli, l.tax_included,
-           l.student_id, l.student_name, st.grade::text AS student_grade, l.sort_order,
+           l.student_id, l.student_name, st.grade::text AS student_grade, l.sort_order, l.kind, l.parent_line_id,
            l.handed_over_qty, l.handed_over_at, ${STAFF_NAME('u')} AS handed_over_by_name,
            (SELECT COUNT(*) FROM shop_variants v JOIN shop_products p ON p.product_id = v.product_id
              WHERE v.product_id = l.product_id AND p.has_sizes AND NOT v.is_hidden
@@ -208,17 +213,33 @@ const shopOfficeQueries = {
 
   // ─── Totals by item ────────────────────────────────────────────────
 
-  /** Each product and size on orders placed $3 to $4 (school time) that aren't cancelled. */
+  /**
+   * Each product and size on orders placed $3 to $4 (school time) that aren't
+   * cancelled: what to send the supplier. An item inside a bundle counts
+   * under its own product and size (its `part` line, amount 0); a bundle's
+   * own line is in selectBundleTotals instead.
+   */
   selectItemTotals: `
     SELECT l.product_id, l.variant_id, l.product_name, l.variant_label,
            SUM(l.quantity)::int AS ordered, SUM(l.handed_over_qty)::int AS handed_over, SUM(l.amount_cents)::int AS amount_cents
       FROM shop_order_lines l
       JOIN shop_orders o ON o.order_id = l.order_id
       LEFT JOIN shop_variants v ON v.variant_id = l.variant_id
-     WHERE o.school = $1 AND o.livemode = $2 AND ${OFFICE_SEES} AND o.status <> 'cancelled'
+     WHERE o.school = $1 AND o.livemode = $2 AND ${OFFICE_SEES} AND o.status <> 'cancelled' AND l.kind <> 'bundle'
        AND ${PLACED_DAY} BETWEEN $3::date AND $4::date
      GROUP BY l.product_id, l.variant_id, l.product_name, l.variant_label
      ORDER BY lower(l.product_name), MIN(v.sort_order) NULLS LAST, l.variant_label NULLS FIRST
+  `,
+
+  /** The bundles sold on the same orders (their own lines): how many, and for how much. */
+  selectBundleTotals: `
+    SELECT l.product_id, l.product_name, SUM(l.quantity)::int AS ordered, SUM(l.amount_cents)::int AS amount_cents
+      FROM shop_order_lines l
+      JOIN shop_orders o ON o.order_id = l.order_id
+     WHERE o.school = $1 AND o.livemode = $2 AND ${OFFICE_SEES} AND o.status <> 'cancelled' AND l.kind = 'bundle'
+       AND ${PLACED_DAY} BETWEEN $3::date AND $4::date
+     GROUP BY l.product_id, l.product_name
+     ORDER BY lower(l.product_name), l.product_id NULLS LAST
   `,
 
   // ─── The hold on unpaid pay-at-the-office orders ───────────────────
@@ -285,7 +306,8 @@ const shopOfficeQueries = {
         SELECT json_agg(json_build_object(
                  'lineId', l.line_id, 'name', l.product_name, 'sizeLabel', l.variant_label, 'imagePath', l.image_path,
                  'quantity', l.quantity, 'handedOver', l.handed_over_qty,
-                 'studentId', l.student_id, 'studentName', l.student_name, 'studentGrade', st.grade::text
+                 'studentId', l.student_id, 'studentName', l.student_name, 'studentGrade', st.grade::text,
+                 'kind', l.kind, 'parentLineId', l.parent_line_id
                ) ORDER BY l.sort_order, l.line_id) AS lines
           FROM shop_order_lines l
           LEFT JOIN students_all st ON st.student_id = l.student_id

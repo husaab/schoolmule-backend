@@ -209,6 +209,7 @@ describe('one order', () => {
       lineId: expect.any(String), productId: polo.product.productId, variantId: polo.size.S, name: 'Polo shirt', sizeLabel: 'S',
       thumbUrl: expect.stringContaining(photo.thumbPath), quantity: 2, unitPriceCents: 2800, amountCents: 5600,
       studentId: null, studentName: null, studentGrade: null, handedOver: 0, handedOverAt: null, handedOverBy: null, canSwap: true,
+      kind: 'item', parentLineId: null,
     }]);
     expect(d.history).toEqual([{ kind: 'placed', text: 'Placed by Sara Khan · 2 items, $63.28 · to pay at the office', at: expect.any(String), by: null }]);
 
@@ -629,7 +630,9 @@ describe('packing slips, totals by item and the CSVs', () => {
     expect(all.slips[1]).toEqual({
       orderId: adam.order_id, orderNumber: adam.order_number, placedAt: expect.any(String), buyerName: 'Sara Khan', forWhom: 'Adam Lee, Grade 5',
       grade: '5', fulfilment: 'send_home', payment: 'paid', balanceCents: 0, note: 'Please wrap it.', channel: 'online', placedBy: null,
-      lines: [{ name: 'Polo shirt', sizeLabel: 'M', quantity: 2, handedOver: 0, studentName: null }],
+      lines: [{
+        name: 'Polo shirt', sizeLabel: 'M', quantity: 2, handedOver: 0, studentName: null, kind: 'item', lineId: expect.any(String), parentLineId: null,
+      }],
     });
     expect(all.slips[2]).toMatchObject({ payment: 'to_pay', balanceCents: 2800, note: 'Blue bag' });
 
@@ -679,10 +682,10 @@ describe('packing slips, totals by item and the CSVs', () => {
 
     const ordersCsv = await expectStatus(admin('get', '/api/shop/orders.csv'), 200);
     const rows = ordersCsv.text.trim().split('\r\n');
-    expect(rows[0]).toBe('Order,Placed,Status,Payment,Buyer,Email,Phone,For,Item,Size,Quantity,Handed over,Unit price,Amount,Student,Grade,Getting it,Order total,Still owed,Family note,Office note,Placed at,Placed by');
+    expect(rows[0]).toBe('Order,Placed,Status,Payment,Buyer,Email,Phone,For,Item,Size,Quantity,Handed over,Unit price,Amount,Student,Grade,Getting it,Order total,Still owed,Family note,Office note,Placed at,Placed by,In bundle');
     // One row per line, newest order first: the cancelled one, the second, then the first (two lines).
     expect(rows).toHaveLength(1 + 1 + 2 + 2);
-    expect(rows[2]).toBe(`#1002,${torontoDay(0)},New,To pay,"Lee, ""Jo""",jo@example.com,,"Aisha Khan, Grade 5",Polo shirt,S,1,0,$28.00,$28.00,Aisha Khan,5,Pickup,$56.00,$56.00,Please wrap it.,,Online,`);
+    expect(rows[2]).toBe(`#1002,${torontoDay(0)},New,To pay,"Lee, ""Jo""",jo@example.com,,"Aisha Khan, Grade 5",Polo shirt,S,1,0,$28.00,$28.00,Aisha Khan,5,Pickup,$56.00,$56.00,Please wrap it.,,Online,,`);
     expect(rows[5]).toMatch(/^#1001,.*,'=Cap,,1,0,\$12\.00,\$12\.00,/);
     const cancelledOnly = (await expectStatus(admin('get', '/api/shop/orders.csv?status=cancelled'), 200)).text.trim().split('\r\n');
     expect(cancelledOnly.slice(1).map((r) => r.split(',')[0])).toEqual(['#1003']);

@@ -31,6 +31,13 @@
 //     A card order keeps them in its `placed` history (detail.lowStock), and
 //     the email goes when it is paid (lifecycle.onPaid): the office hears
 //     nothing of a card order before that.
+//   - A bundle (slice 7) is one `bundle` line carrying the price and its tax
+//     (the bundle's rate), and under it one `part` line per item (no price,
+//     no tax, the item's count times the bundles) naming the chosen
+//     combination. Stock is taken from those combinations, with every other
+//     size, in the same one update per size in id order; low stock and sold
+//     counts follow them. The charge has one line per item or bundle line
+//     (its sort_order the order line's), none for the parts.
 //
 // Counter sales (slice 5, POST /api/shop/orders) go through the same
 // saveOrder: the office sells to someone in front of them. The counter's
@@ -181,16 +188,27 @@ async function repeatAnswer(order, { ui }) {
   return { status: 200, data: placed(order, payment) };
 }
 
-/** Each size the lines take, once, with its total: [{ row, quantity }] by size id. */
+/**
+ * Each size the lines take, once, with its total: [{ row, quantity }] by
+ * size id. A bundle takes nothing of its own: its items' combinations, each
+ * its count times the bundles.
+ */
 function sizeTotals(lines) {
   const totals = new Map();
+  const add = (row, quantity) => {
+    const t = totals.get(row.variant_id) || { row, quantity: 0 };
+    t.quantity += quantity;
+    totals.set(row.variant_id, t);
+  };
   for (const l of lines) {
-    const t = totals.get(l.row.variant_id) || { row: l.row, quantity: 0 };
-    t.quantity += l.quote.quantity;
-    totals.set(l.row.variant_id, t);
+    if (l.parts) for (const p of l.parts) add(p.row, p.perBundle * l.quote.quantity);
+    else add(l.row, l.quote.quantity);
   }
   return [...totals.values()].sort((a, b) => (a.row.variant_id < b.row.variant_id ? -1 : a.row.variant_id > b.row.variant_id ? 1 : 0));
 }
+
+/** How many things the lines are (a bundle counts its items), for the history. */
+const thingsOn = (lines) => lines.reduce((n, l) => n + (l.parts ? l.parts.reduce((m, p) => m + p.perBundle * l.quote.quantity, 0) : l.quote.quantity), 0);
 
 /**
  * The sizes this order took from above the school's low mark to at or below
@@ -299,13 +317,18 @@ async function saveOrder(tx, {
   ]);
   await tx.query(q.setOrderCharge, [orderId, charge.charge_id]);
 
-  for (const [i, l] of lines.entries()) {
-    const sizeLabel = l.row.has_sizes ? l.row.label : null;
+  let sortOrder = 0;
+  for (const l of lines) {
+    const sizeLabel = l.parts || !l.row.has_sizes ? null : l.row.label;
+    const lineId = crypto.randomUUID();
+    const at = sortOrder;
+    sortOrder += 1;
     await tx.query(q.insertOrderLine, [
       orderId, l.row.product_id, l.row.variant_id, l.row.product_name, sizeLabel, l.row.thumb_path, l.unitPriceCents,
       l.quote.quantity, l.quote.amountCents, l.tax.taxCents, l.tax.taxName, l.tax.taxRateMilli, l.tax.taxIncluded,
-      l.child?.studentId || null, l.child?.name || null, i,
+      l.child?.studentId || null, l.child?.name || null, at, lineId, l.parts ? 'bundle' : 'item', null,
     ]);
+    // The charge's line shares the order line's place (a swap finds it by it).
     await tx.query(chargeQueries.insertLine, charges.lineParams(charge.charge_id, {
       itemId: null,
       label: sizeLabel ? `${l.row.product_name} · ${sizeLabel}` : l.row.product_name,
@@ -314,11 +337,19 @@ async function saveOrder(tx, {
       quantity: l.quote.quantity,
       unitAmountCents: l.unitPriceCents,
       imagePath: l.row.thumb_path,
-    }, i));
+    }, at));
+    for (const p of l.parts || []) {
+      await tx.query(q.insertOrderLine, [
+        orderId, p.row.product_id, p.row.variant_id, p.row.product_name, p.row.has_sizes ? p.row.label : null, p.row.thumb_path, 0,
+        p.perBundle * l.quote.quantity, 0, 0, null, null, false,
+        l.child?.studentId || null, l.child?.name || null, sortOrder, crypto.randomUUID(), 'part', lineId,
+      ]);
+      sortOrder += 1;
+    }
   }
   const low = crossedLowMark(taken, lowMarkOf(settings));
   await tx.query(q.insertOrderEvent, [orderId, 'placed', JSON.stringify({
-    method: clean.method, totalCents: quote.totalCents, items: lines.reduce((n, l) => n + l.quote.quantity, 0),
+    method: clean.method, totalCents: quote.totalCents, items: thingsOn(lines),
     ...(counter ? { channel: 'counter' } : {}),
     ...(card && low.length ? { lowStock: low } : {}),
   }), staffId]);

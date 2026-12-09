@@ -19,6 +19,14 @@
 //   - Who can buy it (slice 6): `grades`, a set of the school's grades (none:
 //     every grade), and a limit per student or per family (limitQty 1 to 99
 //     with limitPer, both or neither). limitLine says it in words.
+//   - A product's kind (slice 7) is 'product' or 'bundle', for good. A bundle
+//     has what a product has, but instead of options and stock, one to
+//     twelve items (services/shop/bundles.js, saved by bundleItems.js). It
+//     goes on sale with a price, an item, and every item's product not
+//     archived with something to choose. A product in a bundle can't be
+//     deleted (IN_A_BUNDLE); archiving it puts the bundles on sale that hold
+//     it back to drafts (`bundlesOffSale` in the answer). Locks are taken
+//     bundles first, then their items' products.
 
 const db = require('../../config/database');
 const q = require('../../queries/shop.queries');
@@ -28,13 +36,17 @@ const { MIN_ITEM_CENTS, MAX_ITEM_CENTS } = require('../payments/paymentField');
 const categories = require('./categories');
 const imageStore = require('./imageStore');
 const options = require('./options');
-const { payContext, link } = require('./settings');
+const bundles = require('./bundles');
+const {
+  payContext, link, lowMarkOf, DEFAULTS,
+} = require('./settings');
 const {
   ShopError, inTransaction, plain, optionalText, requiredText, has, isUuid, torontoDate, reorder,
 } = require('./common');
 
 const ONE_SIZE = 'One size';
 const STATUSES = ['draft', 'active', 'archived'];
+const KINDS = ['product', 'bundle'];
 const MAX_NAME = 120;
 const MAX_DESCRIPTION = 2000;
 const MAX_NOTE = 200;
@@ -47,7 +59,16 @@ const PROBLEMS = Object.freeze({
   sizeName: 'Every size needs a name.',
   visibleSize: "It needs at least one size that isn't hidden.",
   payment: 'Your shop needs a way to be paid: connect Stripe, or allow paying at the office in Shop settings.',
+  noItems: 'Add at least one item.',
 });
+
+/** "It is part of Grade 1 starter kit. Take it out of the bundle first." (one bundle or several) */
+function inABundle(names) {
+  const list = options.andList(names);
+  return names.length === 1
+    ? `It is part of ${list}. Take it out of the bundle first.`
+    : `It is part of ${list}. Take it out of the bundles first.`;
+}
 
 /**
  * Has anyone ever ordered this product (a cancelled order counts)? One that
@@ -60,10 +81,22 @@ async function productHasOrders(conn, productId) {
 
 /**
  * Why a product can't go on sale yet, in the order the office should fix
- * them. `product` is { priceCents, variants: [{ label, priceCents, hidden }] };
+ * them. `product` is { priceCents, variants: [{ label, priceCents, hidden }] }
+ * (a bundle: { kind: 'bundle', priceCents, items: bundles.loadItems' items });
  * `pay` is settings.payContext.
  */
 function saleProblems(product, pay) {
+  if (product.kind === 'bundle') {
+    const problems = [];
+    if (product.priceCents == null) problems.push(PROBLEMS.price);
+    if (!product.items || product.items.length === 0) problems.push(PROBLEMS.noItems);
+    for (const item of product.items || []) {
+      const problem = bundles.itemProblem(item);
+      if (problem && !problems.includes(problem)) problems.push(problem);
+    }
+    if (!pay.canTakeCards && !pay.allowOffline) problems.push(PROBLEMS.payment);
+    return problems;
+  }
   const visible = product.variants.filter((v) => !v.hidden);
   const problems = [];
   if (product.priceCents == null && visible.some((v) => v.priceCents == null)) problems.push(PROBLEMS.price);
@@ -73,11 +106,22 @@ function saleProblems(product, pay) {
   return problems;
 }
 
-/** A product's sale facts from its row and size rows. */
-const saleFacts = (row, variantRows) => ({
+/** A product's sale facts from its row and size rows (and a bundle's items). */
+const saleFacts = (row, variantRows, items = []) => ({
+  kind: row.kind || 'product',
   priceCents: row.price_cents,
   variants: variantRows.map((v) => ({ label: v.label, priceCents: v.price_cents, hidden: v.is_hidden })),
+  items,
 });
+
+/** The sale facts of a product as it is now, read inside `conn` (its sizes, and a bundle's items). */
+async function currentFacts(conn, school, row) {
+  const [{ rows: variantRows }, items] = await Promise.all([
+    conn.query(q.selectVariantsOf, [[row.product_id]]),
+    row.kind === 'bundle' ? bundles.loadItems(conn, school, [row.product_id]) : new Map(),
+  ]);
+  return { variantRows, items: items.get(row.product_id) || [] };
+}
 
 /**
  * An edit to a product on sale may not give it a problem it didn't have
@@ -125,9 +169,12 @@ const limitsOf = (row) => {
   };
 };
 
-function toProduct(row, { images, variants, pay, today, canDelete, sold }) {
+function toProduct(row, {
+  images, variants, pay, today, canDelete, sold, items = [], inBundles = [], mark,
+}) {
   const sizes = variants.map((v) => toVariant(v, row.price_cents, sold));
   const prices = sizes.filter((v) => !v.hidden && v.effectivePriceCents != null).map((v) => v.effectivePriceCents);
+  const bundle = row.kind === 'bundle';
   return {
     productId: row.product_id,
     name: row.name,
@@ -154,9 +201,14 @@ function toProduct(row, { images, variants, pay, today, canDelete, sold }) {
     priceRange: prices.length ? { minCents: Math.min(...prices), maxCents: Math.max(...prices) } : null,
     soldCount: sold.get(row.product_id) || 0,
     canDelete,
-    saleProblems: saleProblems(saleFacts(row, variants), pay),
+    saleProblems: saleProblems(saleFacts(row, variants, items), pay),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    // Slice 7: a bundle's items and what it saves; for a product, the bundles it is in.
+    kind: bundle ? 'bundle' : 'product',
+    items: bundle ? items.map((i) => bundles.toBundleItem(i, mark)) : [],
+    savingCents: bundle ? bundles.savingCents(row.price_cents, items) : null,
+    inBundles: bundle ? [] : inBundles,
   };
 }
 
@@ -166,17 +218,23 @@ const groupBy = (rows, key) => rows.reduce((map, row) => {
   return map;
 }, new Map());
 
-/** ShopProducts for product rows (PRODUCT_SELECT), with their photos and sizes. */
+/** ShopProducts for product rows (PRODUCT_SELECT), with their photos and sizes (a bundle's items; a product's bundles). */
 async function shapeAll(conn, school, rows) {
   if (rows.length === 0) return [];
   const ids = rows.map((r) => r.product_id);
-  const [{ rows: imageRows }, { rows: variantRows }, pay, { rows: soldRows }, { rows: ordered }] = await Promise.all([
+  const bundleIds = rows.filter((r) => r.kind === 'bundle').map((r) => r.product_id);
+  const productIds = rows.filter((r) => r.kind !== 'bundle').map((r) => r.product_id);
+  const [{ rows: imageRows }, { rows: variantRows }, pay, { rows: soldRows }, { rows: ordered }, items, containing, settingsRow] = await Promise.all([
     conn.query(q.selectImagesOf, [ids]),
     conn.query(q.selectVariantsOf, [ids]),
     payContext(school, conn),
     conn.query(orderQueries.selectSoldCounts, [ids]),
     conn.query(orderQueries.selectOrderedProducts, [ids]),
+    bundles.loadItems(conn, school, bundleIds),
+    bundles.bundlesContaining(conn, school, productIds),
+    bundleIds.length ? conn.query(q.selectSettings, [school]).then((r) => r.rows[0]) : null,
   ]);
+  const mark = lowMarkOf(settingsRow || DEFAULTS);
   const images = groupBy(imageRows, 'product_id');
   const variants = groupBy(variantRows, 'product_id');
   // One map for both: product ids and size ids never collide.
@@ -187,14 +245,21 @@ async function shapeAll(conn, school, rows) {
   }
   const hasOrders = new Set(ordered.map((r) => r.product_id));
   const today = torontoDate();
-  return rows.map((row) => toProduct(row, {
-    images: images.get(row.product_id) || [],
-    variants: variants.get(row.product_id) || [],
-    pay,
-    today,
-    canDelete: !hasOrders.has(row.product_id),
-    sold,
-  }));
+  return rows.map((row) => {
+    const inBundles = containing.get(row.product_id) || [];
+    return toProduct(row, {
+      images: images.get(row.product_id) || [],
+      variants: variants.get(row.product_id) || [],
+      pay,
+      today,
+      // Never once ordered, nor in a bundle (take it out first).
+      canDelete: !hasOrders.has(row.product_id) && inBundles.length === 0,
+      sold,
+      items: items.get(row.product_id) || [],
+      inBundles,
+      mark,
+    });
+  });
 }
 
 /** GET /api/shop/products/:id */
@@ -221,16 +286,19 @@ async function countsOf(school) {
 }
 
 /**
- * GET /api/shop/products?status&q: the filtered list, counts that ignore the
- * filters, and the shop's own link (a product's is `<shop.path>/<productId>`).
+ * GET /api/shop/products?status&q&kind: the filtered list, counts that
+ * ignore the filters, and the shop's own link (a product's is
+ * `<shop.path>/<productId>`). `kind` 'product' or 'bundle' (slice 7).
  */
 async function listProducts(school, query = {}) {
   const status = query.status == null || query.status === '' ? null : String(query.status);
   if (status && !STATUSES.includes(status)) throw new ShopError(400, 'Show drafts, products on sale or archived ones.');
+  const kind = query.kind == null || query.kind === '' ? null : String(query.kind);
+  if (kind && !KINDS.includes(kind)) throw new ShopError(400, 'Show products or bundles.');
   const search = plain(query.q).slice(0, MAX_NAME);
   const pattern = search ? `%${search.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
   const [{ rows }, counts, shop] = await Promise.all([
-    db.query(q.selectProducts, [school, status, pattern]),
+    db.query(q.selectProducts, [school, status, pattern, kind]),
     countsOf(school),
     link(school),
   ]);
@@ -294,11 +362,17 @@ function normalizeProduct(body = {}) {
 
 // ─── Changes ─────────────────────────────────────────────────────────
 
-/** POST /api/shop/products { name }: a draft with one "One size", placed last. */
+/**
+ * POST /api/shop/products { name, kind? }: a draft with one "One size",
+ * placed last. A bundle (kind 'bundle') keeps that one variant, never
+ * counted, and starts with no items.
+ */
 async function createProduct({ school, body = {}, user }) {
   const name = cleanName(body.name);
+  const kind = body.kind == null || body.kind === '' ? 'product' : body.kind;
+  if (!KINDS.includes(kind)) throw new ShopError(400, 'Choose a product or a bundle.');
   const productId = await inTransaction(async (tx) => {
-    const { rows: [row] } = await tx.query(q.insertProduct, [school, name, user?.userId || null]);
+    const { rows: [row] } = await tx.query(q.insertProduct, [school, name, user?.userId || null, kind]);
     await tx.query(q.insertVariant, [row.product_id, ONE_SIZE, null, null, false, 0, []]);
     return row.product_id;
   });
@@ -324,8 +398,8 @@ async function updateProduct({ school, productId, body = {} }) {
       next.limit_per = limit.limitPer;
     }
     if (row.status === 'active') {
-      const [{ rows: variantRows }, pay] = await Promise.all([tx.query(q.selectVariantsOf, [[row.product_id]]), payContext(school, tx)]);
-      refuseBreakingSale(row.status, saleProblems(saleFacts(row, variantRows), pay), saleProblems(saleFacts(next, variantRows), pay));
+      const [{ variantRows, items }, pay] = await Promise.all([currentFacts(tx, school, row), payContext(school, tx)]);
+      refuseBreakingSale(row.status, saleProblems(saleFacts(row, variantRows, items), pay), saleProblems(saleFacts(next, variantRows, items), pay));
     }
     await tx.query(q.updateProduct, [
       row.product_id, school, next.name, next.description, next.category_id, next.price_cents, next.tax_rate_id,
@@ -345,30 +419,59 @@ function refusedMove(from, to) {
   return 'Restore it to drafts before putting it on sale.';
 }
 
-/** POST /api/shop/products/:id/status { status } */
+/**
+ * A bundle's items' products, held (FOR SHARE) while it goes on sale, so
+ * none is archived meanwhile (taken after the bundle's own row).
+ */
+async function holdItemProducts(tx, school, bundleId) {
+  const { rows } = await tx.query('SELECT DISTINCT product_id FROM shop_bundle_items WHERE bundle_id = $1', [bundleId]);
+  if (rows.length) await tx.query(q.shareProducts, [school, rows.map((r) => r.product_id)]);
+}
+
+/**
+ * POST /api/shop/products/:id/status { status }. Archiving a product that is
+ * in bundles on sale puts them back to drafts: the answer is the
+ * ShopProduct with `bundlesOffSale` (their names; [] for none).
+ */
 async function setStatus({ school, productId, body = {} }) {
   const { status } = body;
   if (!STATUSES.includes(status)) throw new ShopError(400, 'Choose draft, on sale or archived.');
-  await inTransaction(async (tx) => {
+  const offSale = await inTransaction(async (tx) => {
+    // Bundles first, then their items' products: the bundles this product is in, before its own row.
+    if (status === 'archived' && isUuid(productId)) {
+      const { rows } = await tx.query(q.selectBundlesContaining, [school, [productId]]);
+      const ids = [...new Set(rows.map((r) => r.bundle_id))];
+      if (ids.length) await tx.query(q.lockBundles, [school, ids]);
+    }
     const row = await lockProduct(tx, school, productId);
     if (!MOVES[row.status].includes(status)) throw new ShopError(400, refusedMove(row.status, status));
     if (status === 'active') {
-      const [{ rows: variantRows }, pay] = await Promise.all([tx.query(q.selectVariantsOf, [[row.product_id]]), payContext(school, tx)]);
-      const problems = saleProblems(saleFacts(row, variantRows), pay);
+      if (row.kind === 'bundle') await holdItemProducts(tx, school, row.product_id);
+      const [{ variantRows, items }, pay] = await Promise.all([currentFacts(tx, school, row), payContext(school, tx)]);
+      const problems = saleProblems(saleFacts(row, variantRows, items), pay);
       if (problems.length) throw new ShopError(400, problems[0], 'NOT_READY', { problems });
     }
     if (status !== row.status) await tx.query(q.setProductStatus, [row.product_id, school, status]);
+    if (status !== 'archived' || row.status === 'archived' || row.kind === 'bundle') return [];
+    const { rows: off } = await tx.query(q.takeBundlesOffSale, [school, row.product_id]);
+    return off
+      .sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }))
+      .map((b) => b.name);
   });
-  return getProduct(school, productId);
+  return { ...(await getProduct(school, productId)), bundlesOffSale: offSale };
 }
 
-/** POST /api/shop/products/:id/duplicate: a draft copy with its options, combinations, prices and limits; no stock count, no photos. */
+/**
+ * POST /api/shop/products/:id/duplicate: a draft copy with its options,
+ * combinations, prices and limits (a bundle's items); no stock count, no photos.
+ */
 async function duplicateProduct({ school, productId, user }) {
   const copyId = await inTransaction(async (tx) => {
     const row = await lockProduct(tx, school, productId);
     const name = `Copy of ${row.name}`.slice(0, MAX_NAME).trimEnd();
     const { rows: [copy] } = await tx.query(q.duplicateProduct, [row.product_id, school, name, user?.userId || null]);
     await tx.query(q.duplicateVariants, [row.product_id, copy.product_id]);
+    if (row.kind === 'bundle') await tx.query(q.duplicateBundleItems, [row.product_id, copy.product_id]);
     return copy.product_id;
   });
   return getProduct(school, copyId);
@@ -381,6 +484,8 @@ async function deleteProduct({ school, productId }) {
     if (await productHasOrders(tx, row.product_id)) {
       throw new ShopError(409, 'This product has been ordered, so it can only be archived.', 'HAS_ORDERS');
     }
+    const inBundles = (await bundles.bundlesContaining(tx, school, [row.product_id])).get(row.product_id) || [];
+    if (inBundles.length) throw new ShopError(409, inABundle(inBundles.map((b) => b.name)), 'IN_A_BUNDLE');
     const { rows } = await tx.query(q.selectImagePaths, [row.product_id]);
     await tx.query(q.deleteProduct, [row.product_id, school]);
     return rows.flatMap((r) => [r.path, r.thumb_path]);
@@ -402,8 +507,10 @@ async function setOrder({ school, body = {}, query = {} }) {
 
 module.exports = {
   ONE_SIZE,
+  KINDS,
   limitsOf,
   PROBLEMS,
+  currentFacts,
   productHasOrders,
   saleProblems,
   saleFacts,

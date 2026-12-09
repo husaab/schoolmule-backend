@@ -6,6 +6,10 @@
 // cancelled unpaid and its charge deleted (cancelledView). An order
 // cancelled by a full refund keeps its charge, so its page is the ledger's
 // as usual.
+//
+// A bundle (slice 7) is one entry of the order's items, with its price, and
+// its items under it (`parts`: each item's name, size, how many, how many
+// handed over, photo); the charge's lines carry the bundle only.
 
 const db = require('../../config/database');
 const q = require('../../queries/shopOrders.queries');
@@ -43,6 +47,49 @@ async function shopFacts(order, { schoolName, schoolSlug }, conn = db) {
   };
 }
 
+/** A bundle's items, from its `part` lines: Map bundle lineId → parts (selectOrderLines rows). */
+function partsByBundle(lines) {
+  const bundleIds = new Set(lines.filter((l) => l.kind === 'bundle').map((l) => l.line_id));
+  const parts = new Map();
+  for (const l of lines) {
+    if (l.kind !== 'part' || !bundleIds.has(l.parent_line_id)) continue;
+    if (!parts.has(l.parent_line_id)) parts.set(l.parent_line_id, []);
+    parts.get(l.parent_line_id).push(l);
+  }
+  return parts;
+}
+
+/** The lines the family is charged for: items and bundles (a bundle's items are inside it). */
+function chargedLines(lines) {
+  const parts = partsByBundle(lines);
+  return { top: lines.filter((l) => l.kind !== 'part' || !parts.has(l.parent_line_id)), parts };
+}
+
+/** One entry of PublicOrder.items: a line, and a bundle's items under it. */
+function toPublicItem(l, parts) {
+  const item = {
+    name: l.product_name,
+    sizeLabel: l.variant_label || null,
+    quantity: l.quantity,
+    unitPriceCents: l.unit_price_cents,
+    amountCents: l.amount_cents,
+    thumbUrl: imageStore.publicUrl(l.image_path),
+    studentName: l.student_name || null,
+    handedOver: l.handed_over_qty || 0,
+    kind: l.kind === 'bundle' ? 'bundle' : 'item',
+  };
+  if (l.kind === 'bundle') {
+    item.parts = (parts.get(l.line_id) || []).map((p) => ({
+      name: p.product_name,
+      sizeLabel: p.variant_label || null,
+      quantity: p.quantity,
+      handedOver: p.handed_over_qty || 0,
+      thumbUrl: imageStore.publicUrl(p.image_path),
+    }));
+  }
+  return item;
+}
+
 /** Why a cancelled order was cancelled, as the family's page names it. */
 const CANCEL_REASONS = new Set(['unpaid', 'hold_expired', 'office', 'refunded']);
 
@@ -55,6 +102,7 @@ const isMine = (order, viewerId) => Boolean(viewerId && order.parent_user_id && 
  */
 function toPublicOrder(order, lines, { shopName, shopPath, pickupNote, balanceCents, viewerId = null }) {
   const cancelled = order.status === 'cancelled';
+  const { top, parts } = chargedLines(lines);
   return {
     orderNumber: order.order_number,
     // The parent who placed it is looking: the page offers My orders.
@@ -74,16 +122,7 @@ function toPublicOrder(order, lines, { shopName, shopPath, pickupNote, balanceCe
     cancelNote: cancelled ? order.cancel_note || null : null,
     readyAt: order.ready_at || null,
     handedOverAt: order.handed_over_at || null,
-    items: lines.map((l) => ({
-      name: l.product_name,
-      sizeLabel: l.variant_label || null,
-      quantity: l.quantity,
-      unitPriceCents: l.unit_price_cents,
-      amountCents: l.amount_cents,
-      thumbUrl: imageStore.publicUrl(l.image_path),
-      studentName: l.student_name || null,
-      handedOver: l.handed_over_qty || 0,
-    })),
+    items: top.map((l) => toPublicItem(l, parts)),
   };
 }
 
@@ -138,7 +177,8 @@ async function cancelledView(token, { viewerId = null } = {}) {
     shopFacts(order, { schoolName: order.school_name, schoolSlug: order.school_slug }),
     db.query('SELECT tax_number FROM payment_settings WHERE school = $1', [order.school]),
   ]);
-  const items = lines.map(toChargeLine);
+  // As the charge had them: items and bundles (a bundle's items cost nothing of their own).
+  const items = chargedLines(lines).top.map(toChargeLine);
   return {
     schoolName: order.school_name,
     sourceType: 'shop_order',

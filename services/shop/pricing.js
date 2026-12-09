@@ -31,11 +31,27 @@
 //     grades and no limit per student or family. Only stock limits a line
 //     (SOLD_OUT, LIMITED "Only 5 left."), and a line is at most 99 (what an
 //     order line holds).
+//   - A bundle (slice 7) is one line priced and taxed as a product, its items
+//     under it (`parts`), each with the combination chosen (`choices`, one per
+//     item; an item with only one combination needs none). Two lines of the
+//     same bundle with different choices are different lines. Its own
+//     problems come after NOT_FOR_GRADE: CHOOSE_ITEMS (an item still to
+//     choose), then SOLD_OUT and LIMITED naming the item ("Polo shirt · Youth M
+//     is sold out.", "Only 2 of Polo shirt · Youth M left.", what is left in
+//     the shop, said only from 1 to 3). GONE when the bundle is, or an item is
+//     archived or has nothing to choose. Stock counts each combination's
+//     total across the cart (the items' counts times the bundles, and the
+//     same size bought on its own); a bundle line is also at most what an
+//     order line holds of each item (99). The items' own order-by dates,
+//     limits, most per order and "who can order" don't apply inside it: only
+//     the bundle's. At the counter too (its hidden combinations can't be
+//     chosen there either).
 
 const q = require('../../queries/shopOrders.queries');
 const tax = require('../payments/tax');
 const imageStore = require('./imageStore');
 const limits = require('./limits');
+const bundles = require('./bundles');
 const { isLimited, gradePhrase, gradeWords } = require('./options');
 const { ShopError, isUuid, torontoDate } = require('./common');
 
@@ -83,12 +99,33 @@ function stockView(stockQty, maxPerOrder) {
   return stockQty <= LOW_STOCK_MAX ? { stock: 'low', left: stockQty, maxQuantity } : { stock: 'in', left: null, maxQuantity };
 }
 
-const lineKey = (variantId, studentId) => `${variantId}|${studentId || ''}`;
+const BAD_CHOICES = "Send a bundle's choices as a list of its items and their sizes.";
+const CHOICE_TWICE = 'Choose one size for each item of a bundle.';
+
+/** A bundle's choices, as sent: [{ itemId, variantId }] (lower case), sorted by item; [] for none. */
+function cleanChoices(raw) {
+  if (raw == null) return [];
+  if (!Array.isArray(raw) || raw.length > bundles.MAX_ITEMS) throw new ShopError(400, BAD_CHOICES);
+  const seen = new Set();
+  return raw.map((c) => {
+    if (!c || typeof c !== 'object' || Array.isArray(c)) throw new ShopError(400, BAD_CHOICES);
+    const itemId = String(c.itemId ?? '').trim().toLowerCase();
+    const variantId = String(c.variantId ?? '').trim().toLowerCase();
+    if (!itemId || !variantId) throw new ShopError(400, BAD_CHOICES);
+    if (seen.has(itemId)) throw new ShopError(400, CHOICE_TWICE);
+    seen.add(itemId);
+    return { itemId, variantId };
+  }).sort((a, b) => (a.itemId < b.itemId ? -1 : a.itemId > b.itemId ? 1 : 0));
+}
+
+/** One line per size, child and (for a bundle) choices. */
+const lineKey = (variantId, studentId, choices = []) => `${variantId}|${studentId || ''}|${choices.map((c) => `${c.itemId}=${c.variantId}`).join(',')}`;
 
 /**
- * The cart's items, checked and merged by size and child (a child is kept
- * only `withStudents`). With `counter`, a line is at most 99 once merged.
- * Answers [{ variantId, quantity, studentId }], in the order first sent.
+ * The cart's items, checked and merged by size, child and a bundle's
+ * choices (a child is kept only `withStudents`). With `counter`, a line is
+ * at most 99 once merged.
+ * Answers [{ variantId, quantity, studentId, choices }], in the order first sent.
  */
 function cleanItems(items, { withStudents = false, counter = false } = {}) {
   if (!Array.isArray(items)) throw new ShopError(400, 'Send the cart as a list of items.');
@@ -99,10 +136,13 @@ function cleanItems(items, { withStudents = false, counter = false } = {}) {
     if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_ASKED) throw new ShopError(400, 'Choose how many of each item, 1 or more.');
     const variantId = String(item.variantId ?? '');
     const studentId = withStudents && item.studentId != null && item.studentId !== '' ? String(item.studentId) : null;
-    const k = lineKey(variantId, studentId && studentId.toLowerCase());
+    const choices = cleanChoices(item.choices);
+    const k = lineKey(variantId, studentId && studentId.toLowerCase(), choices);
     const line = merged.get(k);
     if (line) line.quantity += quantity;
-    else merged.set(k, { variantId, quantity, studentId });
+    else merged.set(k, {
+      variantId, quantity, studentId, choices,
+    });
   }
   if (merged.size > MAX_SIZES) throw new ShopError(400, TOO_MANY_SIZES);
   const out = [...merged.values()];
@@ -145,7 +185,7 @@ function resolveChildren(items, { parent = null, children = [], strict = false }
 function mergeByChild(items, { counter = false } = {}) {
   const merged = new Map();
   for (const item of items) {
-    const k = lineKey(item.variantId, (item.child?.studentId || item.studentId || '').toLowerCase());
+    const k = lineKey(item.variantId, (item.child?.studentId || item.studentId || '').toLowerCase(), item.choices || []);
     const line = merged.get(k);
     if (line) line.quantity += item.quantity;
     else merged.set(k, { ...item });
@@ -164,7 +204,7 @@ const whoOf = (item) => ({
   studentName: item.child?.name || null,
 });
 
-const goneLine = (item) => ({
+const goneLine = (item, bundle = false) => ({
   variantId: item.variantId,
   productId: null,
   name: 'This item',
@@ -176,6 +216,8 @@ const goneLine = (item) => ({
   maxQuantity: 0,
   ...whoOf(item),
   problem: { code: 'GONE', message: PROBLEMS.GONE },
+  kind: bundle ? 'bundle' : 'item',
+  ...(bundle ? { parts: [] } : {}),
 });
 
 /** Not for sale: online, a product not on sale or a hidden size; at the counter, only an archived product. */
@@ -205,12 +247,48 @@ function ownProblem(item, row, view, {
   return null;
 }
 
+/** "Polo shirt · Youth M is sold out." */
+const partSoldOut = (part) => `${bundles.partName(bundles.partWords(part))} is sold out.`;
+/** "Only 2 of Polo shirt · Youth M left." */
+const partOnlyLeft = (part) => `Only ${part.row.stock_qty} of ${bundles.partName(bundles.partWords(part))} left.`;
+
+/**
+ * A bundle's items on its line: each one's combination (chosen, or the only
+ * one), and the first problem among them (CHOOSE_ITEMS, then SOLD_OUT: a
+ * combination that can't make one bundle). Answers null when the bundle
+ * can't be ordered at all (GONE).
+ */
+function bundleParts(item, row, context) {
+  const resolved = bundles.resolveParts(context.bundleItems.get(row.product_id) || [], item.choices);
+  if (resolved.gone) return null;
+  const parts = resolved.parts.map((p) => {
+    let problem = null;
+    if (!p.row) problem = { code: 'CHOOSE_ITEMS', message: bundles.chooseMessage(p.item) };
+    else if (p.row.stock_qty != null && p.row.stock_qty < p.perBundle) problem = { code: 'SOLD_OUT', message: partSoldOut(p) };
+    return { ...p, problem };
+  });
+  const first = parts.find((p) => p.problem?.code === 'CHOOSE_ITEMS') || parts.find((p) => p.problem);
+  return { parts, problem: first ? first.problem : null };
+}
+
+/** A part as the quote says it (QuoteLine.parts[]). */
+const partQuote = (part, quantity) => ({
+  itemId: part.item.itemId,
+  ...bundles.partWords(part),
+  quantity: part.perBundle * quantity,
+  variantId: part.row ? part.row.variant_id : null,
+  problem: part.problem ? part.problem.message : null,
+});
+
 /** One line on its own: its QuoteLine (problem from ownProblem), and what pricing it further needs. */
 function firstPass(item, row, context) {
-  if (isGone(row, context.counter)) return { quote: goneLine(item), item };
+  const bundle = bundles.isBundle(row);
+  if (isGone(row, context.counter)) return { quote: goneLine(item, bundle), item };
   const unit = row.price_cents ?? row.product_price_cents;
-  if (unit == null) return { quote: goneLine(item), item };
-  const view = context.counter ? counterStock(row.stock_qty) : stockView(row.stock_qty, row.max_per_order);
+  if (unit == null) return { quote: goneLine(item, bundle), item };
+  const inside = bundle ? bundleParts(item, row, context) : null;
+  if (bundle && !inside) return { quote: goneLine(item, true), item };
+  const view = context.counter ? counterStock(bundle ? null : row.stock_qty) : stockView(bundle ? null : row.stock_qty, row.max_per_order);
   const amount = unit * item.quantity;
   const quote = {
     variantId: row.variant_id,
@@ -223,12 +301,18 @@ function firstPass(item, row, context) {
     amountCents: amount,
     maxQuantity: view.maxQuantity,
     ...whoOf(item),
-    problem: ownProblem(item, row, view, context),
+    problem: ownProblem(item, row, view, context) || (inside ? inside.problem : null),
+    kind: bundle ? 'bundle' : 'item',
   };
   const rate = row.tax_rate_id && row.tax_name ? { name: row.tax_name, rateMilli: row.tax_rate_milli } : null;
-  return {
+  const line = {
     quote, row, item, view, unitPriceCents: unit, tax: tax.taxLine(amount, rate, context.mode), studentId: item.child?.studentId ?? item.studentId ?? null,
   };
+  if (inside) {
+    line.parts = inside.parts;
+    quote.parts = inside.parts.map((p) => partQuote(p, item.quantity));
+  }
+  return line;
 }
 
 /** The products with a number per student or family among lines that can still be ordered: [{ productId, per, childIds }]. */
@@ -245,22 +329,72 @@ function limitedProducts(lines) {
 
 const sumOf = (lines) => lines.reduce((n, l) => n + l.quote.quantity, 0);
 
+/** What a line takes of each size's stock: its own size, or (a bundle) each item's combination, its count times the bundles. */
+const usesOf = (l) => (l.parts
+  ? l.parts.map((p) => ({ variantId: p.row.variant_id, quantity: p.perBundle * l.quote.quantity }))
+  : [{ variantId: l.row.variant_id, quantity: l.quote.quantity }]);
+
+/** How many of a size the other lines take, bundles' items included. */
+const takenBy = (others, variantId) => others.reduce(
+  (n, o) => n + usesOf(o).filter((u) => u.variantId === variantId).reduce((m, u) => m + u.quantity, 0),
+  0,
+);
+
+/**
+ * How many bundles this line may hold, given the others: its most per order
+ * (none at the counter), what an order line holds of each item (99), and
+ * each item's combination's stock. Answers { room, alone, limiting }:
+ * `alone` what it could hold without the other lines (the limit a LIMITED
+ * says, as a size's does), `limiting` the part whose stock decides, when
+ * stock does.
+ */
+function bundleRoom(l, others, { counter }) {
+  const sameBundle = sumOf(others.filter((o) => o.row.variant_id === l.row.variant_id));
+  const perOrder = counter ? MAX_LINE : l.row.max_per_order;
+  let room = perOrder - sameBundle;
+  let alone = perOrder;
+  for (const p of l.parts) {
+    const cap = Math.floor(MAX_LINE / p.perBundle);
+    room = Math.min(room, cap);
+    alone = Math.min(alone, cap);
+  }
+  let limiting = null;
+  for (const p of l.parts) {
+    if (p.row.stock_qty == null) continue;
+    const fits = Math.floor(Math.max(0, p.row.stock_qty - takenBy(others, p.row.variant_id)) / p.perBundle);
+    alone = Math.min(alone, Math.floor(Math.max(0, p.row.stock_qty) / p.perBundle));
+    if (fits < room) {
+      room = fits;
+      limiting = p;
+    }
+  }
+  return { room: Math.max(0, room), alone: Math.max(0, alone), limiting };
+}
+
 /**
  * The problems that depend on the other lines and on earlier orders: stock
  * and the most per order on the size's total (LIMITED), and the limit per
  * student or family (LIMIT_REACHED). `maxQuantity` becomes what this line
- * may hold, given the others.
+ * may hold, given the others. A size's stock counts what bundles' items take
+ * of it too; its most per order only the size's own lines.
  */
 function secondPass(lines, have, { counter }) {
   const open = lines.filter((l) => l.row && !l.quote.problem);
   for (const l of open) {
     const { row, view, quote } = l;
     const others = open.filter((o) => o !== l);
-    const sameSize = sumOf(others.filter((o) => o.row.variant_id === row.variant_id));
     let stockRoom;
-    if (counter) stockRoom = row.stock_qty == null ? MAX_LINE : Math.min(MAX_LINE, row.stock_qty - sameSize);
-    else stockRoom = view.maxQuantity - sameSize;
-    stockRoom = Math.max(0, stockRoom);
+    let limiting = null;
+    let alone = null;
+    if (l.parts) {
+      ({ room: stockRoom, alone, limiting } = bundleRoom(l, others, { counter }));
+    } else {
+      const sameSize = sumOf(others.filter((o) => !o.parts && o.row.variant_id === row.variant_id));
+      const taken = takenBy(others, row.variant_id);
+      if (counter) stockRoom = row.stock_qty == null ? MAX_LINE : Math.min(MAX_LINE, row.stock_qty - taken);
+      else stockRoom = Math.min(view.maxQuantity - sameSize, row.stock_qty == null ? Infinity : row.stock_qty - taken);
+      stockRoom = Math.max(0, stockRoom);
+    }
 
     let limit = null;
     if (!counter && row.limit_qty != null) {
@@ -277,6 +411,11 @@ function secondPass(lines, have, { counter }) {
     quote.maxQuantity = limit ? Math.min(stockRoom, limit.room) : stockRoom;
     if (limit && quote.quantity > limit.room && limit.room <= stockRoom) {
       quote.problem = limits.reached(limit);
+    } else if (quote.quantity > stockRoom && l.parts) {
+      const byStock = limiting && (counter || limiting.row.stock_qty <= LOW_STOCK_MAX);
+      const message = byStock ? partOnlyLeft(limiting) : upTo(alone);
+      quote.problem = { code: 'LIMITED', message, availableQuantity: stockRoom };
+      if (limiting) quote.parts[l.parts.indexOf(limiting)].problem = message;
     } else if (quote.quantity > stockRoom) {
       const byStock = counter || (row.stock_qty != null && row.stock_qty < row.max_per_order && row.stock_qty <= LOW_STOCK_MAX);
       quote.problem = { code: 'LIMITED', message: byStock ? onlyLeft(row.stock_qty) : upTo(view.maxQuantity), availableQuantity: stockRoom };
@@ -290,8 +429,9 @@ function secondPass(lines, have, { counter }) {
  * { signedIn }; `family` { parentId, children } for a signed-in parent (the
  * limits count against it); `counter` the counter's rules (see the top of
  * this file); `lockLimits` inside an order's transaction.
- * @returns {{ quote: ShopQuote, lines: Array<{ quote, row?, unitPriceCents?, tax?, studentId? }> }}
- *   `lines` carry what an order copies, one per item; a line with a problem has no row when it is gone
+ * @returns {{ quote: ShopQuote, lines: Array<{ quote, row?, unitPriceCents?, tax?, studentId?, parts? }> }}
+ *   `lines` carry what an order copies, one per item; a line with a problem has no row when it is gone;
+ *   a bundle's line its `parts` [{ item, row, perBundle }] (each item's combination)
  */
 async function priceCart(conn, {
   school, settings, viewer, items, counter = false, family = null, lockLimits = false,
@@ -299,8 +439,10 @@ async function priceCart(conn, {
   const ids = [...new Set(items.map((i) => i.variantId).filter(isUuid))];
   const { rows } = ids.length ? await conn.query(q.selectCartVariants, [school, ids]) : { rows: [] };
   const byId = new Map(rows.map((r) => [r.variant_id, r]));
+  const bundleIds = [...new Set(rows.filter(bundles.isBundle).map((r) => r.product_id))];
   const context = {
     viewer, settings, today: torontoDate(), mode: tax.normalizeMode(settings.tax_mode), counter,
+    bundleItems: await bundles.loadItems(conn, school, bundleIds),
   };
   const lines = items.map((item) => firstPass(item, byId.get(item.variantId), context));
   const have = counter
@@ -329,6 +471,6 @@ async function priceCart(conn, {
 }
 
 module.exports = {
-  priceCart, cleanItems, resolveChildren, mergeByChild, stockView, counterStock, mayOrder, firstName, PROBLEMS, MAX_SIZES, MAX_LINE,
-  MAX_TOTAL_CENTS, LOW_STOCK_MAX, TOO_MANY_SIZES, TOO_MUCH, TOO_MANY_OF_ONE, SIGN_IN_AGAIN, NOT_YOUR_CHILD,
+  priceCart, cleanItems, cleanChoices, resolveChildren, mergeByChild, stockView, counterStock, mayOrder, firstName, PROBLEMS, MAX_SIZES, MAX_LINE,
+  MAX_TOTAL_CENTS, LOW_STOCK_MAX, TOO_MANY_SIZES, TOO_MUCH, TOO_MANY_OF_ONE, SIGN_IN_AGAIN, NOT_YOUR_CHILD, BAD_CHOICES, CHOICE_TWICE,
 };

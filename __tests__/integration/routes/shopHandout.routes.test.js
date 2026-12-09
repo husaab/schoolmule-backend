@@ -95,10 +95,11 @@ describe('the list', () => {
       lines: [
         {
           lineId: expect.any(String), name: 'Polo', sizeLabel: 'S', thumbUrl: `https://mock.supabase.co/storage/v1/object/public/shop-products/${photo.thumbPath}`,
-          quantity: 2, handedOver: 0, studentName: null, studentGrade: null,
+          quantity: 2, handedOver: 0, studentName: null, studentGrade: null, kind: 'item', parentLineId: null,
         },
         {
           lineId: expect.any(String), name: 'Cap', sizeLabel: null, thumbUrl: null, quantity: 1, handedOver: 0, studentName: null, studentGrade: null,
+          kind: 'item', parentLineId: null,
         },
       ],
     });

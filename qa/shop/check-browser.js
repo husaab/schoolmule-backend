@@ -9,8 +9,10 @@
 // settings with the switch and links, orders, one order, slips, totals, the
 // poster), a refund from Finance → Payments, the hand-out screen on a phone
 // (someone with only "Hand out shop orders"), the counter's New order
-// screen, and (slice 6) a product in sizes and colours bought on a phone.
-// Everyone signs in through the real sign-in page.
+// screen, (slice 6) a product in sizes and colours bought on a phone, and
+// (slice 7) a bundle bought on a phone, choosing its polo's size, then
+// handed over by the office item by item. Everyone signs in through the real
+// sign-in page.
 //
 //   node qa/shop/check-browser.js
 //
@@ -217,8 +219,15 @@ async function setUp() {
       { optionValues: ['Youth M', 'Navy'], stockQty: 10 }, { optionValues: ['Youth M', 'White'], stockQty: 0 },
     ],
   });
-  state.products.push(polo.productId, agenda.productId, colours.productId);
-  Object.assign(state, { polo, agenda, colours });
+  // Slice 7: a bundle of the polo (a size to choose) and the agenda (nothing to choose), $35 for $40 of things.
+  const made = await api.ok('POST', '/shop/products', { body: { name: NAME('Starter kit'), kind: 'bundle' }, as: 'admin' });
+  await api.ok('PATCH', `/shop/products/${made.productId}`, { body: { priceCents: 3500, taxRateId: TAX.taxRateId, description: 'A polo and an agenda, made by the QA kit.' }, as: 'admin' });
+  await api.ok('PUT', `/shop/products/${made.productId}/items`, { body: { items: [{ productId: polo.productId, quantity: 1 }, { productId: agenda.productId, quantity: 1 }] }, as: 'admin' });
+  const kit = await api.ok('POST', `/shop/products/${made.productId}/status`, { body: { status: 'active' }, as: 'admin' });
+  state.products.push(polo.productId, agenda.productId, colours.productId, kit.productId);
+  Object.assign(state, {
+    polo, agenda, colours, kit,
+  });
   await api.ok('PUT', '/shop/settings', {
     as: 'admin',
     body: { offerPickup: true, offerSendHome: true, allowOffline: true, whoCanOrder: 'anyone', notifyMode: 'each', pickupNote: 'Pick up at the front office, 8 to 4.', closedMessage: 'Back in September.', isOpen: true },
@@ -442,6 +451,8 @@ async function officeScreens(browser) {
     }],
     ['New product: the editor with a price, tax, two photos (and a text file refused)', async () => {
       await press(page, 'New product', 'main');
+      // Slice 7: New product first asks "A product" or "A bundle" (written before that screen existed: tolerant).
+      await press(page, 'A product', 'body', 5000).catch(() => {});
       await page.waitForSelector('#new-product-name', { timeout: 30000 });
       await page.type('#new-product-name', editorName);
       await page.keyboard.press('Enter');
@@ -854,6 +865,88 @@ function expectChosen(result, label) {
   expect(result === 'pressed', `the choice "${label}" is ${result}`);
 }
 
+async function bundle(browser) {
+  const context = await browser.createBrowserContext();
+  const page = await guardedPage(context, PHONE, 'guest');
+  const { kit, polo, agenda } = state;
+  await flow('J. A bundle bought on a phone, then handed over item by item (slice 7)', page, [
+    ['The bundle\'s card says "Bundle" and what it saves', async () => {
+      await page.goto(SHOP, { waitUntil: 'networkidle2', timeout: LONG });
+      await waitText(page, new RegExp(kit.name), { timeout: LONG });
+      const card = await page.evaluate((n) => {
+        const a = [...document.querySelectorAll('a')].find((x) => x.textContent.includes(n));
+        return a ? a.innerText.replace(/\s+/g, ' ') : '';
+      }, kit.name);
+      expect(/Bundle/i.test(card), `the card doesn't say Bundle: "${card.slice(0, 160)}"`);
+      expect(/Save \$5\.00/.test(card), `the card doesn't say "Save $5.00": "${card.slice(0, 160)}"`);
+      return card.slice(0, 120);
+    }],
+    ['Its page lists what\'s in it; Add to cart waits for the polo\'s size', async () => {
+      await page.goto(`${SHOP}/${kit.productId}`, { waitUntil: 'networkidle2', timeout: LONG });
+      await waitText(page, new RegExp(agenda.name), { timeout: LONG });
+      const t = await text(page, 'main');
+      expect(t.includes(polo.name) && t.includes(agenda.name), 'the items aren\'t listed');
+      expect(/Choose a size/i.test(t), 'Add to cart doesn\'t ask for the polo\'s size');
+      expectChosen(await choose(page, 'Youth S'), 'Youth S');
+      await press(page, 'Add to cart');
+      await waitText(page, /View cart/, { timeout: 20000 });
+      return 'Youth S chosen for the polo; the agenda needs no choice';
+    }],
+    ['The cart shows the items under the bundle; checkout at the office; the order has the bundle and its items', async () => {
+      await press(page, 'View cart');
+      await page.waitForFunction(() => /\/shop\/cart/.test(location.pathname) && /Total/.test(document.body.innerText), { timeout: LONG });
+      const cart = await text(page);
+      expect(cart.includes(kit.name) && /Youth S/.test(cart) && cart.includes(agenda.name), 'the cart doesn\'t show the bundle with its items');
+      await press(page, 'Checkout');
+      await page.waitForFunction(() => /Place order/.test(document.body.innerText), { timeout: LONG });
+      await page.type('#co-name', 'Kit Guest');
+      await page.type('#co-email', 'kit.guest@example.com');
+      await page.type('#co-student', 'Sam Kit');
+      await press(page, 'Pick up at the office');
+      await press(page, 'Pay at the office');
+      await press(page, 'Place order');
+      await page.waitForFunction(() => /^\/pay\//.test(location.pathname), { timeout: 90000 });
+      await waitText(page, /Order #\d+/, { timeout: 90000 });
+      const token = (await page.evaluate(() => location.pathname)).split('/').pop();
+      const { rows } = await db.query(
+        'SELECT l.kind, l.product_name, l.variant_label FROM shop_order_lines l JOIN shop_orders o ON o.order_id = l.order_id WHERE o.public_token = $1 ORDER BY l.sort_order', [token],
+      );
+      expect(rows.map((l) => l.kind).join() === 'bundle,part,part', `the order's lines: ${JSON.stringify(rows)}`);
+      expect(rows[1].variant_label === 'Youth S', `the polo is "${rows[1].variant_label}"`);
+      const { rows: [o] } = await db.query('SELECT order_id, order_number FROM shop_orders WHERE public_token = $1', [token]);
+      state.kitOrder = o;
+      return `#${o.order_number}: ${rows.map((l) => [l.product_name, l.variant_label].filter(Boolean).join(' · ')).join(', ')}`;
+    }],
+  ]);
+  await context.close();
+  if (!state.kitOrder) return;
+  const office = await browser.createBrowserContext();
+  const desk = await guardedPage(office, DESKTOP, 'admin');
+  await flow('J2. The office hands the bundle over, item by item', desk, [
+    ['The order shows the bundle with its items under it; ticking the items hands it over', async () => {
+      await signIn(desk, 'admin');
+      await desk.goto(`${WEB}/admin-panel/shop/orders/${state.kitOrder.order_id}`, { waitUntil: 'networkidle2', timeout: LONG });
+      await waitText(desk, /History/i, { timeout: LONG });
+      const t = await text(desk, 'main');
+      expect(t.includes(kit.name) && t.includes(polo.name) && t.includes(agenda.name), 'the bundle and its items aren\'t on the order');
+      await press(desk, 'Mark the rest handed over', 'main').catch(async () => {
+        await desk.evaluate(() => [...document.querySelectorAll('main [role="checkbox"], main input[type="checkbox"]')]
+          .filter((x) => /hand/i.test(x.getAttribute('aria-label') || '') && !x.disabled && x.getAttribute('aria-checked') !== 'true' && !x.checked)
+          .forEach((x) => x.click()));
+      });
+      let d = null;
+      for (let i = 0; i < 30; i += 1) {
+        d = await api.ok('GET', `/shop/orders/${state.kitOrder.order_id}`, { as: 'admin' });
+        if (d.status === 'handed_over') break;
+        await pause(500);
+      }
+      expect(d.status === 'handed_over' && d.lines[0].handedOver === 1, `the order is ${d.status}, the bundle ${d.lines[0].handedOver} of 1 handed over`);
+      return `#${d.orderNumber}: ${d.itemsSummary}, handed over`;
+    }],
+  ]);
+  await office.close();
+}
+
 async function cleanUp() {
   for (const id of state.products) await api.call('POST', `/shop/products/${id}/status`, { body: { status: 'archived' }, as: 'admin' }).catch(() => {});
   const b = state.settingsBefore;
@@ -882,7 +975,9 @@ async function main() {
   }
   // `node qa/shop/check-browser.js G I` runs only those flows (by their letter), to try one again.
   // E (the refund) needs A's card order, so ask for both: `A E`.
-  const flows = { A: guestCard, B: guestOffice, C: parent, D: officeScreens, E: refund, F: teacher, G: handoutDoor, H: counterSale, I: twoOptions };
+  const flows = {
+    A: guestCard, B: guestOffice, C: parent, D: officeScreens, E: refund, F: teacher, G: handoutDoor, H: counterSale, I: twoOptions, J: bundle,
+  };
   const asked = process.argv.slice(2).map((a) => a.toUpperCase()).filter((a) => flows[a]);
   for (const [letter, f] of Object.entries(flows)) {
     if (asked.length && !asked.includes(letter)) continue;
