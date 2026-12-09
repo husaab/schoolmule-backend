@@ -305,19 +305,16 @@ A real Chrome, signing in through the real sign-in page:
   run's own code (10% off, typed in lower case) and sees it as a chip with
   Remove, the polo's $28.00 crossed out, $2.80 off and a Discounts line;
   checkout keeps the code and the order at the office has it; then the
-  office's order screen names the code and what came off.
+  office's order screen names the code and what came off;
+- L. a teacher signs in and opens a product of this flow's own ($15.00,
+  $10.00 for staff): the page says "Staff price" with $15.00 crossed out;
+  checkout says "Ordering as staff" and asks for no student; the order is
+  the teacher's own, $5.00 off.
 
-*G and H were added with slice 5 and have not been run yet on the laptop
-the kit was made on (the website's screens for them were being built at
-the same time). I (slice 6), and D's step "Options and stock" (it was
-"Sizes"), were written before the website's screens for options existed
-and have never been run. J (slice 7), and D's "New product" step (it now
-taps "A product" first when New product asks "A product or a bundle"), were
-written before the website's bundle screens existed and have never been
-run either. K (slice 8) was written to the spec's words ("Have a code?",
-Apply, Remove, Discounts) before the website's discount screens existed and
-has never been run. If one fails, look at its screenshot first: the step may
-need the screen's exact words.*
+*Every flow, A to L, passed on the laptop the kit was made on (2026-12-09,
+with the Stripe sandbox). If a step fails on yours, look at its screenshot
+first: the step may need the screen's exact words. To run chosen flows
+again, name them: `node qa/shop/check-browser.js K L`.*
 
 Every step saves a screenshot in `qa/shop/out/screens/` (look at them!) and
 says whether the page logged any errors. To watch it happen, set

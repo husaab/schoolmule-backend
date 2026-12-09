@@ -1063,6 +1063,63 @@ async function discountCode(browser) {
   await office.close();
 }
 
+/** L. A teacher buys at the staff price as themselves: no student asked, the order is theirs. */
+async function staffBuys(browser) {
+  const title = 'L. A teacher buys at the staff price, as themselves (slice 8)';
+  // A product of this flow's own, so no other flow's prices change: $15.00, $10.00 for staff, no tax.
+  const mug = await fixtures.makeProduct(api, {
+    name: NAME('Staff mug'), priceCents: 1500, colour: '#00a3b4',
+    variants: [{ label: 'One size', priceCents: null, stockQty: 20, hidden: false }],
+  });
+  state.products.push(mug.productId);
+  const priced = await api.call('PATCH', `/shop/products/${mug.productId}`, { body: { staffPriceCents: 1000 }, as: 'admin' });
+  if (priced.status !== 200) {
+    r.section(title);
+    r.skip('The staff price for this run', `it couldn't be set (${priced.status})`);
+    return;
+  }
+  const context = await browser.createBrowserContext();
+  const page = await guardedPage(context, DESKTOP, 'teacher');
+  await flow(title, page, [
+    ['Signed in, the teacher sees "Staff price" $10.00 with the ordinary $15.00 crossed out', async () => {
+      await signIn(page, 'teacher');
+      await page.goto(`${SHOP}/${mug.productId}`, { waitUntil: 'networkidle2', timeout: LONG });
+      await waitText(page, /Staff price/, { timeout: LONG });
+      const t = await text(page);
+      expect(/\$10\.00/.test(t), 'the staff price $10.00 isn\'t shown');
+      const crossed = await crossedOut(page);
+      expect(crossed.some((x) => /\$15\.00/.test(x)), `the ordinary price isn't crossed out (crossed out: ${JSON.stringify(crossed)})`);
+      return 'Staff price $10.00, was $15.00';
+    }],
+    ['Checkout says "Ordering as staff" and asks for no student; the order is the teacher\'s own, $5.00 off', async () => {
+      await press(page, 'Add to cart');
+      await waitText(page, /View cart/, { timeout: 20000 });
+      await press(page, 'View cart');
+      await page.waitForFunction(() => /\/shop\/cart/.test(location.pathname) && /Total/.test(document.body.innerText), { timeout: LONG });
+      await waitText(page, /Staff price/, { timeout: 20000 });
+      await press(page, 'Checkout');
+      await page.waitForFunction(() => /Place order/.test(document.body.innerText), { timeout: LONG });
+      const t = await text(page);
+      expect(/Ordering as staff/.test(t), 'checkout doesn\'t say "Ordering as staff"');
+      expect(!(await page.$('#co-student')), 'checkout asks a staff member for a student');
+      await press(page, 'Pick up at the office');
+      await press(page, 'Pay at the office');
+      await press(page, 'Place order');
+      await page.waitForFunction(() => /^\/pay\//.test(location.pathname), { timeout: 90000 });
+      await waitText(page, /Order #\d+/, { timeout: 90000 });
+      const token = (await page.evaluate(() => location.pathname)).split('/').pop();
+      const { rows: [o] } = await db.query(
+        `SELECT o.order_number, o.discount_cents, o.total_cents, o.staff_user_id, u.email
+           FROM shop_orders o LEFT JOIN users u ON u.user_id = o.staff_user_id WHERE o.public_token = $1`, [token],
+      );
+      // 1 × $15.00, $5.00 off at the staff price, no tax: $10.00.
+      expect(o && o.email === person('teacher').email && o.discount_cents === 500 && o.total_cents === 1000, `the order: ${JSON.stringify(o)}`);
+      return `#${o.order_number}: $${(o.total_cents / 100).toFixed(2)}, $${(o.discount_cents / 100).toFixed(2)} off, placed as ${o.email}`;
+    }],
+  ]);
+  await context.close();
+}
+
 async function cleanUp() {
   for (const id of state.products) await api.call('POST', `/shop/products/${id}/status`, { body: { status: 'archived' }, as: 'admin' }).catch(() => {});
   if (state.code) {
@@ -1097,7 +1154,7 @@ async function main() {
   // E (the refund) needs A's card order, so ask for both: `A E`.
   const flows = {
     A: guestCard, B: guestOffice, C: parent, D: officeScreens, E: refund, F: teacher, G: handoutDoor, H: counterSale, I: twoOptions, J: bundle,
-    K: discountCode,
+    K: discountCode, L: staffBuys,
   };
   const asked = process.argv.slice(2).map((a) => a.toUpperCase()).filter((a) => flows[a]);
   for (const [letter, f] of Object.entries(flows)) {
