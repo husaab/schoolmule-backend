@@ -3,8 +3,8 @@
 This folder lets any computer check the whole School Shop on its own, with
 fake data, and then walks a person through what to check by hand.
 
-- **Automated checks** go through the shop's API (about 140 checks) and drive
-  a real Chrome window through the website (about 35 steps).
+- **Automated checks** go through the shop's API (about 150 checks) and drive
+  a real Chrome window through the website (about 40 steps).
 - **The manual checklist** (below) is for a person in a browser, with a tick
   box per step and a place to write down the results.
 
@@ -237,8 +237,16 @@ sizes body still read, a photo tied to "White", what families see, a
 combination through an order, its charge, the stock list and a swap, the
 same combination for two children, a product for Grades 1 to 3, at most 1
 per student and 2 per family with three orders at once, a cancelled order
-not counting, and the counter ignoring all of it), and the emails each of
-these queues.
+not counting, and the counter ignoring all of it), bundles (slice 7: a
+Grade 1 starter kit of a polo, a kilt and two agendas with its saving, the
+stock note per item and the checklist, the office's mistakes, what families
+see, quotes with an item to choose, sold out and limited by an item's stock,
+an order of two kits and a polo on its own with its lines, stock and the
+charge's one line, the office's, the family's, hand out's and the slips'
+shapes, handing over item by item, a swap whatever the price, cancelling
+and refunding with restock, totals and both CSVs, the counter, and a
+product in a bundle that can't be deleted and takes it off sale when
+archived), and the emails each of these queues.
 
 Each run makes its own products named `QA <4 letters> ...`, archives them at
 the end and puts the shop's settings back. The orders stay, like in a real
@@ -273,14 +281,22 @@ A real Chrome, signing in through the real sign-in page:
 - H. the office opens **New order** (the counter) from Orders;
 - I. a guest on a phone buys a polo in sizes and colours: a row of choices
   per option, the sold-out colour greyed, "Choose a colour" until one is
-  chosen, the cart and the order line saying "Youth M / Navy".
+  chosen, the cart and the order line saying "Youth M / Navy";
+- J. a guest on a phone buys a bundle (the run's polo and agenda for $35):
+  its card says "Bundle" and "Save $5.00", its page lists both items and asks
+  for the polo's size before Add to cart, the cart shows the items under it,
+  and the order has the bundle and its two items; then the office opens the
+  order and hands it over item by item.
 
 *G and H were added with slice 5 and have not been run yet on the laptop
 the kit was made on (the website's screens for them were being built at
 the same time). I (slice 6), and D's step "Options and stock" (it was
 "Sizes"), were written before the website's screens for options existed
-and have never been run. If one fails, look at its screenshot first: the
-step may need the screen's exact words.*
+and have never been run. J (slice 7), and D's "New product" step (it now
+taps "A product" first when New product asks "A product or a bundle"), were
+written before the website's bundle screens existed and have never been
+run either. If one fails, look at its screenshot first: the step may need
+the screen's exact words.*
 
 Every step saves a screenshot in `qa/shop/out/screens/` (look at them!) and
 says whether the page logged any errors. To watch it happen, set
@@ -782,6 +798,70 @@ keep that database's orders, apply
   refused with "This product has more than one option. Change its options
   on the website, or update the app."
 
+### J. Bundles (slice 7)
+
+A kit database made before slice 7 doesn't have its columns (the kit's
+backend then fails on every product). After pulling this, stop the kit's
+backend, run `node qa/shop/setup-db.js --reset`, and start it again (or, to
+keep that database's orders, apply
+`database/migrations/shop_bundles_migration.sql` to it with psql).
+
+- [ ] **J1. A new bundle.** As Sara, Products → **New product**. **You
+  should see** two choices, "A product" and "A bundle", each with a line
+  saying what it is. Choose **A bundle**, name it "Grade 1 starter kit". The
+  editor has **What's in it** where options and stock were, and a line that
+  stock comes from the items (with a link to Stock). The checklist says
+  "Give it a price." and "Add at least one item."
+- [ ] **J2. What's in it.** **Add an item**: search finds the school's
+  products, but no bundles and no archived ones. Add the polo from A9, a
+  draft kilt (sizes 6 and 8) and the agenda; set the agenda to 2. Each row
+  shows the photo, the name, how many (a stepper), what the family will
+  choose ("Size: Youth S, Youth M…", the hidden sizes left out), a stock note
+  ("Youth M low", "Not counted"…) and the product's status with a link.
+  Move one up and down, remove one and add it back. Set the price to $70:
+  **you should see** what the items cost on their own and "Save $…". Put it
+  on sale.
+- [ ] **J3. The office's mistakes.** Add the polo twice: "Add Polo shirt
+  once and set how many." Try 11 of one: refused. An archived product isn't
+  offered. Products: the bundle has a "Bundle" chip and "3 items"; the
+  **Bundles** filter shows only bundles; the polo's editor says "In 1
+  bundle: Grade 1 starter kit" with a link. Stock doesn't list the bundle.
+- [ ] **J4. The family's side.** As a guest on a phone: the bundle's card
+  says "Bundle" and "Save $…". Its page lists what's in it, each item with
+  its photo and how many, a row of choices for the polo's and the kilt's
+  sizes (sold out greyed), nothing to choose for the agenda. **Add to cart**
+  says "Choose a size for Polo shirt" until both are chosen. The cart and
+  checkout show the items under the bundle. Lower the agenda's stock to 1
+  (two a bundle): the bundle shows "Sold out"; put it back.
+- [ ] **J5. An order of two.** Order 2 bundles and a polo on its own, pay at
+  the office. As Nadia, the order shows the bundle with its price and "0 of
+  2 handed over", its items indented under it with their sizes and
+  quantities (2 polos, 2 kilts, 4 agendas) and no price, then the polo. Stock
+  went down for each item's size. `jobs.js emails <number>` and
+  `render-emails.js`: the email lists "2 × Grade 1 starter kit $140.00" with
+  its items under it.
+- [ ] **J6. Handing over and swapping.** Tick the items: the bundle's row
+  says "1 of 2 handed over" once each item has one bundle's worth, and the
+  order is Handed over when all are. On a new bundle order, **Swap** the
+  polo to another size (even one with its own price): stock moves both ways
+  and the price doesn't change. Packing slips and Hand out (as Hana, once
+  paid) show the bundle with its items indented, ticks on the items.
+- [ ] **J7. Cancel and refund.** Cancel an unpaid bundle order with "Put
+  the items back in stock": each item's stock comes back. *(Stripe)* Pay one
+  by card, refund it in full from Finance → Payments with the tick: the same.
+- [ ] **J8. Archive and delete.** Add a product nobody has ordered yet (a
+  new pencil case) to the bundle, then try to delete it: "It is part of
+  Grade 1 starter kit. Take it out of the bundle first." (A product already
+  ordered, in a bundle or not, can only be archived.) Archive the kilt: the
+  screen says the bundle goes back to drafts, before and after; the bundle
+  is a draft and its checklist says "Kilt is archived. Restore it or take it
+  out."
+- [ ] **J9. Totals, CSV, the counter.** Totals by item: a short "Bundles
+  sold" table above the items, and the items counted under their own
+  products. Orders → CSV: each item of a bundle on its own row with the
+  bundle's name in "In bundle". New order: pick the bundle, choose each
+  item's size, place it.
+
 ## Results
 
 Copy this into your notes, or fill it in here.
@@ -812,6 +892,7 @@ Copy this into your notes, or fill it in here.
 | G. The app | | |
 | H. Office extras (slice 5) | | |
 | I. Options and limits (slice 6) | | |
+| J. Bundles (slice 7) | | |
 
 Notes (step number, what you did, what you saw, a screenshot if you can):
 

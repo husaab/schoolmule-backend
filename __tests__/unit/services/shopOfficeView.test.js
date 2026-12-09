@@ -142,8 +142,12 @@ describe('the hand-out shape', () => {
       itemCount: 3,
       handedOverCount: 1,
       lines: [
-        { lineId: 'l1', name: 'Polo', sizeLabel: 'M', thumbUrl: null, quantity: 2, handedOver: 1, studentName: 'Noor Haddad', studentGrade: '5' },
-        { lineId: 'l2', name: 'Cap', sizeLabel: null, thumbUrl: null, quantity: 1, handedOver: 0, studentName: 'Zayd Haddad', studentGrade: 'SK' },
+        {
+          lineId: 'l1', name: 'Polo', sizeLabel: 'M', thumbUrl: null, quantity: 2, handedOver: 1, studentName: 'Noor Haddad', studentGrade: '5', kind: 'item', parentLineId: null,
+        },
+        {
+          lineId: 'l2', name: 'Cap', sizeLabel: null, thumbUrl: null, quantity: 1, handedOver: 0, studentName: 'Zayd Haddad', studentGrade: 'SK', kind: 'item', parentLineId: null,
+        },
       ],
     });
   });

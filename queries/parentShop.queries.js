@@ -27,7 +27,8 @@ const parentShopQueries = {
       LEFT JOIN LATERAL (
         SELECT json_agg(json_build_object(
                  'name', l.product_name, 'sizeLabel', l.variant_label, 'quantity', l.quantity, 'handedOver', l.handed_over_qty,
-                 'studentId', l.student_id, 'studentName', l.student_name
+                 'studentId', l.student_id, 'studentName', l.student_name,
+                 'lineId', l.line_id, 'kind', l.kind, 'parentLineId', l.parent_line_id
                ) ORDER BY l.sort_order, l.line_id) AS lines,
                (array_agg(l.image_path ORDER BY l.sort_order, l.line_id))[1] AS thumb_path
           FROM shop_order_lines l

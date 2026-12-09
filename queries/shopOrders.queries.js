@@ -28,6 +28,25 @@ const OFFICE_SEES = `(o.status <> 'awaiting_payment' AND (o.status <> 'cancelled
  */
 const FAMILY_SEES = `(o.status <> 'cancelled' OR o.cancel_reason IS DISTINCT FROM 'unpaid')`;
 
+/**
+ * A size (combination) with what pricing and ordering it needs: its product
+ * (any status: one that isn't on sale is "gone"; its kind, a bundle being
+ * priced as one), its tax rate (archived ones too: a product keeps the rate
+ * it has) and its cover's thumbnail. Scoped by $1, the school.
+ */
+const CART_VARIANT_SELECT = `
+    SELECT v.variant_id, v.label, v.price_cents, v.stock_qty, v.is_hidden, v.option_values, v.sort_order,
+           p.product_id, p.name AS product_name, p.status AS product_status, p.price_cents AS product_price_cents,
+           p.has_sizes, p.who_can_order, p.max_per_order, to_char(p.order_by, 'YYYY-MM-DD') AS order_by,
+           p.grades, p.limit_qty, p.limit_per, p.kind AS product_kind,
+           p.tax_rate_id, t.name AS tax_name, t.rate_milli AS tax_rate_milli,
+           (SELECT i.thumb_path FROM shop_product_images i
+             WHERE i.product_id = p.product_id
+             ORDER BY i.sort_order, i.created_at, i.image_id LIMIT 1) AS thumb_path
+      FROM shop_variants v
+      JOIN shop_products p ON p.product_id = v.product_id
+      LEFT JOIN tax_rates t ON t.tax_rate_id = p.tax_rate_id AND t.school = p.school`;
+
 const shopOrderQueries = {
   ORDER_COLUMNS,
   OFFICE_SEES,
@@ -41,19 +60,14 @@ const shopOrderQueries = {
    * (archived ones too: a product keeps the rate it has) and its cover's
    * thumbnail.
    */
-  selectCartVariants: `
-    SELECT v.variant_id, v.label, v.price_cents, v.stock_qty, v.is_hidden, v.option_values,
-           p.product_id, p.name AS product_name, p.status AS product_status, p.price_cents AS product_price_cents,
-           p.has_sizes, p.who_can_order, p.max_per_order, to_char(p.order_by, 'YYYY-MM-DD') AS order_by,
-           p.grades, p.limit_qty, p.limit_per,
-           p.tax_rate_id, t.name AS tax_name, t.rate_milli AS tax_rate_milli,
-           (SELECT i.thumb_path FROM shop_product_images i
-             WHERE i.product_id = p.product_id
-             ORDER BY i.sort_order, i.created_at, i.image_id LIMIT 1) AS thumb_path
-      FROM shop_variants v
-      JOIN shop_products p ON p.product_id = v.product_id
-      LEFT JOIN tax_rates t ON t.tax_rate_id = p.tax_rate_id AND t.school = p.school
+  selectCartVariants: `${CART_VARIANT_SELECT}
      WHERE p.school = $1 AND v.variant_id = ANY($2::uuid[])
+  `,
+
+  /** Every combination of these products ($2), the same way: a bundle's items, to choose from. */
+  selectCartVariantsOfProducts: `${CART_VARIANT_SELECT}
+     WHERE p.school = $1 AND p.product_id = ANY($2::uuid[])
+     ORDER BY p.product_id, v.sort_order, v.created_at, v.variant_id
   `,
 
   // ─── Limits per student or family (slice 6) ────────────────────────
@@ -72,13 +86,15 @@ const shopOrderQueries = {
   /**
    * How many of each product ($3) each child ($4) already has on orders of
    * this school and Stripe mode that aren't cancelled, placed on or after $5
-   * (school time; null: any day).
+   * (school time; null: any day). A bundle counts its own lines (bundles); an
+   * item inside a bundle (a `part` line) never counts against its product's
+   * own limit (slice 7).
    */
   selectStudentTotals: `
     SELECT l.product_id, l.student_id, SUM(l.quantity)::int AS n
       FROM shop_order_lines l
       JOIN shop_orders o ON o.order_id = l.order_id
-     WHERE o.school = $1 AND o.livemode = $2 AND o.status <> 'cancelled'
+     WHERE o.school = $1 AND o.livemode = $2 AND o.status <> 'cancelled' AND l.kind <> 'part'
        AND l.product_id = ANY($3::uuid[]) AND l.student_id = ANY($4::uuid[])
        AND ($5::date IS NULL OR (o.created_at AT TIME ZONE 'America/Toronto')::date >= $5::date)
      GROUP BY l.product_id, l.student_id
@@ -92,7 +108,7 @@ const shopOrderQueries = {
     SELECT l.product_id, SUM(l.quantity)::int AS n
       FROM shop_order_lines l
       JOIN shop_orders o ON o.order_id = l.order_id
-     WHERE o.school = $1 AND o.livemode = $2 AND o.status <> 'cancelled'
+     WHERE o.school = $1 AND o.livemode = $2 AND o.status <> 'cancelled' AND l.kind <> 'part'
        AND l.product_id = ANY($3::uuid[])
        AND (o.parent_user_id = $4::uuid OR l.student_id = ANY($5::uuid[]))
        AND ($6::date IS NULL OR (o.created_at AT TIME ZONE 'America/Toronto')::date >= $6::date)
@@ -146,11 +162,15 @@ const shopOrderQueries = {
 
   setOrderCharge: 'UPDATE shop_orders SET charge_id = $2 WHERE order_id = $1',
 
+  /**
+   * $17 the line's id, $18 its kind ('item', 'bundle', or 'part': an item of
+   * a bundle, no price of its own), $19 a part's bundle line (else null).
+   */
   insertOrderLine: `
     INSERT INTO shop_order_lines (order_id, product_id, variant_id, product_name, variant_label, image_path, unit_price_cents,
                                   quantity, amount_cents, tax_cents, tax_name, tax_rate_milli, tax_included, student_id,
-                                  student_name, sort_order)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+                                  student_name, sort_order, line_id, kind, parent_line_id)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
   `,
 
   insertOrderEvent: `
@@ -182,10 +202,11 @@ const shopOrderQueries = {
      WHERE o.public_token = $1
   `,
 
+  /** In order: a bundle's line, then its parts (kind 'part', parent_line_id the bundle's). */
   selectOrderLines: `
     SELECT line_id, order_id, product_id, variant_id, product_name, variant_label, image_path, unit_price_cents, quantity,
            amount_cents, tax_cents, tax_name, tax_rate_milli, tax_included, student_id, student_name, sort_order,
-           handed_over_qty, handed_over_at, handed_over_by
+           handed_over_qty, handed_over_at, handed_over_by, kind, parent_line_id
       FROM shop_order_lines
      WHERE order_id = $1
      ORDER BY sort_order, line_id
@@ -262,7 +283,11 @@ const shopOrderQueries = {
 
   // ─── The office's catalogue ────────────────────────────────────────
 
-  /** How many of each size are on orders that aren't cancelled. */
+  /**
+   * How many of each size are on orders that aren't cancelled: an item inside
+   * a bundle counts under its own product and size (a `part` line), and a
+   * bundle counts the bundles sold (its own line).
+   */
   selectSoldCounts: `
     SELECT l.product_id, l.variant_id, SUM(l.quantity)::int AS sold
       FROM shop_order_lines l

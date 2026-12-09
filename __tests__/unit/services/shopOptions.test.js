@@ -163,13 +163,22 @@ describe('cart lines: one per size and child', () => {
       { variantId: v1, quantity: 3, studentId: noor.studentId.toUpperCase() },
       { variantId: v2, quantity: 1, studentId: '' },
     ], { withStudents: true })).toEqual([
-      { variantId: v1, quantity: 4, studentId: noor.studentId },
-      { variantId: v2, quantity: 2, studentId: null },
-      { variantId: v1, quantity: 2, studentId: zayd.studentId },
+      // A bundle's choices (slice 7): none for these.
+      {
+        variantId: v1, quantity: 4, studentId: noor.studentId, choices: [],
+      },
+      {
+        variantId: v2, quantity: 2, studentId: null, choices: [],
+      },
+      {
+        variantId: v1, quantity: 2, studentId: zayd.studentId, choices: [],
+      },
     ]);
     // Without children (a cart before slice 6): one line per size.
     expect(pricing.cleanItems([{ variantId: v1, quantity: 1, studentId: noor.studentId }, { variantId: v1, quantity: 2, studentId: zayd.studentId }]))
-      .toEqual([{ variantId: v1, quantity: 3, studentId: null }]);
+      .toEqual([{
+        variantId: v1, quantity: 3, studentId: null, choices: [],
+      }]);
     const many = Array.from({ length: 21 }, () => ({ variantId: v1, quantity: 1, studentId: crypto.randomUUID() }));
     expect(refused(() => pricing.cleanItems(many, { withStudents: true }))).toEqual([400, pricing.TOO_MANY_SIZES]);
     expect(refused(() => pricing.cleanItems([{ variantId: v1, quantity: 60 }, { variantId: v1, quantity: 40 }], { counter: true }))).toEqual([400, pricing.TOO_MANY_OF_ONE]);

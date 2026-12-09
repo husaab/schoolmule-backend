@@ -27,6 +27,12 @@
 //     counter order without one), for up to what is still owed.
 //   - From the hand-out screen (shop.handout, services/shop/handout.js) an
 //     order that isn't paid can't be handed over (NOT_PAID); the office can.
+//   - A bundle (slice 7) is handed over on its items' lines (`part`); its own
+//     line can't be ticked (IS_A_BUNDLE "Tick the bundle's items.") and counts
+//     the whole bundles its parts make (the fewest any item has handed over,
+//     in bundles). An item of a bundle swaps to another combination of the
+//     same product, in stock or not counted, whatever its price (the bundle
+//     carries the price); the bundle's own line can't be swapped.
 
 const db = require('../../config/database');
 const logger = require('../../logger');
@@ -73,6 +79,8 @@ const MESSAGES = Object.freeze({
   changed: 'That changed just now. Please try again.',
   notPaid: 'Not paid yet. The office takes payment.',
   noEmail: "There's no email address on this order.",
+  tickTheItems: "Tick the bundle's items.",
+  swapAnItem: "Swap one of the bundle's items instead.",
 });
 
 const refuse = {
@@ -172,6 +180,21 @@ function handOverRequest(body) {
 
 const lineFacts = (l, from, to) => ({ lineId: l.line_id, name: l.product_name, sizeLabel: l.variant_label || null, from, to });
 
+const isBundleLine = (l) => l.kind === 'bundle';
+
+/**
+ * How many whole bundles a bundle line's parts make, given each line's count
+ * handed over (`counts`: lineId → count): the fewest of any item, in bundles.
+ */
+function bundlesHandedOver(bundleLine, lines, counts) {
+  const parts = lines.filter((l) => l.parent_line_id === bundleLine.line_id);
+  if (parts.length === 0 || bundleLine.quantity <= 0) return counts.get(bundleLine.line_id) || 0;
+  return Math.min(...parts.map((p) => {
+    const perBundle = Math.max(1, Math.round(p.quantity / bundleLine.quantity));
+    return Math.floor((counts.get(p.line_id) || 0) / perBundle);
+  }));
+}
+
 /**
  * Every line handed over in full at once, inside the caller's transaction
  * (`o` the order's row; a counter order taken away at once): the same
@@ -179,7 +202,7 @@ const lineFacts = (l, from, to) => ({ lineId: l.line_id, name: l.product_name, s
  */
 async function handOverAllIn(tx, o, user) {
   const { rows: lines } = await tx.query(q.selectOrderLines, [o.order_id]);
-  const up = lines.filter((l) => l.handed_over_qty < l.quantity).map((l) => lineFacts(l, l.handed_over_qty, l.quantity));
+  const up = lines.filter((l) => !isBundleLine(l) && l.handed_over_qty < l.quantity).map((l) => lineFacts(l, l.handed_over_qty, l.quantity));
   if (up.length === 0) return;
   await tx.query(q.handOverAllLines, [o.order_id, user?.userId || null]);
   await event(tx, o.order_id, 'handed_over', { lines: up, all: true }, user);
@@ -206,16 +229,25 @@ async function handOver({
       for (const [lineId, n] of wanted) {
         const line = byId.get(lineId);
         if (!line) throw new ShopError(404, LINE_NOT_FOUND);
+        if (isBundleLine(line)) throw new ShopError(400, MESSAGES.tickTheItems, 'IS_A_BUNDLE');
         if (n > line.quantity) throw new ShopError(409, MESSAGES.tooMany, 'TOO_MANY');
       }
       const up = [];
       const down = [];
       const counts = new Map(lines.map((l) => [l.line_id, l.handed_over_qty]));
       for (const line of lines) {
+        if (isBundleLine(line)) continue;
         const next = all ? line.quantity : wanted.get(line.line_id);
         if (next === undefined || next === line.handed_over_qty) continue;
         await tx.query(officeQ.setLineHandedOver, [line.line_id, next, user?.userId || null]);
         (next > line.handed_over_qty ? up : down).push(lineFacts(line, line.handed_over_qty, next));
+        counts.set(line.line_id, next);
+      }
+      // A bundle's own line: the whole bundles its items make now.
+      for (const line of lines.filter(isBundleLine)) {
+        const next = bundlesHandedOver(line, lines, counts);
+        if (next === line.handed_over_qty) continue;
+        await tx.query(officeQ.setLineHandedOver, [line.line_id, next, user?.userId || null]);
         counts.set(line.line_id, next);
       }
       if (up.length === 0 && down.length === 0) return null;
@@ -243,13 +275,16 @@ async function swap({ school, orderId, body = {}, user }) {
       const { rows: lines } = await tx.query(q.selectOrderLines, [o.order_id]);
       const line = lines.find((l) => l.line_id === lineId);
       if (!line) throw new ShopError(404, LINE_NOT_FOUND);
+      if (isBundleLine(line)) throw new ShopError(409, MESSAGES.swapAnItem, 'IS_A_BUNDLE');
       if (line.handed_over_qty > 0) throw new ShopError(409, MESSAGES.handedOver, 'HANDED_OVER');
       if (variantId === line.variant_id) throw new ShopError(409, MESSAGES.sameSize, 'SAME_SIZE');
       const { rows: [target] } = await tx.query(officeQ.selectVariant, [variantId, school]);
       if (!target || target.is_hidden || !target.has_sizes || target.product_id !== line.product_id) {
         throw new ShopError(404, MESSAGES.sizeNotFound);
       }
-      if (target.price_cents !== line.unit_price_cents) throw new ShopError(409, MESSAGES.differentPrice, 'DIFFERENT_PRICE');
+      // An item of a bundle has no price of its own: the bundle's is the same whatever its size.
+      const part = line.kind === 'part';
+      if (!part && target.price_cents !== line.unit_price_cents) throw new ShopError(409, MESSAGES.differentPrice, 'DIFFERENT_PRICE');
 
       // The new size takes the line's quantity; the old one gets back what the order holds of it. Sizes in id order.
       const { rows: held } = await tx.query(q.selectHeldStock, [o.order_id]);
@@ -270,7 +305,8 @@ async function swap({ school, orderId, body = {}, user }) {
         }
       }
       await tx.query(officeQ.swapLine, [line.line_id, target.variant_id, target.label]);
-      if (o.charge_id) await tx.query(officeQ.relabelChargeLine, [o.charge_id, line.sort_order, `${line.product_name} · ${target.label}`]);
+      // The charge has the bundle's line only: an item of a bundle has none to rename.
+      if (o.charge_id && !part) await tx.query(officeQ.relabelChargeLine, [o.charge_id, line.sort_order, `${line.product_name} · ${target.label}`]);
       await event(tx, o.order_id, 'swapped', {
         lineId: line.line_id, name: line.product_name, from: line.variant_label || null, to: target.label,
       }, user);

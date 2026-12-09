@@ -223,7 +223,7 @@ describe('quotes', () => {
     ]);
     expect(lines[0]).toEqual({
       variantId: polo.size.L, productId: polo.product.productId, name: 'Polo', sizeLabel: 'L', thumbUrl: null,
-      unitPriceCents: 2800, quantity: 1, amountCents: 2800, maxQuantity: 3, studentId: null, studentName: null, problem: null,
+      unitPriceCents: 2800, quantity: 1, amountCents: 2800, maxQuantity: 3, studentId: null, studentName: null, problem: null, kind: 'item',
     });
     expect(lines[1].problem).toEqual({ code: 'LIMITED', message: 'Only 2 left.', availableQuantity: 2 });
     expect(lines[2].problem).toEqual({ code: 'SOLD_OUT', message: 'Sold out.' });

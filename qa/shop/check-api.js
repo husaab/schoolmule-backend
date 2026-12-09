@@ -2,14 +2,15 @@
 // qa/shop/check-api.js
 //
 // One automated run over the whole School Shop through the real API of the
-// kit's backend (slices 1 to 6): the catalogue, photos, stock, opening the
+// kit's backend (slices 1 to 7): the catalogue, photos, stock, opening the
 // shop, the staff preview, what guests and parents see, quotes, orders by
 // card and at the office (no limit per network), the office's order tools,
 // refunds, the timed jobs, the parent's shop and My orders, permissions and
 // the other school, the shop's banner, the low-stock email, the hand-out
 // screen, selling at the counter and the pay link, options (a product in
 // sizes and colours) and limits on who can buy (grades, per student, per
-// family), and the emails each event queues.
+// family), bundles (slice 7: one price for several items, each with its own
+// choice), and the emails each event queues.
 //
 //   node qa/shop/check-api.js
 //
@@ -1664,8 +1665,239 @@ async function optionsAndLimits() {
   });
 }
 
+// ─── Slice 7: bundles ────────────────────────────────────────────────
+
+async function bundlesSlice() {
+  r.section('16. Bundles (slice 7)');
+  const SIZE = (values) => ({ name: 'Size', values });
+  const pp = (id) => `/shop/products/${id}`;
+  const op = (o) => `/shop/orders/${o.order_id}`;
+  const adjust = (variantId, quantity) => api.ok('POST', '/shop/stock/adjust', { body: { variantId, mode: 'set', quantity, reason: 'count' }, as: 'admin' });
+  let polo;
+  let kilt;
+  let agenda;
+  let kit;
+  let item;
+  const kitV = () => kit.variants[0].variantId;
+  /** A cart line of the kit: the polo's and the kilt's sizes chosen (the agenda has nothing to choose). */
+  const kitLine = ({ quantity = 1, size = 'Youth S', kiltSize = '8' } = {}) => ({
+    variantId: kitV(),
+    quantity,
+    choices: [
+      ...(size ? [{ itemId: item.polo, variantId: polo.v[size] }] : []),
+      ...(kiltSize ? [{ itemId: item.kilt, variantId: kilt.v[kiltSize] }] : []),
+    ],
+  });
+  const problemsOf = (qd) => qd.lines.map((l) => l.problem && [l.problem.code, l.problem.message, l.problem.availableQuantity]);
+  const kitBuyer = { buyer: { name: 'Kit Family', email: 'kit.family@example.com' }, student: { name: `Kit Student ${RUN}`, grade: '1' } };
+  /** The words without this run's "QA abcd " in front of each product's name. */
+  const bare = (words) => words.split(QA('')).join('');
+
+  await r.check('Making a bundle: its items with how many, what the family chooses (no hidden size), the stock note, the saving, the checklist', async () => {
+    polo = await makeProduct({
+      name: QA('Kit polo'), priceCents: 2800, options: [SIZE(['Youth S', 'Youth M', 'Youth XL', 'Youth L'])],
+      variants: [{ optionValues: ['Youth S'], stockQty: 10 }, { optionValues: ['Youth M'], stockQty: 2, priceCents: 3500 }, { optionValues: ['Youth XL'], stockQty: 0 }, { optionValues: ['Youth L'], hidden: true }],
+    });
+    // The kilt and the agenda are drafts: sold nowhere else, only in the kit.
+    kilt = await makeProduct({
+      name: QA('Kit kilt'), priceCents: 3500, onSale: false, options: [SIZE(['6', '8'])], variants: [{ optionValues: ['6'] }, { optionValues: ['8'], priceCents: 3000, stockQty: 4 }],
+    });
+    agenda = await makeProduct({ name: QA('Kit agenda'), priceCents: 1200, onSale: false, withPhoto: false, variants: [{ label: 'One size', priceCents: null, stockQty: 9, hidden: false }] });
+    const made = await api.call('POST', '/shop/products', { body: { name: QA('Grade 1 starter kit'), kind: 'bundle' }, as: 'admin' });
+    expectEqual(made.status, 201, 'making it');
+    state.products.push(made.data.productId);
+    expectEqual([made.data.kind, made.data.items, made.data.saleProblems], ['bundle', [], ['Give it a price.', 'Add at least one item.']], 'a new bundle');
+    await api.ok('PATCH', pp(made.data.productId), { body: { priceCents: 7000, taxRateId: TAX.taxRateId, description: 'Everything for Grade 1, made by the QA kit.' }, as: 'admin' });
+    kit = await api.ok('PUT', `${pp(made.data.productId)}/items`, {
+      body: { items: [{ productId: polo.productId, quantity: 1 }, { productId: kilt.productId, quantity: 1 }, { productId: agenda.productId, quantity: 2 }] }, as: 'admin',
+    });
+    expectEqual(kit.items.map((i) => [i.name, i.quantity, i.status, i.options.map((o) => `${o.name}: ${o.values.join('/')}`).join(), i.combinations, i.stockLine]), [
+      [polo.name, 1, 'active', 'Size: Youth S/Youth M/Youth XL', 3, 'Youth XL sold out · 1 other low'],
+      [kilt.name, 1, 'draft', 'Size: 6/8', 2, 'All in stock'],
+      [agenda.name, 2, 'draft', '', 1, 'In stock'],
+    ], 'its items');
+    // On their own: 2800 (the cheapest polo that can be chosen) + 3000 (the kilt in 8) + 2 × 1200 = 8200, for 7000.
+    expectEqual([kit.savingCents, kit.saleProblems], [1200, []], 'the saving and the checklist');
+    kit = await api.ok('POST', `${pp(kit.productId)}/status`, { body: { status: 'active' }, as: 'admin' });
+    item = { polo: kit.items[0].itemId, kilt: kit.items[1].itemId, agenda: kit.items[2].itemId };
+    const p = await api.ok('GET', pp(polo.productId), { as: 'admin' });
+    expectEqual([p.inBundles.map((b) => [b.name, b.status]), p.canDelete], [[[kit.name, 'active']], false], 'the polo knows its bundle');
+    return `"${bare(kit.name)}" for ${money(7000)}, saving ${money(kit.savingCents)}; ${kit.items.map((i) => `${i.quantity} × ${bare(i.name)}: ${i.stockLine}`).join(', ')}`;
+  });
+  await r.check('The office\'s mistakes: a bundle in a bundle, a product twice, 13 items, 11 of one; a bundle has no options or stock of its own', async () => {
+    const say = async (items) => {
+      const res = await api.call('PUT', `${pp(kit.productId)}/items`, { body: { items }, as: 'admin' });
+      return [res.status, res.message];
+    };
+    expectEqual(await say([{ productId: kit.productId, quantity: 1 }]), [400, 'A bundle can\'t contain another bundle.'], 'itself');
+    expectEqual(await say([{ productId: polo.productId, quantity: 1 }, { productId: polo.productId, quantity: 2 }]), [400, `Add ${polo.name} once and set how many.`], 'twice');
+    expectEqual(await say(Array.from({ length: 13 }, () => ({ productId: polo.productId, quantity: 1 }))), [400, 'A bundle can have up to 12 items.'], '13 items');
+    expectEqual(await say([{ productId: polo.productId, quantity: 11 }]), [400, 'Choose how many of each item, from 1 to 10.'], '11 of one');
+    const options = await api.call('PUT', `${pp(kit.productId)}/variants`, { body: { options: [], variants: [{ stockQty: 5 }] }, as: 'admin' });
+    expect(options.status === 409 && options.code === 'IS_A_BUNDLE', `its options: ${options.status} ${options.code}`);
+    const stock = await api.call('POST', '/shop/stock/adjust', { body: { variantId: kitV(), mode: 'set', quantity: 5, reason: 'count' }, as: 'admin' });
+    expect(stock.status === 409 && stock.code === 'IS_A_BUNDLE', `its stock: ${stock.status} ${stock.code}`);
+    const rows = await api.ok('GET', '/shop/stock', { as: 'admin' });
+    expect(!rows.some((x) => x.productId === kit.productId) && rows.some((x) => x.productId === kilt.productId), 'Stock lists the bundle (or not its draft kilt)');
+    const listed = await api.ok('GET', `/shop/products?kind=bundle&q=${encodeURIComponent(QA(''))}`, { as: 'admin' });
+    expectEqual(listed.products.map((x) => x.productId), [kit.productId], 'the Bundles filter');
+    return `"${options.message}"`;
+  });
+  await r.check('What families see: the bundle with its items, what can be chosen of each, stock judged for one bundle, the price and the saving', async () => {
+    const p = (await api.ok('GET', pub, { ip: someNetwork() })).products.find((x) => x.productId === kit.productId);
+    expect(p && p.kind === 'bundle' && p.savingCents === 1200 && p.blocked === null && p.priceRange.minCents === 7000, `the bundle ${JSON.stringify(p && { k: p.kind, s: p.savingCents, b: p.blocked })}`);
+    expectEqual(p.variants.map((x) => [x.variantId, x.stock, x.maxQuantity]), [[kitV(), 'in', 4]], 'its one variant (9 agendas, two a bundle: 4 at most)');
+    expectEqual(p.items.map((i) => [i.name, i.quantity, i.options.length, i.variants.map((x) => `${x.label} ${x.stock}${x.left ? ` ${x.left}` : ''}`).join(', ')]), [
+      [polo.name, 1, 1, 'Youth S in, Youth M low 2, Youth XL out'], [kilt.name, 1, 1, '6 in, 8 in'], [agenda.name, 2, 0, 'One size in'],
+    ], 'its items');
+    expect(!/"stockQty"/.test(JSON.stringify(p)), 'a stock count in the public answer');
+    return p.items.map((i) => `${i.quantity} × ${bare(i.name)}`).join(', ');
+  });
+  await r.check('Quotes: an item still to choose, an item sold out, limited by an item\'s stock, two choices two lines, tax on the bundle\'s price', async () => {
+    expectEqual(problemsOf((await quote([{ variantId: kitV(), quantity: 1 }])).data), [['CHOOSE_ITEMS', `Choose a size for ${polo.name}.`, undefined]], 'no choices');
+    expectEqual(problemsOf((await quote([kitLine({ size: 'Youth XL' })])).data), [['SOLD_OUT', `${polo.name} · Youth XL is sold out.`, undefined]], 'Youth XL');
+    expectEqual(problemsOf((await quote([kitLine({ size: 'Youth M', quantity: 3 })])).data), [['LIMITED', `Only 2 of ${polo.name} · Youth M left.`, 2]], '3 with Youth M');
+    expectEqual(problemsOf((await quote([kitLine({ quantity: 5 })])).data), [['LIMITED', 'You can order up to 4 of these.', 4]], '5 (4 kilts in 8, 9 agendas at two each)');
+    const two = (await quote([kitLine(), kitLine({ size: 'Youth M' })])).data;
+    expectEqual(two.lines.map((l) => [l.kind, l.parts[0].label]), [['bundle', 'Youth S'], ['bundle', 'Youth M']], 'two choices, two lines');
+    const d = (await quote([kitLine({ quantity: 2 })])).data;
+    expectEqual([d.subtotalCents, d.taxCents, d.totalCents], [14000, addedTax(14000), 14000 + addedTax(14000)], 'two kits, HST on top');
+    expectEqual(d.lines[0].parts.map((x) => [x.label, x.quantity]), [['Youth S', 2], ['8', 2], [null, 4]], 'the parts');
+    return `"${bare(`Only 2 of ${polo.name} · Youth M left.`)}"`;
+  });
+  let a;
+  await r.check('An order of two kits and a polo on its own: one bundle line with the price, its items under it, stock taken from the items, the charge\'s one line', async () => {
+    const placed = await quoteAndOrder([kitLine({ quantity: 2 }), { variantId: polo.v['Youth S'], quantity: 1 }], kitBuyer);
+    a = placed.order;
+    expectEqual([a.subtotal_cents, a.tax_cents, a.total_cents], [16800, addedTax(14000), 16800 + addedTax(14000)], 'the order\'s totals');
+    const ls = await q('SELECT kind, parent_line_id IS NOT NULL AS under, product_name, variant_label, quantity, amount_cents FROM shop_order_lines WHERE order_id = $1 ORDER BY sort_order', [a.order_id]);
+    expectEqual(ls.map((l) => [l.kind, l.under, l.product_name, l.variant_label, l.quantity, l.amount_cents]), [
+      ['bundle', false, kit.name, null, 2, 14000], ['part', true, polo.name, 'Youth S', 2, 0], ['part', true, kilt.name, '8', 2, 0], ['part', true, agenda.name, null, 4, 0],
+      ['item', false, polo.name, 'Youth S', 1, 2800],
+    ], 'the lines');
+    const cl = await q('SELECT cl.label, cl.quantity, cl.amount_cents FROM charge_lines cl JOIN charges c ON c.charge_id = cl.charge_id WHERE c.shop_order_id = $1 ORDER BY cl.sort_order', [a.order_id]);
+    expectEqual(cl.map((l) => [l.label, l.quantity, l.amount_cents]), [[kit.name, 2, 14000], [`${polo.name} · Youth S`, 1, 2800]], 'the charge\'s lines');
+    expectEqual([await stockOf(polo.v['Youth S']), await stockOf(kilt.v['8']), await stockOf(agenda.v['One size']), await stockOf(kitV())], [7, 2, 5, null], 'stock (polo S, kilt 8, agendas, the bundle)');
+    const moves = await q('SELECT delta FROM shop_stock_movements WHERE order_id = $1 ORDER BY delta', [a.order_id]);
+    expectEqual(moves.map((m) => m.delta), [-4, -3, -2], 'one movement per size');
+    expectEqual((await emailsTo(a.order_id, 'shop_low_stock')).length, 3, 'low-stock emails (the kilt in 8 went to 2)');
+    return `#${a.order_number}, ${money(a.total_cents)}`;
+  });
+  await r.check('The office\'s order, slips, hand out and the family\'s page read the bundle as its name with its items under it', async () => {
+    const d = await api.ok('GET', op(a), { as: 'office' });
+    expectEqual(d.lines.map((l) => [l.kind, l.parentLineId === d.lines[0].lineId, l.canSwap]), [
+      ['bundle', false, false], ['part', true, true], ['part', true, true], ['part', true, false], ['item', false, true],
+    ], 'the lines (kind, under the bundle, can be swapped)');
+    const summary = `${kit.name} × 2 (${polo.name} · Youth S, ${kilt.name} · 8, ${agenda.name} × 2) · ${polo.name} · Youth S`;
+    expectEqual([d.itemCount, d.itemsSummary], [9, summary], 'the count of things and the items line');
+    const slip = (await api.ok('GET', `/shop/orders/slips?ids=${a.order_id}`, { as: 'office' })).slips[0];
+    expectEqual(slip.lines.map((l) => l.kind), ['bundle', 'part', 'part', 'part', 'item'], 'the slip');
+    const ho = (await api.ok('GET', `/shop/handout/orders?q=%23${a.order_number}`, { as: 'door' })).orders[0];
+    expectEqual([ho.itemCount, ho.lines.map((l) => l.kind)], [9, ['bundle', 'part', 'part', 'part', 'item']], 'hand out');
+    const page = (await orderPage(a.public_token)).data;
+    expectEqual(page.order.items.map((i) => [i.kind, i.name, (i.parts || []).length]), [['bundle', kit.name, 3], ['item', polo.name, 0]], 'the family\'s page');
+    return `"${bare(summary)}"`;
+  });
+  await r.check('Handing over is done on the bundle\'s items (its own line refused), counted in whole bundles', async () => {
+    const d0 = await api.ok('GET', op(a), { as: 'office' });
+    const [b, p1, p2, p3] = d0.lines;
+    const refused = await api.call('PUT', `${op(a)}/handed-over`, { body: { lines: [{ lineId: b.lineId, handedOver: 1 }] }, as: 'office' });
+    expect(refused.status === 400 && refused.message === 'Tick the bundle\'s items.', `the bundle's line: ${refused.status} ${refused.message}`);
+    let d = await api.ok('PUT', `${op(a)}/handed-over`, { body: { lines: [{ lineId: p1.lineId, handedOver: 2 }, { lineId: p2.lineId, handedOver: 1 }, { lineId: p3.lineId, handedOver: 4 }] }, as: 'office' });
+    expectEqual([d.lines[0].handedOver, d.handedOverCount, d.status], [1, 7, 'new'], 'one whole kit');
+    d = await api.ok('PUT', `${op(a)}/handed-over`, { body: { all: true }, as: 'office' });
+    expectEqual([d.lines[0].handedOver, d.handedOverCount, d.status], [2, 9, 'handed_over'], 'the rest');
+    return `"${refused.message}"; ${d.history.filter((h) => h.kind === 'handed_over').map((h) => h.text).join(' | ')}`;
+  });
+  let b;
+  await r.check('Swapping an item of a bundle: any other size of it, whatever its price (the kit carries the price); stock both ways; never the kit\'s own line', async () => {
+    b = (await quoteAndOrder([kitLine({ kiltSize: '6' })], kitBuyer)).order;
+    const d = await api.ok('GET', op(b), { as: 'office' });
+    const opts = await api.ok('GET', `${op(b)}/swap-options/${d.lines[1].lineId}`, { as: 'office' });
+    expect(opts.options.length === 2 && opts.options.every((o) => o.samePrice), `options ${JSON.stringify(opts.options.map((o) => [o.label, o.samePrice, o.stock]))}`);
+    const own = await api.call('POST', `${op(b)}/swap`, { body: { lineId: d.lines[0].lineId, variantId: kitV() }, as: 'office' });
+    expect(own.status === 409 && own.code === 'IS_A_BUNDLE', `the kit's own line: ${own.status} ${own.code}`);
+    const before = [await stockOf(polo.v['Youth S']), await stockOf(polo.v['Youth M'])];
+    const after = await api.ok('POST', `${op(b)}/swap`, { body: { lineId: d.lines[1].lineId, variantId: polo.v['Youth M'] }, as: 'office' });
+    expectEqual([after.lines[1].sizeLabel, after.lines[0].amountCents], ['Youth M', 7000], 'the swapped item ($35 on its own) and the kit\'s price');
+    expectEqual([await stockOf(polo.v['Youth S']), await stockOf(polo.v['Youth M'])], [before[0] + 1, before[1] - 1], 'stock (Youth S, Youth M)');
+    return opts.options.map((o) => `${o.label} (${o.stock})`).join(', ');
+  });
+  await r.check('Cancelling with "put the items back in stock" returns the items\' stock', async () => {
+    const before = [await stockOf(polo.v['Youth M']), await stockOf(agenda.v['One size'])];
+    const d = await api.ok('POST', `${op(b)}/cancel`, { body: { restock: true, notify: false }, as: 'office' });
+    expectEqual(d.status, 'cancelled', 'the order');
+    expectEqual([await stockOf(polo.v['Youth M']), await stockOf(agenda.v['One size'])], [before[0] + 1, before[1] + 2], 'stock (Youth M, agendas)');
+    const moves = (await q("SELECT delta FROM shop_stock_movements WHERE order_id = $1 AND reason = 'cancel' ORDER BY delta", [b.order_id])).map((m) => m.delta);
+    expectEqual(moves, [1, 2], 'the movements back');
+    return d.history.pop().text;
+  });
+  await r.check('A full card refund with "put the items back" returns the kit\'s items', async () => {
+    if (!state.stripe) throw new Skip('no Stripe sandbox in qa.env');
+    if (!state.chrome) throw new Skip('Chrome couldn\'t start earlier in this run');
+    const placed = await quoteAndOrder([kitLine()], { ...kitBuyer, method: 'card', ui: 'hosted' });
+    let sessionId;
+    try {
+      sessionId = await payOnStripePage(placed.res.data.payment.url, { frontendUrl: cfg.webUrl, headless: cfg.headless, screenshot: path.join(cfg.outDir, 'api-stripe-kit.png') });
+    } catch (error) {
+      if (error.noChrome) throw new Skip(error.message);
+      throw error;
+    }
+    await orderPage(placed.order.public_token, { sessionId });
+    const before = [await stockOf(polo.v['Youth S']), await stockOf(kilt.v['8']), await stockOf(agenda.v['One size'])];
+    const charge = await one('SELECT charge_id FROM charges WHERE shop_order_id = $1', [placed.order.order_id]);
+    const c = await api.ok('POST', `/payments/charges/${charge.charge_id}/refund`, { body: { note: 'Returned', restock: true }, as: 'finance' });
+    expect(c.status === 'refunded', `charge ${c.status}`);
+    expectEqual([await stockOf(polo.v['Youth S']), await stockOf(kilt.v['8']), await stockOf(agenda.v['One size'])], [before[0] + 1, before[1] + 1, before[2] + 2], 'stock back');
+    return `#${placed.order.order_number} refunded`;
+  });
+  await r.check('Totals by item count the items under their own products and list the kits sold; the orders CSV says the kit beside its items', async () => {
+    const t = await api.ok('GET', '/shop/reports/items', { as: 'office' });
+    const want = await one(`SELECT COALESCE(SUM(l.quantity), 0)::int AS n, COALESCE(SUM(l.amount_cents), 0)::int AS cents FROM shop_order_lines l JOIN shop_orders o ON o.order_id = l.order_id
+      WHERE l.variant_id = $1 AND l.kind <> 'bundle' AND o.status <> 'cancelled'`, [polo.v['Youth S']]);
+    const ys = t.items.find((i) => i.variantId === polo.v['Youth S']);
+    expectEqual([ys.ordered, ys.amountCents], [want.n, want.cents], 'the polo in Youth S (on its own and in kits)');
+    const sold = await one(`SELECT COALESCE(SUM(l.quantity), 0)::int AS n FROM shop_order_lines l JOIN shop_orders o ON o.order_id = l.order_id
+      WHERE l.product_id = $1 AND l.kind = 'bundle' AND o.status <> 'cancelled'`, [kit.productId]);
+    const k = t.bundles.find((x) => x.productId === kit.productId);
+    expectEqual([k && k.ordered, k && k.name], [sold.n, kit.name], 'the kits sold');
+    const csv = await api.call('GET', `/shop/orders.csv?q=${a.order_number}`, { as: 'office' });
+    const lines = csv.text.trim().split('\r\n');
+    expect(lines[0].endsWith(',In bundle') && lines.slice(1).filter((l) => l.endsWith(`,${kit.name}`)).length === 3, `orders.csv: ${lines.slice(0, 3).join(' / ')}`);
+    const totalsCsv = await api.call('GET', '/shop/reports/items.csv', { as: 'office' });
+    expect(/\r\nBundle,,Sold,,,Amount\r\n/.test(totalsCsv.text), 'items.csv has no "Bundle" table');
+    return `${bare(kit.name)}: ${k.ordered} sold, ${money(k.amountCents)}; Youth S ordered ${ys.ordered}`;
+  });
+  await r.check('The counter sells a kit, choosing each item: taken now, paid in cash', async () => {
+    const items = [kitLine()];
+    const qd = await api.ok('POST', '/shop/orders/quote', { body: { items }, as: 'office' });
+    expectEqual([problemsOf(qd), qd.lines[0].parts.map((x) => x.label)], [[null], ['Youth S', '8', null]], 'the counter\'s quote');
+    const res = await api.call('POST', '/shop/orders', {
+      as: 'office', body: { clientKey: crypto.randomUUID(), items, buyer: { name: 'Kit Walk-in' }, handover: 'now', payment: { method: 'cash' }, expectedTotalCents: qd.totalCents },
+    });
+    expectEqual(res.status, 201, 'the counter order');
+    expectEqual([res.data.status, res.data.payment, res.data.itemCount, res.data.handedOverCount], ['handed_over', 'paid', 4, 4], 'taken now and paid');
+    return `#${res.data.orderNumber}: ${bare(res.data.itemsSummary)}`;
+  });
+  await r.check('A product in a bundle can\'t be deleted; archiving it takes the bundle on sale back to drafts, and says so', async () => {
+    const pencil = await makeProduct({ name: QA('Pencil case'), priceCents: 600, variants: [{ label: 'One size', priceCents: null, stockQty: null, hidden: false }] });
+    const made = await api.ok('POST', '/shop/products', { body: { name: QA('Spirit pack'), kind: 'bundle' }, as: 'admin' });
+    state.products.push(made.productId);
+    await api.ok('PATCH', pp(made.productId), { body: { priceCents: 500 }, as: 'admin' });
+    await api.ok('PUT', `${pp(made.productId)}/items`, { body: { items: [{ productId: pencil.productId, quantity: 1 }] }, as: 'admin' });
+    await api.ok('POST', `${pp(made.productId)}/status`, { body: { status: 'active' }, as: 'admin' });
+    const del = await api.call('DELETE', pp(pencil.productId), { as: 'admin' });
+    expect(del.status === 409 && del.code === 'IN_A_BUNDLE' && del.message === `It is part of ${made.name}. Take it out of the bundle first.`, `deleting it: ${del.status} ${del.code} ${del.message}`);
+    const archived = await api.ok('POST', `${pp(pencil.productId)}/status`, { body: { status: 'archived' }, as: 'admin' });
+    expectEqual(archived.bundlesOffSale, [made.name], 'the bundles taken off sale');
+    const pack = await api.ok('GET', pp(made.productId), { as: 'admin' });
+    expectEqual([pack.status, pack.saleProblems], ['draft', [`${pencil.name} is archived. Restore it or take it out.`]], 'the bundle now');
+    return `"${bare(del.message)}"`;
+  });
+}
+
 async function emailSummary() {
-  r.section('16. Emails queued in this run');
+  r.section('17. Emails queued in this run');
   await r.check('Every kind of shop email was queued (none is ever delivered by the kit)', async () => {
     const rows = await q(`SELECT kind, count(*)::int AS n FROM email_outbox WHERE school = $1 AND created_at >= $2
       AND (kind LIKE 'shop_%' OR kind IN ('payment_receipt', 'payment_refund')) GROUP BY kind ORDER BY kind`, [SCHOOL.code, state.startedAt]);
@@ -1712,7 +1944,8 @@ async function main() {
     process.exit(2);
   }
   const sections = [
-    catalogue, opening, storefront, quotes, orders, office, refunds, timedJobs, families, permissions, banner, lowStock, handout, counterSales, optionsAndLimits, emailSummary,
+    catalogue, opening, storefront, quotes, orders, office, refunds, timedJobs, families, permissions, banner, lowStock, handout, counterSales, optionsAndLimits,
+    bundlesSlice, emailSummary,
   ];
   for (const section of sections) {
     try {

@@ -49,6 +49,7 @@ router.put('/products/order', controller.orderProducts);
 router.get('/products/:productId', controller.getProduct);
 router.patch('/products/:productId', controller.updateProduct);
 router.put('/products/:productId/variants', controller.saveVariants);
+router.put('/products/:productId/items', controller.saveBundleItems);
 router.post('/products/:productId/status', controller.setStatus);
 router.post('/products/:productId/duplicate', controller.duplicateProduct);
 router.delete('/products/:productId', controller.deleteProduct);

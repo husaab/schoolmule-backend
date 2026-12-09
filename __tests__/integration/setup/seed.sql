@@ -3411,3 +3411,20 @@ ALTER TABLE shop_products ADD COLUMN IF NOT EXISTS grades TEXT[] NOT NULL DEFAUL
 ALTER TABLE shop_products ADD COLUMN IF NOT EXISTS limit_qty INTEGER CHECK (limit_qty IS NULL OR limit_qty BETWEEN 1 AND 99);
 ALTER TABLE shop_products ADD COLUMN IF NOT EXISTS limit_per VARCHAR(10) CHECK (limit_per IS NULL OR limit_per IN ('student','family'));
 CREATE INDEX IF NOT EXISTS idx_shop_orders_parent ON shop_orders (parent_user_id, school, livemode) WHERE parent_user_id IS NOT NULL;
+
+-- Shop: bundles (shop_bundles_migration.sql).
+ALTER TABLE shop_products ADD COLUMN IF NOT EXISTS kind VARCHAR(10) NOT NULL DEFAULT 'product' CHECK (kind IN ('product','bundle'));
+CREATE TABLE IF NOT EXISTS shop_bundle_items (
+  item_id    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  bundle_id  UUID NOT NULL REFERENCES shop_products(product_id) ON DELETE CASCADE,
+  product_id UUID NOT NULL REFERENCES shop_products(product_id) ON DELETE RESTRICT,
+  quantity   INTEGER NOT NULL DEFAULT 1 CHECK (quantity BETWEEN 1 AND 10),
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_shop_bundle_items_bundle ON shop_bundle_items (bundle_id, sort_order);
+CREATE INDEX IF NOT EXISTS idx_shop_bundle_items_product ON shop_bundle_items (product_id);
+ALTER TABLE shop_bundle_items ENABLE ROW LEVEL SECURITY;
+ALTER TABLE shop_order_lines ADD COLUMN IF NOT EXISTS kind VARCHAR(10) NOT NULL DEFAULT 'item' CHECK (kind IN ('item','bundle','part'));
+ALTER TABLE shop_order_lines ADD COLUMN IF NOT EXISTS parent_line_id UUID REFERENCES shop_order_lines(line_id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS idx_shop_order_lines_parent ON shop_order_lines (parent_line_id) WHERE parent_line_id IS NOT NULL;

@@ -90,6 +90,7 @@ const ALL_TABLES = [
   'shop_orders',
   'shop_stock_movements',
   'shop_variants',
+  'shop_bundle_items',
   'shop_product_images',
   'shop_products',
   'shop_categories',

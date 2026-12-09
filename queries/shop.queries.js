@@ -15,7 +15,7 @@ const PRODUCT_SELECT = `
          p.tax_rate_id, t.name AS tax_name, t.rate_milli AS tax_rate_milli, (t.archived_at IS NOT NULL) AS tax_archived,
          p.who_can_order, p.has_sizes, p.max_per_order, to_char(p.order_by, 'YYYY-MM-DD') AS order_by,
          p.availability_note, p.sort_order, p.created_at, p.updated_at,
-         p.options, p.grades, p.limit_qty, p.limit_per
+         p.options, p.grades, p.limit_qty, p.limit_per, p.kind
     FROM shop_products p
     LEFT JOIN shop_categories c ON c.category_id = p.category_id AND c.school = p.school
     LEFT JOIN tax_rates t ON t.tax_rate_id = p.tax_rate_id AND t.school = p.school`;
@@ -108,11 +108,12 @@ const shopQueries = {
 
   // ─── Products ──────────────────────────────────────────────────────
 
-  /** $2 status or null, $3 an ILIKE pattern for the name or null. */
+  /** $2 status or null, $3 an ILIKE pattern for the name or null, $4 'product' or 'bundle' or null. */
   selectProducts: `${PRODUCT_SELECT}
      WHERE p.school = $1
        AND ($2::text IS NULL OR p.status = $2::text)
        AND ($3::text IS NULL OR p.name ILIKE $3::text ESCAPE '\\')
+       AND ($4::text IS NULL OR p.kind = $4::text)
      ORDER BY ${PRODUCT_ORDER}
   `,
 
@@ -124,7 +125,7 @@ const shopQueries = {
   /** The product row, locked for an edit. */
   lockProduct: `
     SELECT product_id, name, description, category_id, status, price_cents, tax_rate_id, who_can_order, has_sizes,
-           max_per_order, to_char(order_by, 'YYYY-MM-DD') AS order_by, availability_note, options, grades, limit_qty, limit_per
+           max_per_order, to_char(order_by, 'YYYY-MM-DD') AS order_by, availability_note, options, grades, limit_qty, limit_per, kind
       FROM shop_products
      WHERE product_id = $1 AND school = $2
        FOR UPDATE
@@ -132,10 +133,10 @@ const shopQueries = {
 
   countProductsByStatus: 'SELECT status, COUNT(*)::int AS n FROM shop_products WHERE school = $1 GROUP BY status',
 
-  /** A draft, placed last. */
+  /** A draft, placed last. $4 its kind ('product' or 'bundle'), for good. */
   insertProduct: `
-    INSERT INTO shop_products (school, name, created_by, sort_order)
-    VALUES ($1, $2, $3, (SELECT COALESCE(MAX(sort_order) + 1, 0) FROM shop_products WHERE school = $1))
+    INSERT INTO shop_products (school, name, created_by, sort_order, kind)
+    VALUES ($1, $2, $3, (SELECT COALESCE(MAX(sort_order) + 1, 0) FROM shop_products WHERE school = $1), $4)
     RETURNING product_id
   `,
 
@@ -161,10 +162,10 @@ const shopQueries = {
   duplicateProduct: `
     INSERT INTO shop_products (school, category_id, name, description, status, price_cents, tax_rate_id, who_can_order,
                                has_sizes, max_per_order, order_by, availability_note, options, grades, limit_qty, limit_per,
-                               sort_order, created_by)
+                               sort_order, created_by, kind)
     SELECT school, category_id, $3, description, 'draft', price_cents, tax_rate_id, who_can_order,
            has_sizes, max_per_order, order_by, availability_note, options, grades, limit_qty, limit_per,
-           (SELECT COALESCE(MAX(sort_order) + 1, 0) FROM shop_products WHERE school = $2), $4
+           (SELECT COALESCE(MAX(sort_order) + 1, 0) FROM shop_products WHERE school = $2), $4, kind
       FROM shop_products
      WHERE product_id = $1 AND school = $2
     RETURNING product_id
@@ -229,6 +230,92 @@ const shopQueries = {
      WHERE v.variant_id = o.id AND v.product_id = $1
   `,
 
+  // ─── Bundles (slice 7) ─────────────────────────────────────────────
+
+  /**
+   * The items of these bundles ($2), in each bundle's order, with what the
+   * catalogue, the storefront and pricing read of the item's product: its
+   * name, status, kind, options, price and cover's thumbnail.
+   */
+  selectBundleItemsOf: `
+    SELECT bi.item_id, bi.bundle_id, bi.product_id, bi.quantity, bi.sort_order,
+           p.name AS product_name, p.status AS product_status, p.kind AS product_kind, p.options, p.has_sizes,
+           p.price_cents AS product_price_cents,
+           (SELECT i.thumb_path FROM shop_product_images i
+             WHERE i.product_id = p.product_id
+             ORDER BY i.sort_order, i.created_at, i.image_id LIMIT 1) AS thumb_path
+      FROM shop_bundle_items bi
+      JOIN shop_products p ON p.product_id = bi.product_id AND p.school = $1
+      JOIN shop_products b ON b.product_id = bi.bundle_id AND b.school = $1
+     WHERE bi.bundle_id = ANY($2::uuid[])
+     ORDER BY bi.bundle_id, bi.sort_order, bi.created_at, bi.item_id
+  `,
+
+  /** The bundles each of these products ($2) is in, in the office's order of the bundles. */
+  selectBundlesContaining: `
+    SELECT DISTINCT bi.product_id, b.product_id AS bundle_id, b.name, b.status, b.sort_order
+      FROM shop_bundle_items bi
+      JOIN shop_products b ON b.product_id = bi.bundle_id AND b.school = $1
+     WHERE bi.product_id = ANY($2::uuid[])
+     ORDER BY b.sort_order, b.name, b.product_id
+  `,
+
+  /**
+   * These bundles' rows ($2), locked in id order. Archiving a product locks
+   * the bundles it is in before its own row (bundles first, then their items'
+   * products: the order every bundle change takes them in).
+   */
+  lockBundles: `
+    SELECT product_id FROM shop_products
+     WHERE school = $1 AND product_id = ANY($2::uuid[]) AND kind = 'bundle'
+     ORDER BY product_id
+       FOR UPDATE
+  `,
+
+  /**
+   * The items' products ($2), held (FOR SHARE, in id order) while a bundle's
+   * items are saved or it goes on sale, so none is archived or deleted
+   * meanwhile.
+   */
+  shareProducts: `
+    SELECT product_id, name, status, kind FROM shop_products
+     WHERE school = $1 AND product_id = ANY($2::uuid[])
+     ORDER BY product_id
+       FOR SHARE
+  `,
+
+  /** One item of a bundle, new; answers its id. */
+  insertBundleItem: `
+    INSERT INTO shop_bundle_items (bundle_id, product_id, quantity, sort_order)
+    VALUES ($1, $2, $3, $4)
+    RETURNING item_id
+  `,
+
+  updateBundleItem: `
+    UPDATE shop_bundle_items SET product_id = $3, quantity = $4, sort_order = $5
+     WHERE item_id = $1 AND bundle_id = $2
+  `,
+
+  /** The bundle's items other than these ($2). */
+  deleteOtherBundleItems: `
+    DELETE FROM shop_bundle_items WHERE bundle_id = $1 AND NOT (item_id = ANY($2::uuid[]))
+  `,
+
+  /** A copy's items: the same products and counts, in the same order. */
+  duplicateBundleItems: `
+    INSERT INTO shop_bundle_items (bundle_id, product_id, quantity, sort_order)
+    SELECT $2, product_id, quantity, sort_order FROM shop_bundle_items WHERE bundle_id = $1
+     ORDER BY sort_order, created_at, item_id
+  `,
+
+  /** The bundles on sale that hold this product ($2), back to drafts; answers their names, in the office's order. */
+  takeBundlesOffSale: `
+    UPDATE shop_products b SET status = 'draft', updated_at = now()
+     WHERE b.school = $1 AND b.kind = 'bundle' AND b.status = 'active'
+       AND EXISTS (SELECT 1 FROM shop_bundle_items bi WHERE bi.bundle_id = b.product_id AND bi.product_id = $2)
+    RETURNING b.product_id, b.name, b.sort_order
+  `,
+
   // ─── Photos ────────────────────────────────────────────────────────
 
   selectImagesOf: `
@@ -278,7 +365,7 @@ const shopQueries = {
 
   // ─── Stock ─────────────────────────────────────────────────────────
 
-  /** Every size of the products that aren't archived ($2: only this size, or null). */
+  /** Every size of the products that aren't archived ($2: only this size, or null). Never a bundle's (it has no stock). */
   selectStockRows: `
     SELECT v.variant_id, p.product_id, p.name AS product_name, p.status AS product_status, p.has_sizes,
            v.label, v.stock_qty, v.is_hidden, v.option_values,
@@ -287,13 +374,13 @@ const shopQueries = {
              ORDER BY i.sort_order, i.created_at, i.image_id LIMIT 1) AS thumb_path
       FROM shop_variants v
       JOIN shop_products p ON p.product_id = v.product_id
-     WHERE p.school = $1 AND p.status <> 'archived' AND ($2::uuid IS NULL OR v.variant_id = $2::uuid)
+     WHERE p.school = $1 AND p.status <> 'archived' AND p.kind = 'product' AND ($2::uuid IS NULL OR v.variant_id = $2::uuid)
      ORDER BY ${PRODUCT_ORDER}, v.sort_order, v.created_at, v.variant_id
   `,
 
   /** One size, locked for a stock change: adjustments to it wait their turn. */
   lockVariantStock: `
-    SELECT v.variant_id, v.stock_qty, p.product_id, p.status AS product_status
+    SELECT v.variant_id, v.stock_qty, p.product_id, p.status AS product_status, p.kind AS product_kind
       FROM shop_variants v
       JOIN shop_products p ON p.product_id = v.product_id
      WHERE v.variant_id = $1 AND p.school = $2

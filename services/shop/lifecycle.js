@@ -120,7 +120,8 @@ async function closePage(order, client) {
  * Gives back what the order still holds of each counted size (stock
  * movement `reason`, the order's id). Items already handed over stay with
  * the family unless `includeHandedOver`. A size no longer counted gets
- * nothing back.
+ * nothing back. A bundle's items (its `part` lines) are sizes like any
+ * other; the bundle's own line holds no stock.
  * @returns how many items went back
  */
 async function returnHeldStock(tx, o, { reason, includeHandedOver = false, userId = null }) {
@@ -131,7 +132,7 @@ async function returnHeldStock(tx, o, { reason, includeHandedOver = false, userI
     const { rows: lines } = await tx.query(q.selectOrderLines, [o.order_id]);
     open = new Map();
     for (const l of lines) {
-      if (l.variant_id) open.set(l.variant_id, (open.get(l.variant_id) || 0) + l.quantity - l.handed_over_qty);
+      if (l.variant_id && l.kind !== 'bundle') open.set(l.variant_id, (open.get(l.variant_id) || 0) + l.quantity - l.handed_over_qty);
     }
   }
   let returned = 0;

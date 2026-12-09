@@ -13,6 +13,8 @@
 //   - The office's "low" is the school's own mark (shop_settings.low_stock_at,
 //     3 unless changed): the summary counts sizes with 1 to that many left.
 //     An adjustment never sends the low-stock email (only orders do).
+//   - A bundle (slice 7) has no stock of its own: it is never listed, and
+//     its one variant can't be adjusted (IS_A_BUNDLE). Its items' are.
 
 const db = require('../../config/database');
 const q = require('../../queries/shop.queries');
@@ -104,6 +106,7 @@ async function adjust({ school, body = {}, user }) {
   const movementId = await inTransaction(async (tx) => {
     const { rows: [size] } = await tx.query(q.lockVariantStock, [body.variantId, school]);
     if (!size) throw new ShopError(404, NOT_FOUND);
+    if (size.product_kind === 'bundle') throw new ShopError(409, 'A bundle has no stock of its own. Its items do.', 'IS_A_BUNDLE');
     if (size.product_status === 'archived') {
       throw new ShopError(409, 'This product is archived. Restore it to drafts to change its stock.', 'ARCHIVED');
     }

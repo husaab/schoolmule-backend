@@ -10,6 +10,12 @@
 // charge. A waived charge reads as paid (a waiver is for Finance only), and
 // a cancelled order whose charge is gone reads as nothing paid and nothing
 // owed.
+//
+// A bundle (slice 7) is a `bundle` line with its price, its items (`part`
+// lines, parentLineId the bundle's) straight after it. Counts of things
+// (itemCount, handedOverCount) count item and part lines, never the bundle's
+// own; the items line reads "Grade 1 starter kit (Polo shirt · Youth M,
+// Kilt · 8, Agenda)".
 
 const tax = require('../payments/tax');
 const { formatCents } = require('../payments/paymentField');
@@ -68,8 +74,50 @@ function forWhom(row, lines) {
 /** "Polo shirt · M" */
 const lineLabel = (l) => (l.sizeLabel ? `${l.name} · ${l.sizeLabel}` : l.name);
 
-/** "Polo navy · Youth M × 2 · Spirit hoodie · Youth L" */
-const itemsSummary = (lines) => lines.map((l) => (l.quantity > 1 ? `${lineLabel(l)} × ${l.quantity}` : lineLabel(l))).join(' · ');
+/** A line's kind: 'item', 'bundle' or 'part' (an item of a bundle). */
+const kindOf = (l) => l.kind || 'item';
+/** A thing handed over (an item, or an item of a bundle), not a bundle's own line. */
+const isThing = (l) => kindOf(l) !== 'bundle';
+
+/** Each bundle line's parts (camelCase lines): Map lineId → parts, in order. */
+function partsOf(lines) {
+  const bundleIds = new Set(lines.filter((l) => kindOf(l) === 'bundle').map((l) => l.lineId));
+  const parts = new Map();
+  for (const l of lines) {
+    if (kindOf(l) !== 'part' || !bundleIds.has(l.parentLineId)) continue;
+    if (!parts.has(l.parentLineId)) parts.set(l.parentLineId, []);
+    parts.get(l.parentLineId).push(l);
+  }
+  return parts;
+}
+
+/** How many of an item each bundle holds (a part's quantity is that times the bundles). */
+const perBundle = (part, bundle) => (bundle.quantity > 0 ? Math.max(1, Math.round(part.quantity / bundle.quantity)) : part.quantity);
+
+/**
+ * "Polo navy · Youth M × 2 · Spirit hoodie · Youth L"; a bundle as its name
+ * and its items, each as many as one bundle holds: "Grade 1 starter kit × 2
+ * (Polo shirt · Youth M, Kilt · 8, Agenda)".
+ */
+function itemsSummary(lines) {
+  const parts = partsOf(lines);
+  return lines
+    .filter((l) => kindOf(l) !== 'part' || !parts.has(l.parentLineId))
+    .map((l) => {
+      const head = l.quantity > 1 ? `${lineLabel(l)} × ${l.quantity}` : lineLabel(l);
+      if (kindOf(l) !== 'bundle') return head;
+      const inside = (parts.get(l.lineId) || []).map((p) => {
+        const each = perBundle(p, l);
+        return each > 1 ? `${lineLabel(p)} × ${each}` : lineLabel(p);
+      });
+      return inside.length ? `${head} (${inside.join(', ')})` : head;
+    })
+    .join(' · ');
+}
+
+/** How many things are on the lines, and how many were handed over (item and part lines). */
+const countOf = (lines) => lines.filter(isThing).reduce((n, l) => n + l.quantity, 0);
+const handedOverOf = (lines) => lines.filter(isThing).reduce((n, l) => n + (l.handedOver || 0), 0);
 
 /** A line from selectLines, in the camelCase the shared helpers read. */
 const camelLine = (l) => ({
@@ -85,6 +133,8 @@ const camelLine = (l) => ({
   studentId: l.student_id || null,
   studentName: l.student_name || null,
   studentGrade: l.student_grade || null,
+  kind: l.kind || 'item',
+  parentLineId: l.parent_line_id || null,
 });
 
 /** ShopOrderRow. `lines` in camelCase (selectOrders' JSON, or camelLine). */
@@ -102,8 +152,8 @@ function toRow(row, lines = row.lines || []) {
     guest: !row.parent_user_id,
     forWhom: forWhom(row, lines),
     itemsSummary: itemsSummary(lines),
-    itemCount: lines.reduce((n, l) => n + l.quantity, 0),
-    handedOverCount: lines.reduce((n, l) => n + (l.handedOver || 0), 0),
+    itemCount: countOf(lines),
+    handedOverCount: handedOverOf(lines),
     totalCents: row.total_cents,
     balanceCents: balanceOf(row),
     holdUntil: row.method === 'office' && row.status !== 'cancelled' && payment === 'to_pay' ? row.hold_until : null,
@@ -241,7 +291,8 @@ function toDetail(row, lineRows, events, { cards = false } = {}) {
       thumbUrl: imageStore.publicUrl(l.image_path),
       handedOverAt: l.handed_over_at || null,
       handedOverBy: l.handed_over_by_name || null,
-      canSwap: !cancelled && (l.handed_over_qty || 0) === 0 && l.other_sizes > 0,
+      // A bundle's own line never swaps: its items do.
+      canSwap: !cancelled && camel[i].kind !== 'bundle' && (l.handed_over_qty || 0) === 0 && l.other_sizes > 0,
     })),
     history: toHistory(events, row),
     can: canOf(row, base.balanceCents, { cards }),
@@ -279,8 +330,8 @@ function toHandout(row) {
     forWhom: handoutWho(row, lines),
     grades: gradesOf(row.grades),
     paid: Boolean(row.charge_status) && balanceOf(row) === 0,
-    itemCount: lines.reduce((n, l) => n + l.quantity, 0),
-    handedOverCount: lines.reduce((n, l) => n + (l.handedOver || 0), 0),
+    itemCount: countOf(lines),
+    handedOverCount: handedOverOf(lines),
     lines: lines.map((l) => ({
       lineId: l.lineId,
       name: l.name,
@@ -290,6 +341,8 @@ function toHandout(row) {
       handedOver: l.handedOver || 0,
       studentName: l.studentName || null,
       studentGrade: l.studentGrade || null,
+      kind: kindOf(l),
+      parentLineId: l.parentLineId || null,
     })),
   };
 }
@@ -324,7 +377,14 @@ function toSlip(row) {
     channel: row.channel === 'counter' ? 'counter' : 'online',
     placedBy: row.channel === 'counter' ? row.placed_by_name || null : null,
     lines: lines.map((l) => ({
-      name: l.name, sizeLabel: l.sizeLabel || null, quantity: l.quantity, handedOver: l.handedOver || 0, studentName: l.studentName || null,
+      name: l.name,
+      sizeLabel: l.sizeLabel || null,
+      quantity: l.quantity,
+      handedOver: l.handedOver || 0,
+      studentName: l.studentName || null,
+      kind: kindOf(l),
+      lineId: l.lineId || null,
+      parentLineId: l.parentLineId || null,
     })),
     // For sorting only (dropped before answering).
     sortName: row.student_name || first?.name || row.buyer_name || '',
@@ -349,6 +409,10 @@ module.exports = {
   forWhom,
   itemsSummary,
   lineLabel,
+  partsOf,
+  perBundle,
+  countOf,
+  handedOverOf,
   shortGrade,
   longGrade,
   toRow,

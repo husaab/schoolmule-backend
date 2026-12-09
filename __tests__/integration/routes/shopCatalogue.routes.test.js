@@ -298,6 +298,11 @@ describe('products', () => {
       saleProblems: ['Give it a price.'],
       createdAt: expect.any(String),
       updatedAt: expect.any(String),
+      // Slice 7: an ordinary product, in no bundle.
+      kind: 'product',
+      items: [],
+      savingCents: null,
+      inBundles: [],
     });
     const second = await newProduct('Gym shorts');
     expect(second.sortOrder).toBe(1);
