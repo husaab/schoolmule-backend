@@ -12,14 +12,18 @@
 //   - Stock is never shown as a number above 3 (pricing.stockView).
 //   - A product the viewer can't order still shows, with why (`blocked`):
 //     closed (its order-by date passed), sold_out (every size is out), or
-//     sign_in (signed-in families only), in that order.
+//     sign_in (signed-in families only, or limited to certain grades or a
+//     number per student or family: slice 6), in that order.
+//   - Its options list only the values that have a combination shown
+//     (slice 6), in the office's order.
 
 const db = require('../../config/database');
 const q = require('../../queries/shop.queries');
 const charges = require('../payments/charges');
 const imageStore = require('./imageStore');
 const { DEFAULTS, displayNameOf, bannerOf } = require('./settings');
-const { ONE_SIZE } = require('./catalog');
+const { ONE_SIZE, limitsOf } = require('./catalog');
+const { optionsOf, isLimited } = require('./options');
 const { stockView, mayOrder } = require('./pricing');
 const { torontoDate } = require('./common');
 const { PARENT_SHOP_PATH } = require('../../utils/appPaths');
@@ -48,23 +52,37 @@ function toPublicProduct(row, { images, variants, settings, viewer, today }) {
         stock: view.stock,
         left: view.left,
         maxQuantity: view.maxQuantity,
+        optionValues: v.option_values || [],
       };
     });
   if (visible.length === 0) return null;
+  const options = optionsOf(row)
+    .map((o, i) => ({ name: o.name, values: o.values.filter((value) => visible.some((v) => v.optionValues[i] === value)) }));
+  const { grades, limitLine } = limitsOf(row);
+  const limited = isLimited({ grades, limitQty: row.limit_qty });
   const prices = visible.map((v) => v.priceCents);
   const closed = Boolean(row.order_by && row.order_by < today);
   const soldOut = visible.every((v) => v.stock === 'out');
   let blocked = null;
   if (closed) blocked = 'closed';
   else if (soldOut) blocked = 'sold_out';
-  else if (!mayOrder(viewer, settings.who_can_order, row.who_can_order)) blocked = 'sign_in';
+  else if (!mayOrder(viewer, settings.who_can_order, row.who_can_order, limited)) blocked = 'sign_in';
   return {
     productId: row.product_id,
     name: row.name,
     description: row.description,
     categoryId: row.category_id,
-    images: images.map((i) => ({ url: imageStore.publicUrl(i.path), thumbUrl: imageStore.publicUrl(i.thumb_path), alt: i.alt })),
+    images: images.map((i) => ({
+      url: imageStore.publicUrl(i.path),
+      thumbUrl: imageStore.publicUrl(i.thumb_path),
+      alt: i.alt,
+      optionIndex: i.option_index ?? null,
+      optionValue: i.option_value ?? null,
+    })),
     hasSizes: row.has_sizes,
+    options,
+    grades,
+    limitLine,
     variants: visible,
     priceRange: { minCents: Math.min(...prices), maxCents: Math.max(...prices) },
     tax: row.tax_rate_id && row.tax_name ? { name: row.tax_name, rateMilli: row.tax_rate_milli } : null,

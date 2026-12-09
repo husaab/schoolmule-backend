@@ -4,7 +4,7 @@ This folder lets any computer check the whole School Shop on its own, with
 fake data, and then walks a person through what to check by hand.
 
 - **Automated checks** go through the shop's API (about 140 checks) and drive
-  a real Chrome window through the website (about 30 steps).
+  a real Chrome window through the website (about 35 steps).
 - **The manual checklist** (below) is for a person in a browser, with a tick
   box per step and a place to write down the results.
 
@@ -230,7 +230,14 @@ banner, the low-stock email (sent on the crossing, once, not when it is
 off, again after a restock), the hand-out screen (what Hana sees and can't
 see, an unpaid order refused, the other school), selling at the counter
 (each way of paying, taking it now, a student and a typed person, stock
-refused, the shop closed, no email), the pay link, and the emails each of
+refused, the shop closed, no email), the pay link, options and limits
+(slice 6: a polo in sizes and colours with a price and stock per
+combination, two hidden, a colour added and removed, the 200 cap, the old
+sizes body still read, a photo tied to "White", what families see, a
+combination through an order, its charge, the stock list and a swap, the
+same combination for two children, a product for Grades 1 to 3, at most 1
+per student and 2 per family with three orders at once, a cancelled order
+not counting, and the counter ignoring all of it), and the emails each of
 these queues.
 
 Each run makes its own products named `QA <4 letters> ...`, archives them at
@@ -263,12 +270,17 @@ A real Chrome, signing in through the real sign-in page:
 - F. a teacher without the Shop permission is kept out;
 - G. Hana, who only hands orders out, finds an order on the Hand out screen
   on a phone, marks it handed over, and is kept out of Orders;
-- H. the office opens **New order** (the counter) from Orders.
+- H. the office opens **New order** (the counter) from Orders;
+- I. a guest on a phone buys a polo in sizes and colours: a row of choices
+  per option, the sold-out colour greyed, "Choose a colour" until one is
+  chosen, the cart and the order line saying "Youth M / Navy".
 
 *G and H were added with slice 5 and have not been run yet on the laptop
 the kit was made on (the website's screens for them were being built at
-the same time). If one fails, look at its screenshot first: the step may
-need the screen's exact words.*
+the same time). I (slice 6), and D's step "Options and stock" (it was
+"Sizes"), were written before the website's screens for options existed
+and have never been run. If one fails, look at its screenshot first: the
+step may need the screen's exact words.*
 
 Every step saves a screenshot in `qa/shop/out/screens/` (look at them!) and
 says whether the page logged any errors. To watch it happen, set
@@ -309,6 +321,19 @@ node qa/shop/jobs.js expire-card 1012             # card order #1012: its hour t
 node qa/shop/jobs.js age-office 1013 --reminder   # office order #1013: 2 days old, 1 day of hold left
 node qa/shop/jobs.js age-office 1013 --expired    # office order #1013: its hold ended an hour ago
 node qa/shop/jobs.js emails 1013                  # the emails queued for #1013 (or all, without a number)
+```
+
+**A second kit on the same computer.** One kit's backend can keep running
+(on 4471, with its database) while another checks a different branch: give
+the second one its own databases and folder with `QA_DB_SUFFIX` (lower-case
+letters and digits) and its own ports, in the terminal, for every command:
+
+```sh
+export QA_DB_SUFFIX=two QA_API_PORT=4481 QA_WEB_PORT=3481
+node qa/shop/setup-db.js                 # makes schoolmule_shop_qa_two
+node qa/shop/start-backend.js            # in its own window
+node qa/shop/check-api.js                # results in qa/shop/out/two/
+node qa/shop/run-tests.js                # on schoolmule_shop_qa_test_two
 ```
 
 ## Who's who (sign-in details)
@@ -697,6 +722,66 @@ Run `node qa/shop/setup-db.js` once after pulling this (it adds Hana).
   pay-at-the-office order (from B6): **Pay by card on their phone** with
   the QR code, Copy link and Email the link. A paid order has none.
 
+### I. Options, and limits on who can buy (slice 6)
+
+A kit database made before slice 6 doesn't have its columns (the kit's
+backend then fails on every product). After pulling this, stop the kit's
+backend, run `node qa/shop/setup-db.js --reset`, and start it again (or, to
+keep that database's orders, apply
+`database/migrations/shop_options_migration.sql` to it with psql).
+
+- [ ] **I1. Options in the editor.** As Sara, open the polo from A9. Its
+  "Options and stock" shows one option, **Size**, with the sizes as its
+  choices, and the same table as before. Add a second option **Colour** with
+  Navy and White (type, Enter). **You should see** a row per combination
+  ("Youth S / Navy", "Youth S / White", …), each with its own price, in
+  stock and hide. Give "Youth M / White" stock 0, hide every "Youth XL"
+  row, give "Youth S / Navy" its own price 30. Save. Reload: all of it is
+  still there.
+- [ ] **I2. The office's mistakes.** Add an option called "colour" (lower
+  case): **you should see** "You have two options called Colour." Add Navy
+  twice to Colour: "Colour has Navy twice." Add choices until there would
+  be more than 200 combinations: "A product can have up to 200
+  combinations. This would make …". Fix it.
+- [ ] **I3. A choice added, removed, renamed.** Add Red to Colour: its rows
+  appear with no own price and not counted. Remove Red and save: they go.
+  Rename White to Ivory: the rows say "… / Ivory"; an order placed before
+  with White still says White (Orders → that order).
+- [ ] **I4. A photo for a choice.** Upload a white photo, choose "This
+  shows… White" (Ivory) on its tile: a small chip says so. In the shop, on
+  the polo, choosing White shows that photo.
+- [ ] **I5. The family's product page.** As a guest on a phone: one row of
+  choices for Size and one for Colour; Youth XL isn't offered (all hidden);
+  with Youth M chosen, White is greyed "Sold out". Add to cart says "Choose
+  a colour" until a colour is chosen. The price follows the combination
+  ($30 for Youth S / Navy). The cart line says "Youth M / Navy".
+- [ ] **I6. Who can buy it.** On the Agenda (or a new product): "Only for
+  certain grades" → 1, 2, 3; "Limit how many" → 1 per student. The line
+  under it reads "For Grades 1 to 3 · 1 per student" and says families must
+  sign in. Products shows that line. A guest sees "For Grades 1 to 3" and
+  "Sign in to order".
+- [ ] **I7. A parent and her two children.** As Layla: add the product for
+  Noor (Grade 5): **you should see** "This is for Grades 1 to 3. Noor is in
+  Grade 5." For Zayd (Grade 2): it goes in. Place the order. Try again for
+  Zayd: "You can order 1 per student. Zayd already has one." Cancel that
+  order as Nadia: Zayd can order it again.
+- [ ] **I8. Splitting a line.** As Layla, 2 polos (same size and colour) at
+  checkout: split them "1 for Noor, 1 for Zayd". The order shows two lines,
+  one for each, and Stock went down by 2 for that combination.
+- [ ] **I9. Per family.** A product limited to 2 per family: 1 for Noor
+  ordered, then 2 for Zayd says "Only 1 more for your family."
+- [ ] **I10. The counter, the swap, Stock.** As Nadia, New order: the
+  limited product shows "For Grades 1 to 3 · 1 per student" and can still be
+  sold to Noor (the counter says no itself). The polo is chosen by its
+  options (a row of choices each). On an order with the polo, **Swap**
+  offers the other combinations at the same price, chosen by their options.
+  Stock lists each combination by its label.
+- [ ] **I11. The app before it is updated.** *(Optional, a phone with the
+  published app.)* Edit a sized product's stock in the app: it saves. Edit
+  the two-option polo's stock there: it saves; adding a size there is
+  refused with "This product has more than one option. Change its options
+  on the website, or update the app."
+
 ## Results
 
 Copy this into your notes, or fill it in here.
@@ -726,6 +811,7 @@ Copy this into your notes, or fill it in here.
 | F. Printing | | |
 | G. The app | | |
 | H. Office extras (slice 5) | | |
+| I. Options and limits (slice 6) | | |
 
 Notes (step number, what you did, what you saw, a screenshot if you can):
 

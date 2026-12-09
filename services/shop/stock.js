@@ -37,6 +37,8 @@ const toStockRow = (row) => ({
   productStatus: row.product_status,
   hasSizes: row.has_sizes,
   label: row.label,
+  // The combination's values (slice 6), aligned with its product's options; [] without options.
+  optionValues: row.option_values || [],
   stockQty: row.stock_qty,
   hidden: row.is_hidden,
   thumbUrl: imageStore.publicUrl(row.thumb_path),

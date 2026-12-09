@@ -140,7 +140,7 @@ function swapStock(stockQty, needed, mark = DEFAULTS.low_stock_at) {
   return stockQty <= mark ? 'low' : 'in';
 }
 
-/** GET /api/shop/orders/:orderId/swap-options/:lineId: the product's other sizes, each with whether it can be chosen. */
+/** GET /api/shop/orders/:orderId/swap-options/:lineId: the product's other sizes (combinations), each with whether it can be chosen. */
 async function swapOptions(school, orderId, lineId) {
   const { lines } = await orderAndLines(school, orderId);
   const line = isUuid(lineId) ? lines.find((l) => l.line_id === lineId.toLowerCase()) : null;
@@ -154,6 +154,7 @@ async function swapOptions(school, orderId, lineId) {
     options: rows.map((v) => ({
       variantId: v.variant_id,
       label: v.label,
+      optionValues: v.option_values || [],
       stock: swapStock(v.stock_qty, line.quantity, mark),
       left: v.stock_qty ?? null,
       samePrice: v.price_cents != null && v.price_cents === line.unit_price_cents,

@@ -66,7 +66,7 @@ describe('photos on local disk', () => {
     const p = await newProduct('Hoodie');
     const product = await added(p.productId, JPEG);
     expect(product.images).toEqual([{
-      imageId: expect.any(String), url: expect.any(String), thumbUrl: expect.any(String), alt: null, sortOrder: 0,
+      imageId: expect.any(String), url: expect.any(String), thumbUrl: expect.any(String), alt: null, sortOrder: 0, optionIndex: null, optionValue: null,
     }]);
     const [image] = product.images;
     const base = `http://localhost:4000/api/shop/local-images/${SCHOOL}/${p.productId}/${image.imageId}`;

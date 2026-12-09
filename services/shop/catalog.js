@@ -2,10 +2,12 @@
 //
 // The shop's products: what each one answers with (ShopProduct), the list,
 // and the office's changes: create, edit, status, duplicate, delete and
-// order. Sizes are services/shop/variants.js, photos services/shop/photos.js.
+// order. Options and their combinations are services/shop/variants.js,
+// photos services/shop/photos.js.
 //
 // Rules this module keeps:
-//   - A product always has at least one size; a new one has "One size".
+//   - A product always has at least one size (a combination of its options,
+//     slice 6); a new one has no options and "One size".
 //   - A size's price is its own when set, else the product's.
 //   - Only a product with no saleProblems can go on sale, and an edit that
 //     would give a product on sale a new problem is refused (WOULD_BREAK_SALE).
@@ -14,6 +16,9 @@
 //   - A product that has ever been ordered can only be archived (productHasOrders).
 //   - soldCount (a product's, and each size's) is the quantity on orders that
 //     aren't cancelled.
+//   - Who can buy it (slice 6): `grades`, a set of the school's grades (none:
+//     every grade), and a limit per student or per family (limitQty 1 to 99
+//     with limitPer, both or neither). limitLine says it in words.
 
 const db = require('../../config/database');
 const q = require('../../queries/shop.queries');
@@ -22,6 +27,7 @@ const taxSettings = require('../payments/taxSettings');
 const { MIN_ITEM_CENTS, MAX_ITEM_CENTS } = require('../payments/paymentField');
 const categories = require('./categories');
 const imageStore = require('./imageStore');
+const options = require('./options');
 const { payContext, link } = require('./settings');
 const {
   ShopError, inTransaction, plain, optionalText, requiredText, has, isUuid, torontoDate, reorder,
@@ -91,6 +97,9 @@ const toImage = (row) => ({
   thumbUrl: imageStore.publicUrl(row.thumb_path),
   alt: row.alt,
   sortOrder: row.sort_order,
+  // The choice this photo shows ("this is the Navy one"), or none.
+  optionIndex: row.option_index ?? null,
+  optionValue: row.option_value ?? null,
 });
 
 const toVariant = (row, productPrice, sold) => ({
@@ -102,7 +111,19 @@ const toVariant = (row, productPrice, sold) => ({
   hidden: row.is_hidden,
   sortOrder: row.sort_order,
   soldCount: sold.get(row.variant_id) || 0,
+  optionValues: row.option_values || [],
 });
+
+/** Who can buy it, as the answer says it (ShopProduct and PublicProduct). */
+const limitsOf = (row) => {
+  const grades = row.grades || [];
+  return {
+    grades,
+    limitQty: row.limit_qty ?? null,
+    limitPer: row.limit_per ?? null,
+    limitLine: options.limitLine({ grades, limitQty: row.limit_qty ?? null, limitPer: row.limit_per ?? null }),
+  };
+};
 
 function toProduct(row, { images, variants, pay, today, canDelete, sold }) {
   const sizes = variants.map((v) => toVariant(v, row.price_cents, sold));
@@ -121,6 +142,8 @@ function toProduct(row, { images, variants, pay, today, canDelete, sold }) {
       : null,
     whoCanOrder: row.who_can_order,
     hasSizes: row.has_sizes,
+    options: options.optionsOf(row),
+    ...limitsOf(row),
     maxPerOrder: row.max_per_order,
     orderBy: row.order_by,
     orderingClosed: Boolean(row.order_by && row.order_by < today),
@@ -262,6 +285,10 @@ function normalizeProduct(body = {}) {
     }
     out.who_can_order = body.whoCanOrder;
   }
+  if (has(body, 'grades')) out.grades = options.cleanGrades(body.grades);
+  // Checked again with the product's own (both or neither) in updateProduct.
+  if (has(body, 'limitQty')) out.limit_qty = body.limitQty === '' ? null : body.limitQty;
+  if (has(body, 'limitPer')) out.limit_per = body.limitPer === '' ? null : body.limitPer;
   return out;
 }
 
@@ -272,7 +299,7 @@ async function createProduct({ school, body = {}, user }) {
   const name = cleanName(body.name);
   const productId = await inTransaction(async (tx) => {
     const { rows: [row] } = await tx.query(q.insertProduct, [school, name, user?.userId || null]);
-    await tx.query(q.insertVariant, [row.product_id, ONE_SIZE, null, null, false, 0]);
+    await tx.query(q.insertVariant, [row.product_id, ONE_SIZE, null, null, false, 0, []]);
     return row.product_id;
   });
   return getProduct(school, productId);
@@ -291,13 +318,19 @@ async function updateProduct({ school, productId, body = {} }) {
     }
     if (Object.keys(changes).length === 0) return;
     const next = { ...row, ...changes };
+    if (has(changes, 'limit_qty') || has(changes, 'limit_per')) {
+      const limit = options.cleanLimit(next.limit_qty ?? null, next.limit_per ?? null);
+      next.limit_qty = limit.limitQty;
+      next.limit_per = limit.limitPer;
+    }
     if (row.status === 'active') {
       const [{ rows: variantRows }, pay] = await Promise.all([tx.query(q.selectVariantsOf, [[row.product_id]]), payContext(school, tx)]);
       refuseBreakingSale(row.status, saleProblems(saleFacts(row, variantRows), pay), saleProblems(saleFacts(next, variantRows), pay));
     }
     await tx.query(q.updateProduct, [
       row.product_id, school, next.name, next.description, next.category_id, next.price_cents, next.tax_rate_id,
-      next.who_can_order, next.max_per_order, next.order_by, next.availability_note,
+      next.who_can_order, next.max_per_order, next.order_by, next.availability_note, next.grades || [], next.limit_qty ?? null,
+      next.limit_per ?? null,
     ]);
   });
   return getProduct(school, productId);
@@ -329,7 +362,7 @@ async function setStatus({ school, productId, body = {} }) {
   return getProduct(school, productId);
 }
 
-/** POST /api/shop/products/:id/duplicate: a draft copy with its sizes and prices, no stock count, no photos. */
+/** POST /api/shop/products/:id/duplicate: a draft copy with its options, combinations, prices and limits; no stock count, no photos. */
 async function duplicateProduct({ school, productId, user }) {
   const copyId = await inTransaction(async (tx) => {
     const row = await lockProduct(tx, school, productId);
@@ -369,6 +402,7 @@ async function setOrder({ school, body = {}, query = {} }) {
 
 module.exports = {
   ONE_SIZE,
+  limitsOf,
   PROBLEMS,
   productHasOrders,
   saleProblems,

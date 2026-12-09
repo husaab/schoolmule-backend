@@ -9,10 +9,16 @@
 // Rules this module keeps:
 //   - The family's total must be the server's (expectedTotalCents), or
 //     nothing is saved and the fresh quote comes back (CART_CHANGED).
-//   - Stock is taken with one "subtract if enough" update per size, sizes
-//     by id, so two orders can't wait on each other; the one that loses is
-//     told before paying (OUT_OF_STOCK). Each counted size writes a stock
+//   - Stock is taken with one "subtract if enough" update per size (its total
+//     over the order's lines: one line per size and child since slice 6),
+//     sizes by id, so two orders can't wait on each other; the one that loses
+//     is told before paying (OUT_OF_STOCK). Each counted size writes a stock
 //     movement (reason `order`, the order's id).
+//   - A product limited per student or per family (slice 6) is counted again
+//     inside the transaction, after the limits' locks (services/shop/limits.js,
+//     taken before any stock row): of two orders at once for the same child
+//     or family, the second counts the first and is refused (CART_CHANGED,
+//     its quote saying LIMIT_REACHED).
 //   - A repeated request with the same clientKey answers with the first
 //     order (200) instead of making a second.
 //   - Card orders wait for their payment (awaiting_payment, pay_by an hour
@@ -29,7 +35,8 @@
 // Counter sales (slice 5, POST /api/shop/orders) go through the same
 // saveOrder: the office sells to someone in front of them. The counter's
 // pricing (pricing.js `counter`: open or closed, no families-only, no
-// order-by date, no most per order; stock still counts), always a
+// order-by date, no most per order, no grades or limits per student or
+// family; stock still counts), always a
 // pay-at-the-office order (channel 'counter', placed_by the staff member),
 // and in the same transaction: cash, a cheque or other through the ledger
 // (charges.recordOfflineIn), and "taking it now" handing every line over.
@@ -47,7 +54,9 @@ const { formatCents } = require('../payments/paymentField');
 const officeQ = require('../../queries/shopOffice.queries');
 const { displayNameOf, lowMarkOf } = require('./settings');
 const { settingsOf } = require('./storefront');
-const { priceCart, cleanItems } = require('./pricing');
+const {
+  priceCart, cleanItems, resolveChildren, mergeByChild,
+} = require('./pricing');
 const orderEmails = require('./orderEmails');
 const { HOLD_MINUTES } = require('./lifecycle');
 const { orderTitle } = require('./orderView');
@@ -134,22 +143,10 @@ function cleanStudent(student) {
 }
 
 /**
- * The child each line is for: one of the signed-in parent's children at
- * this school, or none. A parent with exactly one child has every line for
- * that child unless it says otherwise.
+ * The child each line is for (pricing.resolveChildren, strict: 401 without a
+ * parent, 403 for a child that isn't theirs), then one line per size and child.
  */
-function assignChildren(items, { parent, children }) {
-  const byId = new Map(children.map((c) => [c.studentId, c]));
-  return items.map((item) => {
-    if (item.studentId) {
-      if (!parent) throw new ShopError(401, MESSAGES.signInAgain, 'SIGN_IN_AGAIN');
-      const child = isUuid(item.studentId) ? byId.get(item.studentId) : null;
-      if (!child) throw new ShopError(403, MESSAGES.notYourChild);
-      return { ...item, child };
-    }
-    return { ...item, child: children.length === 1 ? children[0] : null };
-  });
-}
+const assignChildren = (items, { parent, children }) => mergeByChild(resolveChildren(items, { parent, children, strict: true }));
 
 /** Stripe's payment for a card order, or null when it can't be opened just now (the order page tries again). */
 async function openPayment(chargeId, { client, ui }) {
@@ -184,7 +181,16 @@ async function repeatAnswer(order, { ui }) {
   return { status: 200, data: placed(order, payment) };
 }
 
-const byVariantId = (a, b) => (a.row.variant_id < b.row.variant_id ? -1 : a.row.variant_id > b.row.variant_id ? 1 : 0);
+/** Each size the lines take, once, with its total: [{ row, quantity }] by size id. */
+function sizeTotals(lines) {
+  const totals = new Map();
+  for (const l of lines) {
+    const t = totals.get(l.row.variant_id) || { row: l.row, quantity: 0 };
+    t.quantity += l.quote.quantity;
+    totals.set(l.row.variant_id, t);
+  }
+  return [...totals.values()].sort((a, b) => (a.row.variant_id < b.row.variant_id ? -1 : a.row.variant_id > b.row.variant_id ? 1 : 0));
+}
 
 /**
  * The sizes this order took from above the school's low mark to at or below
@@ -228,10 +234,11 @@ async function finishAtCounter(tx, { order, charge, counter, livemode }) {
 
 /**
  * Everything the order saves, inside its transaction. `counter` (a counter
- * sale) is { user, handover, payment, officeNote }.
+ * sale) is { user, handover, payment, officeNote }; `family` the signed-in
+ * parent's { parentId, children } (limits per student or family).
  */
 async function saveOrder(tx, {
-  school, settings, viewer, clean, guestStudent, parent, pay, clientKey, counter = null,
+  school, settings, viewer, clean, guestStudent, parent, pay, clientKey, counter = null, family = null,
 }) {
   // A second request with the same key waits here for the first, then answers with its order.
   await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`shop-order:${school.school_code}:${clientKey}`]);
@@ -239,7 +246,7 @@ async function saveOrder(tx, {
   if (existing) return { existing };
 
   const priced = await priceCart(tx, {
-    school: school.school_code, settings, viewer, items: clean.items, counter: Boolean(counter),
+    school: school.school_code, settings, viewer, items: clean.items, counter: Boolean(counter), family, lockLimits: !counter,
   });
   if (!priced.quote.canOrder || priced.quote.totalCents !== clean.expectedTotalCents) {
     throw new ShopError(409, MESSAGES.cartChanged, 'CART_CHANGED', { quote: priced.quote });
@@ -250,17 +257,17 @@ async function saveOrder(tx, {
   const orderId = crypto.randomUUID();
   const token = crypto.randomUUID();
   const taken = [];
-  for (const line of [...priced.lines].sort(byVariantId)) {
-    const { rows: [after] } = await tx.query(q.takeStock, [line.row.variant_id, line.quote.quantity]);
+  for (const { row, quantity } of sizeTotals(priced.lines)) {
+    const { rows: [after] } = await tx.query(q.takeStock, [row.variant_id, quantity]);
     if (!after) throw new ShopError(409, MESSAGES.outOfStock, 'OUT_OF_STOCK');
     if (after.stock_qty != null) {
       taken.push({
-        variantId: line.row.variant_id,
-        quantity: line.quote.quantity,
+        variantId: row.variant_id,
+        quantity,
         left: after.stock_qty,
-        productId: line.row.product_id,
-        name: line.row.product_name,
-        sizeLabel: line.row.has_sizes ? line.row.label : null,
+        productId: row.product_id,
+        name: row.product_name,
+        sizeLabel: row.has_sizes ? row.label : null,
       });
     }
   }
@@ -350,17 +357,22 @@ async function placeOrder({ school, body = {}, parent = null, children = [] }) {
   }
 
   const viewer = { signedIn };
+  const family = signedIn ? { parentId: parent.userId, children } : null;
   let saved;
   try {
     saved = await inTransaction((tx) => saveOrder(tx, {
-      school, settings, viewer, clean, guestStudent, parent: signedIn ? parent : null, pay, clientKey,
+      school, settings, viewer, clean, guestStudent, parent: signedIn ? parent : null, pay, clientKey, family,
     }));
   } catch (error) {
     // The same key placed an order at the same moment: that one is the answer.
     const { rows: [raced] } = await db.query(q.selectOrderByClientKey, [school.school_code, clientKey]);
     if (raced) return repeatAnswer(raced, { ui });
     if (error instanceof ShopError && error.code === 'OUT_OF_STOCK') {
-      error.data = { quote: (await priceCart(db, { school: school.school_code, settings, viewer, items: clean.items })).quote };
+      error.data = {
+        quote: (await priceCart(db, {
+          school: school.school_code, settings, viewer, items: clean.items, family,
+        })).quote,
+      };
     }
     throw error;
   }
@@ -418,20 +430,34 @@ function cleanCounterOrder(body) {
 }
 
 /**
+ * The students a counter order's lines name, as the school has them: the
+ * items with their `child` (a line without one is the only student's, when
+ * one is named), merged by size and child. `strict` (placing it) refuses a
+ * student who isn't the school's (404); otherwise (the quote) such a line
+ * keeps the id with no child. Answers { items, ids, byId }.
+ */
+async function counterChildren(school, items, { strict = true } = {}) {
+  const named = items.map((i) => i.studentId).filter(Boolean);
+  if (strict && named.some((id) => !isUuid(id))) throw new ShopError(404, MESSAGES.studentNotFound);
+  const ids = [...new Set(named.filter(isUuid).map((id) => id.toLowerCase()))];
+  const { rows } = ids.length ? await db.query(officeQ.selectStudentsByIds, [school, ids]) : { rows: [] };
+  const byId = new Map(rows.map((r) => [r.student_id, { studentId: r.student_id, name: r.name, grade: r.grade }]));
+  if (strict && ids.some((id) => !byId.has(id))) throw new ShopError(404, MESSAGES.studentNotFound);
+  const only = ids.length === 1 ? byId.get(ids[0]) || null : null;
+  const withChild = items.map((item) => ({
+    ...item, child: item.studentId ? byId.get(String(item.studentId).toLowerCase()) || null : only,
+  }));
+  return { items: mergeByChild(withChild, { counter: true }), ids, byId };
+}
+
+/**
  * Who a counter order is for: the school's students named on its lines (a
  * line without one is the only student's, when one is named), else the
  * typed student, else the buyer. Answers the order as saveOrder takes it
  * and the typed student (or null).
  */
 async function whoItIsFor(school, counter) {
-  const named = counter.items.map((i) => i.studentId).filter(Boolean);
-  if (named.some((id) => !isUuid(id))) throw new ShopError(404, MESSAGES.studentNotFound);
-  const ids = [...new Set(named.map((id) => id.toLowerCase()))];
-  const { rows } = ids.length ? await db.query(officeQ.selectStudentsByIds, [school, ids]) : { rows: [] };
-  const byId = new Map(rows.map((r) => [r.student_id, { studentId: r.student_id, name: r.name, grade: r.grade }]));
-  if (ids.some((id) => !byId.has(id))) throw new ShopError(404, MESSAGES.studentNotFound);
-  const only = ids.length === 1 ? byId.get(ids[0]) : null;
-  const items = counter.items.map((item) => ({ ...item, child: item.studentId ? byId.get(item.studentId.toLowerCase()) : only }));
+  const { items, ids, byId } = await counterChildren(school, counter.items);
   const student = ids.length ? null : counter.student;
   const buyerName = counter.buyer.name || (ids.length ? byId.get(ids[0]).name : null) || student?.name || null;
   if (!buyerName) throw new ShopError(400, MESSAGES.forWhom);
@@ -448,9 +474,13 @@ async function whoItIsFor(school, counter) {
   };
 }
 
-/** POST /api/shop/orders/quote { items }: ShopQuote by the counter's rules (open or closed). */
+/**
+ * POST /api/shop/orders/quote { items }: ShopQuote by the counter's rules
+ * (open or closed). Items may name a student (`studentId`), as the counter
+ * order's do: the same size for two students is two lines.
+ */
 async function counterQuote({ school, body = {} }) {
-  const items = cleanItems(body.items ?? [], { counter: true });
+  const { items } = await counterChildren(school, cleanItems(body.items ?? [], { withStudents: true, counter: true }), { strict: false });
   const settings = await settingsOf(school);
   return (await priceCart(db, {
     school, settings, viewer: { signedIn: true }, items, counter: true,

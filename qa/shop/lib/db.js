@@ -5,11 +5,15 @@
 // order's clock. Refuses any other host or database.
 
 const { Pool } = require('pg');
-const { DB_NAME, TEST_DB_NAME, DB_MARKER, LOCAL_HOSTS, SafetyError } = require('./config');
+const {
+  DB_MARKER, LOCAL_HOSTS, SafetyError, isKitDatabase,
+} = require('./config');
 
 function pool(cfg, database = cfg.dbName) {
   if (!LOCAL_HOSTS.has(cfg.pg.host)) throw new SafetyError(`Refusing a database on "${cfg.pg.host}": the kit only uses this computer.`);
-  if (![DB_NAME, TEST_DB_NAME, 'postgres'].includes(database)) throw new SafetyError(`Refusing the database "${database}": not one of the kit's.`);
+  if (database !== 'postgres' && (!isKitDatabase(database) || ![cfg.dbName, cfg.testDbName].includes(database))) {
+    throw new SafetyError(`Refusing the database "${database}": not one of the kit's.`);
+  }
   return new Pool({ ...cfg.pg, database, ssl: false, max: 4, connectionTimeoutMillis: 5000 });
 }
 

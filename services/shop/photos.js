@@ -4,6 +4,9 @@
 // stored as two WebP copies (services/shop/images.js) through
 // services/shop/imageStore.js. Removing a photo, or its product, removes
 // its files; a storage failure then is logged, not shown to the office.
+// A photo can show one choice of one option ("this is the Navy one", slice
+// 6): optionIndex and optionValue, both or neither, naming a value the
+// product has.
 
 const crypto = require('crypto');
 const db = require('../../config/database');
@@ -12,6 +15,7 @@ const q = require('../../queries/shop.queries');
 const catalog = require('./catalog');
 const images = require('./images');
 const imageStore = require('./imageStore');
+const { optionsOf } = require('./options');
 const {
   ShopError, inTransaction, optionalText, has, isUuid, reorder,
 } = require('./common');
@@ -19,6 +23,8 @@ const {
 const MAX_PHOTOS = 6;
 const MAX_ALT = 160;
 const NOT_FOUND = "That photo wasn't found.";
+const CHOICE = "Choose one of this product's choices for the photo.";
+const BOTH = 'Choose an option and one of its choices for the photo, or neither.';
 
 const cleanAlt = (value) => optionalText(value, MAX_ALT, `Keep the photo description to ${MAX_ALT} characters.`);
 
@@ -67,14 +73,38 @@ const imageIdOf = (imageId) => {
   return imageId;
 };
 
-/** PATCH /api/shop/products/:id/images/:imageId { alt } */
+/**
+ * The choice a photo shows, checked against the product's options: null
+ * (none) or { optionIndex, optionValue } spelled as the option spells it.
+ */
+function cleanChoice(body, product) {
+  const index = body.optionIndex ?? null;
+  const value = body.optionValue == null || body.optionValue === '' ? null : body.optionValue;
+  if ((index === null) !== (value === null)) throw new ShopError(400, BOTH);
+  if (index === null) return null;
+  const option = Number.isInteger(index) ? optionsOf(product)[index] : null;
+  const typed = typeof value === 'string' || typeof value === 'number' ? String(value).trim().toLowerCase() : null;
+  const found = option && typed != null ? option.values.find((v) => v.toLowerCase() === typed) : null;
+  if (!found) throw new ShopError(400, CHOICE);
+  return { optionIndex: index, optionValue: found };
+}
+
+/** PATCH /api/shop/products/:id/images/:imageId { alt?, optionIndex?, optionValue? } */
 async function updatePhoto({ school, productId, imageId, body = {} }) {
   await inTransaction(async (tx) => {
     const product = await catalog.lockProduct(tx, school, productId);
     const id = imageIdOf(imageId);
-    if (!has(body, 'alt')) return;
-    const { rowCount } = await tx.query(q.updateImageAlt, [id, product.product_id, cleanAlt(body.alt)]);
-    if (rowCount === 0) throw new ShopError(404, NOT_FOUND);
+    const choosing = has(body, 'optionIndex') || has(body, 'optionValue');
+    if (!has(body, 'alt') && !choosing) return;
+    const choice = choosing ? cleanChoice(body, product) : undefined;
+    if (has(body, 'alt')) {
+      const { rowCount } = await tx.query(q.updateImageAlt, [id, product.product_id, cleanAlt(body.alt)]);
+      if (rowCount === 0) throw new ShopError(404, NOT_FOUND);
+    }
+    if (choosing) {
+      const { rowCount } = await tx.query(q.updateImageOption, [id, product.product_id, choice ? choice.optionIndex : null, choice ? choice.optionValue : null]);
+      if (rowCount === 0) throw new ShopError(404, NOT_FOUND);
+    }
     await tx.query(q.touchProduct, [product.product_id]);
   });
   return catalog.getProduct(school, productId);

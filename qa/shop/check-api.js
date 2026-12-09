@@ -2,13 +2,14 @@
 // qa/shop/check-api.js
 //
 // One automated run over the whole School Shop through the real API of the
-// kit's backend (slices 1 to 5): the catalogue, photos, stock, opening the
+// kit's backend (slices 1 to 6): the catalogue, photos, stock, opening the
 // shop, the staff preview, what guests and parents see, quotes, orders by
 // card and at the office (no limit per network), the office's order tools,
 // refunds, the timed jobs, the parent's shop and My orders, permissions and
 // the other school, the shop's banner, the low-stock email, the hand-out
-// screen, selling at the counter and the pay link, and the emails each
-// event queues.
+// screen, selling at the counter and the pay link, options (a product in
+// sizes and colours) and limits on who can buy (grades, per student, per
+// family), and the emails each event queues.
 //
 //   node qa/shop/check-api.js
 //
@@ -91,9 +92,9 @@ function placeOrder(items, over = {}, opts = {}) {
   return api.call('POST', `${pub}/orders`, { body, ip: opts.ip || someNetwork(), as: opts.as });
 }
 
-/** Quotes, then orders at the quoted total. Answers { quote, res, order }. */
+/** Quotes (with the children the items name, as the website does), then orders at the quoted total. Answers { quote, res, order }. */
 async function quoteAndOrder(items, over = {}, opts = {}) {
-  const qr = await quote(items.map(({ variantId, quantity }) => ({ variantId, quantity })), { as: opts.as });
+  const qr = await quote(items, { as: opts.as });
   if (qr.status !== 200) throw new Error(`quote answered ${qr.status} ${qr.message || ''}`);
   const res = await placeOrder(items, { expectedTotalCents: qr.data.totalCents, ...over }, opts);
   if (res.status !== 201) throw new Error(`order answered ${res.status} ${res.code || ''} ${res.message || ''}`);
@@ -1329,7 +1330,7 @@ async function counterSales() {
   const { polo, agenda, trip, bottle } = state;
   const one2 = [{ variantId: polo.v['Adult L'], quantity: 1 }];
   const sell = async (items, over = {}, as = 'office') => {
-    const priced = await api.ok('POST', '/shop/orders/quote', { body: { items: items.map(({ variantId, quantity }) => ({ variantId, quantity })) }, as: 'office' });
+    const priced = await api.ok('POST', '/shop/orders/quote', { body: { items }, as: 'office' });
     return api.call('POST', '/shop/orders', {
       as,
       body: {
@@ -1463,8 +1464,208 @@ async function counterSales() {
   });
 }
 
+// ─── Slice 6: options, and limits on who can buy ─────────────────────
+
+async function optionsAndLimits() {
+  r.section('15. Options, and limits on who can buy (slice 6)');
+  const SIZE = { name: 'Size', values: ['Youth S', 'Youth M', 'Adult L'] };
+  const COLOUR = { name: 'Colour', values: ['Navy', 'White'] };
+  const pp = (p) => `/shop/products/${p.productId}`;
+  const shopAsParent = await api.ok('GET', pub, { as: 'parent', ip: someNetwork() });
+  const noor = shopAsParent.viewer.children.find((c) => c.name === 'Noor Haddad').studentId;
+  const zayd = shopAsParent.viewer.children.find((c) => c.name === 'Zayd Haddad').studentId;
+  const parentBuyer = { buyer: { name: 'Layla Haddad', email: person('parent').email }, student: undefined, note: null };
+  const asParent = (items) => quoteAndOrder(items, parentBuyer, { as: 'parent' });
+  const parentQuote = async (items) => (await quote(items, { as: 'parent' })).data;
+  const problemsOf = (qd) => qd.lines.map((l) => l.problem && [l.problem.code, l.problem.message, l.problem.availableQuantity]);
+  const cancelled = async (o) => api.ok('POST', `/shop/orders/${o.order_id}/cancel`, { body: { restock: true, notify: false }, as: 'office' });
+
+  await r.check('Shop settings answer the school\'s grades, for "Only for certain grades"', async () => {
+    const s = await api.ok('GET', '/shop/settings', { as: 'admin' });
+    expectEqual(s.grades, ['JK', 'SK', '1', '2', '3', '4', '5', '6', '7', '8'], 'grades');
+    return s.grades.join(', ');
+  });
+  await r.check('A product made with the old sizes body reads as one option "Size", each size its value', async () => {
+    const p = await api.ok('GET', pp(state.polo), { as: 'admin' });
+    expectEqual(p.options, [{ name: 'Size', values: ['Youth XS', 'Youth S', 'Youth M', 'Adult L', 'Old size'] }], 'options');
+    expect(p.variants.every((v) => v.optionValues.length === 1 && v.optionValues[0] === v.label), 'optionValues');
+    return `${p.options[0].name}: ${p.options[0].values.join(', ')}`;
+  });
+
+  let polo;
+  const v = () => polo.v;
+  await r.check('A product with two options: each combination its own price and stock, two hidden, named from their values', async () => {
+    polo = await makeProduct({
+      name: QA('Polo in colours'), priceCents: 2800, taxRateId: TAX.taxRateId, options: [SIZE, COLOUR],
+      variants: [
+        { optionValues: ['Youth S', 'Navy'], stockQty: 5 },
+        { optionValues: ['Youth S', 'White'], stockQty: 4 },
+        { optionValues: ['Youth M', 'Navy'], priceCents: 3000 },
+        { optionValues: ['Youth M', 'White'], stockQty: 0 },
+        { optionValues: ['Adult L', 'Navy'], hidden: true },
+        { optionValues: ['Adult L', 'White'], hidden: true },
+      ],
+    });
+    expectEqual(polo.options, [SIZE, COLOUR], 'options');
+    expectEqual(polo.variants.map((x) => [x.label, x.effectivePriceCents, x.stockQty, x.hidden]), [
+      ['Youth S / Navy', 2800, 5, false], ['Youth S / White', 2800, 4, false], ['Youth M / Navy', 3000, null, false],
+      ['Youth M / White', 2800, 0, false], ['Adult L / Navy', 2800, null, true], ['Adult L / White', 2800, null, true],
+    ], 'combinations');
+    expectEqual(polo.priceRange, { minCents: 2800, maxCents: 3000 }, 'price range');
+    return polo.variants.map((x) => x.label).join(', ');
+  });
+  await r.check('A value added makes its combinations (no own price, not counted); removed again, they go', async () => {
+    const keep = polo.variants.map((x) => ({ variantId: x.variantId, optionValues: x.optionValues }));
+    const added = await api.ok('PUT', `${pp(polo)}/variants`, {
+      as: 'admin',
+      body: { options: [SIZE, { name: 'Colour', values: ['Navy', 'White', 'Red'] }], variants: [...keep, ...SIZE.values.map((size) => ({ optionValues: [size, 'Red'] }))] },
+    });
+    const red = added.variants.filter((x) => x.optionValues[1] === 'Red');
+    expectEqual(red.map((x) => [x.label, x.priceCents, x.stockQty, x.hidden]), [['Youth S / Red', null, null, false], ['Youth M / Red', null, null, false], ['Adult L / Red', null, null, false]], 'the Red ones');
+    const back = await api.ok('PUT', `${pp(polo)}/variants`, { as: 'admin', body: { options: [SIZE, COLOUR], variants: keep } });
+    expectEqual(back.variants.map((x) => x.variantId), polo.variants.map((x) => x.variantId), 'after removing Red');
+    expectEqual(Number((await one('SELECT count(*)::int AS n FROM shop_variants WHERE product_id = $1', [polo.productId])).n), 6, 'variants in the table (never-ordered ones deleted)');
+    return `${red.length} added, then removed`;
+  });
+  await r.check('The office\'s mistakes in the product\'s voice: the 200 cap, an option twice, a choice twice, the old body on a two-option product', async () => {
+    const twenty = Array.from({ length: 20 }, (_, i) => `C${i + 1}`);
+    const cap = await api.call('PUT', `${pp(polo)}/variants`, { as: 'admin', body: { options: [{ name: 'Size', values: twenty.slice(0, 12) }, { name: 'Colour', values: twenty }], variants: [] } });
+    expect(cap.status === 400 && cap.message === 'A product can have up to 200 combinations. This would make 240.', `240: ${cap.status} ${cap.message}`);
+    const twice = await api.call('PUT', `${pp(polo)}/variants`, { as: 'admin', body: { options: [COLOUR, { name: 'colour', values: ['Red'] }], variants: [] } });
+    expect(twice.status === 400 && twice.message === 'You have two options called Colour.', `two Colours: ${twice.message}`);
+    const navy = await api.call('PUT', `${pp(polo)}/variants`, { as: 'admin', body: { options: [{ name: 'Colour', values: ['Navy', 'navy'] }], variants: [] } });
+    expect(navy.status === 400 && navy.message === 'Colour has Navy twice.', `Navy twice: ${navy.message}`);
+    const old = await api.call('PUT', `${pp(polo)}/variants`, { as: 'admin', body: { hasSizes: true, variants: [...polo.variants.map((x) => ({ variantId: x.variantId, label: x.label })), { label: 'Adult XL' }] } });
+    expect(old.status === 409 && old.code === 'HAS_OPTIONS', `the old body adding a size: ${old.status} ${old.code}`);
+    const stockOnly = await api.ok('PUT', `${pp(polo)}/variants`, { as: 'admin', body: { hasSizes: true, variants: polo.variants.map((x) => ({ variantId: x.variantId, label: x.label })) } });
+    expectEqual(stockOnly.options, [SIZE, COLOUR], 'the old body with its own labels keeps the options');
+    return `"${cap.message}" / "${old.message}"`;
+  });
+  await r.check('A photo tied to a value ("this is the White one"); one that names no value is refused', async () => {
+    const imageId = polo.images[0].imageId;
+    const p = await api.ok('PATCH', `${pp(polo)}/images/${imageId}`, { body: { optionIndex: 1, optionValue: 'white' }, as: 'admin' });
+    expectEqual([p.images[0].optionIndex, p.images[0].optionValue], [1, 'White'], 'the photo\'s choice');
+    const bad = await api.call('PATCH', `${pp(polo)}/images/${imageId}`, { body: { optionIndex: 1, optionValue: 'Red' }, as: 'admin' });
+    expect(bad.status === 400, `Red: ${bad.status}`);
+    const half = await api.call('PATCH', `${pp(polo)}/images/${imageId}`, { body: { optionIndex: 1 }, as: 'admin' });
+    expect(half.status === 400, `an option without a value: ${half.status}`);
+    return `"${bad.message}"`;
+  });
+  await r.check('What families see: a row of choices per option (only values with a combination shown), each variant\'s values, the photo\'s choice, no stock above 3', async () => {
+    const shopNow = await api.ok('GET', pub, { ip: someNetwork() });
+    const p = shopNow.products.find((x) => x.productId === polo.productId);
+    expectEqual(p.options, [{ name: 'Size', values: ['Youth S', 'Youth M'] }, COLOUR], 'options (Adult L is all hidden)');
+    expectEqual(p.variants.map((x) => [x.label, x.optionValues.join('|'), x.priceCents, x.stock]), [
+      ['Youth S / Navy', 'Youth S|Navy', 2800, 'in'], ['Youth S / White', 'Youth S|White', 2800, 'in'], ['Youth M / Navy', 'Youth M|Navy', 3000, 'in'], ['Youth M / White', 'Youth M|White', 2800, 'out'],
+    ], 'variants');
+    expectEqual([p.images[0].optionIndex, p.images[0].optionValue, p.grades, p.limitLine], [1, 'White', [], null], 'the photo, grades, limit line');
+    expect(!/"stockQty"/.test(JSON.stringify(p)), 'a stock count in the public answer');
+    return `${p.options.map((o) => `${o.name}: ${o.values.join('/')}`).join('; ')}`;
+  });
+  let guestOrder;
+  await r.check('A combination through a quote and an order: its label on the line, the charge and the stock list', async () => {
+    const placed = await quoteAndOrder([{ variantId: v()['Youth S / Navy'], quantity: 2 }], { buyer: { name: 'Combo Guest', email: 'combo.guest@example.com' } });
+    guestOrder = placed.order;
+    expectEqual(placed.quote.lines[0].sizeLabel, 'Youth S / Navy', 'the quote\'s line');
+    const line = await one('SELECT variant_label FROM shop_order_lines WHERE order_id = $1', [guestOrder.order_id]);
+    expectEqual(line.variant_label, 'Youth S / Navy', 'the order line');
+    const cl = await one('SELECT cl.label FROM charge_lines cl JOIN charges c ON c.charge_id = cl.charge_id WHERE c.shop_order_id = $1', [guestOrder.order_id]);
+    expectEqual(cl.label, `${polo.name} · Youth S / Navy`, 'the charge line');
+    const stock = (await api.ok('GET', '/shop/stock', { as: 'admin' })).find((x) => x.variantId === v()['Youth S / Navy']);
+    expectEqual([stock.label, stock.optionValues, stock.stockQty], ['Youth S / Navy', ['Youth S', 'Navy'], 3], 'the stock row');
+    return `#${guestOrder.order_number}`;
+  });
+  await r.check('Swap across combinations: other combinations with their values; a different price refused; same price swapped, stock both ways', async () => {
+    const d = await api.ok('GET', `/shop/orders/${guestOrder.order_id}`, { as: 'office' });
+    const lineId = d.lines[0].lineId;
+    const opts = await api.ok('GET', `/shop/orders/${guestOrder.order_id}/swap-options/${lineId}`, { as: 'office' });
+    const by = Object.fromEntries(opts.options.map((o) => [o.label, o]));
+    expect(by['Youth S / White'] && by['Youth S / White'].samePrice && by['Youth S / White'].optionValues.join() === 'Youth S,White', `options ${JSON.stringify(opts.options)}`);
+    expect(by['Youth M / Navy'] && !by['Youth M / Navy'].samePrice, 'Youth M / Navy reads the same price');
+    const dear = await api.call('POST', `/shop/orders/${guestOrder.order_id}/swap`, { body: { lineId, variantId: v()['Youth M / Navy'] }, as: 'office' });
+    expect(dear.status === 409 && dear.code === 'DIFFERENT_PRICE', `different price: ${dear.status} ${dear.code}`);
+    const after = await api.ok('POST', `/shop/orders/${guestOrder.order_id}/swap`, { body: { lineId, variantId: v()['Youth S / White'] }, as: 'office' });
+    expectEqual(after.lines[0].sizeLabel, 'Youth S / White', 'the line');
+    expectEqual([await stockOf(v()['Youth S / Navy']), await stockOf(v()['Youth S / White'])], [5, 2], 'stock (S / Navy, S / White)');
+  });
+  await r.check('The same combination for two children: two lines; stock and most per order count its total; stock taken once', async () => {
+    const S = v()['Youth S / Navy'];
+    const over = await parentQuote([{ variantId: S, quantity: 3, studentId: noor }, { variantId: S, quantity: 3, studentId: zayd }]);
+    expectEqual(problemsOf(over), [['LIMITED', 'You can order up to 5 of these.', 2], ['LIMITED', 'You can order up to 5 of these.', 2]], '3 + 3 of 5 left');
+    const placed = await asParent([{ variantId: S, quantity: 3, studentId: noor }, { variantId: S, quantity: 2, studentId: zayd }]);
+    const ls = await q('SELECT variant_label, quantity, student_name FROM shop_order_lines WHERE order_id = $1 ORDER BY sort_order', [placed.order.order_id]);
+    expectEqual(ls.map((l) => [l.variant_label, l.quantity, l.student_name]), [['Youth S / Navy', 3, 'Noor Haddad'], ['Youth S / Navy', 2, 'Zayd Haddad']], 'the lines');
+    const moves = await q('SELECT delta FROM shop_stock_movements WHERE order_id = $1', [placed.order.order_id]);
+    expectEqual(moves.map((m) => m.delta), [-5], 'stock movements');
+    return `#${placed.order.order_number}: "${over.lines[0].problem.message}"`;
+  });
+
+  let kit;
+  await r.check('A product for Grades 1 to 3: a guest signs in; Zayd (Grade 2) can, Noor (Grade 5) can\'t; a line for no child asks who', async () => {
+    kit = await makeProduct({ name: QA('Reading kit'), priceCents: 1500, variants: [{ label: 'One size', priceCents: null, stockQty: null, hidden: false }], extra: { grades: ['1', '2', '3'] } });
+    const guest = (await api.ok('GET', pub, { ip: someNetwork() })).products.find((x) => x.productId === kit.productId);
+    expectEqual([guest.blocked, guest.limitLine], ['sign_in', 'For Grades 1 to 3'], 'for a guest');
+    expectEqual(problemsOf((await quote([{ variantId: kit.v['One size'], quantity: 1 }])).data), [['SIGN_IN', 'Sign in to order this.', undefined]], 'a guest\'s quote');
+    const k = kit.v['One size'];
+    const qd = await parentQuote([{ variantId: k, quantity: 1, studentId: noor }, { variantId: k, quantity: 1, studentId: zayd }, { variantId: k, quantity: 1 }]);
+    expectEqual(problemsOf(qd), [['NOT_FOR_GRADE', 'This is for Grades 1 to 3. Noor is in Grade 5.', undefined], null, ['CHOOSE_CHILD', 'Say who this is for.', undefined]], 'problems');
+    const wrong = await placeOrder([{ variantId: k, quantity: 1, studentId: noor }], { ...parentBuyer, expectedTotalCents: 1500 }, { as: 'parent' });
+    expect(wrong.status === 409 && wrong.code === 'CART_CHANGED', `Noor's order: ${wrong.status} ${wrong.code}`);
+    const right = await asParent([{ variantId: k, quantity: 1, studentId: zayd }]);
+    return `#${right.order.order_number} for Zayd; "${qd.lines[0].problem.message}"`;
+  });
+
+  let scarf;
+  await r.check('At most 1 per student: reached, what is left, a cancelled order not counting', async () => {
+    scarf = await makeProduct({ name: QA('Spirit scarf'), priceCents: 2000, variants: [{ label: 'One size', priceCents: null, stockQty: null, hidden: false }], extra: { limitQty: 1, limitPer: 'student' } });
+    const sv = scarf.v['One size'];
+    expectEqual(scarf.limitLine, '1 per student', 'the office\'s line');
+    const first = await asParent([{ variantId: sv, quantity: 1, studentId: noor }]);
+    expectEqual(problemsOf(await parentQuote([{ variantId: sv, quantity: 1, studentId: noor }])), [['LIMIT_REACHED', 'You can order 1 per student. Noor already has one.', undefined]], 'Noor again');
+    expectEqual(problemsOf(await parentQuote([{ variantId: sv, quantity: 2, studentId: zayd }])), [['LIMIT_REACHED', 'You can order 1 per student.', 1]], 'two for Zayd');
+    await cancelled(first.order);
+    expectEqual(problemsOf(await parentQuote([{ variantId: sv, quantity: 1, studentId: noor }])), [null], 'after cancelling hers');
+    return `"${'You can order 1 per student. Noor already has one.'}"`;
+  });
+  await r.check('At most 1 per student: three orders at once for Noor, one placed, the others told', async () => {
+    const items = [{ variantId: scarf.v['One size'], quantity: 1, studentId: noor }];
+    const qd = await parentQuote(items);
+    const all = await Promise.all([1, 2, 3].map(() => placeOrder(items, { ...parentBuyer, expectedTotalCents: qd.totalCents }, { as: 'parent' })));
+    const won = all.filter((x) => x.status === 201);
+    const lost = all.filter((x) => x.status === 409 && x.code === 'CART_CHANGED' && x.data.quote.lines[0].problem.code === 'LIMIT_REACHED');
+    expect(won.length === 1 && lost.length === 2, `answers ${all.map((x) => `${x.status} ${x.code || ''}`).join(', ')}`);
+    return all.map((x) => x.status).join(', ');
+  });
+  await r.check('At most 2 per family: across both children, part left, then reached; two at once (1 per family) only one placed', async () => {
+    const gala = await makeProduct({ name: QA('Gala ticket'), priceCents: 1000, variants: [{ label: 'One size', priceCents: null, stockQty: null, hidden: false }], extra: { limitQty: 2, limitPer: 'family' } });
+    const g = gala.v['One size'];
+    await asParent([{ variantId: g, quantity: 1, studentId: noor }]);
+    expectEqual(problemsOf(await parentQuote([{ variantId: g, quantity: 2, studentId: zayd }])), [['LIMIT_REACHED', 'Only 1 more for your family.', 1]], 'two for Zayd');
+    await asParent([{ variantId: g, quantity: 1, studentId: zayd }]);
+    expectEqual(problemsOf(await parentQuote([{ variantId: g, quantity: 1, studentId: noor }])), [['LIMIT_REACHED', 'Your family can order 2 of these. You already have 2.', undefined]], 'one more for Noor');
+    const pass = await makeProduct({ name: QA('Family pass'), priceCents: 1000, variants: [{ label: 'One size', priceCents: null, stockQty: null, hidden: false }], extra: { limitQty: 1, limitPer: 'family' } });
+    const pv = pass.v['One size'];
+    const all = await Promise.all([noor, zayd, noor].map((studentId) => placeOrder([{ variantId: pv, quantity: 1, studentId }], { ...parentBuyer, expectedTotalCents: 1000 }, { as: 'parent' })));
+    expectEqual(all.map((x) => x.status).sort(), [201, 409, 409], 'answers to three at once');
+    return `${gala.limitLine}; ${pass.limitLine}`;
+  });
+  await r.check('The counter ignores grades and limits (Noor, Grade 5, three of a 1-per-student scarf and a Grades 1 to 3 kit), and is shown them', async () => {
+    const items = [{ variantId: kit.v['One size'], quantity: 2, studentId: noor }, { variantId: scarf.v['One size'], quantity: 3, studentId: noor }];
+    const qd = await api.ok('POST', '/shop/orders/quote', { body: { items }, as: 'office' });
+    expectEqual(qd.lines.map((l) => l.problem), [null, null], 'the counter\'s quote');
+    const res = await api.call('POST', '/shop/orders', {
+      as: 'office', body: { clientKey: crypto.randomUUID(), items, buyer: { name: 'Layla Haddad' }, handover: 'pickup', payment: { method: 'later' }, expectedTotalCents: qd.totalCents },
+    });
+    expectEqual(res.status, 201, 'the counter order');
+    const list = await api.ok('GET', `/shop/products?q=${encodeURIComponent(QA(''))}`, { as: 'office' });
+    const lines = list.products.filter((p) => [kit.productId, scarf.productId].includes(p.productId)).map((p) => p.limitLine).sort();
+    expectEqual(lines, ['1 per student', 'For Grades 1 to 3'], 'the lines the counter shows');
+    return `#${res.data.orderNumber}: ${lines.join(' / ')}`;
+  });
+}
+
 async function emailSummary() {
-  r.section('15. Emails queued in this run');
+  r.section('16. Emails queued in this run');
   await r.check('Every kind of shop email was queued (none is ever delivered by the kit)', async () => {
     const rows = await q(`SELECT kind, count(*)::int AS n FROM email_outbox WHERE school = $1 AND created_at >= $2
       AND (kind LIKE 'shop_%' OR kind IN ('payment_receipt', 'payment_refund')) GROUP BY kind ORDER BY kind`, [SCHOOL.code, state.startedAt]);
@@ -1510,7 +1711,9 @@ async function main() {
     await db.end();
     process.exit(2);
   }
-  const sections = [catalogue, opening, storefront, quotes, orders, office, refunds, timedJobs, families, permissions, banner, lowStock, handout, counterSales, emailSummary];
+  const sections = [
+    catalogue, opening, storefront, quotes, orders, office, refunds, timedJobs, families, permissions, banner, lowStock, handout, counterSales, optionsAndLimits, emailSummary,
+  ];
   for (const section of sections) {
     try {
       await section();

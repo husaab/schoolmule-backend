@@ -42,9 +42,10 @@ const shopOrderQueries = {
    * thumbnail.
    */
   selectCartVariants: `
-    SELECT v.variant_id, v.label, v.price_cents, v.stock_qty, v.is_hidden,
+    SELECT v.variant_id, v.label, v.price_cents, v.stock_qty, v.is_hidden, v.option_values,
            p.product_id, p.name AS product_name, p.status AS product_status, p.price_cents AS product_price_cents,
            p.has_sizes, p.who_can_order, p.max_per_order, to_char(p.order_by, 'YYYY-MM-DD') AS order_by,
+           p.grades, p.limit_qty, p.limit_per,
            p.tax_rate_id, t.name AS tax_name, t.rate_milli AS tax_rate_milli,
            (SELECT i.thumb_path FROM shop_product_images i
              WHERE i.product_id = p.product_id
@@ -54,6 +55,52 @@ const shopOrderQueries = {
       LEFT JOIN tax_rates t ON t.tax_rate_id = p.tax_rate_id AND t.school = p.school
      WHERE p.school = $1 AND v.variant_id = ANY($2::uuid[])
   `,
+
+  // ─── Limits per student or family (slice 6) ────────────────────────
+
+  /**
+   * The day a limit counts from ("this school year"): the day after the
+   * school's latest school year that ended before today (school time). Null
+   * when none has ended yet: every order counts.
+   */
+  selectLimitSince: `
+    SELECT to_char(MAX(end_date) + 1, 'YYYY-MM-DD') AS since
+      FROM school_years
+     WHERE school = $1 AND end_date < (now() AT TIME ZONE 'America/Toronto')::date
+  `,
+
+  /**
+   * How many of each product ($3) each child ($4) already has on orders of
+   * this school and Stripe mode that aren't cancelled, placed on or after $5
+   * (school time; null: any day).
+   */
+  selectStudentTotals: `
+    SELECT l.product_id, l.student_id, SUM(l.quantity)::int AS n
+      FROM shop_order_lines l
+      JOIN shop_orders o ON o.order_id = l.order_id
+     WHERE o.school = $1 AND o.livemode = $2 AND o.status <> 'cancelled'
+       AND l.product_id = ANY($3::uuid[]) AND l.student_id = ANY($4::uuid[])
+       AND ($5::date IS NULL OR (o.created_at AT TIME ZONE 'America/Toronto')::date >= $5::date)
+     GROUP BY l.product_id, l.student_id
+  `,
+
+  /**
+   * The same for a family: lines on the parent's own orders ($4) or for any
+   * of their children ($5), whoever placed them (another parent, the counter).
+   */
+  selectFamilyTotals: `
+    SELECT l.product_id, SUM(l.quantity)::int AS n
+      FROM shop_order_lines l
+      JOIN shop_orders o ON o.order_id = l.order_id
+     WHERE o.school = $1 AND o.livemode = $2 AND o.status <> 'cancelled'
+       AND l.product_id = ANY($3::uuid[])
+       AND (o.parent_user_id = $4::uuid OR l.student_id = ANY($5::uuid[]))
+       AND ($6::date IS NULL OR (o.created_at AT TIME ZONE 'America/Toronto')::date >= $6::date)
+     GROUP BY l.product_id
+  `,
+
+  /** One key of the limits' locks (see services/shop/limits.js), held until the transaction ends. */
+  lockLimitKey: 'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
 
   /** A signed-in parent's name and address, to fill in the checkout. */
   selectViewer: `

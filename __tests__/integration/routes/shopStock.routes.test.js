@@ -26,7 +26,7 @@ describe('stock adjustments', () => {
     expect(res.body.data).toEqual({
       row: {
         variantId: size, productId: expect.any(String), productName: 'Hoodie', productStatus: 'draft', hasSizes: false,
-        label: 'One size', stockQty: 8, hidden: false, thumbUrl: null,
+        label: 'One size', optionValues: [], stockQty: 8, hidden: false, thumbUrl: null,
       },
       movement: {
         movementId: expect.any(String), delta: 5, resultingQty: 8, reason: 'delivery', note: 'Box 2', userName: 'Test User', createdAt: expect.any(String),
