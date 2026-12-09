@@ -22,7 +22,8 @@
 //   (allow_phone); the office can always book one.
 //
 // Each change queues an update email (outbox kind ptm_family_update) to the
-// guardians of the children it is about, inside the same transaction.
+// guardians of the children it is about, and one (ptm_teacher_update) to the
+// teacher unless they made it themself, inside the same transaction.
 
 const crypto = require('crypto');
 const db = require('../../config/database');
@@ -43,8 +44,11 @@ class MeetingError extends Error {
 }
 
 const FAMILY_UPDATE = 'ptm_family_update';
+const TEACHER_UPDATE = 'ptm_teacher_update';
 const PARENT_HOLD_SECONDS = 120;
 const OFFICE_HOLD_SECONDS = 60;
+// Families book in bursts as booking opens: a teacher gets one email for them.
+const TEACHER_PARENT_HOLD_SECONDS = 300;
 
 /** Run `work` in a transaction holding the event's lock, with the event and its people read fresh. */
 async function withEvent(school, eventId, work, { people: needPeople = true } = {}) {
@@ -149,7 +153,7 @@ function howOf(item, event, actor, current = null) {
   return { mode, phone };
 }
 
-/** A change as the family's email reads it (kept in the outbox payload: a cancelled booking is gone). */
+/** A change as the update emails read it (kept in the outbox payload: a cancelled booking is gone). */
 function changeOf(state, people, type, b, { from = null } = {}) {
   const day = state.days.find((d) => d.day_id === b.day_id);
   const fromDay = from ? state.days.find((d) => d.day_id === from.day_id) : null;
@@ -218,6 +222,49 @@ async function queueFamilyUpdate(client, { state, people, studentIds, changes, b
   return outbox.enqueue(client, rows);
 }
 
+/** "Adam & Lina Haddad" when the children share a last name, else "Adam Haddad & Sara Nasser". */
+function fullNames(people, ids) {
+  const kids = ids.map((id) => people.students.get(id)).filter(Boolean);
+  const last = kids[0]?.lastName;
+  // Everything before the last name: '' for a one-word name, which is then named whole.
+  const given = kids.map((s) => s.name.trim().split(/\s+/).slice(0, -1).join(' '));
+  const shared = kids.length > 1 && kids.every((s, i) => s.lastName === last && given[i]);
+  return shared ? `${joinNames(given)} ${last}` : joinNames(kids.map((s) => s.name)) || 'A family';
+}
+
+/**
+ * Queue the update email to each teacher these changes are about, each with
+ * only their own meetings, unless they made the change themself (an admin
+ * who also teaches). Each change also names the family in full: a cancelled
+ * booking, or a deleted event, is gone by the time the email is built.
+ */
+async function queueTeacherUpdate(client, { state, people, changes, byOffice, actorId }) {
+  if (!state.event.email_teacher_updates) return 0;
+  const actionId = crypto.randomUUID();
+  const rows = unique(changes.map((c) => c.teacherId))
+    .map((id) => people.teachers.get(id))
+    .filter((t) => t?.email && t.id !== actorId)
+    .map((t) => ({
+      kind: TEACHER_UPDATE,
+      school: state.event.school,
+      recipientEmail: t.email,
+      recipientUserId: t.id,
+      subjectType: 'ptm_event',
+      subjectId: state.event.event_id,
+      dedupeKey: `update:${actionId}`,
+      coalesceKey: `ptm:${state.event.event_id}`,
+      payload: {
+        eventId: state.event.event_id,
+        changes: changes.filter((c) => c.teacherId === t.id)
+          .map((c) => ({ ...c, fullNames: fullNames(people, c.studentIds), guardianNames: S.guardianNames(people, c.studentIds) })),
+      },
+      priority: 4,
+      delaySeconds: byOffice ? OFFICE_HOLD_SECONDS : TEACHER_PARENT_HOLD_SECONDS,
+      createdBy: actorId,
+    }));
+  return outbox.enqueue(client, rows);
+}
+
 async function insertBooking(client, state, { teacherId, day, slot, studentIds, actor, how }) {
   const { rows: [row] } = await client.query(q.insertBooking, [
     state.event.event_id, day.day_id, teacherId, slot.start, slot.end, actor.userId, actor.kind === 'office', how.mode, how.phone,
@@ -253,10 +300,11 @@ async function book({ school, eventId, user, kind, items, now = new Date() }) {
       const { day, slot, studentIds } = checkTime({ state, people, actor, item, now, extra: made });
       made.push(await insertBooking(client, state, { teacherId: item.teacherId, day, slot, studentIds, actor, how }));
     }
-    await queueFamilyUpdate(client, {
-      state, people, studentIds: made.flatMap((b) => b.student_ids),
-      changes: made.map((b) => changeOf(state, people, 'booked', b)), byOffice: kind === 'office', actorId: user.userId,
-    });
+    const update = {
+      state, people, changes: made.map((b) => changeOf(state, people, 'booked', b)), byOffice: kind === 'office', actorId: user.userId,
+    };
+    await queueFamilyUpdate(client, { ...update, studentIds: made.flatMap((b) => b.student_ids) });
+    await queueTeacherUpdate(client, update);
     return made.map((b) => b.booking_id);
   });
 }
@@ -303,10 +351,11 @@ async function move({ school, eventId, user, kind, bookingId, dayId, startMin, m
     const moved = {
       ...booking, day_id: day.day_id, start_min: slot.start, end_min: slot.end, mode: how.mode, phone: how.phone, sequence: booking.sequence + 1,
     };
-    await queueFamilyUpdate(client, {
-      state, people, studentIds: booking.student_ids,
-      changes: [changeOf(state, people, 'moved', moved, { from: booking })], byOffice: kind === 'office', actorId: user.userId,
-    });
+    const update = {
+      state, people, changes: [changeOf(state, people, 'moved', moved, { from: booking })], byOffice: kind === 'office', actorId: user.userId,
+    };
+    await queueFamilyUpdate(client, { ...update, studentIds: booking.student_ids });
+    await queueTeacherUpdate(client, update);
     return bookingId;
   });
 }
@@ -319,15 +368,16 @@ async function cancel({ school, eventId, user, kind, bookingId, now = new Date()
     checkParentCanChange(state, actor, booking, now);
     await client.query(q.deleteBooking, [bookingId]);
     state.bookings = state.bookings.filter((b) => b.booking_id !== bookingId);
-    await queueFamilyUpdate(client, {
-      state, people, studentIds: booking.student_ids,
-      changes: [changeOf(state, people, 'cancelled', booking)], byOffice: kind === 'office', actorId: user.userId,
-    });
+    const update = {
+      state, people, changes: [changeOf(state, people, 'cancelled', booking)], byOffice: kind === 'office', actorId: user.userId,
+    };
+    await queueFamilyUpdate(client, { ...update, studentIds: booking.student_ids });
+    await queueTeacherUpdate(client, update);
     return bookingId;
   });
 }
 
 module.exports = {
-  MeetingError, FAMILY_UPDATE, withEvent, checkTime, changeOf, queueFamilyUpdate, childrenOf, book, move, cancel, joinNames,
-  cleanPhone, howOf,
+  MeetingError, FAMILY_UPDATE, TEACHER_UPDATE, withEvent, checkTime, changeOf, queueFamilyUpdate, queueTeacherUpdate, childrenOf,
+  book, move, cancel, joinNames, cleanPhone, howOf,
 };

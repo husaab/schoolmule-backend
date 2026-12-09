@@ -12,7 +12,7 @@ const q = require('../../queries/meetings.queries');
 const S = require('./state');
 const { timeLabel } = require('./slots');
 const { shortDay } = require('./time');
-const { MeetingError, withEvent, changeOf, queueFamilyUpdate } = require('./booking');
+const { MeetingError, withEvent, changeOf, queueFamilyUpdate, queueTeacherUpdate } = require('./booking');
 
 const isMin = (v, max = 1440) => Number.isInteger(v) && v >= 0 && v <= max;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -113,7 +113,7 @@ function updateSettings({ school, eventId, userId, body }) {
       bool(body.teachersEditHours, e.teachers_edit_hours), bool(body.emailInvite, e.email_invite),
       bool(body.emailLastCall, e.email_last_call), next.lastCallAt, bool(body.emailReminder, e.email_reminder),
       next.reminderMin, bool(body.emailTeacherList, e.email_teacher_list), next.opensAt, userId,
-      bool(body.allowPhone, e.allow_phone),
+      bool(body.allowPhone, e.allow_phone), bool(body.emailTeacherUpdates, e.email_teacher_updates),
     ]);
   });
 }
@@ -281,7 +281,7 @@ function setTeacher({ school, eventId, teacherId, body, userId, self = false }) 
 
 // ── Delete ───────────────────────────────────────────────────
 
-/** Delete the event: every booked family is told their meetings are cancelled. */
+/** Delete the event: every booked family, and each of their teachers, is told the meetings are cancelled. */
 function deleteEvent({ school, eventId, userId }) {
   return withEvent(school, eventId, async ({ client, state, people }) => {
     const byFamily = new Map();
@@ -296,6 +296,9 @@ function deleteEvent({ school, eventId, userId }) {
         changes: list.map((b) => changeOf(state, people, 'cancelled', b)), byOffice: true, actorId: userId,
       });
     }
+    await queueTeacherUpdate(client, {
+      state, people, changes: state.bookings.map((b) => changeOf(state, people, 'cancelled', b)), byOffice: true, actorId: userId,
+    });
     await client.query(q.deleteEvent, [eventId]);
     return state.bookings.length;
   });

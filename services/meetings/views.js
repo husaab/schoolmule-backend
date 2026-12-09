@@ -36,6 +36,7 @@ function eventView(state, now) {
     emailReminder: e.email_reminder,
     reminderMin: e.reminder_min,
     emailTeacherList: e.email_teacher_list,
+    emailTeacherUpdates: e.email_teacher_updates,
     allowPhone: e.allow_phone,
   };
 }

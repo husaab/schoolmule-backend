@@ -2637,6 +2637,8 @@ CREATE TABLE IF NOT EXISTS ptm_events (
   reminder_min         SMALLINT NOT NULL DEFAULT 1080 CHECK (reminder_min BETWEEN 0 AND 1439),
   email_teacher_list   BOOLEAN NOT NULL DEFAULT TRUE,
   allow_phone          BOOLEAN NOT NULL DEFAULT TRUE,
+  -- ptm_teacher_updates_migration.sql
+  email_teacher_updates BOOLEAN NOT NULL DEFAULT TRUE,
   created_by           UUID REFERENCES users(user_id) ON DELETE SET NULL,
   updated_by           UUID REFERENCES users(user_id) ON DELETE SET NULL,
   created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),

@@ -47,6 +47,7 @@ const HANDLERS = {
   ptm_reminder: () => require('../meetings/emails').reminderHandler,
   ptm_last_call: () => require('../meetings/emails').lastCallHandler,
   ptm_teacher_list: () => require('../meetings/emails').teacherListHandler,
+  ptm_teacher_update: () => require('../meetings/emails').teacherUpdateHandler,
   payment_receipt: () => require('../payments/emails').receiptHandler,
   payment_link: () => require('../payments/emails').linkHandler,
   payment_refund: () => require('../payments/emails').refundHandler,

@@ -250,6 +250,12 @@ function phoneFor(state, people, studentIds, userId = null) {
   return given[0]?.phone || guardians.find((g) => g.phone)?.phone || null;
 }
 
+/** "Amal Haddad & Sam Haddad": these children's guardians as a teacher reads them, two at most. */
+function guardianNames(people, studentIds) {
+  const names = studentIds.flatMap((id) => (people.students.get(id)?.guardians || []).map((g) => g.name)).filter(Boolean);
+  return [...new Set(names)].slice(0, 2).join(' & ');
+}
+
 /** Bookings the current setup no longer has a time for (hours, breaks, length or days changed). */
 function orphans(state) {
   const out = [];
@@ -302,6 +308,7 @@ module.exports = {
   placeFor,
   familyPlaceFor,
   phoneFor,
+  guardianNames,
   orphans,
   teachesLabel,
 };

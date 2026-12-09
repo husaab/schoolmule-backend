@@ -354,7 +354,17 @@ describe('Integration: parent–teacher meetings', () => {
     expect(rashas.phone).toBeNull();
 
     await deliverQueuedEmails(pool);
-    expect(sent().map((m) => m.to[0]).sort()).toEqual(['amal.parent@example.com', 'relative.parent@example.com']);
+    // Both of Adam's guardians, and each teacher about their own meeting; never Rasha.
+    expect(sent().map((m) => m.to[0]).sort()).toEqual([
+      'amal.parent@example.com', 'farouk.teacher@example.com', 'khalil.teacher@example.com', 'relative.parent@example.com',
+    ]);
+    // The teacher sees the whole booking: both children, and every guardian on it.
+    const toFarouk = sent().find((m) => m.to[0] === 'farouk.teacher@example.com');
+    expect(toFarouk.html).toContain('Adam &amp; Lina Haddad: booked for Mon, Feb 1 at 3:30 PM');
+    expect(toFarouk.html).toContain('Amal Haddad');
+    expect(toFarouk.html).toContain('Sam Relative');
+    expect(sent().find((m) => m.to[0] === 'khalil.teacher@example.com').html)
+      .toContain('Lina Haddad: booked for Mon, Feb 1 at 3:50 PM, a phone call to 416-555-0100');
     const toRelative = sent().find((m) => m.to[0] === 'relative.parent@example.com');
     expect(toRelative.subject).toBe('Booked: 1 parent–teacher meeting');
     expect(toRelative.html).toContain('Mr. Omar Farouk');
@@ -618,5 +628,172 @@ describe('Integration: parent–teacher meetings', () => {
     expect(mail.subject).toBe('Your parent–teacher meetings were cancelled');
     expect(mail.html).toContain('Ms. Layla Saleh (Adam), Mon, Feb 1 at 3:30 PM: cancelled');
     expect((await asParent(AMAL, 'get', '/meetings')).body.data.events).toEqual([]);
+  });
+
+  describe("each teacher is told about changes to their own meetings", () => {
+    const toTeacher = (email) => sent().filter((m) => m.to[0] === email);
+    const SALEH_MAIL = 'saleh.teacher@example.com';
+    const FAROUK_MAIL = 'farouk.teacher@example.com';
+
+    async function openEvent() {
+      const created = await createEvent();
+      await office('post', `/events/${created.eventId}/schedule`).send({});
+      await deliverQueuedEmails(pool);
+      getResend().emails.send.mockClear();
+      return created;
+    }
+    const bookAs = (parentId, eventId, body) => asParent(parentId, 'post', `/meetings/${eventId}/bookings`).send(body);
+
+    it('a family books: one email to the teacher after a hold, and a push beside it', async () => {
+      const { eventId, mon, setup } = await openEvent();
+      expect(setup.emailTeacherUpdates).toBe(true);
+      await pool.query("INSERT INTO push_devices (token, user_id, platform) VALUES ('ExponentPushToken[saleh-0001]', $1, 'ios')", [SALEH]);
+      expect((await bookAs(AMAL, eventId, { teacherId: SALEH, dayId: mon, startMin: H(15, 30), studentIds: [adam] })).status).toBe(201);
+
+      // A parent's change waits five minutes, so a burst of bookings is one email.
+      const { rows: queued } = await pool.query(
+        "SELECT LOWER(recipient_email) AS email, EXTRACT(EPOCH FROM send_after - created_at)::int AS hold FROM email_outbox WHERE kind = 'ptm_teacher_update'",
+      );
+      expect(queued).toEqual([{ email: SALEH_MAIL, hold: 300 }]);
+      await deliverQueuedEmails(pool);
+      const mail = toTeacher(SALEH_MAIL);
+      expect(mail).toHaveLength(1);
+      expect(mail[0].subject).toBe('New meeting: Adam Haddad, Mon, Feb 1 at 3:30 PM');
+      expect(mail[0].html).toContain('Hi Layla,');
+      expect(mail[0].html).toContain('Adam Haddad: booked for Mon, Feb 1 at 3:30 PM');
+      expect(mail[0].html).toContain('Amal Haddad');
+      expect(mail[0].html).toContain('Monday, February 1: 1 meeting, 11 times open');
+      expect(mail[0].html).toContain(`/my-meetings?event=${eventId}`);
+      const { rows: push } = await pool.query('SELECT kind, category, title, body, path FROM push_jobs WHERE recipient_id = $1', [SALEH]);
+      expect(push).toEqual([{
+        kind: 'ptm_teacher_update', category: 'reminders', title: 'New meeting', body: 'Adam Haddad: booked for Mon, Feb 1 at 3:30 PM', path: '/my-meetings',
+      }]);
+    });
+
+    it('changes close together arrive as one email, net of each other', async () => {
+      const { eventId, mon } = await openEvent();
+      const first = await bookAs(AMAL, eventId, { teacherId: SALEH, dayId: mon, startMin: H(15, 30), studentIds: [adam] });
+      await deliverQueuedEmails(pool);
+      getResend().emails.send.mockClear();
+
+      // Inside the hold: Amal cancels and books a later time, Rasha books a phone
+      // call, and a meeting with Mr. Farouk is booked and cancelled again.
+      expect((await asParent(AMAL, 'delete', `/meetings/${eventId}/bookings/${first.body.data.bookingIds[0]}`)).status).toBe(200);
+      expect((await bookAs(RASHA, eventId, { teacherId: SALEH, dayId: mon, startMin: H(15, 40), studentIds: [kareem], mode: 'phone', phone: '416-555-0100' })).status).toBe(201);
+      expect((await bookAs(AMAL, eventId, { teacherId: SALEH, dayId: mon, startMin: H(16), studentIds: [adam] })).status).toBe(201);
+      const farouk = await bookAs(AMAL, eventId, { teacherId: FAROUK, dayId: mon, startMin: H(16, 30), studentIds: [adam, lina] });
+      expect((await asParent(AMAL, 'delete', `/meetings/${eventId}/bookings/${farouk.body.data.bookingIds[0]}`)).status).toBe(200);
+      await deliverQueuedEmails(pool);
+
+      const mail = toTeacher(SALEH_MAIL);
+      expect(mail).toHaveLength(1);
+      expect(mail[0].subject).toBe('Your parent–teacher meetings: 3 changes');
+      const lines = [
+        'Adam Haddad, Mon, Feb 1 at 3:30 PM: cancelled',
+        'Kareem Nasser: booked for Mon, Feb 1 at 3:40 PM, a phone call to 416-555-0100',
+        'Adam Haddad: booked for Mon, Feb 1 at 4:00 PM',
+      ];
+      const at = lines.map((line) => mail[0].html.indexOf(line));
+      expect(at.every((i) => i > 0)).toBe(true);
+      expect(at).toEqual([...at].sort((a, b) => a - b));
+      expect(mail[0].html).toContain('Monday, February 1: 2 meetings, 10 times open');
+      // Booked and cancelled before it went out: Mr. Farouk hears nothing.
+      expect(toTeacher(FAROUK_MAIL)).toEqual([]);
+      expect((await outbox('ptm_teacher_update')).filter((r) => r.email === FAROUK_MAIL).map((r) => r.status)).toEqual(['skipped', 'skipped']);
+    });
+
+    it('a switch to a phone call and back, and a move, each say what changed', async () => {
+      const { eventId, mon, tue } = await openEvent();
+      const made = await bookAs(AMAL, eventId, { teacherId: SALEH, dayId: mon, startMin: H(15, 30), studentIds: [adam] });
+      const [bookingId] = made.body.data.bookingIds;
+      const url = `/meetings/${eventId}/bookings/${bookingId}`;
+      const nextMail = async () => {
+        await deliverQueuedEmails(pool);
+        const mail = toTeacher(SALEH_MAIL);
+        getResend().emails.send.mockClear();
+        return mail;
+      };
+      await nextMail();
+
+      await pool.query("INSERT INTO push_devices (token, user_id, platform) VALUES ('ExponentPushToken[saleh-0002]', $1, 'ios')", [SALEH]);
+      expect((await asParent(AMAL, 'patch', url).send({ mode: 'phone', phone: '416-555-0100' })).status).toBe(200);
+      let [mail, ...more] = await nextMail();
+      expect(more).toEqual([]);
+      expect(mail.subject).toBe('Now a phone call: Adam Haddad, Mon, Feb 1 at 3:30 PM');
+      expect(mail.html).toContain('Adam Haddad, Mon, Feb 1 at 3:30 PM: now a phone call to 416-555-0100');
+      // The push says it's a call; the family's number stays in the email.
+      const { rows: [push] } = await pool.query("SELECT title, body FROM push_jobs WHERE recipient_id = $1 AND title = 'Now a phone call'", [SALEH]);
+      expect(push.body).toBe('Adam Haddad, Mon, Feb 1 at 3:30 PM: now a phone call');
+
+      expect((await asParent(AMAL, 'patch', url).send({ mode: 'in_person' })).status).toBe(200);
+      [mail, ...more] = await nextMail();
+      expect(more).toEqual([]);
+      expect(mail.subject).toBe('Now in person: Adam Haddad, Mon, Feb 1 at 3:30 PM');
+      expect(mail.html).toContain('Adam Haddad, Mon, Feb 1 at 3:30 PM: now in person');
+
+      expect((await office('patch', `/events/${eventId}/bookings/${bookingId}`).send({ dayId: tue, startMin: H(9, 10) })).status).toBe(200);
+      [mail, ...more] = await nextMail();
+      expect(more).toEqual([]);
+      expect(mail.subject).toBe('Meeting moved: Adam Haddad, Tue, Feb 2 at 9:10 AM');
+      expect(mail.html).toContain('Adam Haddad: moved from Mon, Feb 1 at 3:30 PM to Tue, Feb 2 at 9:10 AM');
+
+      // Switched and switched back before it went out: nothing to say.
+      await asParent(AMAL, 'patch', url).send({ mode: 'phone', phone: '416-555-0100' });
+      await asParent(AMAL, 'patch', url).send({ mode: 'in_person' });
+      expect(await nextMail()).toEqual([]);
+    });
+
+    it('the office turns them off: nothing more is queued, and what was queued is not sent', async () => {
+      const { eventId, mon } = await openEvent();
+      await bookAs(AMAL, eventId, { teacherId: SALEH, dayId: mon, startMin: H(15, 30), studentIds: [adam] });
+      const off = await office('put', `/events/${eventId}`).send({ emailTeacherUpdates: false });
+      expect(off.status).toBe(200);
+      expect(off.body.data.emailTeacherUpdates).toBe(false);
+      expect((await asTeacher(SALEH, 'get', '/mine')).body.data.events[0].emailTeacherUpdates).toBe(false);
+      expect((await bookAs(RASHA, eventId, { teacherId: SALEH, dayId: mon, startMin: H(15, 40), studentIds: [kareem] })).status).toBe(201);
+      await deliverQueuedEmails(pool);
+
+      expect((await outbox('ptm_teacher_update')).map((r) => [r.email, r.status, r.skip_reason]))
+        .toEqual([[SALEH_MAIL, 'skipped', 'The office turned these emails off']]);
+      expect(toTeacher(SALEH_MAIL)).toEqual([]);
+      // Families' emails are not the switch's.
+      expect(sent().filter((m) => m.to[0] === 'rasha.parent@example.com')).toHaveLength(1);
+    });
+
+    it('deleting the meetings tells each booked teacher their cancellations', async () => {
+      const { eventId, mon } = await openEvent();
+      await bookAs(AMAL, eventId, { teacherId: SALEH, dayId: mon, startMin: H(15, 30), studentIds: [adam] });
+      await bookAs(RASHA, eventId, { teacherId: FAROUK, dayId: mon, startMin: H(15, 30), studentIds: [kareem] });
+      await deliverQueuedEmails(pool);
+      getResend().emails.send.mockClear();
+
+      expect((await office('delete', `/events/${eventId}`)).body.data.cancelled).toBe(2);
+      await deliverQueuedEmails(pool);
+      const toSaleh = toTeacher(SALEH_MAIL);
+      expect(toSaleh).toHaveLength(1);
+      expect(toSaleh[0].subject).toBe('Meeting cancelled: Adam Haddad, Mon, Feb 1 at 3:30 PM');
+      expect(toSaleh[0].html).toContain('Adam Haddad, Mon, Feb 1 at 3:30 PM: cancelled');
+      expect(toSaleh[0].html).not.toContain('Kareem');
+      const toFarouk = toTeacher(FAROUK_MAIL);
+      expect(toFarouk).toHaveLength(1);
+      expect(toFarouk[0].html).toContain('Kareem Nasser, Mon, Feb 1 at 3:30 PM: cancelled');
+      expect(toTeacher('khalil.teacher@example.com')).toEqual([]);
+    });
+
+    it('an admin who also teaches is not emailed about their own change', async () => {
+      const { eventId, mon } = await createEvent(); // the office's account exists from here
+      await klass('Science', '5', ADMIN_ID, [adam]);
+      await office('post', `/events/${eventId}/schedule`).send({});
+      const made = await office('post', `/events/${eventId}/bookings`).send({
+        items: [
+          { teacherId: ADMIN_ID, dayId: mon, startMin: H(15, 30), studentIds: [adam] },
+          { teacherId: SALEH, dayId: mon, startMin: H(15, 40), studentIds: [adam] },
+        ],
+      });
+      expect(made.status).toBe(201);
+      const rows = await outbox('ptm_teacher_update');
+      expect(rows.map((r) => r.email)).toEqual([SALEH_MAIL]);
+      expect(rows[0].payload.changes.map((c) => c.teacherId)).toEqual([SALEH]);
+    });
   });
 });

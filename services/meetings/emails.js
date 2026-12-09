@@ -10,6 +10,7 @@
 //   ptm_reminder       the evening before a day, that day's meetings
 //   ptm_last_call      families with no meetings yet, the times still open
 //   ptm_teacher_list   a teacher's meetings for the next day
+//   ptm_teacher_update booked / moved / cancelled / in person ↔ phone, to the teacher
 //
 // Parents' links: a live account gets the 30-day one-tap sign-in to
 // /parent/meetings; an invite-pending account ('!' password) gets a fresh
@@ -40,6 +41,8 @@ const SKIP = Object.freeze({
   NOT_GUARDIAN: 'No longer a guardian of a child with meetings',
   NOTHING: 'Nothing to send any more',
   BOOKED: 'The family has booked since',
+  OFF: 'The office turned these emails off',
+  NOT_TEACHER: "No longer one of these meetings' teachers",
 });
 
 async function schoolContext(school) {
@@ -235,18 +238,21 @@ const howLabel = (mode, phone) => (mode === 'phone' ? `a phone call${phone ? ` t
 const howChanged = (c) => c.fromMode != null && c.mode != null
   && (c.fromMode !== c.mode || (c.mode === 'phone' && (c.fromPhone || null) !== (c.phone || null)));
 const timeChanged = (c) => c.fromDay !== c.day || c.fromStart !== c.start;
+const when = (day, start) => (day ? `${T.shortDay(day)} at ${timeLabel(start)}` : timeLabel(start));
 
-function changeLine(c) {
-  const when = (day, start) => (day ? `${T.shortDay(day)} at ${timeLabel(start)}` : timeLabel(start));
-  const kids = c.studentNames ? ` (${c.studentNames})` : '';
+/** One meeting's change in a line, about `who`; a phone call booked reads `bookedCall`. */
+function changeText(c, who, bookedCall) {
   if (c.type === 'moved') {
-    if (!timeChanged(c)) return `${c.teacherName}${kids}, ${when(c.day, c.start)}: now ${howLabel(c.mode, c.phone)}`;
+    if (!timeChanged(c)) return `${who}, ${when(c.day, c.start)}: now ${howLabel(c.mode, c.phone)}`;
     const now = howChanged(c) ? `, now ${howLabel(c.mode, c.phone)}` : '';
-    return `${c.teacherName}${kids}: moved from ${when(c.fromDay, c.fromStart)} to ${when(c.day, c.start)}${now}`;
+    return `${who}: moved from ${when(c.fromDay, c.fromStart)} to ${when(c.day, c.start)}${now}`;
   }
-  if (c.type === 'cancelled') return `${c.teacherName}${kids}, ${when(c.day, c.start)}: cancelled`;
-  return `${c.teacherName}${kids}: booked for ${when(c.day, c.start)}${c.mode === 'phone' ? ', a phone call' : ''}`;
+  if (c.type === 'cancelled') return `${who}, ${when(c.day, c.start)}: cancelled`;
+  return `${who}: booked for ${when(c.day, c.start)}${c.mode === 'phone' ? `, ${bookedCall}` : ''}`;
 }
+
+/** The family's line: "Ms. Saleh (Adam): booked for Mon, Feb 1 at 3:30 PM, a phone call". */
+const changeLine = (c) => changeText(c, `${c.teacherName}${c.studentNames ? ` (${c.studentNames})` : ''}`, 'a phone call');
 
 /** "Ms. Saleh will call you at 416-555-0100." */
 function callLine(people, b) {
@@ -497,15 +503,12 @@ const teacherListHandler = {
     if (!bookings.length) return { skip: SKIP.NOTHING };
     const plan = S.planFor(state, teacherId, day);
     const items = [
-      ...bookings.map((b) => {
-        const guardians = unique(b.student_ids.flatMap((id) => people.students.get(id).guardians.map((g) => g.name).filter(Boolean)));
-        return {
-          at: b.start_min,
-          time: timeLabel(b.start_min),
-          title: `${b.student_ids.map((id) => people.students.get(id)?.name).filter(Boolean).join(' & ')} · ${subjectFor(teacher, b.student_ids) || 'Meeting'}`,
-          sub: [guardians.slice(0, 2).join(' & '), S.placeFor(state, people, b)].filter(Boolean).join(' · '),
-        };
-      }),
+      ...bookings.map((b) => ({
+        at: b.start_min,
+        time: timeLabel(b.start_min),
+        title: `${b.student_ids.map((id) => people.students.get(id)?.name).filter(Boolean).join(' & ')} · ${subjectFor(teacher, b.student_ids) || 'Meeting'}`,
+        sub: [S.guardianNames(people, b.student_ids), S.placeFor(state, people, b)].filter(Boolean).join(' · '),
+      })),
       ...plan.breaks.filter((br) => br.start >= plan.start && br.start < plan.end).map((br) => ({
         at: br.start, time: timeLabel(br.start), title: `Break until ${timeLabel(br.end)}`, muted: true,
       })),
@@ -540,6 +543,64 @@ const teacherListHandler = {
   },
 };
 
+// ── ptm_teacher_update ─────────────────────────────────────
+
+/** The teacher's line, naming the family in full: "Adam & Lina Haddad: booked for Mon, Feb 1 at 3:30 PM, a phone call to 416-555-0100". */
+const teacherLine = (c) => changeText(c, c.fullNames, howLabel(c.mode, c.phone));
+
+/** One change in a word or two, for the subject and the push: "New meeting", "Now a phone call". */
+function changeHead(c) {
+  if (c.type === 'booked') return 'New meeting';
+  if (c.type === 'cancelled') return 'Meeting cancelled';
+  return timeChanged(c) ? 'Meeting moved' : `Now ${howLabel(c.mode)}`;
+}
+
+/** "Monday, February 1: 12 meetings, 3 times open" for each day the teacher meets families. */
+const teacherDayLines = (state, teacherId) => state.days
+  .filter((d) => S.planFor(state, teacherId, d).slots.length)
+  .map((d) => {
+    const n = state.bookings.filter((b) => b.teacher_id === teacherId && b.day_id === d.day_id).length;
+    const open = S.openTimes(state, teacherId, d).length;
+    return `${T.longDay(d.day_date)}: ${n} meeting${n === 1 ? '' : 's'}, ${open} time${open === 1 ? '' : 's'} open`;
+  });
+
+const teacherUpdateHandler = {
+  async build(job, siblings = []) {
+    const jobs = [job, ...siblings].sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+    const changes = collapseChanges(jobs.flatMap((j) => j.payload?.changes || []));
+    if (!changes.length) return { skip: 'Nothing changed in the end' };
+    const { state, people, schoolInfo, schoolName } = await load(job);
+    // Deleted by the office: the payload's cancellations are all that's left.
+    if (!state && changes.some((c) => c.type !== 'cancelled')) return { skip: SKIP.GONE };
+    if (state && !state.event.email_teacher_updates) return { skip: SKIP.OFF };
+    const teacher = state ? people.teachers.get(job.recipient_user_id) : null;
+    if (state && !teacher) return { skip: SKIP.NOT_TEACHER };
+    const lines = changes.map(teacherLine);
+    const one = changes.length === 1 ? changes[0] : null;
+    const head = one ? changeHead(one) : `${changes.length} changes to your meetings`;
+    const email = tpl.teacherUpdateEmail({
+      firstName: teacher?.firstName || null,
+      items: changes.map((c, i) => ({ title: lines[i], sub: c.guardianNames })),
+      headline: one && `${head}: ${one.fullNames}, ${when(one.day, one.start)}`,
+      dayLines: state ? teacherDayLines(state, teacher.id) : [],
+      link: `${base()}${TEACHER_PATH}${state ? `?event=${state.event.event_id}` : ''}`,
+      schoolName,
+      schoolInfo,
+    });
+    return {
+      message: message(job, schoolInfo, email),
+      sentContent: { subject: email.subject, changes: changes.length },
+      push: {
+        category: 'reminders',
+        title: head,
+        // A family's number stays in the email, off the lock screen.
+        body: teacherLine({ ...changes[0], phone: null, fromPhone: null }),
+        path: TEACHER_PATH,
+      },
+    };
+  },
+};
+
 module.exports = {
   SKIP,
   PARENT_PATH,
@@ -549,6 +610,8 @@ module.exports = {
   reminderHandler,
   lastCallHandler,
   teacherListHandler,
+  teacherUpdateHandler,
+  teacherLine,
   teachersFor,
   subjectFor,
   familyDays,

@@ -11,7 +11,7 @@ const EVENT_COLS = `
   e.event_id, e.school, e.school_year_id, e.title, e.status, e.slot_minutes, e.opens_at, e.opened_at,
   e.cutoff_min, e.use_grade_room, e.siblings_share, e.teachers_edit_hours,
   e.email_invite, e.email_last_call, e.last_call_at, e.last_call_sent_at, e.email_reminder, e.reminder_min,
-  e.email_teacher_list, e.allow_phone, e.created_at, e.updated_at`;
+  e.email_teacher_list, e.allow_phone, e.email_teacher_updates, e.created_at, e.updated_at`;
 
 module.exports = {
   // ── Events ──────────────────────────────────────────────────
@@ -38,12 +38,14 @@ module.exports = {
   `,
   // $1 event_id, $2 title, $3 slot_minutes, $4 cutoff_min|null, $5 use_grade_room, $6 siblings_share,
   // $7 teachers_edit_hours, $8 email_invite, $9 email_last_call, $10 last_call_at|null, $11 email_reminder,
-  // $12 reminder_min, $13 email_teacher_list, $14 opens_at|null, $15 user_id, $16 allow_phone
+  // $12 reminder_min, $13 email_teacher_list, $14 opens_at|null, $15 user_id, $16 allow_phone,
+  // $17 email_teacher_updates
   updateEvent: `
     UPDATE ptm_events SET
       title = $2, slot_minutes = $3, cutoff_min = $4, use_grade_room = $5, siblings_share = $6,
       teachers_edit_hours = $7, email_invite = $8, email_last_call = $9, last_call_at = $10,
       email_reminder = $11, reminder_min = $12, email_teacher_list = $13, allow_phone = $16,
+      email_teacher_updates = $17,
       opens_at = CASE WHEN status = 'open' THEN opens_at ELSE $14 END,
       updated_by = $15, updated_at = NOW()
     WHERE event_id = $1
