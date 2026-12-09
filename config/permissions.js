@@ -76,6 +76,10 @@ const PERMISSIONS = [
     description: 'The school shop: its products, photos, sizes, prices and stock, and the shop settings.',
   },
   {
+    key: 'shop.handout', group: 'operations', label: 'Hand out shop orders',
+    description: 'See the shop orders waiting to be handed over and tick items as handed over. No prices, payments, contact details or anything else in the shop.',
+  },
+  {
     key: 'scheduling', group: 'operations', label: 'Scheduling and agendas',
     description: 'The schedule planner and the agenda editor.',
   },
@@ -95,9 +99,11 @@ const KEY_SET = new Set(KEYS);
 const ADMIN_DEFAULT = Object.freeze([...KEYS]);
 // Today's teacher access, made explicit. Their own classes come on top.
 const TEACHER_DEFAULT = Object.freeze(['analytics', 'report_cards', 'students', 'attendance.daily']); // catalog order
-// "Start from" template in the roles editor; not seeded.
+// "Start from" template in the roles editor; not seeded. `shop.handout` is
+// for someone who only hands orders out (`shop` already covers it), so no
+// default holds it: only full admins, who hold every key.
 const OFFICE_STAFF_PRESET = Object.freeze(
-  KEYS.filter((k) => !['classes.all', 'classes.manage', 'analytics', 'finance'].includes(k)),
+  KEYS.filter((k) => !['classes.all', 'classes.manage', 'analytics', 'finance', 'shop.handout'].includes(k)),
 );
 
 // A custom role can't take a built-in's name, so the Users page never shows

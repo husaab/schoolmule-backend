@@ -132,6 +132,8 @@ describe('the Orders list', () => {
       totalCents: 10100,
       balanceCents: 10100,
       holdUntil: expect.any(String),
+      channel: 'online',
+      placedBy: null,
     });
     expect(page.orders[0]).toMatchObject({ guest: false, forWhom: 'Noor Khan Gr 5 · Zayd Khan Gr 2', itemsSummary: 'Polo navy · Youth L · Spirit hoodie' });
     expect(page.orders[1]).toMatchObject({ method: 'card', payment: 'paid', balanceCents: 0, holdUntil: null });
@@ -188,9 +190,9 @@ describe('one order', () => {
     const d = await detail(o.order_id);
     expect(Object.keys(d).sort()).toEqual([
       'amountPaidCents', 'amountRefundedCents', 'balanceCents', 'buyerEmail', 'buyerName', 'buyerPhone', 'can', 'cancelNote', 'cancelReason',
-      'cancelledAt', 'card', 'chargeId', 'forWhom', 'fulfilment', 'guest', 'handedOverAt', 'handedOverCount', 'history', 'holdUntil',
+      'cancelledAt', 'card', 'channel', 'chargeId', 'forWhom', 'fulfilment', 'guest', 'handedOverAt', 'handedOverCount', 'history', 'holdUntil',
       'itemCount', 'itemsSummary', 'lines', 'method', 'note', 'officeNote', 'orderId', 'orderNumber', 'orderPath', 'payment', 'pickupNote',
-      'placedAt', 'readyAt', 'status', 'studentGrade', 'studentName', 'subtotalCents', 'taxCents', 'taxSummary', 'totalCents',
+      'placedAt', 'placedBy', 'readyAt', 'status', 'studentGrade', 'studentName', 'subtotalCents', 'taxCents', 'taxSummary', 'totalCents',
     ]);
     expect(d).toMatchObject({
       orderId: o.order_id, orderNumber: 1001, status: 'new', payment: 'to_pay', method: 'office', fulfilment: 'pickup',
@@ -620,7 +622,7 @@ describe('packing slips, totals by item and the CSVs', () => {
     expect(all.slips.map((s) => s.orderNumber)).toEqual([bea.order_number, adam.order_number, zara.order_number, none.order_number]);
     expect(all.slips[1]).toEqual({
       orderId: adam.order_id, orderNumber: adam.order_number, placedAt: expect.any(String), buyerName: 'Sara Khan', forWhom: 'Adam Lee, Grade 5',
-      grade: '5', fulfilment: 'send_home', payment: 'paid', balanceCents: 0, note: 'Please wrap it.',
+      grade: '5', fulfilment: 'send_home', payment: 'paid', balanceCents: 0, note: 'Please wrap it.', channel: 'online', placedBy: null,
       lines: [{ name: 'Polo shirt', sizeLabel: 'M', quantity: 2, handedOver: 0, studentName: null }],
     });
     expect(all.slips[2]).toMatchObject({ payment: 'to_pay', balanceCents: 2800, note: 'Blue bag' });
@@ -671,10 +673,10 @@ describe('packing slips, totals by item and the CSVs', () => {
 
     const ordersCsv = await expectStatus(admin('get', '/api/shop/orders.csv'), 200);
     const rows = ordersCsv.text.trim().split('\r\n');
-    expect(rows[0]).toBe('Order,Placed,Status,Payment,Buyer,Email,Phone,For,Item,Size,Quantity,Handed over,Unit price,Amount,Student,Grade,Getting it,Order total,Still owed,Family note,Office note');
+    expect(rows[0]).toBe('Order,Placed,Status,Payment,Buyer,Email,Phone,For,Item,Size,Quantity,Handed over,Unit price,Amount,Student,Grade,Getting it,Order total,Still owed,Family note,Office note,Placed at,Placed by');
     // One row per line, newest order first: the cancelled one, the second, then the first (two lines).
     expect(rows).toHaveLength(1 + 1 + 2 + 2);
-    expect(rows[2]).toBe(`#1002,${torontoDay(0)},New,To pay,"Lee, ""Jo""",jo@example.com,,"Aisha Khan, Grade 5",Polo shirt,S,1,0,$28.00,$28.00,Aisha Khan,5,Pickup,$56.00,$56.00,Please wrap it.,`);
+    expect(rows[2]).toBe(`#1002,${torontoDay(0)},New,To pay,"Lee, ""Jo""",jo@example.com,,"Aisha Khan, Grade 5",Polo shirt,S,1,0,$28.00,$28.00,Aisha Khan,5,Pickup,$56.00,$56.00,Please wrap it.,,Online,`);
     expect(rows[5]).toMatch(/^#1001,.*,'=Cap,,1,0,\$12\.00,\$12\.00,/);
     const cancelledOnly = (await expectStatus(admin('get', '/api/shop/orders.csv?status=cancelled'), 200)).text.trim().split('\r\n');
     expect(cancelledOnly.slice(1).map((r) => r.split(',')[0])).toEqual(['#1003']);

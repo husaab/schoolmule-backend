@@ -6,7 +6,9 @@
 //   paid      money (or a waiver) is on its charge: an order waiting for its
 //             card payment becomes `new`, its history says `paid`, and its
 //             two emails are queued, in the same transaction. Those emails
-//             are the family's receipt, so the ledger sends none.
+//             are the family's receipt, so the ledger sends none. The
+//             office's low-stock email goes now too, for the sizes the order
+//             took to the low mark when it was placed.
 //   unpaid    an order nothing was paid on is cancelled in one place
 //             (cancelUnpaidOrder): a card order not paid by pay_by (reason
 //             `unpaid`), a pay-at-the-office order whose hold ran out
@@ -66,6 +68,8 @@ async function onPaid(tx, charge) {
   if (!order) return {};
   await tx.query(q.insertOrderEvent, [order.order_id, 'paid', JSON.stringify({ amountPaidCents: charge.amount_paid_cents }), null]);
   await orderEmails.queueOrderEmails(tx, order);
+  const { rows: [placedEvent] } = await tx.query(q.selectPlacedEvent, [order.order_id]);
+  await orderEmails.queueLowStock(tx, order, placedEvent?.detail?.lowStock);
   logger.info({ school: order.school, orderId: order.order_id, orderNumber: order.order_number }, 'Shop: order paid');
   return { replacesReceipt: true };
 }

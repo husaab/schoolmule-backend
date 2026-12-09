@@ -89,6 +89,10 @@ describe('shop settings', () => {
       notifyMode: 'each',
       notifyExtraEmails: [],
       taxMode: 'added',
+      bannerUrl: null,
+      bannerSmallUrl: null,
+      lowStockAlerts: true,
+      lowStockAt: 3,
       canTakeCards: false,
       taxRates: [],
       // The school has no link name in this suite, so its shop has no page yet.

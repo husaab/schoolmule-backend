@@ -105,8 +105,8 @@ describe('refunds in the ledger', () => {
     const d = await detail(o.order_id);
     expect(d).toMatchObject({ status: 'cancelled', cancelReason: 'refunded', payment: 'refunded', chargeId: c.charge_id, amountRefundedCents: 8000 });
     expect(texts(d).slice(-2)).toEqual([`Refunded: $80.00 by ${ADMIN_NAME}`, 'Cancelled: fully refunded · items put back in stock']);
-    // The family gets the ledger's refund email, not a cancellation.
-    expect((await outbox()).map((e) => e.kind)).toEqual(['shop_order_new', 'shop_order_received', 'payment_refund']);
+    // The family gets the ledger's refund email, not a cancellation. (Paying took the hoodies to 3: the office's low-stock email.)
+    expect((await outbox()).map((e) => e.kind)).toEqual(['shop_low_stock', 'shop_order_new', 'shop_order_received', 'payment_refund']);
     // Its page keeps the charge and shows the refund.
     const view = await familyPage(o.public_token);
     expect(view).toMatchObject({ status: 'refunded', amountRefundedCents: 8000 });

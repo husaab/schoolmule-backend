@@ -23,7 +23,10 @@
 //   - Cancelling goes through lifecycle.cancelUnpaidOrder (reason `office`):
 //     an order with money on it is refused (PAID).
 //   - Recording a payment goes through the ledger (charges.recordOfflineIn),
-//     whose receipt goes to the family, for up to what is still owed.
+//     whose receipt goes to the family (to the order's email: none for a
+//     counter order without one), for up to what is still owed.
+//   - From the hand-out screen (shop.handout, services/shop/handout.js) an
+//     order that isn't paid can't be handed over (NOT_PAID); the office can.
 
 const db = require('../../config/database');
 const logger = require('../../logger');
@@ -68,6 +71,8 @@ const MESSAGES = Object.freeze({
   tooManyOrders: `Choose up to ${MAX_BULK} orders at a time.`,
   stripe: 'Stripe could not complete that. Please try again in a moment.',
   changed: 'That changed just now. Please try again.',
+  notPaid: 'Not paid yet. The office takes payment.',
+  noEmail: "There's no email address on this order.",
 });
 
 const refuse = {
@@ -91,12 +96,25 @@ async function visible(school, orderId, livemode) {
   return o;
 }
 
-/** Runs `change(tx, o)` with the order locked, kicks the outbox when it queued email, and answers the order as it now stands. */
-async function changeOrder({ school, orderId, change }) {
+/**
+ * Runs `change(tx, o)` with the order locked, kicks the outbox when it
+ * queued email, and answers the order as it now stands (`answer`, the
+ * office's ShopOrderDetail unless said).
+ */
+async function changeOrder({
+  school, orderId, change, answer = officeOrders.detail,
+}) {
   const livemode = livemodeOf();
   const result = await inTransaction(async (tx) => change(tx, await lockVisible(tx, school, orderId, livemode)));
   if (result?.emailed) outbox.kick();
-  return officeOrders.detail(school, orderId);
+  return answer(school, orderId);
+}
+
+/** Is the order's charge paid in full (or waived)? Read inside the hand-over, the order locked. */
+async function isPaid(tx, o) {
+  if (!o.charge_id) return false;
+  const { rows: [c] } = await tx.query(officeQ.selectChargeFacts, [o.charge_id]);
+  return Boolean(c) && balanceCents({ amountCents: c.amount_cents, amountPaidCents: c.amount_paid_cents, status: c.status }) === 0;
 }
 
 const event = (tx, orderId, kind, detail, user) => tx.query(q.insertOrderEvent, [orderId, kind, JSON.stringify(detail || {}), user?.userId || null]);
@@ -154,14 +172,35 @@ function handOverRequest(body) {
 
 const lineFacts = (l, from, to) => ({ lineId: l.line_id, name: l.product_name, sizeLabel: l.variant_label || null, from, to });
 
-/** PUT /orders/:orderId/handed-over { lines: [{ lineId, handedOver }] } or { all: true } */
-async function handOver({ school, orderId, body = {}, user }) {
+/**
+ * Every line handed over in full at once, inside the caller's transaction
+ * (`o` the order's row; a counter order taken away at once): the same
+ * history as handing over from the office.
+ */
+async function handOverAllIn(tx, o, user) {
+  const { rows: lines } = await tx.query(q.selectOrderLines, [o.order_id]);
+  const up = lines.filter((l) => l.handed_over_qty < l.quantity).map((l) => lineFacts(l, l.handed_over_qty, l.quantity));
+  if (up.length === 0) return;
+  await tx.query(q.handOverAllLines, [o.order_id, user?.userId || null]);
+  await event(tx, o.order_id, 'handed_over', { lines: up, all: true }, user);
+  await tx.query(officeQ.setHandedOver, [o.order_id]);
+}
+
+/**
+ * PUT /orders/:orderId/handed-over { lines: [{ lineId, handedOver }] } or { all: true }.
+ * `onlyIfPaid` (the hand-out screen): refused with NOT_PAID unless the order is paid; `answer` as changeOrder.
+ */
+async function handOver({
+  school, orderId, body = {}, user, onlyIfPaid = false, answer,
+}) {
   const { all, wanted } = handOverRequest(body);
   return changeOrder({
     school,
     orderId,
+    answer,
     change: async (tx, o) => {
       if (o.status === 'cancelled') throw refuse.cancelled();
+      if (onlyIfPaid && !(await isPaid(tx, o))) throw new ShopError(409, MESSAGES.notPaid, 'NOT_PAID');
       const { rows: lines } = await tx.query(q.selectOrderLines, [o.order_id]);
       const byId = new Map(lines.map((l) => [l.line_id, l]));
       for (const [lineId, n] of wanted) {
@@ -269,8 +308,9 @@ async function recordPayment({ school, orderId, body = {}, user }) {
     if (owed <= 0) throw new ShopError(409, MESSAGES.nothingOwed, 'NOTHING_OWED');
     const amount = body.amountCents ?? owed;
     if (amount > owed) throw new ShopError(409, MESSAGES.tooMuch(owed), 'TOO_MUCH', { owedCents: owed });
+    // The receipt goes to the order's email; a counter order without one emails nobody.
     const recorded = await charges.recordOfflineIn(tx, {
-      school, livemode, chargeId: c.charge_id, kind: body.kind, amountCents: amount, note: body.note, user, sendReceipt: true,
+      school, livemode, chargeId: c.charge_id, kind: body.kind, amountCents: amount, note: body.note, user, sendReceipt: Boolean(o.buyer_email),
     });
     await event(tx, o.order_id, 'payment_recorded', { kind: body.kind, amountCents: amount }, user);
     return recorded;
@@ -318,6 +358,7 @@ async function resend({ school, orderId, body = {}, user }) {
   await inTransaction(async (tx) => {
     const o = await lockVisible(tx, school, orderId, livemode);
     if (o.status === 'cancelled' || !o.charge_id) throw refuse.cancelled();
+    if (!o.buyer_email) throw new ShopError(409, MESSAGES.noEmail, 'NO_EMAIL');
     if (kind === 'ready' && !(o.ready_at && ['ready', 'handed_over'].includes(o.status))) {
       throw new ShopError(409, MESSAGES.notSentYet, 'NOT_SENT_YET');
     }
@@ -358,5 +399,5 @@ async function bulkReady({ school, body = {}, user }) {
 }
 
 module.exports = {
-  ready, backToNew, handOver, swap, setNote, recordPayment, cancel, resend, bulkReady, MESSAGES,
+  ready, backToNew, handOver, handOverAllIn, swap, setNote, recordPayment, cancel, resend, bulkReady, MESSAGES,
 };

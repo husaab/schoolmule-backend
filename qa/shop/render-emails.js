@@ -32,6 +32,7 @@ const KINDS = [
   ['shop_order_cancelled', 'The family: the order was cancelled', () => backend('services/shop/orderEmails').cancelledHandler],
   ['shop_order_reminder', 'The family: reminder to pay at the office', () => backend('services/shop/orderEmails').reminderHandler],
   ['shop_daily_summary', 'The office\'s daily summary of new orders', () => backend('services/shop/orderEmails').summaryHandler],
+  ['shop_low_stock', 'The office: sizes an order just took to the low mark', () => backend('services/shop/orderEmails').lowStockHandler],
   ['payment_receipt', 'The ledger\'s receipt after paying at the counter (a shop order)', () => backend('services/payments/emails').receiptHandler],
   ['payment_refund', 'The ledger\'s refund email (a shop order)', () => backend('services/payments/emails').refundHandler],
 ];

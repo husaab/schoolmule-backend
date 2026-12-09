@@ -2,11 +2,13 @@
 // qa/shop/check-api.js
 //
 // One automated run over the whole School Shop through the real API of the
-// kit's backend (slices 1 to 4): the catalogue, photos, stock, opening the
+// kit's backend (slices 1 to 5): the catalogue, photos, stock, opening the
 // shop, the staff preview, what guests and parents see, quotes, orders by
-// card and at the office, the office's order tools, refunds, the timed
-// jobs, the parent's shop and My orders, permissions and the other school,
-// and the emails each event queues.
+// card and at the office (no limit per network), the office's order tools,
+// refunds, the timed jobs, the parent's shop and My orders, permissions and
+// the other school, the shop's banner, the low-stock email, the hand-out
+// screen, selling at the counter and the pay link, and the emails each
+// event queues.
 //
 //   node qa/shop/check-api.js
 //
@@ -131,7 +133,7 @@ async function preflight() {
     body: {
       isOpen: false, name: null, intro: 'Uniforms and spirit wear, made by the QA kit.', closedMessage: 'Back in September.', whoCanOrder: 'anyone',
       offerPickup: true, offerSendHome: true, pickupNote: 'Pick up at the front office, 8 to 4.', allowOffline: true, holdDays: 7,
-      notifyMode: 'each', notifyExtraEmails: ['orders@maple.example'], taxMode: 'added',
+      notifyMode: 'each', notifyExtraEmails: ['orders@maple.example'], taxMode: 'added', lowStockAlerts: true, lowStockAt: 3,
     },
   });
 }
@@ -649,15 +651,19 @@ async function orders() {
     const after = Number((await one("SELECT count(*)::int AS n FROM shop_orders WHERE buyer_email = 'bot@example.com'")).n);
     expect(res.status === 200 && after === before, `answered ${res.status}, orders ${before}→${after}`);
   });
-  await r.check('One network may place 20 orders an hour; the 21st is refused', async () => {
+  await r.check('No limit per network: 30 orders in a row from one network (a school event on the school\'s Wi-Fi) are all taken', async () => {
     const ip = someNetwork();
-    for (let i = 0; i < 20; i += 1) {
-      const res = await placeOrder([{ variantId: polo.v['Youth S'], quantity: 1 }], { website: 'counted, not saved' }, { ip });
-      expectEqual(res.status, 200, `attempt ${i + 1}`);
+    const one2 = [{ variantId: polo.v['Adult L'], quantity: 1 }];
+    const t = 3200 + addedTax(3200);
+    const answers = [];
+    for (let i = 0; i < 30; i += 1) {
+      const res = await placeOrder(one2, { expectedTotalCents: t, buyer: { name: `Fair Family ${i + 1}`, email: `fair${i + 1}@example.com` } }, { ip });
+      answers.push(res.status);
     }
-    const res = await placeOrder([{ variantId: polo.v['Youth S'], quantity: 1 }], { website: 'counted' }, { ip });
-    expect(res.status === 429 && /Too many orders from this network/.test(res.message), `21st: ${res.status} ${res.message}`);
-    return `"${res.message}"`;
+    expectEqual(answers.filter((x) => x !== 201), [], 'answers that weren\'t 201');
+    const reads = await Promise.all(Array.from({ length: 130 }, () => api.call('GET', pub, { ip })));
+    expectEqual(reads.filter((x) => x.status !== 200).length, 0, 'reads from the same network refused');
+    return '30 × 201 and 130 reads from one network';
   });
 
   await r.check('Four families race for the last water bottle: exactly one gets it', async () => {
@@ -951,7 +957,8 @@ async function refunds() {
     const status = (await orderRow(o2.order_id)).status;
     expect(c.sourceType === 'shop_order' && c.orderStatus === status && c.shopOrderId === o2.order_id && c.orderNumber === o2.order_number && c.publicToken === o2.public_token, `charge ${JSON.stringify({ s: c.sourceType, o: c.orderStatus, n: c.orderNumber })}`);
     expect(c.lines.every((l) => Number.isInteger(l.quantity)) && c.lines.some((l) => l.quantity === 2), `lines ${JSON.stringify(c.lines.map((l) => l.quantity))}`);
-    const list = await api.ok('GET', '/payments/charges?source=shop', { as: 'finance' });
+    // Found by its order number (the run places more shop orders than one page holds).
+    const list = await api.ok('GET', `/payments/charges?source=shop&limit=100&q=${encodeURIComponent(`order #${o2.order_number}`)}`, { as: 'finance' });
     const rows = list.charges || list.items || list;
     expect(Array.isArray(rows) && rows.some((x) => x.chargeId === o2charge.charge_id), 'not in the ledger\'s Shop filter');
     return c.lines.map((l) => `${l.quantity} × ${l.label}`).join('; ');
@@ -1145,13 +1152,324 @@ async function permissions() {
   });
 }
 
+// ─── Slice 5: office extras ──────────────────────────────────────────
+
+const bannerForm = (buffer, filename = 'banner.jpg', type = 'image/jpeg') => {
+  const form = new FormData();
+  form.append('image', new Blob([buffer], { type }), filename);
+  return form;
+};
+const shopEmailCount = async (kind) => Number((await one('SELECT count(*)::int AS n FROM email_outbox WHERE kind = $1 AND school = $2', [kind, SCHOOL.code])).n);
+
+async function banner() {
+  r.section('11. The shop\'s banner');
+  const before = (await api.ok('GET', '/shop/settings', { as: 'admin' })).bannerUrl;
+  if (before) r.write('NOTE: the shop had a banner before this run. The run replaces it and removes it at the end (the kit can\'t put the old picture back).');
+  let first;
+  await r.check('A wide JPEG becomes a WebP 2000 px wide and an 800 px copy for phones; the public shop carries both', async () => {
+    const res = await api.call('POST', '/shop/settings/banner', { form: bannerForm(await photo(3600, 1200, '#1f8fb0')), as: 'office' });
+    expectEqual(res.status, 200, 'upload');
+    first = res.data;
+    expect(first.bannerUrl.includes(`/${SCHOOL.code}/banner/`), `stored at ${first.bannerUrl}`);
+    const sizes = [];
+    for (const u of [first.bannerUrl, first.bannerSmallUrl]) {
+      const got = await fetch(u);
+      expect(got.ok, `${u} answered ${got.status}`);
+      const meta = await sharp(Buffer.from(await got.arrayBuffer())).metadata();
+      sizes.push(`${meta.format} ${meta.width}x${meta.height}`);
+    }
+    expectEqual(sizes, ['webp 2000x667', 'webp 800x267'], 'the two copies');
+    const shop = await api.ok('GET', pub, { ip: someNetwork() });
+    expectEqual([shop.bannerUrl, shop.bannerSmallUrl], [first.bannerUrl, first.bannerSmallUrl], 'the public shop');
+    return sizes.join(' and ');
+  });
+  await r.check('A new banner replaces the old one (its files gone); a text file and one over 8 MB are refused; Remove clears it', async () => {
+    const next = await api.ok('POST', '/shop/settings/banner', { form: bannerForm(await photo(1800, 600, '#f5a623', 'png'), 'banner.png', 'image/png'), as: 'admin' });
+    expect(next.bannerUrl !== first.bannerUrl, 'the same file after a new upload');
+    expectEqual([(await fetch(first.bannerUrl)).status, (await fetch(first.bannerSmallUrl)).status], [404, 404], 'the old files');
+    const text = await api.call('POST', '/shop/settings/banner', { form: bannerForm(Buffer.from('not a picture'), 'notes.txt', 'text/plain'), as: 'admin' });
+    expect(text.status === 400 && text.code === 'NOT_A_PHOTO', `a text file: ${text.status} ${text.code}`);
+    const big = await api.call('POST', '/shop/settings/banner', { form: bannerForm(crypto.randomBytes(9 * 1024 * 1024)), as: 'admin' });
+    expect(big.status === 413 && big.code === 'PHOTO_TOO_BIG', `9 MB: ${big.status} ${big.code}`);
+    expectEqual((await api.ok('GET', '/shop/settings', { as: 'admin' })).bannerUrl, next.bannerUrl, 'the banner after the refusals');
+    expectEqual((await api.call('DELETE', '/shop/settings/banner', { as: 'teacher' })).status, 403, 'a teacher removing it');
+    const gone = await api.ok('DELETE', '/shop/settings/banner', { as: 'admin' });
+    expectEqual([gone.bannerUrl, gone.bannerSmallUrl], [null, null], 'after Remove');
+    expectEqual((await fetch(next.bannerUrl)).status, 404, 'the removed file');
+    expectEqual((await api.ok('GET', pub, { ip: someNetwork() })).bannerUrl, null, 'the public shop after Remove');
+    return `"${text.message}"`;
+  });
+}
+
+async function lowStock() {
+  r.section('12. The low-stock email');
+  const cap = await makeProduct({ name: QA('Low cap'), priceCents: 1500, variants: [{ label: 'One size', priceCents: null, stockQty: 4, hidden: false }] });
+  const v = cap.v['One size'];
+  const buy = async (quantity) => (await quoteAndOrder([{ variantId: v, quantity }], { buyer: { name: 'Low Stock Family', email: 'low.family@example.com' } })).order;
+  const office = ['nadia.shop@maple.example', 'orders@maple.example', 'sara.admin@maple.example'];
+  await r.check('An order that takes a size to the mark (3 left) emails the office once; the next order doesn\'t', async () => {
+    const a = await buy(1);
+    expectEqual(await emailsTo(a.order_id, 'shop_low_stock'), office, 'recipients (Shop holders and the extra address; not the hand-out person)');
+    const b = await buy(1);
+    expectEqual(await emailCount(b.order_id, 'shop_low_stock'), 0, 'for the next order (already at the mark)');
+    return office.join(', ');
+  });
+  await r.check('The office\'s own adjustments send nothing; after the stock is back above the mark, the next crossing sends it again', async () => {
+    const before = await shopEmailCount('shop_low_stock');
+    await api.ok('POST', '/shop/stock/adjust', { body: { variantId: v, mode: 'set', quantity: 1, reason: 'count' }, as: 'office' });
+    await api.ok('POST', '/shop/stock/adjust', { body: { variantId: v, mode: 'set', quantity: 6, reason: 'delivery' }, as: 'office' });
+    expectEqual(await shopEmailCount('shop_low_stock'), before, 'emails from the adjustments');
+    const c = await buy(6);
+    expectEqual((await emailsTo(c.order_id, 'shop_low_stock')).length, 3, 'emails for the new crossing (to sold out)');
+    return `stock ${await stockOf(v)}`;
+  });
+  await r.check('Turned off in Shop settings: none; the mark must be 1 to 50', async () => {
+    await api.ok('PUT', '/shop/settings', { body: { lowStockAlerts: false }, as: 'admin' });
+    try {
+      await api.ok('POST', '/shop/stock/adjust', { body: { variantId: v, mode: 'set', quantity: 10, reason: 'delivery' }, as: 'admin' });
+      const d = await buy(8);
+      expectEqual(await emailCount(d.order_id, 'shop_low_stock'), 0, 'with it off');
+      const bad = await api.call('PUT', '/shop/settings', { body: { lowStockAt: 51 }, as: 'admin' });
+      expect(bad.status === 400 && bad.message === 'Choose a number from 1 to 50.', `51: ${bad.status} ${bad.message}`);
+      return `"${bad.message}"`;
+    } finally {
+      await api.ok('PUT', '/shop/settings', { body: { lowStockAlerts: true }, as: 'admin' });
+    }
+  });
+  await r.check('The office\'s "low" follows the school\'s mark (the summary says lowStockAt); families still see "Only N left" from 3', async () => {
+    await api.ok('POST', '/shop/stock/adjust', { body: { variantId: v, mode: 'set', quantity: 8, reason: 'count' }, as: 'admin' });
+    const at3 = await api.ok('GET', '/shop/summary', { as: 'office' });
+    await api.ok('PUT', '/shop/settings', { body: { lowStockAt: 10 }, as: 'admin' });
+    try {
+      const at10 = await api.ok('GET', '/shop/summary', { as: 'office' });
+      expect(at3.lowStockAt === 3 && at10.lowStockAt === 10 && at10.lowStock >= at3.lowStock + 1, `low ${at3.lowStock} at 3, ${at10.lowStock} at 10`);
+      const shop = await api.ok('GET', pub, { ip: someNetwork() });
+      const size = shop.products.find((p) => p.productId === cap.productId).variants[0];
+      expectEqual([size.stock, size.left], ['in', null], 'what families see of 8 left');
+      return `low ${at3.lowStock} at the mark 3, ${at10.lowStock} at 10`;
+    } finally {
+      await api.ok('PUT', '/shop/settings', { body: { lowStockAt: 3 }, as: 'admin' });
+    }
+  });
+}
+
+async function handout() {
+  r.section('13. Hand out (the person with only "Hand out shop orders")');
+  const { polo } = state;
+  const one2 = [{ variantId: polo.v['Adult L'], quantity: 2 }];
+  const paid = (await quoteAndOrder(one2, { buyer: { name: 'Door Paid', email: 'door.paid@example.com', phone: '416 555 0111' }, student: { name: `Lina ${RUN}`, grade: '3' }, note: 'A family note' })).order;
+  await api.ok('POST', `/shop/orders/${paid.order_id}/payment`, { body: { kind: 'cash' }, as: 'office' });
+  await api.ok('PUT', `/shop/orders/${paid.order_id}/note`, { body: { officeNote: 'An office note' }, as: 'office' });
+  const unpaid = (await quoteAndOrder([{ variantId: polo.v['Adult L'], quantity: 1 }], { buyer: { name: 'Door Unpaid', email: 'door.unpaid@example.com' }, student: { name: `Rami ${RUN}`, grade: '3' }, fulfilment: 'send_home' })).order;
+  let list;
+  await r.check('Sees the orders waiting (New or Ready), newest first, with grades, and no prices, totals, contact details or notes', async () => {
+    list = await api.ok('GET', '/shop/handout/orders', { as: 'door' });
+    const ids = list.orders.map((o) => o.orderId);
+    expect(ids.includes(paid.order_id) && ids.includes(unpaid.order_id), 'this run\'s two orders aren\'t listed');
+    expect(list.orders.every((o) => ['new', 'ready'].includes(o.status)), 'a handed-over or cancelled order is listed');
+    const numbers = list.orders.map((o) => o.orderNumber);
+    expectEqual(numbers, [...numbers].sort((a, b) => b - a), 'newest first');
+    const text = JSON.stringify(list);
+    for (const word of ['Cents', 'door.paid@example.com', '416 555 0111', 'A family note', 'An office note', 'buyer', 'Door Paid']) expect(!text.includes(word), `"${word}" is in the answer`);
+    const row = list.orders.find((o) => o.orderId === paid.order_id);
+    expect(row.paid === true && row.forWhom === `Lina ${RUN}` && row.grades.includes('3') && list.grades.includes('3'), `row ${JSON.stringify(row)}`);
+    expect(list.orders.find((o) => o.orderId === unpaid.order_id).paid === false, 'the unpaid order reads paid');
+    return `${list.orders.length} waiting; grades ${list.grades.join(', ')}`;
+  });
+  await r.check('Grade, pickup / sent home and the search filter the list', async () => {
+    const g = await api.ok('GET', '/shop/handout/orders?grade=3', { as: 'door' });
+    expect(g.orders.length >= 2 && g.orders.every((o) => o.grades.includes('3')), 'the grade filter');
+    const home = await api.ok('GET', '/shop/handout/orders?fulfilment=send_home', { as: 'door' });
+    expect(home.orders.every((o) => o.fulfilment === 'send_home') && home.orders.some((o) => o.orderId === unpaid.order_id), 'sent home');
+    expectEqual((await api.ok('GET', `/shop/handout/orders?q=${encodeURIComponent(`Lina ${RUN}`)}`, { as: 'door' })).orders.map((o) => o.orderId), [paid.order_id], 'search by student');
+    expectEqual((await api.ok('GET', `/shop/handout/orders?q=%23${unpaid.order_number}`, { as: 'door' })).orders.map((o) => o.orderId), [unpaid.order_id], 'search by #number');
+    expectEqual((await api.ok('GET', '/shop/handout/orders?q=door.paid%40example', { as: 'door' })).orders, [], 'search by the buyer\'s email');
+  });
+  await r.check('Ticks items handed over (one, the rest, one taken back), with her name in the history', async () => {
+    const lineId = list.orders.find((o) => o.orderId === paid.order_id).lines[0].lineId;
+    const put = (body) => api.ok('PUT', `/shop/handout/orders/${paid.order_id}/handed-over`, { body, as: 'door' });
+    expectEqual((await put({ lines: [{ lineId, handedOver: 1 }] })).handedOverCount, 1, 'after one');
+    expectEqual((await put({ all: true })).status, 'handed_over', 'after the rest');
+    const back = await put({ lines: [{ lineId, handedOver: 1 }] });
+    expectEqual([back.status, back.handedOverCount], ['ready', 1], 'one taken back');
+    const tooMany = await api.call('PUT', `/shop/handout/orders/${paid.order_id}/handed-over`, { body: { lines: [{ lineId, handedOver: 5 }] }, as: 'door' });
+    expectEqual([tooMany.status, tooMany.code], [409, 'TOO_MANY'], 'five of two');
+    const d = await api.ok('GET', `/shop/orders/${paid.order_id}`, { as: 'office' });
+    const hers = d.history.map((h) => h.text).filter((t) => t.includes('Hana Yusuf'));
+    expectEqual(hers.length, 3, `her entries in the history (${hers.join(' | ')})`);
+    return hers.join(' | ');
+  });
+  await r.check('An order not paid yet can\'t be handed over here (the office takes payment); the office still can', async () => {
+    const res = await api.call('PUT', `/shop/handout/orders/${unpaid.order_id}/handed-over`, { body: { all: true }, as: 'door' });
+    expect(res.status === 409 && res.code === 'NOT_PAID' && res.message === 'Not paid yet. The office takes payment.', `answered ${res.status} ${res.code}`);
+    expectEqual((await orderRow(unpaid.order_id)).status, 'new', 'the order');
+    const d = await api.ok('PUT', `/shop/orders/${unpaid.order_id}/handed-over`, { body: { all: true }, as: 'office' });
+    expectEqual(d.status, 'handed_over', 'handed over by the office');
+    return `"${res.message}"`;
+  });
+  await r.check('Nothing else of the shop for her: summary, orders, products, stock, settings, payments refused; Shop holders use it too', async () => {
+    const codes = [];
+    for (const [method, p] of [
+      ['GET', '/shop/summary'], ['GET', '/shop/orders'], ['GET', `/shop/orders/${paid.order_id}`], ['GET', '/shop/products'], ['GET', '/shop/stock'],
+      ['GET', '/shop/settings'], ['POST', `/shop/orders/${paid.order_id}/payment`], ['PUT', `/shop/orders/${paid.order_id}/handed-over`], ['GET', '/payments/charges'],
+    ]) codes.push((await api.call(method, p, { as: 'door', body: method === 'GET' ? undefined : {} })).status);
+    expectEqual(codes, Array(9).fill(403), 'answers');
+    expectEqual([(await api.call('GET', '/shop/handout/orders', { as: 'teacher' })).status, (await api.call('GET', '/shop/handout/orders', { as: 'office' })).status], [403, 200], 'a teacher, the Shop office person');
+  });
+  await r.check('Another school sees none of this school\'s orders here', async () => {
+    const theirs = await api.ok('GET', '/shop/handout/orders', { as: 'otherAdmin' });
+    expect(!theirs.orders.some((o) => o.orderId === paid.order_id), 'listed for the other school');
+    const tick = await api.call('PUT', `/shop/handout/orders/${paid.order_id}/handed-over`, { body: { all: true }, as: 'otherAdmin' });
+    expect(tick.status === 404 && tick.message === 'Order not found', `ticking it: ${tick.status} ${tick.message}`);
+  });
+}
+
+async function counterSales() {
+  r.section('14. Selling at the counter (the Shop office person)');
+  const { polo, agenda, trip, bottle } = state;
+  const one2 = [{ variantId: polo.v['Adult L'], quantity: 1 }];
+  const sell = async (items, over = {}, as = 'office') => {
+    const priced = await api.ok('POST', '/shop/orders/quote', { body: { items: items.map(({ variantId, quantity }) => ({ variantId, quantity })) }, as: 'office' });
+    return api.call('POST', '/shop/orders', {
+      as,
+      body: {
+        clientKey: crypto.randomUUID(), items, buyer: { name: 'Counter Buyer', email: 'counter.buyer@example.com' }, handover: 'pickup', payment: { method: 'later' },
+        expectedTotalCents: priced.totalCents, ...over,
+      },
+    });
+  };
+  const sold = async (items, over) => {
+    const res = await sell(items, over);
+    if (res.status !== 201) throw new Error(`the counter order answered ${res.status} ${res.code || ''} ${res.message || ''}`);
+    return res.data;
+  };
+  const orderCount = async () => Number((await one('SELECT count(*)::int AS n FROM shop_orders WHERE school = $1', [SCHOOL.code])).n);
+
+  await r.check('With the shop closed: families only, a passed order-by date and most per order don\'t apply; stock still does; cash, taken now', async () => {
+    await api.ok('PUT', '/shop/settings', { body: { isOpen: false }, as: 'admin' });
+    try {
+      const q = await api.ok('POST', '/shop/orders/quote', { body: { items: [{ variantId: agenda.v['One size'], quantity: 5 }, { variantId: trip.v['One size'], quantity: 1 }, { variantId: bottle.v['One size'], quantity: 1 }] }, as: 'office' });
+      expectEqual(q.lines.map((l) => l.problem && l.problem.code), [null, null, 'SOLD_OUT'], 'problems (families-only agenda over its 3, the closed trip shirt, the sold-out bottle)');
+      const d = await sold([{ variantId: agenda.v['One size'], quantity: 5 }, { variantId: trip.v['One size'], quantity: 1 }], { handover: 'now', payment: { method: 'cash' } });
+      expect(d.channel === 'counter' && d.placedBy === 'Nadia Rahman' && d.status === 'handed_over' && d.payment === 'paid' && d.handedOverCount === 6, `order ${JSON.stringify({ c: d.channel, by: d.placedBy, s: d.status, p: d.payment, h: d.handedOverCount })}`);
+      state.counterCash = d;
+      return `#${d.orderNumber}: ${d.history.map((h) => h.text).join(' | ')}`;
+    } finally {
+      await api.ok('PUT', '/shop/settings', { body: { isOpen: true }, as: 'admin' });
+    }
+  });
+  await r.check('Its emails: the family\'s confirmation and the ledger\'s receipt to the buyer; no new-order email to the office', async () => {
+    const { orderId } = state.counterCash;
+    const charge = await one('SELECT charge_id FROM charges WHERE shop_order_id = $1', [orderId]);
+    expectEqual([await emailsTo(orderId, 'shop_order_received'), await emailCount(orderId, 'shop_order_new'), await emailsTo(charge.charge_id, 'payment_receipt')],
+      [['counter.buyer@example.com'], 0, ['counter.buyer@example.com']], 'received, new-order, receipt');
+  });
+  await r.check('Part cash leaves the rest owed; a cheque; other; more than the total is refused and nothing is saved', async () => {
+    const part = await sold(one2, { payment: { method: 'cash', amountCents: 1000 } });
+    expect(part.payment === 'part_paid' && part.balanceCents === 3200 + addedTax(3200) - 1000, `part: ${part.payment} ${part.balanceCents}`);
+    const cheque = await sold(one2, { payment: { method: 'cheque' } });
+    const other = await sold(one2, { payment: { method: 'other', note: 'Gift card' } });
+    expectEqual([cheque.payment, other.payment], ['paid', 'paid'], 'cheque, other');
+    const before = await orderCount();
+    const much = await sell(one2, { payment: { method: 'cash', amountCents: 999999 } });
+    expect(much.status === 409 && much.code === 'TOO_MUCH', `too much: ${much.status} ${much.code}`);
+    expectEqual(await orderCount(), before, 'orders after the refusal');
+    return `"${much.message}"`;
+  });
+  await r.check('Card on their phone: saved unpaid with its pay link and QR code (refused without Stripe)', async () => {
+    const res = await sell(one2, { payment: { method: 'card_link' } });
+    if (!state.stripe) {
+      expect(res.status === 409 && res.code === 'PAYMENTS_UNAVAILABLE', `without Stripe: ${res.status} ${res.code}`);
+      return `"${res.message}" (no Stripe sandbox)`;
+    }
+    expectEqual(res.status, 201, 'answer');
+    const d = res.data;
+    expect(d.payment === 'to_pay' && d.can.payByCard && d.holdUntil, `order ${JSON.stringify({ p: d.payment, can: d.can.payByCard, hold: d.holdUntil })}`);
+    const link = await api.ok('GET', `/shop/orders/${d.orderId}/pay-link`, { as: 'office' });
+    expect(link.url.endsWith(d.orderPath) && /<svg/.test(link.svg), `link ${link.url}`);
+    return link.url;
+  });
+  await r.check('Pay later, sent home: saved unpaid and held like any office order', async () => {
+    const d = await sold(one2, { handover: 'send_home' });
+    expect(d.status === 'new' && d.fulfilment === 'send_home' && d.payment === 'to_pay' && d.holdUntil, `order ${JSON.stringify({ s: d.status, f: d.fulfilment, p: d.payment })}`);
+    return `held until ${d.holdUntil}`;
+  });
+  await r.check('A student found by name: the search offers her guardians; the order is hers, a guardian buying', async () => {
+    const people = await api.ok('GET', '/shop/counter/people?q=noor', { as: 'office' });
+    const noor = people.students.find((x) => x.name === 'Noor Haddad');
+    expect(noor && noor.grade === '5' && noor.guardians.some((g) => g.email === person('parent').email && g.name === 'Layla Haddad'), `found ${JSON.stringify(people)}`);
+    expectEqual((await api.ok('GET', '/shop/counter/people?q=n', { as: 'office' })).students, [], 'one letter');
+    expectEqual((await api.ok('GET', '/shop/counter/people?q=noor', { as: 'otherAdmin' })).students, [], 'the other school');
+    const g = noor.guardians.find((x) => x.email === person('parent').email);
+    const d = await sold([{ variantId: agenda.v['One size'], quantity: 1, studentId: noor.studentId }], { buyer: { name: g.name, email: g.email } });
+    expect(d.forWhom === 'Noor Haddad Gr 5' && d.buyerName === 'Layla Haddad' && d.lines[0].studentName === 'Noor Haddad', `order ${JSON.stringify({ f: d.forWhom, b: d.buyerName })}`);
+    return `#${d.orderNumber} for ${d.forWhom}`;
+  });
+  await r.check('Someone who isn\'t a student, with no email: no email at all goes to the family; nobody named is refused', async () => {
+    const d = await sold(one2, { buyer: { name: 'Mr Lee (a visitor)' }, payment: { method: 'cash' } });
+    const charge = await one('SELECT charge_id FROM charges WHERE shop_order_id = $1', [d.orderId]);
+    const mails = Number((await one('SELECT count(*)::int AS n FROM email_outbox WHERE subject_id = $1 OR subject_id = $2', [d.orderId, charge.charge_id])).n);
+    expect(d.buyerEmail === null && !d.can.resendReceived && mails === 0, `email ${d.buyerEmail}, ${mails} email(s)`);
+    const nobody = await sell(one2, { buyer: { name: '' } });
+    expect(nobody.status === 400 && nobody.message === 'Add who it\'s for.', `nobody: ${nobody.status} ${nobody.message}`);
+    return `"${nobody.message}"`;
+  });
+  await r.check('Stock is refused as online (the sold-out bottle); the same clientKey twice answers the first order', async () => {
+    const out = await api.call('POST', '/shop/orders', {
+      as: 'office',
+      body: { clientKey: crypto.randomUUID(), items: [{ variantId: bottle.v['One size'], quantity: 1 }], buyer: { name: 'X' }, handover: 'pickup', payment: { method: 'later' }, expectedTotalCents: 1000 + addedTax(1000) },
+    });
+    expect(out.status === 409 && ['CART_CHANGED', 'OUT_OF_STOCK'].includes(out.code) && out.data.quote.lines[0].problem.code === 'SOLD_OUT', `sold out: ${out.status} ${out.code}`);
+    const body = {
+      clientKey: crypto.randomUUID(), items: one2, buyer: { name: 'Twice Buyer' }, handover: 'pickup', payment: { method: 'cash' }, expectedTotalCents: 3200 + addedTax(3200),
+    };
+    const first = await api.call('POST', '/shop/orders', { body, as: 'office' });
+    const again = await api.call('POST', '/shop/orders', { body, as: 'office' });
+    expect(first.status === 201 && again.status === 200 && again.data.orderId === first.data.orderId, `answers ${first.status}, ${again.status}`);
+    expectEqual(Number((await one('SELECT count(*)::int AS n FROM shop_orders WHERE client_key = $1', [body.clientKey])).n), 1, 'orders with that key');
+    return `"${out.message}"`;
+  });
+  await r.check('A counter sale that takes a size to the mark sends the low-stock email', async () => {
+    const mug = await makeProduct({ name: QA('Counter mug'), priceCents: 900, variants: [{ label: 'One size', priceCents: null, stockQty: 4, hidden: false }] });
+    const d = await sold([{ variantId: mug.v['One size'], quantity: 2 }], { buyer: { name: 'Mug Buyer' } });
+    expectEqual((await emailsTo(d.orderId, 'shop_low_stock')).length, 3, 'low-stock emails');
+  });
+  await r.check('The Orders list says Counter and by whom, and filters by it', async () => {
+    const counterOnes = await api.ok('GET', '/shop/orders?channel=counter', { as: 'office' });
+    expect(counterOnes.orders.length > 0 && counterOnes.orders.every((o) => o.channel === 'counter' && o.placedBy), 'the Counter filter');
+    expect(counterOnes.orders.some((o) => o.orderId === state.counterCash.orderId), 'the cash sale isn\'t listed');
+    const online = await api.ok('GET', '/shop/orders?channel=online', { as: 'office' });
+    expect(online.orders.every((o) => o.channel === 'online' && o.placedBy === null), 'the online filter');
+    return `${counterOnes.orders.length} counter order(s) on the first page, by ${[...new Set(counterOnes.orders.map((o) => o.placedBy))].join(', ')}`;
+  });
+  await r.check('The pay link for an unpaid online order too; refused when nothing is owed', async () => {
+    const o = (await quoteAndOrder(one2, { buyer: { name: 'Pay Link Family', email: 'paylink@example.com' } })).order;
+    const res = await api.call('GET', `/shop/orders/${o.order_id}/pay-link`, { as: 'office' });
+    if (state.stripe) expect(res.status === 200 && res.data.url.endsWith(`/pay/${o.public_token}`), `online order: ${res.status}`);
+    else expect(res.status === 409 && res.code === 'PAYMENTS_UNAVAILABLE', `online order without Stripe: ${res.status} ${res.code}`);
+    const paid = await api.call('GET', `/shop/orders/${state.counterCash.orderId}/pay-link`, { as: 'office' });
+    expect(paid.status === 409 && paid.code === 'NOTHING_OWED', `a paid order: ${paid.status} ${paid.code}`);
+    return state.stripe ? res.data.url : `"${res.message}"`;
+  });
+  await r.check('Only the Shop permission: the hand-out person and a teacher are refused', async () => {
+    const codes = [];
+    for (const as of ['door', 'teacher']) {
+      codes.push((await api.call('POST', '/shop/orders/quote', { body: { items: one2 }, as })).status);
+      codes.push((await api.call('POST', '/shop/orders', { body: {}, as })).status);
+      codes.push((await api.call('GET', '/shop/counter/people?q=noor', { as })).status);
+      codes.push((await api.call('GET', `/shop/orders/${state.counterCash.orderId}/pay-link`, { as })).status);
+    }
+    expectEqual(codes, Array(8).fill(403), 'answers');
+  });
+}
+
 async function emailSummary() {
-  r.section('11. Emails queued in this run');
+  r.section('15. Emails queued in this run');
   await r.check('Every kind of shop email was queued (none is ever delivered by the kit)', async () => {
     const rows = await q(`SELECT kind, count(*)::int AS n FROM email_outbox WHERE school = $1 AND created_at >= $2
       AND (kind LIKE 'shop_%' OR kind IN ('payment_receipt', 'payment_refund')) GROUP BY kind ORDER BY kind`, [SCHOOL.code, state.startedAt]);
     const kinds = Object.fromEntries(rows.map((x) => [x.kind, x.n]));
-    const want = ['shop_order_received', 'shop_order_new', 'shop_order_ready', 'shop_order_cancelled', 'shop_order_reminder', 'shop_daily_summary', 'payment_receipt'];
+    const want = ['shop_order_received', 'shop_order_new', 'shop_order_ready', 'shop_order_cancelled', 'shop_order_reminder', 'shop_daily_summary', 'shop_low_stock', 'payment_receipt'];
     for (const k of want) expect(kinds[k] > 0, `no ${k}`);
     return Object.entries(kinds).map(([k, n]) => `${k} ${n}`).join(', ');
   });
@@ -1170,6 +1488,7 @@ async function cleanUp() {
       body: {
         name: b.name, intro: b.intro, closedMessage: b.closedMessage, whoCanOrder: b.whoCanOrder, offerPickup: b.offerPickup, offerSendHome: b.offerSendHome,
         pickupNote: b.pickupNote, allowOffline: b.allowOffline, holdDays: b.holdDays, notifyMode: b.notifyMode, notifyExtraEmails: b.notifyExtraEmails, taxMode: b.taxMode,
+        lowStockAlerts: b.lowStockAlerts ?? true, lowStockAt: b.lowStockAt ?? 3,
       },
     });
     const open = await api.call('PUT', '/shop/settings', { body: { isOpen: b.isOpen }, as: 'admin' });
@@ -1191,7 +1510,7 @@ async function main() {
     await db.end();
     process.exit(2);
   }
-  const sections = [catalogue, opening, storefront, quotes, orders, office, refunds, timedJobs, families, permissions, emailSummary];
+  const sections = [catalogue, opening, storefront, quotes, orders, office, refunds, timedJobs, families, permissions, banner, lowStock, handout, counterSales, emailSummary];
   for (const section of sections) {
     try {
       await section();

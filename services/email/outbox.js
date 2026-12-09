@@ -57,6 +57,7 @@ const HANDLERS = {
   shop_order_cancelled: () => require('../shop/orderEmails').cancelledHandler,
   shop_order_reminder: () => require('../shop/orderEmails').reminderHandler,
   shop_daily_summary: () => require('../shop/orderEmails').summaryHandler,
+  shop_low_stock: () => require('../shop/orderEmails').lowStockHandler,
 };
 
 // Refusals that a retry can't fix (a bad address, a misconfigured sender or key).

@@ -184,7 +184,9 @@ describe('stock list, history and summary', () => {
 
   it('counts products, low stock and sold-out sizes', async () => {
     const empty = (await expectStatus(admin('get', '/api/shop/summary'), 200)).body.data;
-    expect(empty).toEqual({ products: { active: 0, draft: 0, archived: 0 }, lowStock: 0, soldOut: 0, newOrders: 0, shop: { path: null, open: false } });
+    expect(empty).toEqual({
+      products: { active: 0, draft: 0, archived: 0 }, lowStock: 0, soldOut: 0, lowStockAt: 3, newOrders: 0, shop: { path: null, open: false },
+    });
 
     const shirt = await productOnSale('T-shirt');
     await saveSizes(shirt.productId, {
@@ -202,6 +204,8 @@ describe('stock list, history and summary', () => {
     await expectStatus(admin('post', `/api/shop/products/${old.productId}/status`).send({ status: 'archived' }), 200);
 
     const res = await expectStatus(admin('get', '/api/shop/summary'), 200);
-    expect(res.body.data).toEqual({ products: { active: 1, draft: 1, archived: 1 }, lowStock: 2, soldOut: 1, newOrders: 0, shop: { path: null, open: false } });
+    expect(res.body.data).toEqual({
+      products: { active: 1, draft: 1, archived: 1 }, lowStock: 2, soldOut: 1, lowStockAt: 3, newOrders: 0, shop: { path: null, open: false },
+    });
   });
 });

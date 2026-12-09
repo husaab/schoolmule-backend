@@ -2,6 +2,8 @@
 //
 // A product photo as the office uploads it, turned into the two copies the
 // shop stores: a large WebP (longest side 1600 px) and a thumbnail (480 px).
+// The shop's banner the same way: at most 2000 px wide, and an 800 px wide
+// copy for phones (preparePhoto with BANNER).
 // Neither is ever enlarged; both are upright (EXIF rotation applied) and
 // carry no metadata (sharp writes none unless asked), so a phone photo's GPS
 // position never reaches the public bucket.
@@ -27,6 +29,8 @@ try {
 const MAX_BYTES = 8 * 1024 * 1024;
 const LARGE_EDGE = 1600;
 const THUMB_EDGE = 480;
+const BANNER_WIDTH = 2000;
+const BANNER_SMALL_WIDTH = 800;
 const QUALITY = 82;
 const FORMATS = new Set(['jpeg', 'png', 'webp']);
 
@@ -43,8 +47,13 @@ const tooManyPixels = () => new ShopError(400, TOO_MANY_PIXELS, 'PHOTO_TOO_LARGE
 const open = (input) => sharp(input, { limitInputPixels: MAX_INPUT_PIXELS, failOn: 'error' });
 
 const fit = (edge) => ({ width: edge, height: edge, fit: 'inside', withoutEnlargement: true });
+const wide = (width) => ({ width, withoutEnlargement: true });
 
-async function prepareNow(buffer) {
+/** The two copies of a product photo (longest side), and of the banner (width only). */
+const PHOTO = Object.freeze({ large: fit(LARGE_EDGE), thumb: fit(THUMB_EDGE) });
+const BANNER = Object.freeze({ large: wide(BANNER_WIDTH), thumb: wide(BANNER_SMALL_WIDTH) });
+
+async function prepareNow(buffer, copies) {
   let meta;
   try {
     meta = await open(buffer).metadata();
@@ -55,8 +64,8 @@ async function prepareNow(buffer) {
   if (meta.width * meta.height > MAX_INPUT_PIXELS) throw tooManyPixels();
   try {
     // rotate() with no angle turns it upright by its EXIF orientation.
-    const large = await open(buffer).rotate().resize(fit(LARGE_EDGE)).webp({ quality: QUALITY }).toBuffer({ resolveWithObject: true });
-    const thumb = await sharp(large.data).resize(fit(THUMB_EDGE)).webp({ quality: QUALITY }).toBuffer({ resolveWithObject: true });
+    const large = await open(buffer).rotate().resize(copies.large).webp({ quality: QUALITY }).toBuffer({ resolveWithObject: true });
+    const thumb = await sharp(large.data).resize(copies.thumb).webp({ quality: QUALITY }).toBuffer({ resolveWithObject: true });
     return {
       large: large.data,
       thumb: thumb.data,
@@ -69,23 +78,28 @@ async function prepareNow(buffer) {
 }
 
 /**
- * The two WebP copies of an uploaded photo, or a 400 ShopError when it isn't
- * a readable JPEG, PNG or WebP.
+ * The two WebP copies of an uploaded photo (a product's, or with BANNER the
+ * shop's banner: `thumb` is then the phone copy), or a 400 ShopError when it
+ * isn't a readable JPEG, PNG or WebP.
  * @param {Buffer} buffer
  * @returns {Promise<{ large: Buffer, thumb: Buffer, width: number, height: number }>}
  */
-async function preparePhoto(buffer) {
+async function preparePhoto(buffer, copies = PHOTO) {
   if (!sharp) throw new ShopError(503, "Photos can't be added right now. Please try again later.");
   if (!Buffer.isBuffer(buffer) || buffer.length === 0) throw notAPhoto();
   if (buffer.length > MAX_BYTES) throw new ShopError(413, TOO_BIG_BYTES, 'PHOTO_TOO_BIG');
-  return runLimited(() => prepareNow(buffer));
+  return runLimited(() => prepareNow(buffer, copies));
 }
 
 module.exports = {
   preparePhoto,
+  PHOTO,
+  BANNER,
   MAX_BYTES,
   LARGE_EDGE,
   THUMB_EDGE,
+  BANNER_WIDTH,
+  BANNER_SMALL_WIDTH,
   NOT_A_PHOTO,
   TOO_BIG_BYTES,
 };

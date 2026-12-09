@@ -5,10 +5,6 @@ const orders = require('../controllers/shopOrders.controller');
 
 const router = express.Router();
 
-// Everything under /api/shop is for staff who hold the shop permission.
-// (Product photos on local disk are routes/shopLocalImages.routes.js.)
-router.use(requirePermission('shop'));
-
 // A product id that can't be one is "not found" before any work (and before
 // a photo upload is read).
 router.param('productId', (req, res, next, id) => (
@@ -24,10 +20,22 @@ router.param('orderId', (req, res, next, id) => (
     : res.status(404).json({ status: 'failed', message: 'Order not found' })
 ));
 
+// The hand-out screen: for holders of shop.handout (only these two routes)
+// or shop. Defined ahead of the shop guard below, so they answer first.
+const handoutGuard = requirePermission('shop.handout', 'shop');
+router.get('/handout/orders', handoutGuard, orders.handoutList);
+router.put('/handout/orders/:orderId/handed-over', handoutGuard, orders.handoutHandOver);
+
+// Everything else under /api/shop is for staff who hold the shop permission.
+// (Product photos on local disk are routes/shopLocalImages.routes.js.)
+router.use(requirePermission('shop'));
+
 // Settings and categories
 router.get('/settings', controller.getSettings);
 router.put('/settings', controller.updateSettings);
 router.get('/settings/qr', controller.getQr);
+router.post('/settings/banner', controller.receivePhoto, controller.setBanner);
+router.delete('/settings/banner', controller.removeBanner);
 router.get('/categories', controller.listCategories);
 router.post('/categories', controller.createCategory);
 router.put('/categories/order', controller.orderCategories);
@@ -59,10 +67,13 @@ router.get('/summary', controller.getSummary);
 
 // Orders (the paths without an order id first)
 router.get('/orders', orders.listOrders);
+router.post('/orders', orders.placeCounterOrder);
+router.post('/orders/quote', orders.counterQuote);
 router.get('/orders.csv', orders.ordersCsv);
 router.get('/orders/slips', orders.slips);
 router.post('/orders/bulk/ready', orders.bulkReady);
 router.get('/orders/:orderId', orders.getOrder);
+router.get('/orders/:orderId/pay-link', orders.payLink);
 router.post('/orders/:orderId/ready', orders.markReady);
 router.post('/orders/:orderId/back-to-new', orders.backToNew);
 router.put('/orders/:orderId/handed-over', orders.handOver);
@@ -72,6 +83,9 @@ router.put('/orders/:orderId/note', orders.setNote);
 router.post('/orders/:orderId/payment', orders.recordPayment);
 router.post('/orders/:orderId/cancel', orders.cancel);
 router.post('/orders/:orderId/resend', orders.resend);
+
+// Counter sales: who an order is for
+router.get('/counter/people', orders.counterPeople);
 
 // Reports
 router.get('/reports/items', orders.itemTotals);

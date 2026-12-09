@@ -18,7 +18,7 @@ const db = require('../../config/database');
 const q = require('../../queries/shop.queries');
 const charges = require('../payments/charges');
 const imageStore = require('./imageStore');
-const { DEFAULTS, displayNameOf } = require('./settings');
+const { DEFAULTS, displayNameOf, bannerOf } = require('./settings');
 const { ONE_SIZE } = require('./catalog');
 const { stockView, mayOrder } = require('./pricing');
 const { torontoDate } = require('./common');
@@ -118,6 +118,8 @@ async function publicShop({ school, viewer, staff = false }) {
     name: displayNameOf(settings, school.name),
     intro: settings.intro,
     closedMessage: settings.closed_message,
+    // The banner above the name and intro on the shop's home page (bannerSmallUrl for phones).
+    ...bannerOf(settings),
     viewer: {
       signedIn: Boolean(viewer.signedIn),
       name: viewer.name || null,

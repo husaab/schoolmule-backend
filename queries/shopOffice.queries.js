@@ -43,17 +43,18 @@ const shopOfficeQueries = {
   // ─── Reads ─────────────────────────────────────────────────────────
 
   /**
-   * Orders with their charge's facts and their lines (as JSON), newest
-   * first. $3 status, $4 a search pattern (ILIKE, already escaped), $5 an
-   * order number, $6 the cursor (order numbers below it), $7 how many,
-   * $8 order ids, $9 and $10 the days placed (school time). Any of $3 to $10
-   * may be null.
+   * Orders with their charge's facts, who made a counter order, and their
+   * lines (as JSON), newest first. $3 status, $4 a search pattern (ILIKE,
+   * already escaped), $5 an order number, $6 the cursor (order numbers below
+   * it), $7 how many, $8 order ids, $9 and $10 the days placed (school
+   * time), $11 the channel. Any of $3 to $11 may be null.
    */
   selectOrders: `
-    SELECT ${ORDER_COLUMNS}, ${CHARGE_FACTS},
+    SELECT ${ORDER_COLUMNS}, ${CHARGE_FACTS}, ${STAFF_NAME('pb')} AS placed_by_name,
            COALESCE(ol.lines, '[]'::json) AS lines
       FROM shop_orders o
       LEFT JOIN charges c ON c.charge_id = o.charge_id
+      LEFT JOIN users pb ON pb.user_id = o.placed_by
       LEFT JOIN LATERAL (
         SELECT json_agg(json_build_object(
                  'lineId', l.line_id, 'productId', l.product_id, 'variantId', l.variant_id, 'name', l.product_name,
@@ -75,6 +76,7 @@ const shopOfficeQueries = {
        AND ($8::uuid[] IS NULL OR o.order_id = ANY($8::uuid[]))
        AND ($9::date IS NULL OR ${PLACED_DAY} >= $9::date)
        AND ($10::date IS NULL OR ${PLACED_DAY} <= $10::date)
+       AND ($11::text IS NULL OR o.channel = $11)
      ORDER BY o.order_number DESC
      LIMIT $7
   `,
@@ -103,9 +105,9 @@ const shopOfficeQueries = {
      WHERE o.school = $1 AND o.livemode = $2 AND o.status = 'new' AND ${OFFICE_SEES}
   `,
 
-  /** One order the office sees, with its charge's facts, the shop's pickup note and the last card used. */
+  /** One order the office sees, with its charge's facts, the shop's pickup note, the last card used and who made a counter order. */
   selectOrder: `
-    SELECT ${ORDER_COLUMNS}, ${CHARGE_FACTS}, ss.pickup_note,
+    SELECT ${ORDER_COLUMNS}, ${CHARGE_FACTS}, ss.pickup_note, ${STAFF_NAME('pb')} AS placed_by_name,
            (SELECT jsonb_build_object('brand', p.card_brand, 'last4', p.card_last4)
               FROM charge_payments p
              WHERE p.charge_id = o.charge_id AND p.kind = 'card' AND p.status = 'succeeded'
@@ -113,6 +115,7 @@ const shopOfficeQueries = {
       FROM shop_orders o
       LEFT JOIN charges c ON c.charge_id = o.charge_id
       LEFT JOIN shop_settings ss ON ss.school = o.school
+      LEFT JOIN users pb ON pb.user_id = o.placed_by
      WHERE o.order_id = $1 AND o.school = $2 AND o.livemode = $3 AND ${OFFICE_SEES}
   `,
 
@@ -262,6 +265,101 @@ const shopOfficeQueries = {
       FROM shop_orders o WHERE o.order_id = $1
   `,
 
+  // ─── Hand out (shop.handout) ────────────────────────────────────────
+
+  /**
+   * Orders as the hand-out screen sees them: no money and no contact
+   * details, only what is handed over. The charge's facts are read only to
+   * say whether it is paid. `grades` is every grade on the order (the typed
+   * student's and each line's child's). Without $3 (one order): New or
+   * Ready orders only. $4 a grade, $5 pickup or send_home, $6 a search
+   * pattern (ILIKE, escaped), $7 an order number, $8 how many. Newest first.
+   */
+  selectHandoutOrders: `
+    SELECT o.order_id, o.order_number, o.created_at, o.status, o.fulfilment, o.student_name, o.student_grade, o.buyer_name,
+           o.charge_id, ${CHARGE_FACTS},
+           COALESCE(ol.lines, '[]'::json) AS lines, g.grades
+      FROM shop_orders o
+      LEFT JOIN charges c ON c.charge_id = o.charge_id
+      LEFT JOIN LATERAL (
+        SELECT json_agg(json_build_object(
+                 'lineId', l.line_id, 'name', l.product_name, 'sizeLabel', l.variant_label, 'imagePath', l.image_path,
+                 'quantity', l.quantity, 'handedOver', l.handed_over_qty,
+                 'studentId', l.student_id, 'studentName', l.student_name, 'studentGrade', st.grade::text
+               ) ORDER BY l.sort_order, l.line_id) AS lines
+          FROM shop_order_lines l
+          LEFT JOIN students_all st ON st.student_id = l.student_id
+         WHERE l.order_id = o.order_id
+      ) ol ON true
+      LEFT JOIN LATERAL (
+        SELECT COALESCE(array_agg(DISTINCT x.grade) FILTER (WHERE x.grade IS NOT NULL), '{}'::text[]) AS grades
+          FROM (SELECT NULLIF(TRIM(o.student_grade), '') AS grade
+                UNION ALL
+                SELECT NULLIF(TRIM(gs.grade::text), '')
+                  FROM shop_order_lines gl JOIN students_all gs ON gs.student_id = gl.student_id
+                 WHERE gl.order_id = o.order_id) x
+      ) g ON true
+     WHERE o.school = $1 AND o.livemode = $2 AND ${OFFICE_SEES}
+       AND (($3::uuid IS NOT NULL AND o.order_id = $3::uuid) OR ($3::uuid IS NULL AND o.status IN ('new','ready')))
+       AND ($4::text IS NULL OR $4::text = ANY(g.grades))
+       AND ($5::text IS NULL OR o.fulfilment = $5::text)
+       AND ($6::text IS NULL
+            OR ($7::int IS NOT NULL AND o.order_number = $7::int)
+            OR o.student_name ILIKE $6 OR o.buyer_name ILIKE $6
+            OR EXISTS (SELECT 1 FROM shop_order_lines ls WHERE ls.order_id = o.order_id AND ls.student_name ILIKE $6))
+     ORDER BY o.order_number DESC
+     LIMIT $8
+  `,
+
+  /** The grades that have an order waiting to be handed over (New or Ready), in this Stripe mode. */
+  selectHandoutGrades: `
+    SELECT DISTINCT x.grade
+      FROM shop_orders o
+      CROSS JOIN LATERAL (
+        SELECT NULLIF(TRIM(o.student_grade), '') AS grade
+        UNION ALL
+        SELECT NULLIF(TRIM(gs.grade::text), '')
+          FROM shop_order_lines gl JOIN students_all gs ON gs.student_id = gl.student_id
+         WHERE gl.order_id = o.order_id
+      ) x
+     WHERE o.school = $1 AND o.livemode = $2 AND o.status IN ('new','ready') AND x.grade IS NOT NULL
+  `,
+
+  /** The order's charge, to say whether it is paid (inside the hand-over, the order locked). */
+  selectChargeFacts: 'SELECT status, amount_cents, amount_paid_cents FROM charges WHERE charge_id = $1',
+
+  // ─── Counter sales ─────────────────────────────────────────────────
+
+  /** Students of the school by id (a counter order's lines), with their grade. */
+  selectStudentsByIds: `
+    SELECT s.student_id, s.name, s.grade::text AS grade
+      FROM students s
+     WHERE s.school = $1 AND s.student_id = ANY($2::uuid[])
+  `,
+
+  /**
+   * The guardians of these students, with a name when one is known: the
+   * linked parent accounts (their name and sign-in email, unless archived),
+   * the email and name on each link, then the mother and father on the
+   * student's record. Best first (rank).
+   */
+  selectGuardians: `
+    SELECT ps.student_id, ${STAFF_NAME('u')} AS name, LOWER(TRIM(u.email)) AS email, 1 AS rank, ps.created_at AS at
+      FROM parent_students ps JOIN users u ON u.user_id = ps.parent_id
+     WHERE ps.student_id = ANY($1::uuid[]) AND u.is_archived = false
+    UNION ALL
+    SELECT ps.student_id, NULLIF(TRIM(ps.parent_name), ''), LOWER(TRIM(ps.parent_email)), 2, ps.created_at
+      FROM parent_students ps
+     WHERE ps.student_id = ANY($1::uuid[])
+    UNION ALL
+    SELECT s.student_id, NULLIF(TRIM(s.mother_name), ''), LOWER(TRIM(s.mother_email)), 3, NULL
+      FROM students_all s WHERE s.student_id = ANY($1::uuid[])
+    UNION ALL
+    SELECT s.student_id, NULLIF(TRIM(s.father_name), ''), LOWER(TRIM(s.father_email)), 4, NULL
+      FROM students_all s WHERE s.student_id = ANY($1::uuid[])
+    ORDER BY 4, 5 NULLS LAST
+  `,
+
   // ─── The daily summary ─────────────────────────────────────────────
 
   /** Schools whose summary is due at $1: the daily summary chosen, 4 p.m. passed, none since. */
@@ -283,10 +381,13 @@ const shopOfficeQueries = {
        FOR UPDATE
   `,
 
-  /** Orders of this mode that reached the office from $3 to before $4 and aren't cancelled, by number. */
+  /**
+   * Orders of this mode that reached the office from $3 to before $4 and
+   * aren't cancelled, by number. Not counter orders: the office made those.
+   */
   selectSummaryOrders: `
     SELECT o.order_id FROM shop_orders o
-     WHERE o.school = $1 AND o.livemode = $2 AND ${OFFICE_SEES} AND o.status <> 'cancelled'
+     WHERE o.school = $1 AND o.livemode = $2 AND ${OFFICE_SEES} AND o.status <> 'cancelled' AND o.channel <> 'counter'
        AND ${REACHED_AT} >= $3::timestamptz AND ${REACHED_AT} < $4::timestamptz
      ORDER BY o.order_number
   `,

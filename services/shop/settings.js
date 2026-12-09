@@ -12,9 +12,12 @@
 //   - While it is open and cards can't be taken, paying at the office can't
 //     be turned off (NO_WAY_TO_PAY).
 //   - The extra addresses told about new orders are lower-cased and deduped.
+//   - The low mark (low_stock_at, 1 to 50) is the office's "low" everywhere
+//     and the low-stock email's; families' "Only 2 left" keeps its fixed 3.
 
 const QRCode = require('qrcode');
 const db = require('../../config/database');
+const imageStore = require('./imageStore');
 const q = require('../../queries/shop.queries');
 const orderQueries = require('../../queries/shopOrders.queries');
 const officeQ = require('../../queries/shopOffice.queries');
@@ -48,6 +51,23 @@ const DEFAULTS = Object.freeze({
   notify_mode: 'each',
   notify_extra_emails: [],
   tax_mode: 'added',
+  banner_path: null,
+  banner_small_path: null,
+  low_stock_alerts: true,
+  low_stock_at: 3,
+});
+
+const LOW_STOCK_MIN = 1;
+const LOW_STOCK_MAX = 50;
+const LOW_STOCK_AT = 'Choose a number from 1 to 50.';
+
+/** The school's low mark: a size with this many or fewer left is low (the office's call-outs and the low-stock email). */
+const lowMarkOf = (row) => (Number.isInteger(row?.low_stock_at) ? row.low_stock_at : DEFAULTS.low_stock_at);
+
+/** The banner's two public URLs (null without one). */
+const bannerOf = (row) => ({
+  bannerUrl: imageStore.publicUrl(row?.banner_path || null),
+  bannerSmallUrl: imageStore.publicUrl(row?.banner_small_path || null),
 });
 
 /** The shop's public page, '/<school link name>/shop' (null for a school without a link name). */
@@ -90,6 +110,9 @@ function toSettings(row, { schoolName, slug, canTakeCards, taxRates, productsOnS
     notifyMode: row.notify_mode,
     notifyExtraEmails: row.notify_extra_emails || [],
     taxMode: row.tax_mode,
+    ...bannerOf(row),
+    lowStockAlerts: row.low_stock_alerts !== false,
+    lowStockAt: lowMarkOf(row),
     canTakeCards,
     taxRates: taxRates.filter((r) => !r.archived).map(({ taxRateId, name, rateMilli }) => ({ taxRateId, name, rateMilli })),
     shopPath: shopPathOf(slug),
@@ -160,6 +183,13 @@ function normalize(body = {}) {
   if (has(body, 'notifyMode')) out.notify_mode = oneOf(body.notifyMode, ['each', 'daily'], 'Choose an email for every order or a daily summary.');
   if (has(body, 'notifyExtraEmails')) out.notify_extra_emails = cleanEmails(body.notifyExtraEmails);
   if (has(body, 'taxMode')) out.tax_mode = oneOf(body.taxMode, ['added', 'included'], 'Choose whether tax is added on top or included in the prices.');
+  if (has(body, 'lowStockAlerts')) out.low_stock_alerts = yesNo(body.lowStockAlerts, 'Say whether to email you when a size is running low.');
+  if (has(body, 'lowStockAt')) {
+    if (!Number.isInteger(body.lowStockAt) || body.lowStockAt < LOW_STOCK_MIN || body.lowStockAt > LOW_STOCK_MAX) {
+      throw new ShopError(400, LOW_STOCK_AT);
+    }
+    out.low_stock_at = body.lowStockAt;
+  }
   return out;
 }
 
@@ -190,7 +220,7 @@ async function update({ school, body, user }) {
     await tx.query(q.updateSettings, [
       school, next.name, next.intro, next.closed_message, next.who_can_order, next.offer_pickup, next.offer_send_home,
       next.pickup_note, next.allow_offline, next.hold_days, next.notify_mode, next.notify_extra_emails, next.tax_mode,
-      user?.userId || null, next.is_open,
+      user?.userId || null, next.is_open, next.low_stock_alerts, next.low_stock_at,
     ]);
     // The daily summary starts now: the orders before it were emailed one by one.
     if (current.notify_mode !== 'daily' && next.notify_mode === 'daily') await tx.query(officeQ.startSummaries, [school]);
@@ -214,5 +244,6 @@ async function qr(school) {
 }
 
 module.exports = {
-  load, update, payContext, normalize, link, qr, shopPathOf, displayNameOf, siteUrl, DEFAULTS, CANT_OPEN, NO_WAY_TO_PAY, NO_LINK,
+  load, update, payContext, normalize, link, qr, shopPathOf, displayNameOf, siteUrl, lowMarkOf, bannerOf,
+  DEFAULTS, CANT_OPEN, NO_WAY_TO_PAY, NO_LINK, LOW_STOCK_AT,
 };

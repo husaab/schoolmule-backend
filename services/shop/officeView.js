@@ -2,8 +2,9 @@
 //
 // How the office sees a shop order (slice 3): ShopOrderRow (the Orders
 // list), ShopOrderDetail (one order, with its history as ready sentences and
-// what the panel offers), PackingSlip, and the labels the CSVs use. Pure:
-// every function shapes rows the queries already read.
+// what the panel offers), PackingSlip, and the labels the CSVs use; and
+// HandoutOrder (slice 5, the hand-out screen: no money, no contact details,
+// no notes). Pure: every function shapes rows the queries already read.
 //
 // Whether an order is paid is never stored on it: it is read from its
 // charge. A waived charge reads as paid (a waiver is for Finance only), and
@@ -12,6 +13,7 @@
 
 const tax = require('../payments/tax');
 const { formatCents } = require('../payments/paymentField');
+const { canPayOnline } = require('../payments/chargeStatus');
 const imageStore = require('./imageStore');
 
 const PAYMENT_OF = Object.freeze({
@@ -105,6 +107,9 @@ function toRow(row, lines = row.lines || []) {
     totalCents: row.total_cents,
     balanceCents: balanceOf(row),
     holdUntil: row.method === 'office' && row.status !== 'cancelled' && payment === 'to_pay' ? row.hold_until : null,
+    // Made at the counter by the office (and by whom), or placed online.
+    channel: row.channel === 'counter' ? 'counter' : 'online',
+    placedBy: row.channel === 'counter' ? row.placed_by_name || null : null,
   };
 }
 
@@ -135,6 +140,9 @@ function historyText(e, order) {
   const by = e.by_name ? ` by ${e.by_name}` : '';
   switch (e.kind) {
     case 'placed':
+      if (d.channel === 'counter') {
+        return [`Made at the counter${by}`, `${items(d.items || 0)}, ${formatCents(d.totalCents ?? order.total_cents)}`].join(' · ');
+      }
       return [`Placed by ${order.buyer_name}`, `${items(d.items || 0)}, ${formatCents(d.totalCents ?? order.total_cents)}`,
         d.method === 'card' ? 'paying by card' : 'to pay at the office'].join(' · ');
     case 'paid':
@@ -177,28 +185,36 @@ const toHistory = (events, order) => events
   .map((e) => ({ kind: e.kind, text: historyText(e, order), at: e.created_at, by: e.by_name || null }))
   .filter((h) => h.text);
 
-/** What the order panel offers. */
-function canOf(row, balance) {
+/** Can the family pay what is left by card now? `cards`: the school takes card payments in this mode. */
+function payableByCard(row, { cards = false } = {}) {
+  if (!cards || row.status === 'cancelled' || !row.charge_id || !row.charge_status) return false;
+  return canPayOnline({ amountCents: row.charge_amount_cents, amountPaidCents: row.charge_paid_cents, status: row.charge_status });
+}
+
+/** What the order panel offers. `cards`: the school takes card payments now (payByCard, the QR code and link). */
+function canOf(row, balance, { cards = false } = {}) {
   const open = row.status !== 'cancelled';
+  const email = Boolean(row.buyer_email);
   return {
     ready: row.status === 'new',
     backToNew: row.status === 'ready',
     handOver: ['new', 'ready', 'handed_over'].includes(row.status),
     cancel: open && nothingPaid(row),
     recordPayment: open && row.method === 'office' && Boolean(row.charge_id) && balance > 0,
-    resendReceived: open && Boolean(row.charge_id),
-    resendReady: ['ready', 'handed_over'].includes(row.status) && Boolean(row.ready_at),
+    resendReceived: open && Boolean(row.charge_id) && email,
+    resendReady: ['ready', 'handed_over'].includes(row.status) && Boolean(row.ready_at) && email,
+    payByCard: payableByCard(row, { cards }),
   };
 }
 
-/** ShopOrderDetail from selectOrder, selectLines and selectHistory. */
-function toDetail(row, lineRows, events) {
+/** ShopOrderDetail from selectOrder, selectLines and selectHistory. `cards`: the school takes card payments now. */
+function toDetail(row, lineRows, events, { cards = false } = {}) {
   const camel = lineRows.map(camelLine);
   const base = toRow(row, camel);
   const cancelled = row.status === 'cancelled';
   return {
     ...base,
-    buyerEmail: row.buyer_email,
+    buyerEmail: row.buyer_email || null,
     buyerPhone: row.buyer_phone || null,
     studentName: row.student_name || null,
     studentGrade: row.student_grade || null,
@@ -228,7 +244,53 @@ function toDetail(row, lineRows, events) {
       canSwap: !cancelled && (l.handed_over_qty || 0) === 0 && l.other_sizes > 0,
     })),
     history: toHistory(events, row),
-    can: canOf(row, base.balanceCents),
+    can: canOf(row, base.balanceCents, { cards }),
+  };
+}
+
+// ─── Hand out (slice 5) ──────────────────────────────────────────────
+
+/** "Noor Haddad" (one child), "Noor · Zayd" (several, first names), the typed student, else the buyer. */
+function handoutWho(row, lines) {
+  if (row.student_name) return row.student_name;
+  const children = childrenOf(lines);
+  if (children.length === 1) return children[0].name;
+  if (children.length > 1) return children.map((c) => String(c.name).trim().split(/\s+/)[0]).join(' · ');
+  return row.buyer_name || '';
+}
+
+/** Every grade on the order, JK and SK first, then numbers. */
+const gradesOf = (grades) => [...new Set((grades || []).map((g) => String(g).trim()).filter(Boolean))]
+  .sort((a, b) => gradeRank(a) - gradeRank(b) || a.localeCompare(b));
+
+/**
+ * HandoutOrder from a selectHandoutOrders row: what is handed over and to
+ * whom, and whether it is paid. Never prices, totals, the buyer's email or
+ * phone, or the family's or the office's notes.
+ */
+function toHandout(row) {
+  const lines = row.lines || [];
+  return {
+    orderId: row.order_id,
+    orderNumber: row.order_number,
+    placedAt: row.created_at,
+    status: row.status,
+    fulfilment: row.fulfilment,
+    forWhom: handoutWho(row, lines),
+    grades: gradesOf(row.grades),
+    paid: Boolean(row.charge_status) && balanceOf(row) === 0,
+    itemCount: lines.reduce((n, l) => n + l.quantity, 0),
+    handedOverCount: lines.reduce((n, l) => n + (l.handedOver || 0), 0),
+    lines: lines.map((l) => ({
+      lineId: l.lineId,
+      name: l.name,
+      sizeLabel: l.sizeLabel || null,
+      thumbUrl: imageStore.publicUrl(l.imagePath || null),
+      quantity: l.quantity,
+      handedOver: l.handedOver || 0,
+      studentName: l.studentName || null,
+      studentGrade: l.studentGrade || null,
+    })),
   };
 }
 
@@ -259,6 +321,8 @@ function toSlip(row) {
     payment: paymentOf(row),
     balanceCents: balanceOf(row),
     note: row.note || null,
+    channel: row.channel === 'counter' ? 'counter' : 'online',
+    placedBy: row.channel === 'counter' ? row.placed_by_name || null : null,
     lines: lines.map((l) => ({
       name: l.name, sizeLabel: l.sizeLabel || null, quantity: l.quantity, handedOver: l.handedOver || 0, studentName: l.studentName || null,
     })),
@@ -292,9 +356,13 @@ module.exports = {
   toHistory,
   historyText,
   canOf,
+  payableByCard,
   toSlip,
   sortSlips,
   gradeRank,
+  toHandout,
+  handoutWho,
+  gradesOf,
   camelLine,
   STATUS_LABELS,
   PAYMENT_LABELS,

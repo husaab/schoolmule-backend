@@ -15,6 +15,7 @@
 //   - A search matches the order number (1042 or #1042), the buyer's name
 //     or email, and a student's name.
 //   - Dates are days in school time (America/Toronto), YYYY-MM-DD.
+//   - A size is "low" at the school's own mark (shop_settings.low_stock_at).
 
 const db = require('../../config/database');
 const officeQ = require('../../queries/shopOffice.queries');
@@ -22,7 +23,7 @@ const shopQueries = require('../../queries/shop.queries');
 const charges = require('../payments/charges');
 const { formatCents } = require('../payments/paymentField');
 const view = require('./officeView');
-const { DEFAULTS, displayNameOf } = require('./settings');
+const { DEFAULTS, displayNameOf, lowMarkOf } = require('./settings');
 const { ShopError, isUuid, torontoDate } = require('./common');
 
 const PAGE = 50;
@@ -32,7 +33,7 @@ const MAX_EXPORT = 10000;
 const STATUSES = ['new', 'ready', 'handed_over', 'cancelled'];
 const NOT_FOUND = 'Order not found';
 const LINE_NOT_FOUND = "That item isn't on this order.";
-const LOW_STOCK_MAX = 3;
+const CHANNELS = ['online', 'counter'];
 
 /** The Stripe mode this server works in (the ledger's rule): without a key, test mode. */
 const livemodeOf = () => {
@@ -41,6 +42,7 @@ const livemodeOf = () => {
 };
 
 const statusOf = (value) => (STATUSES.includes(value) ? value : null);
+const channelOf = (value) => (CHANNELS.includes(value) ? value : null);
 
 /** A search as typed: an ILIKE pattern (wildcards escaped) and, when it reads as one, an order number. */
 function searchOf(raw) {
@@ -75,16 +77,16 @@ function checkOrder(from, to) {
 
 /** selectOrders' parameters, in order. */
 const orderArgs = (school, {
-  status = null, search = {}, before = null, limit = PAGE, ids = null, from = null, to = null, livemode = livemodeOf(),
-}) => [school, livemode, status, search.pattern || null, search.number ?? null, before, limit, ids, from, to];
+  status = null, search = {}, before = null, limit = PAGE, ids = null, from = null, to = null, livemode = livemodeOf(), channel = null,
+}) => [school, livemode, status, search.pattern || null, search.number ?? null, before, limit, ids, from, to, channel];
 
-/** GET /api/shop/orders?status&q&before */
+/** GET /api/shop/orders?status&q&before&channel */
 async function list(school, query = {}) {
   const livemode = livemodeOf();
   const before = /^\d{1,9}$/.test(String(query.before || '')) ? Number(query.before) : null;
   const [{ rows }, { rows: [ov] }] = await Promise.all([
     db.query(officeQ.selectOrders, orderArgs(school, {
-      status: statusOf(query.status), search: searchOf(query.q), before, limit: PAGE + 1, livemode,
+      status: statusOf(query.status), search: searchOf(query.q), before, limit: PAGE + 1, livemode, channel: channelOf(query.channel),
     })),
     db.query(officeQ.selectOverview, [school, livemode]),
   ]);
@@ -118,15 +120,24 @@ async function orderAndLines(school, orderId, livemode = livemodeOf()) {
 /** GET /api/shop/orders/:orderId: ShopOrderDetail. */
 async function detail(school, orderId) {
   const { row, lines } = await orderAndLines(school, orderId);
-  const { rows: events } = await db.query(officeQ.selectHistory, [orderId]);
-  return view.toDetail(row, lines, events);
+  const [{ rows: events }, { online }] = await Promise.all([
+    db.query(officeQ.selectHistory, [orderId]),
+    charges.availability(school),
+  ]);
+  return view.toDetail(row, lines, events, { cards: online });
 }
 
-/** A size's stock for a swap of `needed`: in, low (1 to 3 left) or out (fewer than needed). */
-function swapStock(stockQty, needed) {
+/** The school's low mark (a size with this many or fewer left is low). */
+async function lowMark(school, conn = db) {
+  const { rows: [row] } = await conn.query(shopQueries.selectSettings, [school]);
+  return lowMarkOf(row || DEFAULTS);
+}
+
+/** A size's stock for a swap of `needed`: in, low (the school's mark or fewer left) or out (fewer than needed). */
+function swapStock(stockQty, needed, mark = DEFAULTS.low_stock_at) {
   if (stockQty == null) return 'in';
   if (stockQty < needed || stockQty <= 0) return 'out';
-  return stockQty <= LOW_STOCK_MAX ? 'low' : 'in';
+  return stockQty <= mark ? 'low' : 'in';
 }
 
 /** GET /api/shop/orders/:orderId/swap-options/:lineId: the product's other sizes, each with whether it can be chosen. */
@@ -135,12 +146,15 @@ async function swapOptions(school, orderId, lineId) {
   const line = isUuid(lineId) ? lines.find((l) => l.line_id === lineId.toLowerCase()) : null;
   if (!line) throw new ShopError(404, LINE_NOT_FOUND);
   if (!line.product_id) return { options: [] };
-  const { rows } = await db.query(officeQ.selectSwapOptions, [line.product_id, line.variant_id, school]);
+  const [{ rows }, mark] = await Promise.all([
+    db.query(officeQ.selectSwapOptions, [line.product_id, line.variant_id, school]),
+    lowMark(school),
+  ]);
   return {
     options: rows.map((v) => ({
       variantId: v.variant_id,
       label: v.label,
-      stock: swapStock(v.stock_qty, line.quantity),
+      stock: swapStock(v.stock_qty, line.quantity, mark),
       left: v.stock_qty ?? null,
       samePrice: v.price_cents != null && v.price_cents === line.unit_price_cents,
     })),
@@ -193,6 +207,7 @@ const placedDay = (value) => new Date(value).toLocaleDateString('en-CA', { timeZ
 const ORDER_HEADER = [
   'Order', 'Placed', 'Status', 'Payment', 'Buyer', 'Email', 'Phone', 'For', 'Item', 'Size', 'Quantity', 'Handed over',
   'Unit price', 'Amount', 'Student', 'Grade', 'Getting it', 'Order total', 'Still owed', 'Family note', 'Office note',
+  'Placed at', 'Placed by',
 ];
 
 /** GET /api/shop/orders.csv?status&q&from&to: one row per order line. */
@@ -201,7 +216,7 @@ async function ordersCsv(school, query = {}) {
   const to = dayParam(query.to, 'end');
   checkOrder(from, to);
   const { rows } = await db.query(officeQ.selectOrders, orderArgs(school, {
-    status: statusOf(query.status), search: searchOf(query.q), from, to, limit: MAX_EXPORT,
+    status: statusOf(query.status), search: searchOf(query.q), from, to, limit: MAX_EXPORT, channel: channelOf(query.channel),
   }));
   const out = [ORDER_HEADER];
   for (const r of rows) {
@@ -229,6 +244,8 @@ async function ordersCsv(school, query = {}) {
         row.balanceCents ? formatCents(row.balanceCents) : '',
         r.note || '',
         r.office_note || '',
+        row.channel === 'counter' ? 'Counter' : 'Online',
+        row.placedBy || '',
       ]);
     }
   }
@@ -294,6 +311,7 @@ module.exports = {
   itemTotalsCsv,
   newOrders,
   livemodeOf,
+  lowMark,
   searchOf,
   dayParam,
   rangeOf,
