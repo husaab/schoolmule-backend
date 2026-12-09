@@ -8,8 +8,9 @@
 // the office's screens (products, the editor with a photo upload, stock,
 // settings with the switch and links, orders, one order, slips, totals, the
 // poster), a refund from Finance → Payments, the hand-out screen on a phone
-// (someone with only "Hand out shop orders") and the counter's New order
-// screen. Everyone signs in through the real sign-in page.
+// (someone with only "Hand out shop orders"), the counter's New order
+// screen, and (slice 6) a product in sizes and colours bought on a phone.
+// Everyone signs in through the real sign-in page.
 //
 //   node qa/shop/check-browser.js
 //
@@ -207,8 +208,17 @@ async function setUp() {
     ],
   });
   const agenda = await fixtures.makeProduct(api, { name: NAME('Agenda'), priceCents: 1200, variants: [{ label: 'One size', priceCents: null, stockQty: 40, hidden: false }], extra: { whoCanOrder: 'families', maxPerOrder: 3 }, colour: '#f2a516' });
-  state.products.push(polo.productId, agenda.productId);
-  Object.assign(state, { polo, agenda });
+  // Slice 6: two options; Youth M in White is sold out, so White can't be chosen once Youth M is.
+  const colours = await fixtures.makeProduct(api, {
+    name: NAME('Polo in colours'), priceCents: 2800, taxRateId: TAX.taxRateId, colour: '#2bb3a0',
+    options: [{ name: 'Size', values: ['Youth S', 'Youth M'] }, { name: 'Colour', values: ['Navy', 'White'] }],
+    variants: [
+      { optionValues: ['Youth S', 'Navy'], stockQty: 10 }, { optionValues: ['Youth S', 'White'], stockQty: 10 },
+      { optionValues: ['Youth M', 'Navy'], stockQty: 10 }, { optionValues: ['Youth M', 'White'], stockQty: 0 },
+    ],
+  });
+  state.products.push(polo.productId, agenda.productId, colours.productId);
+  Object.assign(state, { polo, agenda, colours });
   await api.ok('PUT', '/shop/settings', {
     as: 'admin',
     body: { offerPickup: true, offerSendHome: true, allowOffline: true, whoCanOrder: 'anyone', notifyMode: 'each', pickupNote: 'Pick up at the front office, 8 to 4.', closedMessage: 'Back in September.', isOpen: true },
@@ -456,10 +466,11 @@ async function officeScreens(browser) {
       expect(refused, 'no "Use a JPEG, PNG or WebP photo." for the text file');
       return `2 photos shown; "${refused}"`;
     }],
-    ['Sizes from a preset with stock, then Save and put on sale', async () => {
+    ['Options and stock: sizes from a preset with stock, then Save and put on sale', async () => {
+      // Slice 6: "No options" or "It comes in choices" (before it: "One size" or "It comes in sizes").
       await page.evaluate(() => {
         const el = [...document.querySelectorAll('[role="radiogroup"] label, [role="radiogroup"] [role="radio"], [role="radiogroup"] input')]
-          .find((x) => /sizes/i.test(x.textContent || x.parentElement.textContent) && !/One size/.test(x.textContent || x.parentElement.textContent));
+          .find((x) => /choices|sizes/i.test(x.textContent || x.parentElement.textContent) && !/One size|No options/.test(x.textContent || x.parentElement.textContent));
         (el.querySelector?.('input') || el).click();
       });
       await pause(500);
@@ -776,6 +787,73 @@ async function counterSale(browser) {
   await context.close();
 }
 
+/** Presses the visible, enabled choice (a button or radio) whose words start with `label`; answers whether it could be. */
+const choose = (page, label) => page.evaluate((t) => {
+  const el = [...document.querySelectorAll('main button, main [role="radio"], main label')]
+    .filter((x) => x.offsetParent !== null)
+    .find((x) => (x.getAttribute('aria-label') || x.textContent.trim()).startsWith(t));
+  if (!el) return 'missing';
+  if (el.disabled || el.getAttribute('aria-disabled') === 'true') return 'off';
+  el.click();
+  return 'pressed';
+}, label);
+
+async function twoOptions(browser) {
+  const context = await browser.createBrowserContext();
+  const page = await guardedPage(context, PHONE, 'guest');
+  const { colours } = state;
+  await flow('I. A product in sizes and colours, bought on a phone (slice 6)', page, [
+    ['A row of choices per option; a choice with nothing left is greyed; Add to cart waits for every option', async () => {
+      await page.goto(`${SHOP}/${colours.productId}`, { waitUntil: 'networkidle2', timeout: LONG });
+      // The option names are drawn in capitals, so the page's text says "COLOUR".
+      await waitText(page, /Colour/i, { timeout: LONG });
+      const t = await text(page, 'main');
+      expect(/Size/i.test(t) && /Colour/i.test(t) && /Youth M/.test(t) && /White/.test(t), 'the two rows of choices are missing');
+      expectChosen(await choose(page, 'Youth M'), 'Youth M');
+      await pause(400);
+      // A choice that can't be had with the others is greyed and says why to a screen reader. It can
+      // still be tapped when it exists with other choices (tapping it clears the one in its way).
+      const white = await page.evaluate(() => {
+        const el = [...document.querySelectorAll('main [role="radio"]')].find((x) => x.textContent.trim().startsWith('White'));
+        if (!el) return 'missing';
+        if (el.disabled || el.getAttribute('aria-disabled') === 'true') return 'greyed';
+        return /\((sold out|not with your other choices)\)/.test(el.textContent) ? 'greyed' : 'open';
+      });
+      expect(white === 'greyed', `White with Youth M (sold out) is "${white}", not greyed`);
+      const asks = await text(page, 'main');
+      expect(/Choose a colou?r/i.test(asks), 'Add to cart doesn\'t ask for a colour');
+      expectChosen(await choose(page, 'Navy'), 'Navy');
+      await press(page, 'Add to cart');
+      await waitText(page, /View cart/, { timeout: 20000 });
+      return 'Youth M, then Navy';
+    }],
+    ['The cart shows the combination; checkout at the office; the order line says "Youth M / Navy"', async () => {
+      await press(page, 'View cart');
+      await page.waitForFunction(() => /\/shop\/cart/.test(location.pathname) && /Total/.test(document.body.innerText), { timeout: LONG });
+      expect(/Youth M \/ Navy/.test(await text(page)), 'the cart doesn\'t show "Youth M / Navy"');
+      await press(page, 'Checkout');
+      await page.waitForFunction(() => /Place order/.test(document.body.innerText), { timeout: LONG });
+      await page.type('#co-name', 'Colour Guest');
+      await page.type('#co-email', 'colour.guest@example.com');
+      await page.type('#co-student', 'Sam Colour');
+      await press(page, 'Pick up at the office');
+      await press(page, 'Pay at the office');
+      await press(page, 'Place order');
+      await page.waitForFunction(() => /^\/pay\//.test(location.pathname), { timeout: 90000 });
+      await waitText(page, /Order #\d+/, { timeout: 90000 });
+      const token = (await page.evaluate(() => location.pathname)).split('/').pop();
+      const { rows: [line] } = await db.query('SELECT l.variant_label FROM shop_order_lines l JOIN shop_orders o ON o.order_id = l.order_id WHERE o.public_token = $1', [token]);
+      expect(line && line.variant_label === 'Youth M / Navy', `the order line says "${line && line.variant_label}"`);
+      return `${(await text(page)).match(/Order #\d+/)[0]}: ${line.variant_label}`;
+    }],
+  ]);
+  await context.close();
+}
+
+function expectChosen(result, label) {
+  expect(result === 'pressed', `the choice "${label}" is ${result}`);
+}
+
 async function cleanUp() {
   for (const id of state.products) await api.call('POST', `/shop/products/${id}/status`, { body: { status: 'archived' }, as: 'admin' }).catch(() => {});
   const b = state.settingsBefore;
@@ -802,7 +880,12 @@ async function main() {
     await db.end();
     process.exit(2);
   }
-  for (const f of [guestCard, guestOffice, parent, officeScreens, refund, teacher, handoutDoor, counterSale]) {
+  // `node qa/shop/check-browser.js G I` runs only those flows (by their letter), to try one again.
+  // E (the refund) needs A's card order, so ask for both: `A E`.
+  const flows = { A: guestCard, B: guestOffice, C: parent, D: officeScreens, E: refund, F: teacher, G: handoutDoor, H: counterSale, I: twoOptions };
+  const asked = process.argv.slice(2).map((a) => a.toUpperCase()).filter((a) => flows[a]);
+  for (const [letter, f] of Object.entries(flows)) {
+    if (asked.length && !asked.includes(letter)) continue;
     try {
       await f(browser);
     } catch (error) {

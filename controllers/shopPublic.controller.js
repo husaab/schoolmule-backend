@@ -96,16 +96,28 @@ const getShop = async (req, res) => {
   }
 };
 
-/** POST /api/shop/public/:schoolSlug/quote { items }: ShopQuote. Works in a staff preview of a closed shop. */
+/**
+ * POST /api/shop/public/:schoolSlug/quote { items: [{ variantId, quantity, studentId? }] }:
+ * ShopQuote. Works in a staff preview of a closed shop. Each line's child is
+ * worked out as the order will (a parent's one child, the child named), so
+ * the lines and totals are the order's; a child that isn't the parent's is
+ * the line's CHOOSE_CHILD here, where the order refuses it.
+ */
 const quote = async (req, res) => {
   try {
     const school = await schoolOf(req.params.schoolSlug);
-    const [{ viewer }, settings] = await Promise.all([viewerOf(req, school.school_code), storefront.settingsOf(school.school_code)]);
+    const [{ parent, children, viewer }, settings] = await Promise.all([viewerOf(req, school.school_code), storefront.settingsOf(school.school_code)]);
     if (!settings.is_open && !(await isShopStaff(req, school.school_code))) {
       throw new ShopError(403, orders.MESSAGES.closed, 'SHOP_CLOSED');
     }
-    const items = pricing.cleanItems((req.body || {}).items ?? []);
-    const { quote: data } = await pricing.priceCart(db, { school: school.school_code, settings, viewer, items });
+    const signedIn = Boolean(viewer.signedIn);
+    const items = pricing.mergeByChild(pricing.resolveChildren(pricing.cleanItems((req.body || {}).items ?? [], { withStudents: true }), {
+      parent: signedIn ? parent : null, children: signedIn ? children : [],
+    }));
+    const family = signedIn ? { parentId: parent.userId, children } : null;
+    const { quote: data } = await pricing.priceCart(db, {
+      school: school.school_code, settings, viewer, items, family,
+    });
     return res.status(200).json({ status: 'success', data });
   } catch (error) {
     return fail(res, error, 'quote');

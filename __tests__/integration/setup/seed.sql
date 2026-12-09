@@ -3400,3 +3400,14 @@ ALTER TABLE shop_settings ADD COLUMN IF NOT EXISTS low_stock_at INTEGER NOT NULL
 ALTER TABLE shop_orders ADD COLUMN IF NOT EXISTS channel VARCHAR(10) NOT NULL DEFAULT 'online' CHECK (channel IN ('online','counter'));
 ALTER TABLE shop_orders ADD COLUMN IF NOT EXISTS placed_by UUID REFERENCES users(user_id) ON DELETE SET NULL;
 ALTER TABLE shop_orders ALTER COLUMN buyer_email DROP NOT NULL;
+
+-- Shop: options, and limits on who can buy (shop_options_migration.sql; its
+-- backfill has nothing to do on an empty schema).
+ALTER TABLE shop_products ADD COLUMN IF NOT EXISTS options JSONB NOT NULL DEFAULT '[]';
+ALTER TABLE shop_variants ADD COLUMN IF NOT EXISTS option_values TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE shop_product_images ADD COLUMN IF NOT EXISTS option_index INTEGER;
+ALTER TABLE shop_product_images ADD COLUMN IF NOT EXISTS option_value TEXT;
+ALTER TABLE shop_products ADD COLUMN IF NOT EXISTS grades TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE shop_products ADD COLUMN IF NOT EXISTS limit_qty INTEGER CHECK (limit_qty IS NULL OR limit_qty BETWEEN 1 AND 99);
+ALTER TABLE shop_products ADD COLUMN IF NOT EXISTS limit_per VARCHAR(10) CHECK (limit_per IS NULL OR limit_per IN ('student','family'));
+CREATE INDEX IF NOT EXISTS idx_shop_orders_parent ON shop_orders (parent_user_id, school, livemode) WHERE parent_user_id IS NOT NULL;

@@ -14,12 +14,13 @@ const PRODUCT_SELECT = `
   SELECT p.product_id, p.name, p.description, p.category_id, c.name AS category_name, p.status, p.price_cents,
          p.tax_rate_id, t.name AS tax_name, t.rate_milli AS tax_rate_milli, (t.archived_at IS NOT NULL) AS tax_archived,
          p.who_can_order, p.has_sizes, p.max_per_order, to_char(p.order_by, 'YYYY-MM-DD') AS order_by,
-         p.availability_note, p.sort_order, p.created_at, p.updated_at
+         p.availability_note, p.sort_order, p.created_at, p.updated_at,
+         p.options, p.grades, p.limit_qty, p.limit_per
     FROM shop_products p
     LEFT JOIN shop_categories c ON c.category_id = p.category_id AND c.school = p.school
     LEFT JOIN tax_rates t ON t.tax_rate_id = p.tax_rate_id AND t.school = p.school`;
 
-const VARIANT_COLUMNS = 'variant_id, product_id, label, price_cents, stock_qty, is_hidden, sort_order';
+const VARIANT_COLUMNS = 'variant_id, product_id, label, price_cents, stock_qty, is_hidden, sort_order, option_values';
 const VARIANT_ORDER = 'sort_order, created_at, variant_id';
 
 const shopQueries = {
@@ -123,7 +124,7 @@ const shopQueries = {
   /** The product row, locked for an edit. */
   lockProduct: `
     SELECT product_id, name, description, category_id, status, price_cents, tax_rate_id, who_can_order, has_sizes,
-           max_per_order, to_char(order_by, 'YYYY-MM-DD') AS order_by, availability_note
+           max_per_order, to_char(order_by, 'YYYY-MM-DD') AS order_by, availability_note, options, grades, limit_qty, limit_per
       FROM shop_products
      WHERE product_id = $1 AND school = $2
        FOR UPDATE
@@ -141,32 +142,38 @@ const shopQueries = {
   updateProduct: `
     UPDATE shop_products
        SET name = $3, description = $4, category_id = $5, price_cents = $6, tax_rate_id = $7, who_can_order = $8,
-           max_per_order = $9, order_by = $10::date, availability_note = $11, updated_at = now()
+           max_per_order = $9, order_by = $10::date, availability_note = $11, grades = $12::text[], limit_qty = $13,
+           limit_per = $14, updated_at = now()
      WHERE product_id = $1 AND school = $2
   `,
 
   setProductStatus: 'UPDATE shop_products SET status = $3, updated_at = now() WHERE product_id = $1 AND school = $2',
 
-  setHasSizes: 'UPDATE shop_products SET has_sizes = $2, updated_at = now() WHERE product_id = $1',
+  /** The product's options ($2, jsonb) and has_sizes, kept true exactly when it has options. */
+  setOptions: `
+    UPDATE shop_products SET options = $2::jsonb, has_sizes = jsonb_array_length($2::jsonb) > 0, updated_at = now()
+     WHERE product_id = $1
+  `,
 
   touchProduct: 'UPDATE shop_products SET updated_at = now() WHERE product_id = $1',
 
   /** A new draft with the same details, placed last. */
   duplicateProduct: `
     INSERT INTO shop_products (school, category_id, name, description, status, price_cents, tax_rate_id, who_can_order,
-                               has_sizes, max_per_order, order_by, availability_note, sort_order, created_by)
+                               has_sizes, max_per_order, order_by, availability_note, options, grades, limit_qty, limit_per,
+                               sort_order, created_by)
     SELECT school, category_id, $3, description, 'draft', price_cents, tax_rate_id, who_can_order,
-           has_sizes, max_per_order, order_by, availability_note,
+           has_sizes, max_per_order, order_by, availability_note, options, grades, limit_qty, limit_per,
            (SELECT COALESCE(MAX(sort_order) + 1, 0) FROM shop_products WHERE school = $2), $4
       FROM shop_products
      WHERE product_id = $1 AND school = $2
     RETURNING product_id
   `,
 
-  /** The sizes and their prices; the copy's stock isn't counted. */
+  /** The combinations and their prices; the copy's stock isn't counted. */
   duplicateVariants: `
-    INSERT INTO shop_variants (product_id, label, price_cents, stock_qty, is_hidden, sort_order)
-    SELECT $2, label, price_cents, NULL, is_hidden, sort_order FROM shop_variants WHERE product_id = $1
+    INSERT INTO shop_variants (product_id, label, price_cents, stock_qty, is_hidden, sort_order, option_values)
+    SELECT $2, label, price_cents, NULL, is_hidden, sort_order, option_values FROM shop_variants WHERE product_id = $1
   `,
 
   deleteProduct: 'DELETE FROM shop_products WHERE product_id = $1 AND school = $2 RETURNING product_id',
@@ -180,7 +187,7 @@ const shopQueries = {
      WHERE p.product_id = o.id AND p.school = $1
   `,
 
-  // ─── Variants (sizes) ──────────────────────────────────────────────
+  // ─── Variants (combinations; sizes before slice 6) ─────────────────
 
   selectVariantsOf: `
     SELECT ${VARIANT_COLUMNS} FROM shop_variants WHERE product_id = ANY($1::uuid[]) ORDER BY product_id, ${VARIANT_ORDER}
@@ -188,9 +195,10 @@ const shopQueries = {
 
   lockVariantsOf: `SELECT ${VARIANT_COLUMNS} FROM shop_variants WHERE product_id = $1 ORDER BY ${VARIANT_ORDER} FOR UPDATE`,
 
+  /** $7 its option values (aligned with the product's options; {} without options). */
   insertVariant: `
-    INSERT INTO shop_variants (product_id, label, price_cents, stock_qty, is_hidden, sort_order)
-    VALUES ($1, $2, $3, $4, $5, $6)
+    INSERT INTO shop_variants (product_id, label, price_cents, stock_qty, is_hidden, sort_order, option_values)
+    VALUES ($1, $2, $3, $4, $5, $6, $7::text[])
     RETURNING variant_id
   `,
 
@@ -201,7 +209,7 @@ const shopQueries = {
   parkVariantLabels: `UPDATE shop_variants SET label = '~' || variant_id::text WHERE product_id = $1 AND variant_id = ANY($2::uuid[])`,
 
   updateVariant: `
-    UPDATE shop_variants SET label = $3, price_cents = $4, stock_qty = $5, is_hidden = $6, sort_order = $7
+    UPDATE shop_variants SET label = $3, price_cents = $4, stock_qty = $5, is_hidden = $6, sort_order = $7, option_values = $8::text[]
      WHERE variant_id = $1 AND product_id = $2
   `,
 
@@ -224,7 +232,7 @@ const shopQueries = {
   // ─── Photos ────────────────────────────────────────────────────────
 
   selectImagesOf: `
-    SELECT image_id, product_id, path, thumb_path, alt, sort_order
+    SELECT image_id, product_id, path, thumb_path, alt, sort_order, option_index, option_value
       FROM shop_product_images
      WHERE product_id = ANY($1::uuid[])
      ORDER BY product_id, sort_order, created_at, image_id
@@ -239,6 +247,19 @@ const shopQueries = {
   `,
 
   updateImageAlt: 'UPDATE shop_product_images SET alt = $3 WHERE image_id = $1 AND product_id = $2 RETURNING image_id',
+
+  /** The choice a photo shows ($3 the option's place, $4 its value; both null: none). */
+  updateImageOption: `
+    UPDATE shop_product_images SET option_index = $3, option_value = $4
+     WHERE image_id = $1 AND product_id = $2
+    RETURNING image_id
+  `,
+
+  /** The photos tied to a choice, for keeping them on it when the options change. */
+  selectTiedImages: `
+    SELECT image_id, option_index, option_value FROM shop_product_images
+     WHERE product_id = $1 AND option_index IS NOT NULL
+  `,
 
   deleteImage: 'DELETE FROM shop_product_images WHERE image_id = $1 AND product_id = $2 RETURNING path, thumb_path',
 
@@ -260,7 +281,7 @@ const shopQueries = {
   /** Every size of the products that aren't archived ($2: only this size, or null). */
   selectStockRows: `
     SELECT v.variant_id, p.product_id, p.name AS product_name, p.status AS product_status, p.has_sizes,
-           v.label, v.stock_qty, v.is_hidden,
+           v.label, v.stock_qty, v.is_hidden, v.option_values,
            (SELECT i.thumb_path FROM shop_product_images i
              WHERE i.product_id = p.product_id
              ORDER BY i.sort_order, i.created_at, i.image_id LIMIT 1) AS thumb_path

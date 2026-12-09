@@ -185,7 +185,7 @@ const shopOfficeQueries = {
 
   /** The sizes a line can be swapped to: the product's other sizes that aren't hidden. $3 the school. */
   selectSwapOptions: `
-    SELECT v.variant_id, v.label, v.stock_qty, COALESCE(v.price_cents, p.price_cents) AS price_cents, v.sort_order
+    SELECT v.variant_id, v.label, v.stock_qty, COALESCE(v.price_cents, p.price_cents) AS price_cents, v.sort_order, v.option_values
       FROM shop_variants v
       JOIN shop_products p ON p.product_id = v.product_id
      WHERE v.product_id = $1 AND p.school = $3 AND p.has_sizes AND NOT v.is_hidden AND v.variant_id IS DISTINCT FROM $2

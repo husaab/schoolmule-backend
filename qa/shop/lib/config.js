@@ -9,7 +9,8 @@
 //
 // Safety rules (each script stops with a plain message when one is broken):
 //   - the database is on this computer (localhost, 127.0.0.1 or ::1) and is
-//     one of the kit's own two databases;
+//     one of the kit's own two databases (with QA_DB_SUFFIX, a second pair of
+//     the kit's own: schoolmule_shop_qa_<suffix> and schoolmule_shop_qa_test_<suffix>);
 //   - Stripe keys are sandbox keys (sk_test_, rk_test_, pk_test_); a live key
 //     is refused;
 //   - the kit's backend gets a fresh environment built here, so no production
@@ -24,9 +25,16 @@ const BACKEND = path.resolve(KIT, '..', '..');
 const OUT = path.join(KIT, 'out');
 const ENV_FILE = path.join(KIT, 'qa.env');
 
-/** The kit's two databases. Fixed on purpose: the scripts only ever create, reset or test these. */
+/**
+ * The kit's two databases. Fixed on purpose: the scripts only ever create,
+ * reset or test these, or (QA_DB_SUFFIX, for a second kit on the same
+ * computer) the same names with "_<suffix>" after them.
+ */
 const DB_NAME = 'schoolmule_shop_qa';
 const TEST_DB_NAME = 'schoolmule_shop_qa_test';
+const SUFFIX_RE = /^[a-z0-9]{1,20}$/;
+/** Is this one of the kit's database names (its own two, or a suffixed pair)? */
+const isKitDatabase = (name) => /^schoolmule_shop_qa(_test)?(_[a-z0-9]{1,20})?$/.test(String(name || ''));
 /** Written on the kit's database when setup-db makes it, so no script ever uses a database the kit didn't make. */
 const DB_MARKER = 'schoolmule-shop-qa-kit';
 
@@ -60,6 +68,7 @@ const DEFAULTS = {
   QA_WEB_DIR: '',
   QA_APP_DIR: '',
   QA_HEADLESS: 'true',
+  QA_DB_SUFFIX: '',
 };
 
 /** Reads qa.env with dotenv's parser only (never dotenv's loader). */
@@ -170,6 +179,8 @@ function load({ backendEnvFallback = false } = {}) {
     throw new SafetyError('QA_STRIPE_WEBHOOK_SECRET must look like whsec_… (from `stripe listen`), or be left empty.');
   }
 
+  const suffix = raw.QA_DB_SUFFIX;
+  if (suffix && !SUFFIX_RE.test(suffix)) throw new SafetyError(`QA_DB_SUFFIX must be 1 to 20 lower-case letters or digits (it is "${suffix}").`);
   const apiPort = port('QA_API_PORT');
   const webPort = port('QA_WEB_PORT');
   const pg = { host: pgHost, port: port('QA_PG_PORT'), user: raw.QA_PG_USER, password: raw.QA_PG_PASSWORD };
@@ -181,11 +192,13 @@ function load({ backendEnvFallback = false } = {}) {
     backendDir: BACKEND,
     webDir,
     appDir,
-    outDir: OUT,
+    // A second kit (QA_DB_SUFFIX) keeps its results, photos and log apart, in out/<suffix>.
+    outDir: suffix ? path.join(OUT, suffix) : OUT,
     envFileExists: fs.existsSync(ENV_FILE),
     pg,
-    dbName: DB_NAME,
-    testDbName: TEST_DB_NAME,
+    dbName: suffix ? `${DB_NAME}_${suffix}` : DB_NAME,
+    testDbName: suffix ? `${TEST_DB_NAME}_${suffix}` : TEST_DB_NAME,
+    dbSuffix: suffix || null,
     apiPort,
     webPort,
     apiUrl: `http://localhost:${apiPort}`,
@@ -265,6 +278,7 @@ module.exports = {
   ENV_FILE,
   DB_NAME,
   TEST_DB_NAME,
+  isKitDatabase,
   DB_MARKER,
   JWT_SECRET,
   LOCAL_HOSTS,

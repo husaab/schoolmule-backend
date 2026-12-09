@@ -24,6 +24,7 @@ const officeQ = require('../../queries/shopOffice.queries');
 const charges = require('../payments/charges');
 const taxSettings = require('../payments/taxSettings');
 const { EMAIL_RE } = require('../payments/guardians');
+const { GRADES } = require('./options');
 const { ShopError, inTransaction, optionalText, has } = require('./common');
 
 const MAX_NAME = 80;
@@ -117,6 +118,8 @@ function toSettings(row, { schoolName, slug, canTakeCards, taxRates, productsOnS
     taxRates: taxRates.filter((r) => !r.archived).map(({ taxRateId, name, rateMilli }) => ({ taxRateId, name, rateMilli })),
     shopPath: shopPathOf(slug),
     productsOnSale,
+    // The school's grades in order, for "Only for certain grades" (slice 6).
+    grades: [...GRADES],
   };
 }
 

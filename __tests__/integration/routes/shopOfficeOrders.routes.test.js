@@ -338,9 +338,15 @@ describe('swapping a size', () => {
     const options = (await expectStatus(orderReq('get', o.order_id, `/swap-options/${line.lineId}`), 200)).body.data;
     expect(options).toEqual({
       options: [
-        { variantId: polo.size.M, label: 'M', stock: 'low', left: 2, samePrice: true },
-        { variantId: polo.size.L, label: 'L', stock: 'out', left: 0, samePrice: true },
-        { variantId: polo.size.XL, label: 'XL', stock: 'in', left: null, samePrice: false },
+        {
+          variantId: polo.size.M, label: 'M', optionValues: ['M'], stock: 'low', left: 2, samePrice: true,
+        },
+        {
+          variantId: polo.size.L, label: 'L', optionValues: ['L'], stock: 'out', left: 0, samePrice: true,
+        },
+        {
+          variantId: polo.size.XL, label: 'XL', optionValues: ['XL'], stock: 'in', left: null, samePrice: false,
+        },
       ],
     });
     expect((await orderReq('get', o.order_id, `/swap-options/${crypto.randomUUID()}`)).status).toBe(404);

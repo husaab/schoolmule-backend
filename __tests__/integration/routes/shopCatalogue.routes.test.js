@@ -98,6 +98,7 @@ describe('shop settings', () => {
       // The school has no link name in this suite, so its shop has no page yet.
       shopPath: null,
       productsOnSale: 0,
+      grades: ['JK', 'SK', '1', '2', '3', '4', '5', '6', '7', '8'],
     });
     expect((await pool().query('SELECT 1 FROM shop_settings')).rowCount).toBe(0);
   });
@@ -277,6 +278,11 @@ describe('products', () => {
       tax: null,
       whoCanOrder: 'shop',
       hasSizes: false,
+      options: [],
+      grades: [],
+      limitQty: null,
+      limitPer: null,
+      limitLine: null,
       maxPerOrder: 10,
       orderBy: null,
       orderingClosed: false,
@@ -284,7 +290,7 @@ describe('products', () => {
       sortOrder: 0,
       images: [],
       variants: [{
-        variantId: expect.any(String), label: 'One size', priceCents: null, effectivePriceCents: null, stockQty: null, hidden: false, sortOrder: 0, soldCount: 0,
+        variantId: expect.any(String), label: 'One size', priceCents: null, effectivePriceCents: null, stockQty: null, hidden: false, sortOrder: 0, soldCount: 0, optionValues: [],
       }],
       priceRange: null,
       soldCount: 0,

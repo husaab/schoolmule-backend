@@ -77,12 +77,16 @@ describe('the public shop', () => {
       availabilityNote: 'Ships in September', tax: { name: 'HST', rateMilli: 13000 }, blocked: null,
       priceRange: { minCents: 2800, maxCents: 3000 },
     });
-    expect(p.images).toEqual([{ url: expect.stringContaining(`${photo.imageId}.webp`), thumbUrl: expect.stringContaining(photo.thumbPath), alt: 'A navy polo' }]);
+    expect(p.images).toEqual([{
+      url: expect.stringContaining(`${photo.imageId}.webp`), thumbUrl: expect.stringContaining(photo.thumbPath), alt: 'A navy polo', optionIndex: null, optionValue: null,
+    }]);
     expect(p.variants).toEqual([
-      { variantId: polo.size['Youth S'], label: 'Youth S', priceCents: 2800, stock: 'in', left: null, maxQuantity: 10 },
-      { variantId: polo.size['Youth M'], label: 'Youth M', priceCents: 3000, stock: 'low', left: 2, maxQuantity: 2 },
-      { variantId: polo.size['Youth L'], label: 'Youth L', priceCents: 2800, stock: 'out', left: null, maxQuantity: 0 },
+      { variantId: polo.size['Youth S'], label: 'Youth S', priceCents: 2800, stock: 'in', left: null, maxQuantity: 10, optionValues: ['Youth S'] },
+      { variantId: polo.size['Youth M'], label: 'Youth M', priceCents: 3000, stock: 'low', left: 2, maxQuantity: 2, optionValues: ['Youth M'] },
+      { variantId: polo.size['Youth L'], label: 'Youth L', priceCents: 2800, stock: 'out', left: null, maxQuantity: 0, optionValues: ['Youth L'] },
     ]);
+    // The hidden size's value isn't offered (slice 6); nobody's limited.
+    expect([p.options, p.grades, p.limitLine]).toEqual([[{ name: 'Size', values: ['Youth S', 'Youth M', 'Youth L'] }], [], null]);
     expect(shop.products[1]).toMatchObject({
       hasSizes: false, blocked: 'sold_out', variants: [{ variantId: scarf.variantId, label: 'One size', stock: 'out', left: null, maxQuantity: 0 }],
     });
@@ -219,7 +223,7 @@ describe('quotes', () => {
     ]);
     expect(lines[0]).toEqual({
       variantId: polo.size.L, productId: polo.product.productId, name: 'Polo', sizeLabel: 'L', thumbUrl: null,
-      unitPriceCents: 2800, quantity: 1, amountCents: 2800, maxQuantity: 3, problem: null,
+      unitPriceCents: 2800, quantity: 1, amountCents: 2800, maxQuantity: 3, studentId: null, studentName: null, problem: null,
     });
     expect(lines[1].problem).toEqual({ code: 'LIMITED', message: 'Only 2 left.', availableQuantity: 2 });
     expect(lines[2].problem).toEqual({ code: 'SOLD_OUT', message: 'Sold out.' });

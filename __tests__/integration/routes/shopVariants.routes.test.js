@@ -41,7 +41,7 @@ describe('sizes', () => {
     p = await saveSizes(hoodie.productId, { hasSizes: false, variants: [{ priceCents: 1800, stockQty: 10 }] });
     expect(p.hasSizes).toBe(false);
     expect(p.variants).toEqual([{
-      variantId: oneSize, label: 'One size', priceCents: 1800, effectivePriceCents: 1800, stockQty: 10, hidden: false, sortOrder: 0, soldCount: 0,
+      variantId: oneSize, label: 'One size', priceCents: 1800, effectivePriceCents: 1800, stockQty: 10, hidden: false, sortOrder: 0, soldCount: 0, optionValues: [],
     }]);
     expect((await pool().query('SELECT label FROM shop_variants')).rows).toEqual([{ label: 'One size' }]);
     // 4 → 10 is +6; the removed sizes took their history with them.
