@@ -122,15 +122,21 @@ describe('the public shop', () => {
       signedIn: true, name: 'Sara Khan', email: 'sara.khan@example.com',
       children: [{ studentId: kids['Aisha Khan'], name: 'Aisha Khan', grade: '5' }, { studentId: kids['Bilal Khan'], name: 'Bilal Khan', grade: '5' }],
       ordersPath: '/parent/shop',
+      // Slice 8: not signed in with a staff account.
+      staff: false,
+      canSwitchToParent: false,
     });
     expect(shop.products[0].blocked).toBeNull();
 
-    // A preview token, staff, and a parent with no child at this school are guests.
-    for (const token of [parentToken({ impersonator: 'someone' }), staffToken(), sign({ userId: '660e8400-e29b-41d4-a716-446655440399', role: 'PARENT', school: OTHER_SCHOOL })]) {
+    // A preview token and a parent with no child at this school are guests.
+    for (const token of [parentToken({ impersonator: 'someone' }), staffToken({ impersonator: 'someone' }), sign({ userId: '660e8400-e29b-41d4-a716-446655440399', role: 'PARENT', school: OTHER_SCHOOL })]) {
       shop = await shopData(token);
-      expect(shop.viewer.signedIn).toBe(false);
+      expect([shop.viewer.signedIn, shop.viewer.staff]).toEqual([false, false]);
       expect(shop.products[0].blocked).toBe('sign_in');
     }
+    // Slice 8: the school's own staff order as themselves, but not what is for families only.
+    shop = await shopData(staffToken());
+    expect([shop.viewer.signedIn, shop.viewer.staff, shop.products[0].blocked]).toEqual([false, true, 'families']);
   });
 
   it('says it can’t take orders when Stripe pauses the school and paying at the office is off', async () => {
@@ -224,6 +230,7 @@ describe('quotes', () => {
     expect(lines[0]).toEqual({
       variantId: polo.size.L, productId: polo.product.productId, name: 'Polo', sizeLabel: 'L', thumbUrl: null,
       unitPriceCents: 2800, quantity: 1, amountCents: 2800, maxQuantity: 3, studentId: null, studentName: null, problem: null, kind: 'item',
+      listAmountCents: null, discountCents: 0, discountLabel: null,
     });
     expect(lines[1].problem).toEqual({ code: 'LIMITED', message: 'Only 2 left.', availableQuantity: 2 });
     expect(lines[2].problem).toEqual({ code: 'SOLD_OUT', message: 'Sold out.' });
@@ -238,7 +245,9 @@ describe('quotes', () => {
     const fine = await expectStatus(quote([{ variantId: polo.size.L, quantity: 3 }]), 200);
     expect(fine.body.data).toMatchObject({ totalCents: 8400, canOrder: true });
     const empty = await expectStatus(quote([]), 200);
-    expect(empty.body.data).toEqual({ lines: [], subtotalCents: 0, taxCents: 0, taxSummary: [], totalCents: 0, canOrder: false });
+    expect(empty.body.data).toEqual({
+      lines: [], subtotalCents: 0, taxCents: 0, taxSummary: [], totalCents: 0, canOrder: false, listSubtotalCents: 0, discountCents: 0, discounts: [], code: null,
+    });
   });
 
   it('a large stock count that limits the quantity is said as a limit, never as a number left above 3', async () => {

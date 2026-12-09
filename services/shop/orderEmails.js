@@ -37,6 +37,12 @@
 //
 // A bundle (slice 7) reads as its name and price, with its items under it
 // ("2 × Polo shirt · Youth M"), and counts as its items in "3 items".
+//
+// Discounts (slice 8): each line's amount is what is paid, followed by what
+// it would have cost and why ("$50.40 (was $56.00, Sibling 10%)"); the
+// buyer's and the office's emails show a "Discounts" row (per reason) above
+// the subtotal, which is after them. A staff member's own order reads
+// "Staff" where it would name a student.
 
 const db = require('../../config/database');
 const logger = require('../../logger');
@@ -57,7 +63,7 @@ const { balanceCents, canPayOnline } = require('../payments/chargeStatus');
 const { paidWith } = require('../payments/emails');
 const tax = require('../payments/tax');
 const { DEFAULTS, displayNameOf, shopPathOf, lowMarkOf } = require('./settings');
-const { lineLabel, childrenNamed } = require('./orderView');
+const { lineLabel, childrenNamed, placedDetail } = require('./orderView');
 const officeView = require('./officeView');
 
 const KINDS = Object.freeze({
@@ -188,13 +194,14 @@ async function schoolOf(school) {
 async function load(job) {
   const { rows: [order] } = await db.query(q.selectOrderById, [job.subject_id]);
   if (!order) return null;
-  const [{ rows: lines }, { rows: [settings] }, { schoolInfo, schoolName }, { rows: [charge] }, { rows: payments }, { rows: [taxRow] }] = await Promise.all([
+  const [{ rows: lines }, { rows: [settings] }, { schoolInfo, schoolName }, { rows: [charge] }, { rows: payments }, { rows: [taxRow] }, placed] = await Promise.all([
     db.query(q.selectOrderLines, [order.order_id]),
     db.query(shopQueries.selectSettings, [order.school]),
     schoolOf(order.school),
     order.charge_id ? db.query('SELECT * FROM charges WHERE charge_id = $1', [order.charge_id]) : { rows: [] },
     order.charge_id ? db.query(chargeQueries.selectPayments, [order.charge_id]) : { rows: [] },
     db.query('SELECT tax_number FROM payment_settings WHERE school = $1', [order.school]),
+    placedDetail(order.order_id),
   ]);
   return {
     order,
@@ -206,6 +213,7 @@ async function load(job) {
     charge: charge || null,
     payments,
     taxNumber: taxRow?.tax_number || null,
+    discounts: officeView.discountsOf(placed),
   };
 }
 
@@ -232,7 +240,10 @@ function itemsHtml(lines, { amounts = true } = {}) {
     .filter((l) => !(l.kind === 'part' && bundleIds.has(l.parent_line_id)))
     .map((l) => {
       const child = l.student_name ? ` (for ${escapeHtml(l.student_name)})` : '';
-      const amount = amounts ? ` &nbsp;${escapeHtml(formatCents(l.amount_cents))}` : '';
+      const was = l.discount_cents > 0 && l.list_amount_cents != null
+        ? ` <span style="color:#64748b;">(was ${escapeHtml(formatCents(l.list_amount_cents))}${l.discount_label ? `, ${escapeHtml(l.discount_label)}` : ''})</span>`
+        : '';
+      const amount = amounts ? ` &nbsp;${escapeHtml(formatCents(l.amount_cents))}${was}` : '';
       const head = `${l.quantity} × ${escapeHtml(lineLabel(l))}${child}${amount}`;
       if (l.kind !== 'bundle') return head;
       const inside = (parts.get(l.line_id) || []).map((p) => `&nbsp;&nbsp;&nbsp;&nbsp;${p.quantity} × ${escapeHtml(lineLabel(p))}`);
@@ -243,6 +254,13 @@ function itemsHtml(lines, { amounts = true } = {}) {
 
 /** How many things the order is (a bundle counts as its items). */
 const thingsOn = (lines) => lines.filter((l) => l.kind !== 'bundle').reduce((n, l) => n + l.quantity, 0);
+
+/** "Sibling 10%: −$5.60<br>WELCOME10: −$5.00": what came off, per reason (null for nothing). */
+function discountsHtml(ctx) {
+  if (!(ctx.order.discount_cents > 0)) return null;
+  const rows = ctx.discounts.length ? ctx.discounts : [{ label: 'Discounts', cents: ctx.order.discount_cents }];
+  return rows.map((d) => `${escapeHtml(d.label)}: &minus;${escapeHtml(formatCents(d.cents))}`).join('<br>');
+}
 
 /** The order's tax, from its own lines: added (a row per rate) and included (one line each). */
 function taxRows(lines) {
@@ -287,6 +305,8 @@ function studentWords(ctx) {
 function gettingIt(ctx) {
   if (ctx.order.status === 'handed_over') return 'Handed over at the office.';
   if (ctx.order.fulfilment === 'send_home') {
+    // A staff member's own order (slice 8) has no student to send it home with.
+    if (officeView.isStaffOrder(ctx.order) && !studentWords(ctx)) return 'The office will get it to you at school.';
     const who = studentWords(ctx);
     return who ? `It will be sent home with ${who}.` : 'It will be sent home with your child.';
   }
@@ -368,6 +388,7 @@ const receivedHandler = {
           paragraph(thanks),
           facts([
             ['Items', itemsHtml(ctx.lines)],
+            ['Discounts', discountsHtml(ctx)],
             ['Subtotal', escapeHtml(formatCents(order.subtotal_cents))],
             ...taxes.added,
             ['Total', `<strong>${escapeHtml(formatCents(order.total_cents))}</strong>`],
@@ -387,12 +408,13 @@ const receivedHandler = {
   },
 };
 
-/** "Aisha K. (Grade 5)" for a guest; the children named on the lines for a parent. */
+/** "Aisha K. (Grade 5)" for a guest; the children named on the lines for a parent; "Staff" for a staff member's own order. */
 function forWhom(ctx) {
   const { order } = ctx;
   if (order.student_name) return order.student_grade ? `${order.student_name} (Grade ${order.student_grade})` : order.student_name;
   const names = childrenNamed(ctx.lines);
-  return names.length ? names.join(', ') : null;
+  if (names.length) return names.join(', ');
+  return officeView.isStaffOrder(order) ? officeView.STAFF_WORD : null;
 }
 
 const placedHandler = {
@@ -420,6 +442,7 @@ const placedHandler = {
             ['From', from],
             ['For', forWhom(ctx) ? escapeHtml(forWhom(ctx)) : null],
             ['Items', itemsHtml(ctx.lines)],
+            ['Discounts', discountsHtml(ctx)],
             ['Total', escapeHtml(formatCents(order.total_cents))],
             ['Getting it', order.fulfilment === 'pickup' ? 'Pickup at the office' : 'Sent home with the student'],
             ['Note', order.note ? multiline(order.note) : null],

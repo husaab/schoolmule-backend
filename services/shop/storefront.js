@@ -21,6 +21,14 @@
 //     bundle. It is sold out when an item has no combination with enough
 //     stock for one, and it doesn't appear without a price or when an item
 //     is archived or has nothing to choose (it couldn't be ordered).
+//   - Discounts (slice 8): a staff viewer (signed in with a staff account of
+//     this school, in either view; never a "view as" preview) sees each
+//     variant's staff price (`staffPriceCents`, its own or its product's when
+//     lower than its price) and the product's `staffPriceRange`; everyone
+//     else gets neither field. A staff member ordering as themselves sees a
+//     product that needs a child as `blocked: 'families'`. A signed-in parent
+//     with more than one child at the school is told the sibling percent
+//     (`siblingPercent`; null for everyone else).
 
 const db = require('../../config/database');
 const q = require('../../queries/shop.queries');
@@ -29,8 +37,9 @@ const imageStore = require('./imageStore');
 const { DEFAULTS, displayNameOf, bannerOf } = require('./settings');
 const { ONE_SIZE, limitsOf } = require('./catalog');
 const { optionsOf, isLimited } = require('./options');
-const { stockView, mayOrder, MAX_LINE } = require('./pricing');
+const { stockView, blockOf, MAX_LINE } = require('./pricing');
 const bundles = require('./bundles');
+const { staffUnit } = require('./discounts');
 const { torontoDate } = require('./common');
 const { PARENT_SHOP_PATH } = require('../../utils/appPaths');
 
@@ -66,25 +75,40 @@ function bundleVariant(row, variant, items) {
   };
 }
 
+/** A variant's staff price (its own, else its product's, when lower than its price), or null. */
+const staffPriceOf = (row, v) => staffUnit({
+  staff_price_cents: v.staff_price_cents, product_staff_price_cents: row.staff_price_cents, price_cents: v.price_cents, product_price_cents: row.price_cents,
+});
+
+/** What staff pay across the variants: { minCents, maxCents } (the ordinary price where a variant has no staff price); null when none has one. */
+function staffRangeOf(visible) {
+  if (!visible.some((v) => v.staffPriceCents != null)) return null;
+  const paid = visible.map((v) => v.staffPriceCents ?? v.priceCents);
+  return { minCents: Math.min(...paid), maxCents: Math.max(...paid) };
+}
+
 function toPublicProduct(row, {
   images, variants, settings, viewer, today, items = [],
 }) {
   const bundle = row.kind === 'bundle';
   if (bundle && !bundles.allChoosable(items)) return null;
+  const staff = Boolean(viewer.staff);
   const visible = variants
     .filter((v) => !v.is_hidden && (v.price_cents ?? row.price_cents) != null)
     .map((v) => {
-      if (bundle) return bundleVariant(row, v, items);
-      const view = stockView(v.stock_qty, row.max_per_order);
-      return {
-        variantId: v.variant_id,
-        label: row.has_sizes ? v.label : ONE_SIZE,
-        priceCents: v.price_cents ?? row.price_cents,
-        stock: view.stock,
-        left: view.left,
-        maxQuantity: view.maxQuantity,
-        optionValues: v.option_values || [],
-      };
+      const shown = bundle ? bundleVariant(row, v, items) : (() => {
+        const view = stockView(v.stock_qty, row.max_per_order);
+        return {
+          variantId: v.variant_id,
+          label: row.has_sizes ? v.label : ONE_SIZE,
+          priceCents: v.price_cents ?? row.price_cents,
+          stock: view.stock,
+          left: view.left,
+          maxQuantity: view.maxQuantity,
+          optionValues: v.option_values || [],
+        };
+      })();
+      return staff ? { ...shown, staffPriceCents: staffPriceOf(row, v) } : shown;
     });
   if (visible.length === 0) return null;
   const options = optionsOf(row)
@@ -97,7 +121,7 @@ function toPublicProduct(row, {
   let blocked = null;
   if (closed) blocked = 'closed';
   else if (soldOut) blocked = 'sold_out';
-  else if (!mayOrder(viewer, settings.who_can_order, row.who_can_order, limited)) blocked = 'sign_in';
+  else blocked = blockOf(viewer, settings.who_can_order, row.who_can_order, limited);
   return {
     productId: row.product_id,
     name: row.name,
@@ -125,6 +149,8 @@ function toPublicProduct(row, {
     kind: bundle ? 'bundle' : 'product',
     items: bundle ? items.map(bundles.toPublicItem) : [],
     savingCents: bundle ? bundles.savingCents(row.price_cents, items) : null,
+    // Slice 8: what staff pay (for a staff viewer only).
+    ...(staff ? { staffPriceRange: staffRangeOf(visible) } : {}),
   };
 }
 
@@ -155,8 +181,10 @@ async function productsOnShow(school, settings, viewer) {
 
 /**
  * PublicShop for a school ({ school_code, name, slug }). `viewer` is
- * { signedIn, name, email, children }; `staff` says the caller is the
- * school's own staff with `shop` (a closed shop is then a preview).
+ * { signedIn, name, email, children, staff, canSwitchToParent } (`staff`:
+ * signed in with a staff account of this school, in either view); `staff`
+ * says the caller is the school's own staff with `shop`, in the staff view
+ * (a closed shop is then a preview).
  */
 async function publicShop({ school, viewer, staff = false }) {
   const [settings, pay] = await Promise.all([settingsOf(school.school_code), charges.availability(school.school_code)]);
@@ -182,7 +210,13 @@ async function publicShop({ school, viewer, staff = false }) {
       children: viewer.children || [],
       // My orders, in the parent portal: for a signed-in parent only.
       ordersPath: viewer.signedIn ? PARENT_SHOP_PATH : null,
+      // Slice 8: signed in with a staff account of this school (staff prices), and, ordering as
+      // themselves, whether they have a parent view to switch to for what needs a child.
+      staff: Boolean(viewer.staff),
+      canSwitchToParent: Boolean(viewer.staff && !viewer.signedIn && viewer.canSwitchToParent),
     },
+    // The sibling percent, for a signed-in parent with more than one child (null otherwise).
+    siblingPercent: viewer.signedIn && (viewer.children || []).length > 1 ? settings.sibling_percent ?? null : null,
     whoCanOrder: settings.who_can_order,
     fulfilment: { pickup: settings.offer_pickup, sendHome: settings.offer_send_home, pickupNote: settings.pickup_note },
     paying: { card, office, holdDays: settings.hold_days, testMode: pay.client ? !pay.client.livemode : true },

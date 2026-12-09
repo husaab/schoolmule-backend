@@ -15,12 +15,12 @@ const PRODUCT_SELECT = `
          p.tax_rate_id, t.name AS tax_name, t.rate_milli AS tax_rate_milli, (t.archived_at IS NOT NULL) AS tax_archived,
          p.who_can_order, p.has_sizes, p.max_per_order, to_char(p.order_by, 'YYYY-MM-DD') AS order_by,
          p.availability_note, p.sort_order, p.created_at, p.updated_at,
-         p.options, p.grades, p.limit_qty, p.limit_per, p.kind
+         p.options, p.grades, p.limit_qty, p.limit_per, p.kind, p.staff_price_cents, p.discountable
     FROM shop_products p
     LEFT JOIN shop_categories c ON c.category_id = p.category_id AND c.school = p.school
     LEFT JOIN tax_rates t ON t.tax_rate_id = p.tax_rate_id AND t.school = p.school`;
 
-const VARIANT_COLUMNS = 'variant_id, product_id, label, price_cents, stock_qty, is_hidden, sort_order, option_values';
+const VARIANT_COLUMNS = 'variant_id, product_id, label, price_cents, stock_qty, is_hidden, sort_order, option_values, staff_price_cents';
 const VARIANT_ORDER = 'sort_order, created_at, variant_id';
 
 const shopQueries = {
@@ -29,7 +29,7 @@ const shopQueries = {
   selectSettings: `
     SELECT is_open, name, intro, closed_message, who_can_order, offer_pickup, offer_send_home, pickup_note,
            allow_offline, hold_days, notify_mode, notify_extra_emails, tax_mode,
-           banner_path, banner_small_path, low_stock_alerts, low_stock_at
+           banner_path, banner_small_path, low_stock_alerts, low_stock_at, sibling_percent
       FROM shop_settings
      WHERE school = $1
   `,
@@ -42,7 +42,7 @@ const shopQueries = {
   lockSettings: `
     SELECT is_open, name, intro, closed_message, who_can_order, offer_pickup, offer_send_home, pickup_note,
            allow_offline, hold_days, notify_mode, notify_extra_emails, tax_mode,
-           banner_path, banner_small_path, low_stock_alerts, low_stock_at
+           banner_path, banner_small_path, low_stock_alerts, low_stock_at, sibling_percent
       FROM shop_settings
      WHERE school = $1
        FOR UPDATE
@@ -52,7 +52,8 @@ const shopQueries = {
     UPDATE shop_settings
        SET name = $2, intro = $3, closed_message = $4, who_can_order = $5, offer_pickup = $6, offer_send_home = $7,
            pickup_note = $8, allow_offline = $9, hold_days = $10, notify_mode = $11, notify_extra_emails = $12,
-           tax_mode = $13, updated_by = $14, is_open = $15, low_stock_alerts = $16, low_stock_at = $17, updated_at = now()
+           tax_mode = $13, updated_by = $14, is_open = $15, low_stock_alerts = $16, low_stock_at = $17, sibling_percent = $18,
+           updated_at = now()
      WHERE school = $1
   `,
 
@@ -125,7 +126,8 @@ const shopQueries = {
   /** The product row, locked for an edit. */
   lockProduct: `
     SELECT product_id, name, description, category_id, status, price_cents, tax_rate_id, who_can_order, has_sizes,
-           max_per_order, to_char(order_by, 'YYYY-MM-DD') AS order_by, availability_note, options, grades, limit_qty, limit_per, kind
+           max_per_order, to_char(order_by, 'YYYY-MM-DD') AS order_by, availability_note, options, grades, limit_qty, limit_per, kind,
+           staff_price_cents, discountable
       FROM shop_products
      WHERE product_id = $1 AND school = $2
        FOR UPDATE
@@ -140,11 +142,12 @@ const shopQueries = {
     RETURNING product_id
   `,
 
+  /** $15 the staff price (slice 8), $16 whether discounts apply to it. */
   updateProduct: `
     UPDATE shop_products
        SET name = $3, description = $4, category_id = $5, price_cents = $6, tax_rate_id = $7, who_can_order = $8,
            max_per_order = $9, order_by = $10::date, availability_note = $11, grades = $12::text[], limit_qty = $13,
-           limit_per = $14, updated_at = now()
+           limit_per = $14, staff_price_cents = $15, discountable = $16, updated_at = now()
      WHERE product_id = $1 AND school = $2
   `,
 
@@ -162,19 +165,19 @@ const shopQueries = {
   duplicateProduct: `
     INSERT INTO shop_products (school, category_id, name, description, status, price_cents, tax_rate_id, who_can_order,
                                has_sizes, max_per_order, order_by, availability_note, options, grades, limit_qty, limit_per,
-                               sort_order, created_by, kind)
+                               sort_order, created_by, kind, staff_price_cents, discountable)
     SELECT school, category_id, $3, description, 'draft', price_cents, tax_rate_id, who_can_order,
            has_sizes, max_per_order, order_by, availability_note, options, grades, limit_qty, limit_per,
-           (SELECT COALESCE(MAX(sort_order) + 1, 0) FROM shop_products WHERE school = $2), $4, kind
+           (SELECT COALESCE(MAX(sort_order) + 1, 0) FROM shop_products WHERE school = $2), $4, kind, staff_price_cents, discountable
       FROM shop_products
      WHERE product_id = $1 AND school = $2
     RETURNING product_id
   `,
 
-  /** The combinations and their prices; the copy's stock isn't counted. */
+  /** The combinations and their prices (staff prices too); the copy's stock isn't counted. */
   duplicateVariants: `
-    INSERT INTO shop_variants (product_id, label, price_cents, stock_qty, is_hidden, sort_order, option_values)
-    SELECT $2, label, price_cents, NULL, is_hidden, sort_order, option_values FROM shop_variants WHERE product_id = $1
+    INSERT INTO shop_variants (product_id, label, price_cents, stock_qty, is_hidden, sort_order, option_values, staff_price_cents)
+    SELECT $2, label, price_cents, NULL, is_hidden, sort_order, option_values, staff_price_cents FROM shop_variants WHERE product_id = $1
   `,
 
   deleteProduct: 'DELETE FROM shop_products WHERE product_id = $1 AND school = $2 RETURNING product_id',
@@ -196,10 +199,10 @@ const shopQueries = {
 
   lockVariantsOf: `SELECT ${VARIANT_COLUMNS} FROM shop_variants WHERE product_id = $1 ORDER BY ${VARIANT_ORDER} FOR UPDATE`,
 
-  /** $7 its option values (aligned with the product's options; {} without options). */
+  /** $7 its option values (aligned with the product's options; {} without options), $8 its own staff price (slice 8). */
   insertVariant: `
-    INSERT INTO shop_variants (product_id, label, price_cents, stock_qty, is_hidden, sort_order, option_values)
-    VALUES ($1, $2, $3, $4, $5, $6, $7::text[])
+    INSERT INTO shop_variants (product_id, label, price_cents, stock_qty, is_hidden, sort_order, option_values, staff_price_cents)
+    VALUES ($1, $2, $3, $4, $5, $6, $7::text[], $8)
     RETURNING variant_id
   `,
 
@@ -209,8 +212,10 @@ const shopQueries = {
    */
   parkVariantLabels: `UPDATE shop_variants SET label = '~' || variant_id::text WHERE product_id = $1 AND variant_id = ANY($2::uuid[])`,
 
+  /** $9 its own staff price (slice 8). */
   updateVariant: `
-    UPDATE shop_variants SET label = $3, price_cents = $4, stock_qty = $5, is_hidden = $6, sort_order = $7, option_values = $8::text[]
+    UPDATE shop_variants SET label = $3, price_cents = $4, stock_qty = $5, is_hidden = $6, sort_order = $7, option_values = $8::text[],
+           staff_price_cents = $9
      WHERE variant_id = $1 AND product_id = $2
   `,
 

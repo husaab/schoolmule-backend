@@ -10,6 +10,12 @@
 // A bundle (slice 7) is one entry of the order's items, with its price, and
 // its items under it (`parts`: each item's name, size, how many, how many
 // handed over, photo); the charge's lines carry the bundle only.
+//
+// Discounts (slice 8): each item's amountCents is what is paid for it (its
+// unitPriceCents the ordinary price), with listAmountCents (null: nothing
+// came off), discountCents and discountLabel; the order's discountCents is
+// everything that came off and `discounts` per reason (its `placed` history
+// entry's). The charge's lines carry the amounts paid.
 
 const db = require('../../config/database');
 const q = require('../../queries/shopOrders.queries');
@@ -17,6 +23,7 @@ const shopQueries = require('../../queries/shop.queries');
 const tax = require('../payments/tax');
 const imageStore = require('./imageStore');
 const { DEFAULTS, displayNameOf, shopPathOf } = require('./settings');
+const { discountsOf, isStaffOrder } = require('./officeView');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isToken = (value) => UUID_RE.test(String(value || ''));
@@ -77,6 +84,10 @@ function toPublicItem(l, parts) {
     studentName: l.student_name || null,
     handedOver: l.handed_over_qty || 0,
     kind: l.kind === 'bundle' ? 'bundle' : 'item',
+    // Slice 8: what it would have cost (null: nothing came off), what came off and why.
+    listAmountCents: l.list_amount_cents ?? null,
+    discountCents: l.discount_cents || 0,
+    discountLabel: l.discount_label || null,
   };
   if (l.kind === 'bundle') {
     item.parts = (parts.get(l.line_id) || []).map((p) => ({
@@ -98,9 +109,12 @@ const isMine = (order, viewerId) => Boolean(viewerId && order.parent_user_id && 
 
 /**
  * PublicOrder. `balanceCents` is what is still owed on its charge (0 once
- * cancelled); `viewerId` the signed-in parent on the request, if any.
+ * cancelled); `viewerId` the signed-in parent on the request, if any;
+ * `placed` the detail of its `placed` history entry (slice 8: what came off).
  */
-function toPublicOrder(order, lines, { shopName, shopPath, pickupNote, balanceCents, viewerId = null }) {
+function toPublicOrder(order, lines, {
+  shopName, shopPath, pickupNote, balanceCents, viewerId = null, placed = null,
+}) {
   const cancelled = order.status === 'cancelled';
   const { top, parts } = chargedLines(lines);
   return {
@@ -123,7 +137,17 @@ function toPublicOrder(order, lines, { shopName, shopPath, pickupNote, balanceCe
     readyAt: order.ready_at || null,
     handedOverAt: order.handed_over_at || null,
     items: top.map((l) => toPublicItem(l, parts)),
+    // Slice 8: what came off in all and per reason, and a staff member's own order ("Staff").
+    discountCents: order.discount_cents || 0,
+    discounts: discountsOf(placed),
+    staffOrder: isStaffOrder(order),
   };
+}
+
+/** The detail of the order's `placed` history entry (null for none). */
+async function placedDetail(orderId, conn = db) {
+  const { rows: [row] } = await conn.query(q.selectPlacedEvent, [orderId]);
+  return row?.detail || null;
 }
 
 /** Is a card order's time up (it can't be paid any more)? */
@@ -136,15 +160,18 @@ const isOverdue = (order, now = Date.now()) => order.status === 'awaiting_paymen
  */
 async function decorate(row, view, { viewerId = null } = {}) {
   if (!row.shop_order_id) return;
-  const [{ rows: [order] }, { rows: lines }] = await Promise.all([
+  const [{ rows: [order] }, { rows: lines }, placed] = await Promise.all([
     db.query(q.selectOrderById, [row.shop_order_id]),
     db.query(q.selectOrderLines, [row.shop_order_id]),
+    placedDetail(row.shop_order_id),
   ]);
   if (!order) return;
   const facts = await shopFacts(order, { schoolName: row.school_name, schoolSlug: row.school_slug });
   view.formTitle = row.description;
   view.formPath = facts.shopPath;
-  view.order = toPublicOrder(order, lines, { ...facts, balanceCents: view.balanceCents, viewerId });
+  view.order = toPublicOrder(order, lines, {
+    ...facts, balanceCents: view.balanceCents, viewerId, placed,
+  });
   if (isOverdue(order)) view.canPayOnline = false;
 }
 
@@ -172,10 +199,11 @@ async function cancelledView(token, { viewerId = null } = {}) {
   if (!isToken(token)) return null;
   const { rows: [order] } = await db.query(q.selectOrderByToken, [token]);
   if (!order || order.status !== 'cancelled' || order.charge_id) return null;
-  const [{ rows: lines }, facts, { rows: [taxRow] }] = await Promise.all([
+  const [{ rows: lines }, facts, { rows: [taxRow] }, placed] = await Promise.all([
     db.query(q.selectOrderLines, [order.order_id]),
     shopFacts(order, { schoolName: order.school_name, schoolSlug: order.school_slug }),
     db.query('SELECT tax_number FROM payment_settings WHERE school = $1', [order.school]),
+    placedDetail(order.order_id),
   ]);
   // As the charge had them: items and bundles (a bundle's items cost nothing of their own).
   const items = chargedLines(lines).top.map(toChargeLine);
@@ -205,7 +233,9 @@ async function cancelledView(token, { viewerId = null } = {}) {
     card: null,
     reference: String(order.order_id).slice(0, 8).toUpperCase(),
     testMode: !order.livemode,
-    order: toPublicOrder(order, lines, { ...facts, balanceCents: 0, viewerId }),
+    order: toPublicOrder(order, lines, {
+      ...facts, balanceCents: 0, viewerId, placed,
+    }),
   };
 }
 
@@ -223,5 +253,5 @@ async function cancelledReason(token) {
 }
 
 module.exports = {
-  decorate, cancelledView, isCancelled, cancelledReason, toPublicOrder, orderTitle, lineLabel, oneChild, childrenNamed, isOverdue, shopFacts,
+  decorate, cancelledView, isCancelled, cancelledReason, toPublicOrder, orderTitle, lineLabel, oneChild, childrenNamed, isOverdue, shopFacts, placedDetail,
 };

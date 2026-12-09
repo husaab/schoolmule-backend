@@ -46,12 +46,34 @@
 //     limits, most per order and "who can order" don't apply inside it: only
 //     the bundle's. At the counter too (its hidden combinations can't be
 //     chosen there either).
+//   - Discounts (slice 8, services/shop/discounts.js): on the lines without a
+//     problem, a staff price (signed-in staff of the school, `viewer.staff`;
+//     at the counter, "Staff price" ticked) or the sibling percent (a
+//     signed-in parent's order naming more than one of their children; at
+//     the counter, more than one of a found family's), the lower one; then
+//     one code (services/shop/discountCodes.js: checked before the lines are
+//     priced, under its lock inside an order's transaction, before the limits'
+//     locks). A line's `amountCents` is then what is paid for it, its
+//     `unitPriceCents` still the ordinary price; `listAmountCents` what it
+//     would have cost (null when nothing came off), `discountCents` and
+//     `discountLabel` what came off and why. A bundle's line takes them like
+//     any product; its parts carry no price. Tax is worked out on what is paid.
+//     A code that would bring the total under $0.50 is refused, and a code that
+//     can't be used leaves the cart priced without it.
+//   - A staff member ordering as themselves (not in the parent view) can't
+//     order a product that needs a child (signed-in families only, certain
+//     grades, a limit per student or family): FAMILIES, "Switch to your
+//     parent view to order this." when they have children at the school,
+//     else "This is for families.". A shop open to signed-in families only
+//     takes their orders.
 
 const q = require('../../queries/shopOrders.queries');
 const tax = require('../payments/tax');
 const imageStore = require('./imageStore');
 const limits = require('./limits');
 const bundles = require('./bundles');
+const discounts = require('./discounts');
+const discountCodes = require('./discountCodes');
 const { isLimited, gradePhrase, gradeWords } = require('./options');
 const { ShopError, isUuid, torontoDate } = require('./common');
 
@@ -68,6 +90,9 @@ const PROBLEMS = Object.freeze({
   SIGN_IN: 'Sign in to order this.',
   CLOSED: 'Ordering has closed for this.',
   CHOOSE_CHILD: 'Say who this is for.',
+  // A staff member ordering as themselves, and a product that needs a child (slice 8).
+  SWITCH_TO_PARENT: 'Switch to your parent view to order this.',
+  FAMILIES: 'This is for families.',
 });
 const onlyLeft = (n) => `Only ${n} left.`;
 const upTo = (n) => `You can order up to ${n} of these.`;
@@ -78,11 +103,21 @@ const SIGN_IN_AGAIN = 'Sign in again to say which child this is for.';
 const NOT_YOUR_CHILD = "That child isn't linked to your account at this school.";
 
 /**
- * May this viewer order it? "Signed-in families" (the shop's setting or the
- * product's), and a limited product, need a parent of the school.
+ * Why this viewer can't order it, or null when they can. "Signed-in
+ * families" (the shop's setting or the product's), and a limited product,
+ * need a parent of the school ('sign_in'). A staff member ordering as
+ * themselves (`viewer.staff`, not in the parent view) may order in a shop
+ * for signed-in families, but not a product that needs a child: one for
+ * signed-in families only, or limited ('families').
  */
-const mayOrder = (viewer, shopWho, productWho, limited = false) => Boolean(viewer.signedIn)
-  || (shopWho !== 'families' && productWho !== 'families' && !limited);
+function blockOf(viewer, shopWho, productWho, limited = false) {
+  if (viewer.signedIn) return null;
+  if (viewer.staff) return productWho === 'families' || limited ? 'families' : null;
+  return shopWho !== 'families' && productWho !== 'families' && !limited ? null : 'sign_in';
+}
+
+/** May this viewer order it (blockOf finds no reason why not)? */
+const mayOrder = (viewer, shopWho, productWho, limited = false) => blockOf(viewer, shopWho, productWho, limited) === null;
 
 /** A size's stock at the counter: out, or how many one order can take (no most per order). */
 const counterStock = (stockQty) => {
@@ -213,6 +248,9 @@ const goneLine = (item, bundle = false) => ({
   unitPriceCents: 0,
   quantity: item.quantity,
   amountCents: 0,
+  listAmountCents: null,
+  discountCents: 0,
+  discountLabel: null,
   maxQuantity: 0,
   ...whoOf(item),
   problem: { code: 'GONE', message: PROBLEMS.GONE },
@@ -237,7 +275,9 @@ function ownProblem(item, row, view, {
   if (!counter && row.order_by && row.order_by < today) return { code: 'CLOSED', message: PROBLEMS.CLOSED };
   const grades = row.grades || [];
   const limited = isLimited({ grades, limitQty: row.limit_qty });
-  if (!counter && !mayOrder(viewer, settings.who_can_order, row.who_can_order, limited)) return { code: 'SIGN_IN', message: PROBLEMS.SIGN_IN };
+  const block = counter ? null : blockOf(viewer, settings.who_can_order, row.who_can_order, limited);
+  if (block === 'sign_in') return { code: 'SIGN_IN', message: PROBLEMS.SIGN_IN };
+  if (block === 'families') return { code: 'FAMILIES', message: viewer.canSwitchToParent ? PROBLEMS.SWITCH_TO_PARENT : PROBLEMS.FAMILIES };
   if (!counter && item.badChild) return { code: 'CHOOSE_CHILD', message: PROBLEMS.CHOOSE_CHILD };
   if (!counter && limited && !item.child) return { code: 'CHOOSE_CHILD', message: PROBLEMS.CHOOSE_CHILD };
   if (!counter && grades.length && !grades.includes(String(item.child.grade ?? '').trim().toUpperCase())) {
@@ -298,7 +338,11 @@ function firstPass(item, row, context) {
     thumbUrl: imageStore.publicUrl(row.thumb_path),
     unitPriceCents: unit,
     quantity: item.quantity,
+    // What is paid for the line: the ordinary amount, until discounts (applyDiscounts) take something off.
     amountCents: amount,
+    listAmountCents: null,
+    discountCents: 0,
+    discountLabel: null,
     maxQuantity: view.maxQuantity,
     ...whoOf(item),
     problem: ownProblem(item, row, view, context) || (inside ? inside.problem : null),
@@ -306,7 +350,7 @@ function firstPass(item, row, context) {
   };
   const rate = row.tax_rate_id && row.tax_name ? { name: row.tax_name, rateMilli: row.tax_rate_milli } : null;
   const line = {
-    quote, row, item, view, unitPriceCents: unit, tax: tax.taxLine(amount, rate, context.mode), studentId: item.child?.studentId ?? item.studentId ?? null,
+    quote, row, item, view, unitPriceCents: unit, rate, tax: tax.taxLine(amount, rate, context.mode), studentId: item.child?.studentId ?? item.studentId ?? null,
   };
   if (inside) {
     line.parts = inside.parts;
@@ -423,19 +467,87 @@ function secondPass(lines, have, { counter }) {
   }
 }
 
+/** What the lines cost with these amounts paid: their sum and the tax added on top. */
+function totalWith(ok, paid, mode) {
+  const taxes = ok.map((l, i) => tax.taxLine(paid[i], l.rate, mode));
+  return paid.reduce((s, c) => s + c, 0) + tax.addedTaxCents(taxes);
+}
+
+/**
+ * The discounts on the lines without a problem (slice 8): the staff price or
+ * the sibling percent, then the code (`typed`, discountCodes.check's answer).
+ * Writes each line's amounts and tax; answers the quote's discount facts.
+ */
+function applyDiscounts(ok, {
+  staffPricing, siblingPercent, siblings, typed, mode,
+}) {
+  const facts = ok.map((l) => ({
+    listCents: l.quote.amountCents,
+    quantity: l.quote.quantity,
+    staffUnitCents: staffPricing ? discounts.staffUnit(l.row) : null,
+    studentId: l.item.child?.studentId || null,
+    discountable: l.row.discountable !== false,
+    productId: l.row.product_id,
+  }));
+  const reduced = discounts.reduce(facts, { siblingPercent, siblings });
+  let codeCents = reduced.map(() => 0);
+  let message = typed ? typed.message : null;
+  if (typed && !message) {
+    const applied = discounts.applyCode(reduced.map((r, i) => ({ ...facts[i], baseCents: r.baseCents })), typed.row);
+    ({ message } = applied);
+    if (!message) {
+      // An order can't be free: a code that would bring it under $0.50 is refused.
+      const total = totalWith(ok, reduced.map((r, i) => r.baseCents - applied.cents[i]), mode);
+      if (total < discounts.MIN_ORDER_CENTS) message = discounts.CODE_MESSAGES.free;
+      else codeCents = applied.cents;
+    }
+  }
+  const codeText = typed && !message ? typed.row.code : null;
+  ok.forEach((l, i) => {
+    const r = reduced[i];
+    const parts = { staffCents: r.staffCents, siblingCents: r.siblingCents, codeCents: codeCents[i] };
+    const off = parts.staffCents + parts.siblingCents + parts.codeCents;
+    const paid = r.listCents - off;
+    l.reduction = parts;
+    l.quote.amountCents = paid;
+    l.quote.listAmountCents = off > 0 ? r.listCents : null;
+    l.quote.discountCents = off;
+    l.quote.discountLabel = discounts.labelOf(parts, { siblingPercent, code: codeText });
+    l.tax = tax.taxLine(paid, l.rate, mode);
+  });
+  const codeOff = codeCents.reduce((s, c) => s + c, 0);
+  return {
+    listSubtotalCents: reduced.reduce((s, r) => s + r.listCents, 0),
+    discounts: discounts.summarize(ok.map((l) => l.reduction), { siblingPercent, code: codeText }),
+    code: typed ? {
+      code: typed.code, applied: !message, cents: codeOff, message: message || null,
+    } : null,
+    codeRow: codeText ? typed.row : null,
+  };
+}
+
 /**
  * Prices items (cleanItems, then resolveChildren and mergeByChild) against
  * the school's catalogue. `settings` is the shop's settings row; `viewer`
- * { signedIn }; `family` { parentId, children } for a signed-in parent (the
- * limits count against it); `counter` the counter's rules (see the top of
- * this file); `lockLimits` inside an order's transaction.
- * @returns {{ quote: ShopQuote, lines: Array<{ quote, row?, unitPriceCents?, tax?, studentId?, parts? }> }}
+ * { signedIn, staff, canSwitchToParent }; `family` { parentId, children } for
+ * a signed-in parent (the limits count against it); `counter` the counter's
+ * rules (see the top of this file); `lockLimits` inside an order's
+ * transaction. Slice 8: `code` as typed (or null), checked against
+ * `codeFamily` ({ parentIds, studentIds }: who "once per family" counts, or
+ * null), under its lock with `lockCode`; `siblings` the family's children's
+ * ids in order (the sibling percent's family; [] for none).
+ * @returns {{ quote: ShopQuote, lines: Array<{ quote, row?, unitPriceCents?, tax?, studentId?, parts? }>, codeRow }}
  *   `lines` carry what an order copies, one per item; a line with a problem has no row when it is gone;
- *   a bundle's line its `parts` [{ item, row, perBundle }] (each item's combination)
+ *   a bundle's line its `parts` [{ item, row, perBundle }] (each item's combination); `codeRow` the code applied, or null
  */
 async function priceCart(conn, {
   school, settings, viewer, items, counter = false, family = null, lockLimits = false,
+  code = null, codeFamily = null, siblings = [], lockCode = false,
 }) {
+  // The code first: inside an order its lock comes before the limits' locks and any row.
+  const typed = await discountCodes.check(conn, {
+    school, code, family: codeFamily, lock: lockCode,
+  });
   const ids = [...new Set(items.map((i) => i.variantId).filter(isUuid))];
   const { rows } = ids.length ? await conn.query(q.selectCartVariants, [school, ids]) : { rows: [] };
   const byId = new Map(rows.map((r) => [r.variant_id, r]));
@@ -453,6 +565,13 @@ async function priceCart(conn, {
   secondPass(lines, have, { counter });
 
   const ok = lines.filter((l) => !l.quote.problem);
+  const off = applyDiscounts(ok, {
+    staffPricing: Boolean(viewer.staff),
+    siblingPercent: settings.sibling_percent ?? null,
+    siblings: siblings || [],
+    typed,
+    mode: context.mode,
+  });
   const taxes = ok.map((l) => l.tax);
   const subtotalCents = ok.reduce((sum, l) => sum + l.quote.amountCents, 0);
   const totalCents = subtotalCents + tax.addedTaxCents(taxes);
@@ -465,12 +584,18 @@ async function priceCart(conn, {
       taxSummary: tax.summarize(taxes),
       totalCents,
       canOrder: lines.length > 0 && ok.length === lines.length,
+      // Slice 8: before the reductions, what came off (one entry per reason, largest first), and the code.
+      listSubtotalCents: off.listSubtotalCents,
+      discountCents: off.listSubtotalCents - subtotalCents,
+      discounts: off.discounts,
+      code: off.code,
     },
     lines,
+    codeRow: off.codeRow,
   };
 }
 
 module.exports = {
-  priceCart, cleanItems, cleanChoices, resolveChildren, mergeByChild, stockView, counterStock, mayOrder, firstName, PROBLEMS, MAX_SIZES, MAX_LINE,
+  priceCart, cleanItems, cleanChoices, resolveChildren, mergeByChild, stockView, counterStock, mayOrder, blockOf, firstName, PROBLEMS, MAX_SIZES, MAX_LINE,
   MAX_TOTAL_CENTS, LOW_STOCK_MAX, TOO_MANY_SIZES, TOO_MUCH, TOO_MANY_OF_ONE, SIGN_IN_AGAIN, NOT_YOUR_CHILD, BAD_CHOICES, CHOICE_TWICE,
 };

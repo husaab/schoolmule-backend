@@ -10,7 +10,7 @@ const ORDER_COLUMNS = `
   o.buyer_name, o.buyer_email, o.buyer_phone, o.parent_user_id, o.student_name, o.student_grade, o.note, o.tax_mode,
   o.subtotal_cents, o.tax_cents, o.total_cents, o.charge_id, o.pay_by, o.hold_until, o.cancelled_at, o.cancel_reason,
   o.office_note, o.ready_at, o.handed_over_at, o.reminded_at, o.cancel_note, o.cancelled_by, o.channel, o.placed_by,
-  o.created_at, o.updated_at
+  o.created_at, o.updated_at, o.discount_code_id, o.discount_code, o.discount_cents, o.staff_user_id
 `;
 
 /**
@@ -32,13 +32,15 @@ const FAMILY_SEES = `(o.status <> 'cancelled' OR o.cancel_reason IS DISTINCT FRO
  * A size (combination) with what pricing and ordering it needs: its product
  * (any status: one that isn't on sale is "gone"; its kind, a bundle being
  * priced as one), its tax rate (archived ones too: a product keeps the rate
- * it has) and its cover's thumbnail. Scoped by $1, the school.
+ * it has), its cover's thumbnail, and (slice 8) the staff prices (its own,
+ * its product's) and whether discounts apply to it. Scoped by $1, the school.
  */
 const CART_VARIANT_SELECT = `
     SELECT v.variant_id, v.label, v.price_cents, v.stock_qty, v.is_hidden, v.option_values, v.sort_order,
            p.product_id, p.name AS product_name, p.status AS product_status, p.price_cents AS product_price_cents,
            p.has_sizes, p.who_can_order, p.max_per_order, to_char(p.order_by, 'YYYY-MM-DD') AS order_by,
            p.grades, p.limit_qty, p.limit_per, p.kind AS product_kind,
+           v.staff_price_cents, p.staff_price_cents AS product_staff_price_cents, p.discountable,
            p.tax_rate_id, t.name AS tax_name, t.rate_milli AS tax_rate_milli,
            (SELECT i.thumb_path FROM shop_product_images i
              WHERE i.product_id = p.product_id
@@ -148,15 +150,21 @@ const shopOrderQueries = {
     RETURNING next_order_number - 1 AS order_number
   `,
 
-  /** $23 the channel ('online' or 'counter'), $24 the staff member who made a counter order, $25 the office's note. */
+  /**
+   * $23 the channel ('online' or 'counter'), $24 the staff member who made a
+   * counter order, $25 the office's note. Slice 8: $26 the code used (its id),
+   * $27 the code as typed in capitals, $28 everything that came off, $29 the
+   * staff member whose own order it is.
+   */
   insertOrder: `
     INSERT INTO shop_orders (order_id, school, livemode, order_number, public_token, client_key, status, method, fulfilment,
                              buyer_name, buyer_email, buyer_phone, parent_user_id, student_name, student_grade, note,
-                             tax_mode, subtotal_cents, tax_cents, total_cents, pay_by, hold_until, channel, placed_by, office_note)
+                             tax_mode, subtotal_cents, tax_cents, total_cents, pay_by, hold_until, channel, placed_by, office_note,
+                             discount_code_id, discount_code, discount_cents, staff_user_id)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
             CASE WHEN $21::int IS NULL THEN NULL ELSE now() + make_interval(mins => $21::int) END,
             CASE WHEN $22::int IS NULL THEN NULL ELSE now() + make_interval(days => $22::int) END,
-            $23, $24, $25)
+            $23, $24, $25, $26, $27, $28, $29)
     RETURNING *
   `,
 
@@ -165,12 +173,15 @@ const shopOrderQueries = {
   /**
    * $17 the line's id, $18 its kind ('item', 'bundle', or 'part': an item of
    * a bundle, no price of its own), $19 a part's bundle line (else null).
+   * Slice 8: $9 is what is paid for the line; $20 what it would have cost
+   * (null: nothing came off), $21 what came off, $22 why.
    */
   insertOrderLine: `
     INSERT INTO shop_order_lines (order_id, product_id, variant_id, product_name, variant_label, image_path, unit_price_cents,
                                   quantity, amount_cents, tax_cents, tax_name, tax_rate_milli, tax_included, student_id,
-                                  student_name, sort_order, line_id, kind, parent_line_id)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+                                  student_name, sort_order, line_id, kind, parent_line_id, list_amount_cents, discount_cents,
+                                  discount_label)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
   `,
 
   insertOrderEvent: `
@@ -206,7 +217,7 @@ const shopOrderQueries = {
   selectOrderLines: `
     SELECT line_id, order_id, product_id, variant_id, product_name, variant_label, image_path, unit_price_cents, quantity,
            amount_cents, tax_cents, tax_name, tax_rate_milli, tax_included, student_id, student_name, sort_order,
-           handed_over_qty, handed_over_at, handed_over_by, kind, parent_line_id
+           handed_over_qty, handed_over_at, handed_over_by, kind, parent_line_id, list_amount_cents, discount_cents, discount_label
       FROM shop_order_lines
      WHERE order_id = $1
      ORDER BY sort_order, line_id

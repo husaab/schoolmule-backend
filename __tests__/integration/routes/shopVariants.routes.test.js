@@ -42,6 +42,7 @@ describe('sizes', () => {
     expect(p.hasSizes).toBe(false);
     expect(p.variants).toEqual([{
       variantId: oneSize, label: 'One size', priceCents: 1800, effectivePriceCents: 1800, stockQty: 10, hidden: false, sortOrder: 0, soldCount: 0, optionValues: [],
+      staffPriceCents: null, effectiveStaffPriceCents: null,
     }]);
     expect((await pool().query('SELECT label FROM shop_variants')).rows).toEqual([{ label: 'One size' }]);
     // 4 → 10 is +6; the removed sizes took their history with them.

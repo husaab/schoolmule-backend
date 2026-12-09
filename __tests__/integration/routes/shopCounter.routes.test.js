@@ -343,9 +343,9 @@ describe('the office sees counter orders as such', () => {
     expect(slips.map((x) => [x.channel, x.placedBy])).toEqual(expect.arrayContaining([['counter', ADMIN_NAME], ['online', null]]));
 
     const csv = (await expectStatus(admin('get', '/api/shop/orders.csv'), 200)).text.trim().split('\r\n');
-    // "In bundle" comes last (slice 7): empty for these.
-    expect(csv[1].endsWith(`,Counter,${ADMIN_NAME},`)).toBe(true);
-    expect(csv[2].endsWith(',Online,,')).toBe(true);
+    // "In bundle" (slice 7), then "List amount", "Discount", "Why" and "Code" (slice 8): only the list amount for these.
+    expect(csv[1]).toMatch(new RegExp(`,Counter,${ADMIN_NAME},,\\$\\d+\\.\\d\\d,,,$`));
+    expect(csv[2]).toMatch(/,Online,,,\$\d+\.\d\d,,,$/);
   });
 });
 

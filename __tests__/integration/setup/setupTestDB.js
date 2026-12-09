@@ -88,6 +88,7 @@ const ALL_TABLES = [
   'shop_order_events',
   'shop_order_lines',
   'shop_orders',
+  'shop_discount_codes',
   'shop_stock_movements',
   'shop_variants',
   'shop_bundle_items',

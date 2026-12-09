@@ -15,7 +15,9 @@ const path = require('path');
 const crypto = require('crypto');
 const config = require('./lib/config');
 const { pool, readMarker, explainConnectError } = require('./lib/db');
-const { seed, PASSWORD, PEOPLE, SCHOOL, OTHER_SCHOOL } = require('./lib/seed');
+const {
+  seed, PASSWORD, PEOPLE, SCHOOL, OTHER_SCHOOL, DISCOUNT,
+} = require('./lib/seed');
 
 const SCHEMA_FILE = path.join(config.BACKEND, '__tests__', 'integration', 'setup', 'seed.sql');
 
@@ -86,6 +88,7 @@ async function main() {
   console.log('\nReady. The kit\'s people (password for all: ' + PASSWORD + '):');
   for (const p of PEOPLE) console.log(`  ${p.email.padEnd(30)} ${p.what}`);
   console.log(`\nSchools: ${SCHOOL.name} (link name ${SCHOOL.slug}) and ${OTHER_SCHOOL.name} (${OTHER_SCHOOL.slug}).`);
+  console.log(`A discount code to try at checkout: ${DISCOUNT.code} (${DISCOUNT.percent}% off everything, no limits).`);
   console.log(cfg.stripe.accountId
     ? `Stripe: the test school is connected to the sandbox account in qa.env (${cfg.stripe.accountId.slice(0, 5)}…).`
     : 'Stripe: no sandbox account in qa.env, so the test school can\'t take cards (card checks will be SKIPPED).');

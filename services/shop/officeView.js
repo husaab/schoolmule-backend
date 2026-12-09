@@ -16,6 +16,13 @@
 // (itemCount, handedOverCount) count item and part lines, never the bundle's
 // own; the items line reads "Grade 1 starter kit (Polo shirt · Youth M,
 // Kilt · 8, Agenda)".
+//
+// Discounts (slice 8): a line's amountCents is what is paid for it and
+// unitPriceCents the ordinary price; listAmountCents (null: nothing came
+// off), discountCents and discountLabel say what came off and why. An order
+// keeps what came off in all (discountCents), its code, and per reason its
+// `placed` history entry's `discounts`. A staff member's own order reads
+// "Staff" where it would name a student.
 
 const tax = require('../payments/tax');
 const { formatCents } = require('../payments/paymentField');
@@ -62,14 +69,30 @@ function childrenOf(lines) {
   return [...seen.values()];
 }
 
-/** "Noor Gr 5 · Zayd Gr 2" for a signed-in parent's children; the guest's "Omar Ali, Grade 5"; '' when nobody is named. */
+/** What a staff member's own order says where it would name a student (slice 8). */
+const STAFF_WORD = 'Staff';
+
+/** A staff member's own order (slice 8): placed by them, as themselves. */
+const isStaffOrder = (row) => Boolean(row.staff_user_id);
+
+/**
+ * "Noor Gr 5 · Zayd Gr 2" for a signed-in parent's children; the guest's
+ * "Omar Ali, Grade 5"; "Staff" for a staff member's own order; '' when
+ * nobody is named.
+ */
 function forWhom(row, lines) {
   if (row.student_name) {
     const grade = longGrade(row.student_grade);
     return grade ? `${row.student_name}, ${grade}` : row.student_name;
   }
-  return childrenOf(lines).map((c) => [c.name, shortGrade(c.grade)].filter(Boolean).join(' ')).join(' · ');
+  const children = childrenOf(lines).map((c) => [c.name, shortGrade(c.grade)].filter(Boolean).join(' ')).join(' · ');
+  return children || (isStaffOrder(row) ? STAFF_WORD : '');
 }
+
+/** What came off the order, per reason (its `placed` history entry's; [] for none or an order before slice 8). */
+const discountsOf = (placedDetail) => (Array.isArray(placedDetail?.discounts)
+  ? placedDetail.discounts.filter((d) => d && d.label && d.cents > 0).map((d) => ({ label: String(d.label), cents: d.cents }))
+  : []);
 
 /** "Polo shirt · M" */
 const lineLabel = (l) => (l.sizeLabel ? `${l.name} · ${l.sizeLabel}` : l.name);
@@ -135,6 +158,10 @@ const camelLine = (l) => ({
   studentGrade: l.student_grade || null,
   kind: l.kind || 'item',
   parentLineId: l.parent_line_id || null,
+  // Slice 8: what it would have cost (null: nothing came off), what came off and why.
+  listAmountCents: l.list_amount_cents ?? null,
+  discountCents: l.discount_cents || 0,
+  discountLabel: l.discount_label || null,
 });
 
 /** ShopOrderRow. `lines` in camelCase (selectOrders' JSON, or camelLine). */
@@ -160,6 +187,10 @@ function toRow(row, lines = row.lines || []) {
     // Made at the counter by the office (and by whom), or placed online.
     channel: row.channel === 'counter' ? 'counter' : 'online',
     placedBy: row.channel === 'counter' ? row.placed_by_name || null : null,
+    // Slice 8: what came off in all, the code used, and whether it is a staff member's own order.
+    discountCents: row.discount_cents || 0,
+    discountCode: row.discount_code || null,
+    staffOrder: isStaffOrder(row),
   };
 }
 
@@ -296,6 +327,8 @@ function toDetail(row, lineRows, events, { cards = false } = {}) {
     })),
     history: toHistory(events, row),
     can: canOf(row, base.balanceCents, { cards }),
+    // Slice 8: what came off, per reason, largest first.
+    discounts: discountsOf((events.find((e) => e.kind === 'placed') || {}).detail),
   };
 }
 
@@ -376,6 +409,10 @@ function toSlip(row) {
     note: row.note || null,
     channel: row.channel === 'counter' ? 'counter' : 'online',
     placedBy: row.channel === 'counter' ? row.placed_by_name || null : null,
+    // Slice 8: what came off in all, the code used, and a staff member's own order.
+    discountCents: row.discount_cents || 0,
+    discountCode: row.discount_code || null,
+    staffOrder: isStaffOrder(row),
     lines: lines.map((l) => ({
       name: l.name,
       sizeLabel: l.sizeLabel || null,
@@ -401,6 +438,9 @@ function sortSlips(slips) {
 }
 
 module.exports = {
+  STAFF_WORD,
+  isStaffOrder,
+  discountsOf,
   paymentOf,
   balanceOf,
   nothingPaid,

@@ -14,6 +14,8 @@
 //   - The extra addresses told about new orders are lower-cased and deduped.
 //   - The low mark (low_stock_at, 1 to 50) is the office's "low" everywhere
 //     and the low-stock email's; families' "Only 2 left" keeps its fixed 3.
+//   - The sibling percent (slice 8, sibling_percent): 1 to 90, or null for
+//     none (services/shop/discounts.js says how it applies).
 
 const QRCode = require('qrcode');
 const db = require('../../config/database');
@@ -56,11 +58,13 @@ const DEFAULTS = Object.freeze({
   banner_small_path: null,
   low_stock_alerts: true,
   low_stock_at: 3,
+  sibling_percent: null,
 });
 
 const LOW_STOCK_MIN = 1;
 const LOW_STOCK_MAX = 50;
 const LOW_STOCK_AT = 'Choose a number from 1 to 50.';
+const SIBLING_PERCENT = 'Choose a percent from 1 to 90.';
 
 /** The school's low mark: a size with this many or fewer left is low (the office's call-outs and the low-stock email). */
 const lowMarkOf = (row) => (Number.isInteger(row?.low_stock_at) ? row.low_stock_at : DEFAULTS.low_stock_at);
@@ -114,6 +118,8 @@ function toSettings(row, { schoolName, slug, canTakeCards, taxRates, productsOnS
     ...bannerOf(row),
     lowStockAlerts: row.low_stock_alerts !== false,
     lowStockAt: lowMarkOf(row),
+    // Slice 8: off the second child's items onward (null: no sibling price).
+    siblingPercent: row.sibling_percent ?? null,
     canTakeCards,
     taxRates: taxRates.filter((r) => !r.archived).map(({ taxRateId, name, rateMilli }) => ({ taxRateId, name, rateMilli })),
     shopPath: shopPathOf(slug),
@@ -193,6 +199,11 @@ function normalize(body = {}) {
     }
     out.low_stock_at = body.lowStockAt;
   }
+  if (has(body, 'siblingPercent')) {
+    if (body.siblingPercent === null || body.siblingPercent === '') out.sibling_percent = null;
+    else if (!Number.isInteger(body.siblingPercent) || body.siblingPercent < 1 || body.siblingPercent > 90) throw new ShopError(400, SIBLING_PERCENT);
+    else out.sibling_percent = body.siblingPercent;
+  }
   return out;
 }
 
@@ -223,7 +234,7 @@ async function update({ school, body, user }) {
     await tx.query(q.updateSettings, [
       school, next.name, next.intro, next.closed_message, next.who_can_order, next.offer_pickup, next.offer_send_home,
       next.pickup_note, next.allow_offline, next.hold_days, next.notify_mode, next.notify_extra_emails, next.tax_mode,
-      user?.userId || null, next.is_open, next.low_stock_alerts, next.low_stock_at,
+      user?.userId || null, next.is_open, next.low_stock_alerts, next.low_stock_at, next.sibling_percent ?? null,
     ]);
     // The daily summary starts now: the orders before it were emailed one by one.
     if (current.notify_mode !== 'daily' && next.notify_mode === 'daily') await tx.query(officeQ.startSummaries, [school]);
@@ -248,5 +259,5 @@ async function qr(school) {
 
 module.exports = {
   load, update, payContext, normalize, link, qr, shopPathOf, displayNameOf, siteUrl, lowMarkOf, bannerOf,
-  DEFAULTS, CANT_OPEN, NO_WAY_TO_PAY, NO_LINK, LOW_STOCK_AT,
+  DEFAULTS, CANT_OPEN, NO_WAY_TO_PAY, NO_LINK, LOW_STOCK_AT, SIBLING_PERCENT,
 };

@@ -43,6 +43,9 @@ const STUDENTS = [
 
 const TAX = { taxRateId: id(201), name: 'HST', rateMilli: 13000, taxNumber: '123456789 RT0001' };
 
+/** A discount code to try by hand (slice 8): 10% off everything that can be discounted, no limits. */
+const DISCOUNT = { codeId: id(301), code: 'WELCOME10', percent: 10, note: 'Made by the QA kit: 10% off everything, no limits.' };
+
 const person = (key) => PEOPLE.find((p) => p.key === key);
 
 /** The school year that is on now: September to June. */
@@ -119,6 +122,16 @@ async function seed(client, { stripeAccountId = null } = {}) {
     [SCHOOL.code, TAX.taxNumber],
   );
 
+  // The code to try by hand, put back as it was made (on, 10% off everything, no limits).
+  await client.query(
+    `INSERT INTO shop_discount_codes (code_id, school, code, kind, percent, note, created_by)
+     VALUES ($1, $2, $3, 'percent', $4, $5, $6)
+     ON CONFLICT (school, code) DO UPDATE SET kind = 'percent', percent = EXCLUDED.percent, amount_cents = NULL, product_ids = '{}',
+       starts_on = NULL, ends_on = NULL, min_subtotal_cents = NULL, max_uses = NULL, once_per_family = false, active = true,
+       note = EXCLUDED.note, updated_at = now()`,
+    [DISCOUNT.codeId, SCHOOL.code, DISCOUNT.code, DISCOUNT.percent, DISCOUNT.note, person('admin').userId],
+  );
+
   // The test school's Stripe sandbox account, when qa.env names one.
   if (stripeAccountId) {
     await client.query('DELETE FROM payment_accounts WHERE school = $1 AND livemode = false AND stripe_account_id <> $2', [SCHOOL.code, stripeAccountId]);
@@ -133,4 +146,6 @@ async function seed(client, { stripeAccountId = null } = {}) {
   }
 }
 
-module.exports = { seed, PASSWORD, SCHOOL, OTHER_SCHOOL, PEOPLE, STUDENTS, ROLES, TAX, person, currentYear };
+module.exports = {
+  seed, PASSWORD, SCHOOL, OTHER_SCHOOL, PEOPLE, STUDENTS, ROLES, TAX, DISCOUNT, person, currentYear,
+};

@@ -27,6 +27,14 @@
 //     deleted (IN_A_BUNDLE); archiving it puts the bundles on sale that hold
 //     it back to drafts (`bundlesOffSale` in the answer). Locks are taken
 //     bundles first, then their items' products.
+//   - Discounts (slice 8): a product (a bundle too) and each combination can
+//     have a staff price, lower than the ordinary price it replaces (400
+//     STAFF_PRICE otherwise: the product's against its price, a
+//     combination's own against its price, its own else the product's); a
+//     combination's staff price is its own, else the product's, else none
+//     (effectiveStaffPriceCents, null where it wouldn't be lower than the
+//     combination's price). `discountable` false is "no discounts": the
+//     sibling percent and codes skip it, its staff price still applies.
 
 const db = require('../../config/database');
 const q = require('../../queries/shop.queries');
@@ -52,6 +60,8 @@ const MAX_DESCRIPTION = 2000;
 const MAX_NOTE = 200;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const BAD_PRICE = 'Enter a price between $0.50 and $10,000.00.';
+const BAD_STAFF_PRICE = 'Enter a staff price between $0.50 and $10,000.00.';
+const STAFF_NOT_LOWER = 'The staff price must be lower than the price.';
 const NOT_FOUND = "That product wasn't found.";
 
 const PROBLEMS = Object.freeze({
@@ -146,16 +156,26 @@ const toImage = (row) => ({
   optionValue: row.option_value ?? null,
 });
 
-const toVariant = (row, productPrice, sold) => ({
+/** A combination's staff price as staff pay it: its own, else the product's, when lower than its price; else null. */
+function effectiveStaffPrice(row, product) {
+  const price = row.price_cents ?? product.price_cents ?? null;
+  const staff = row.staff_price_cents ?? product.staff_price_cents ?? null;
+  return staff != null && price != null && staff < price ? staff : null;
+}
+
+const toVariant = (row, product, sold) => ({
   variantId: row.variant_id,
   label: row.label,
   priceCents: row.price_cents,
-  effectivePriceCents: row.price_cents ?? productPrice ?? null,
+  effectivePriceCents: row.price_cents ?? product.price_cents ?? null,
   stockQty: row.stock_qty,
   hidden: row.is_hidden,
   sortOrder: row.sort_order,
   soldCount: sold.get(row.variant_id) || 0,
   optionValues: row.option_values || [],
+  // Slice 8: its own staff price, and the one staff pay.
+  staffPriceCents: row.staff_price_cents ?? null,
+  effectiveStaffPriceCents: effectiveStaffPrice(row, product),
 });
 
 /** Who can buy it, as the answer says it (ShopProduct and PublicProduct). */
@@ -172,7 +192,7 @@ const limitsOf = (row) => {
 function toProduct(row, {
   images, variants, pay, today, canDelete, sold, items = [], inBundles = [], mark,
 }) {
-  const sizes = variants.map((v) => toVariant(v, row.price_cents, sold));
+  const sizes = variants.map((v) => toVariant(v, row, sold));
   const prices = sizes.filter((v) => !v.hidden && v.effectivePriceCents != null).map((v) => v.effectivePriceCents);
   const bundle = row.kind === 'bundle';
   return {
@@ -209,6 +229,9 @@ function toProduct(row, {
     items: bundle ? items.map((i) => bundles.toBundleItem(i, mark)) : [],
     savingCents: bundle ? bundles.savingCents(row.price_cents, items) : null,
     inBundles: bundle ? [] : inBundles,
+    // Slice 8: what staff pay (null: none), and whether the sibling percent and codes apply to it.
+    staffPriceCents: row.staff_price_cents ?? null,
+    discountable: row.discountable !== false,
   };
 }
 
@@ -313,10 +336,26 @@ const cleanName = (value) => requiredText(value, MAX_NAME, {
 });
 
 /** A price in cents, or null for none. */
-function cleanPrice(value) {
+function cleanPrice(value, message = BAD_PRICE) {
   if (value == null || value === '') return null;
-  if (!Number.isInteger(value) || value < MIN_ITEM_CENTS || value > MAX_ITEM_CENTS) throw new ShopError(400, BAD_PRICE);
+  if (!Number.isInteger(value) || value < MIN_ITEM_CENTS || value > MAX_ITEM_CENTS) throw new ShopError(400, message);
   return value;
+}
+
+/** A staff price in cents, or null for none (slice 8). */
+const cleanStaffPrice = (value) => cleanPrice(value, BAD_STAFF_PRICE);
+
+/**
+ * A staff price is lower than the price it replaces: the product's against
+ * its price; each combination's own against its price (its own, else the
+ * product's). `variants` are rows (price_cents, staff_price_cents).
+ */
+function refuseStaffNotLower(product, variants = []) {
+  const notLower = (staff, price) => staff != null && price != null && staff >= price;
+  if (notLower(product.staff_price_cents, product.price_cents)
+    || variants.some((v) => notLower(v.staff_price_cents, v.price_cents ?? product.price_cents))) {
+    throw new ShopError(400, STAFF_NOT_LOWER, 'STAFF_PRICE');
+  }
 }
 
 function cleanDate(value) {
@@ -340,6 +379,11 @@ function normalizeProduct(body = {}) {
     out.availability_note = optionalText(body.availabilityNote, MAX_NOTE, `Keep the availability note to ${MAX_NOTE} characters.`);
   }
   if (has(body, 'priceCents')) out.price_cents = cleanPrice(body.priceCents);
+  if (has(body, 'staffPriceCents')) out.staff_price_cents = cleanStaffPrice(body.staffPriceCents);
+  if (has(body, 'discountable')) {
+    if (typeof body.discountable !== 'boolean') throw new ShopError(400, 'Say whether discounts apply to it.');
+    out.discountable = body.discountable;
+  }
   if (has(body, 'maxPerOrder')) {
     if (!Number.isInteger(body.maxPerOrder) || body.maxPerOrder < 1 || body.maxPerOrder > 99) {
       throw new ShopError(400, 'Choose how many one order can have, from 1 to 99.');
@@ -373,7 +417,7 @@ async function createProduct({ school, body = {}, user }) {
   if (!KINDS.includes(kind)) throw new ShopError(400, 'Choose a product or a bundle.');
   const productId = await inTransaction(async (tx) => {
     const { rows: [row] } = await tx.query(q.insertProduct, [school, name, user?.userId || null, kind]);
-    await tx.query(q.insertVariant, [row.product_id, ONE_SIZE, null, null, false, 0, []]);
+    await tx.query(q.insertVariant, [row.product_id, ONE_SIZE, null, null, false, 0, [], null]);
     return row.product_id;
   });
   return getProduct(school, productId);
@@ -397,6 +441,10 @@ async function updateProduct({ school, productId, body = {} }) {
       next.limit_qty = limit.limitQty;
       next.limit_per = limit.limitPer;
     }
+    if (has(changes, 'price_cents') || has(changes, 'staff_price_cents')) {
+      const { rows: variantRows } = await tx.query(q.selectVariantsOf, [[row.product_id]]);
+      refuseStaffNotLower(next, variantRows);
+    }
     if (row.status === 'active') {
       const [{ variantRows, items }, pay] = await Promise.all([currentFacts(tx, school, row), payContext(school, tx)]);
       refuseBreakingSale(row.status, saleProblems(saleFacts(row, variantRows, items), pay), saleProblems(saleFacts(next, variantRows, items), pay));
@@ -404,7 +452,7 @@ async function updateProduct({ school, productId, body = {} }) {
     await tx.query(q.updateProduct, [
       row.product_id, school, next.name, next.description, next.category_id, next.price_cents, next.tax_rate_id,
       next.who_can_order, next.max_per_order, next.order_by, next.availability_note, next.grades || [], next.limit_qty ?? null,
-      next.limit_per ?? null,
+      next.limit_per ?? null, next.staff_price_cents ?? null, next.discountable !== false,
     ]);
   });
   return getProduct(school, productId);
@@ -516,6 +564,10 @@ module.exports = {
   saleFacts,
   refuseBreakingSale,
   cleanPrice,
+  cleanStaffPrice,
+  refuseStaffNotLower,
+  effectiveStaffPrice,
+  STAFF_NOT_LOWER,
   getProduct,
   lockProduct,
   listProducts,
