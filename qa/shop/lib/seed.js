@@ -19,6 +19,7 @@ const id = (n) => `5a000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const ROLES = {
   shop: { roleId: id(901), name: 'Shop office', description: 'Runs the school shop only.', permissions: ['shop'] },
   finance: { roleId: id(902), name: 'Finance office', description: 'Payments and refunds only.', permissions: ['finance'] },
+  handout: { roleId: id(903), name: 'Hand-out helper', description: 'Ticks shop orders handed over, nothing else.', permissions: ['shop.handout'] },
 };
 
 /** Who's who. `key` is how the kit's scripts name them. */
@@ -30,6 +31,7 @@ const PEOPLE = [
   { key: 'parent', userId: id(5), email: 'layla.parent@maple.example', first: 'Layla', last: 'Haddad', school: SCHOOL.code, role: 'PARENT', what: 'Parent of Noor (Grade 5) and Zayd (Grade 2)' },
   { key: 'parent2', userId: id(6), email: 'karim.parent@maple.example', first: 'Karim', last: 'Saleh', school: SCHOOL.code, role: 'PARENT', what: 'Parent of Mina (Grade 3), one child' },
   { key: 'otherAdmin', userId: id(7), email: 'grace.admin@cedar.example', first: 'Grace', last: 'Lee', school: OTHER_SCHOOL.code, role: 'ADMIN', what: 'Full admin of the other school (Cedar Hill), for the "another school" checks' },
+  { key: 'door', userId: id(8), email: 'hana.door@maple.example', first: 'Hana', last: 'Yusuf', school: SCHOOL.code, role: 'TEACHER', staffRole: 'handout', what: 'Hands orders out at the classroom door: only "Hand out shop orders"' },
 ];
 
 const STUDENTS = [

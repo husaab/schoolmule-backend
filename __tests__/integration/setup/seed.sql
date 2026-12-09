@@ -3391,3 +3391,12 @@ ALTER TABLE shop_order_lines ADD COLUMN IF NOT EXISTS handed_over_at TIMESTAMPTZ
 ALTER TABLE shop_order_lines ADD COLUMN IF NOT EXISTS handed_over_by UUID REFERENCES users(user_id) ON DELETE SET NULL;
 ALTER TABLE shop_settings ADD COLUMN IF NOT EXISTS last_summary_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS idx_shop_orders_hold ON shop_orders (hold_until) WHERE status IN ('new','ready') AND method = 'office';
+
+-- Shop: office extras (shop_extras_migration.sql).
+ALTER TABLE shop_settings ADD COLUMN IF NOT EXISTS banner_path TEXT;
+ALTER TABLE shop_settings ADD COLUMN IF NOT EXISTS banner_small_path TEXT;
+ALTER TABLE shop_settings ADD COLUMN IF NOT EXISTS low_stock_alerts BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE shop_settings ADD COLUMN IF NOT EXISTS low_stock_at INTEGER NOT NULL DEFAULT 3 CHECK (low_stock_at BETWEEN 1 AND 50);
+ALTER TABLE shop_orders ADD COLUMN IF NOT EXISTS channel VARCHAR(10) NOT NULL DEFAULT 'online' CHECK (channel IN ('online','counter'));
+ALTER TABLE shop_orders ADD COLUMN IF NOT EXISTS placed_by UUID REFERENCES users(user_id) ON DELETE SET NULL;
+ALTER TABLE shop_orders ALTER COLUMN buyer_email DROP NOT NULL;

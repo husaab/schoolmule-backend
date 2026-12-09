@@ -13,6 +13,7 @@ const order = (over = {}) => ({
   method: 'office',
   fulfilment: 'pickup',
   buyer_name: 'Sara Khan',
+  buyer_email: 'sara.khan@example.com',
   parent_user_id: null,
   student_name: null,
   student_grade: null,
@@ -76,15 +77,88 @@ describe('the payment, from the charge', () => {
 
 describe('what the panel offers', () => {
   it.each([
-    ['new, unpaid', order(), { ready: true, backToNew: false, handOver: true, cancel: true, recordPayment: true, resendReceived: true, resendReady: false }],
-    ['ready, part paid', order({ status: 'ready', ready_at: 'x', charge_status: 'partially_paid', charge_paid_cents: 100 }),
-      { ready: false, backToNew: true, handOver: true, cancel: false, recordPayment: true, resendReceived: true, resendReady: true }],
-    ['handed over, paid by card', order({ status: 'handed_over', method: 'card', charge_status: 'paid', charge_paid_cents: 6100 }),
-      { ready: false, backToNew: false, handOver: true, cancel: false, recordPayment: false, resendReceived: true, resendReady: false }],
-    ['cancelled', order({ status: 'cancelled', charge_id: null, charge_status: null }),
-      { ready: false, backToNew: false, handOver: false, cancel: false, recordPayment: false, resendReceived: false, resendReady: false }],
+    ['new, unpaid', order(), {
+      ready: true, backToNew: false, handOver: true, cancel: true, recordPayment: true, resendReceived: true, resendReady: false, payByCard: true,
+    }],
+    ['ready, part paid', order({ status: 'ready', ready_at: 'x', charge_status: 'partially_paid', charge_paid_cents: 100 }), {
+      ready: false, backToNew: true, handOver: true, cancel: false, recordPayment: true, resendReceived: true, resendReady: true, payByCard: true,
+    }],
+    ['handed over, paid by card', order({ status: 'handed_over', method: 'card', charge_status: 'paid', charge_paid_cents: 6100 }), {
+      ready: false, backToNew: false, handOver: true, cancel: false, recordPayment: false, resendReceived: true, resendReady: false, payByCard: false,
+    }],
+    ['cancelled', order({ status: 'cancelled', charge_id: null, charge_status: null }), {
+      ready: false, backToNew: false, handOver: false, cancel: false, recordPayment: false, resendReceived: false, resendReady: false, payByCard: false,
+    }],
+    ['a counter order without an email: nothing to send again', order({ channel: 'counter', buyer_email: null, status: 'ready', ready_at: 'x' }), {
+      ready: false, backToNew: true, handOver: true, cancel: true, recordPayment: true, resendReceived: false, resendReady: false, payByCard: true,
+    }],
   ])('%s', (name, row, can) => {
-    expect(view.canOf(row, view.balanceOf(row))).toEqual(can);
+    expect(view.canOf(row, view.balanceOf(row), { cards: true })).toEqual(can);
+  });
+
+  it('pay by card only while the school takes cards and at least $0.50 is owed', () => {
+    expect(view.canOf(order(), 6100).payByCard).toBe(false);
+    expect(view.payableByCard(order({ charge_status: 'partially_paid', charge_paid_cents: 6070 }), { cards: true })).toBe(false);
+    expect(view.payableByCard(order({ charge_status: 'waived' }), { cards: true })).toBe(false);
+  });
+});
+
+describe('counter orders', () => {
+  it('a row says where it was made, and by whom', () => {
+    expect(view.toRow(order({ channel: 'counter', placed_by_name: 'Sara Ahmed' }), [line()])).toMatchObject({ channel: 'counter', placedBy: 'Sara Ahmed' });
+    expect(view.toRow(order({ channel: 'online', placed_by_name: 'Sara Ahmed' }), [line()])).toMatchObject({ channel: 'online', placedBy: null });
+    expect(view.toRow(order(), [line()])).toMatchObject({ channel: 'online', placedBy: null });
+  });
+
+  it('its history starts "Made at the counter by …"', () => {
+    const placed = { kind: 'placed', detail: { method: 'office', items: 2, totalCents: 5600, channel: 'counter' }, created_at: 'x', by_name: 'Sara Ahmed' };
+    expect(view.historyText(placed, order())).toBe('Made at the counter by Sara Ahmed · 2 items, $56.00');
+  });
+});
+
+describe('the hand-out shape', () => {
+  const row = (over = {}) => ({
+    ...order(),
+    grades: ['5', 'SK'],
+    lines: [
+      { lineId: 'l1', name: 'Polo', sizeLabel: 'M', imagePath: null, quantity: 2, handedOver: 1, studentId: 's1', studentName: 'Noor Haddad', studentGrade: '5' },
+      { lineId: 'l2', name: 'Cap', sizeLabel: null, imagePath: null, quantity: 1, handedOver: 0, studentId: 's2', studentName: 'Zayd Haddad', studentGrade: 'SK' },
+    ],
+    note: 'Family note', office_note: 'Office note', buyer_phone: '416',
+    ...over,
+  });
+
+  it('who it is for, every grade (JK and SK first), the counts, and whether it is paid', () => {
+    const h = view.toHandout(row());
+    expect(h).toEqual({
+      orderId: 'o1',
+      orderNumber: 1042,
+      placedAt: '2026-12-01T15:00:00Z',
+      status: 'new',
+      fulfilment: 'pickup',
+      forWhom: 'Noor · Zayd',
+      grades: ['SK', '5'],
+      paid: false,
+      itemCount: 3,
+      handedOverCount: 1,
+      lines: [
+        { lineId: 'l1', name: 'Polo', sizeLabel: 'M', thumbUrl: null, quantity: 2, handedOver: 1, studentName: 'Noor Haddad', studentGrade: '5' },
+        { lineId: 'l2', name: 'Cap', sizeLabel: null, thumbUrl: null, quantity: 1, handedOver: 0, studentName: 'Zayd Haddad', studentGrade: 'SK' },
+      ],
+    });
+  });
+
+  it('never carries money, contact details or notes', () => {
+    const text = JSON.stringify(view.toHandout(row()));
+    for (const word of ['Cents', 'buyer', 'Email', 'email', 'phone', 'note', 'Note', 'sara.khan', '6100']) expect(text).not.toContain(word);
+  });
+
+  it('one child by full name; the typed student; else the buyer; paid when nothing is owed', () => {
+    expect(view.toHandout(row({ lines: [row().lines[0]] })).forWhom).toBe('Noor Haddad');
+    expect(view.toHandout(row({ student_name: 'Omar Ali' })).forWhom).toBe('Omar Ali');
+    expect(view.toHandout(row({ lines: [{ ...row().lines[0], studentName: null }] })).forWhom).toBe('Sara Khan');
+    expect(view.toHandout(row({ charge_status: 'paid', charge_paid_cents: 6100 })).paid).toBe(true);
+    expect(view.toHandout(row({ charge_status: 'partially_paid', charge_paid_cents: 100 })).paid).toBe(false);
   });
 });
 
@@ -155,7 +229,8 @@ describe('the reads’ small helpers', () => {
     expect(toCsv([['a', 1], ['b', 2]])).toBe('a,1\r\nb,2\r\n');
   });
 
-  it('a swap’s stock is about the line’s quantity', () => {
+  it('a swap’s stock is about the line’s quantity, low at the school’s mark', () => {
     expect([swapStock(null, 5), swapStock(0, 1), swapStock(2, 3), swapStock(3, 2), swapStock(10, 2)]).toEqual(['in', 'out', 'out', 'low', 'in']);
+    expect([swapStock(10, 2, 10), swapStock(11, 2, 10), swapStock(3, 2, 1)]).toEqual(['low', 'in', 'in']);
   });
 });

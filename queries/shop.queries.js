@@ -27,7 +27,8 @@ const shopQueries = {
 
   selectSettings: `
     SELECT is_open, name, intro, closed_message, who_can_order, offer_pickup, offer_send_home, pickup_note,
-           allow_offline, hold_days, notify_mode, notify_extra_emails, tax_mode
+           allow_offline, hold_days, notify_mode, notify_extra_emails, tax_mode,
+           banner_path, banner_small_path, low_stock_alerts, low_stock_at
       FROM shop_settings
      WHERE school = $1
   `,
@@ -39,7 +40,8 @@ const shopQueries = {
 
   lockSettings: `
     SELECT is_open, name, intro, closed_message, who_can_order, offer_pickup, offer_send_home, pickup_note,
-           allow_offline, hold_days, notify_mode, notify_extra_emails, tax_mode
+           allow_offline, hold_days, notify_mode, notify_extra_emails, tax_mode,
+           banner_path, banner_small_path, low_stock_alerts, low_stock_at
       FROM shop_settings
      WHERE school = $1
        FOR UPDATE
@@ -49,7 +51,13 @@ const shopQueries = {
     UPDATE shop_settings
        SET name = $2, intro = $3, closed_message = $4, who_can_order = $5, offer_pickup = $6, offer_send_home = $7,
            pickup_note = $8, allow_offline = $9, hold_days = $10, notify_mode = $11, notify_extra_emails = $12,
-           tax_mode = $13, updated_by = $14, is_open = $15, updated_at = now()
+           tax_mode = $13, updated_by = $14, is_open = $15, low_stock_alerts = $16, low_stock_at = $17, updated_at = now()
+     WHERE school = $1
+  `,
+
+  /** The banner's two files ($2, $3; both null removes it). The row exists (ensureSettings) and is locked. */
+  setBanner: `
+    UPDATE shop_settings SET banner_path = $2, banner_small_path = $3, updated_by = $4, updated_at = now()
      WHERE school = $1
   `,
 
@@ -300,7 +308,7 @@ const shopQueries = {
      LIMIT $4
   `,
 
-  /** Visible sizes of products on sale: 1 to $2 left (low), and none left. */
+  /** Visible sizes of products on sale: 1 to $2 left (low, $2 the school's mark), and none left. */
   selectStockSummary: `
     SELECT COUNT(*) FILTER (WHERE v.stock_qty BETWEEN 1 AND $2)::int AS low_stock,
            COUNT(*) FILTER (WHERE v.stock_qty = 0)::int AS sold_out

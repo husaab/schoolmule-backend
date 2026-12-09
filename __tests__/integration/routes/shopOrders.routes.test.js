@@ -128,7 +128,14 @@ describe('placing an order', () => {
       ['Polo shirt', 'M', 2800, 1, 2800, 364, 'HST', 13000, false],
     ]);
     expect(lines[0].image_path).toBe(photo.thumbPath);
-    expect(await events(o.order_id)).toEqual([{ kind: 'placed', detail: { method: 'card', totalCents: 9492, items: 3 } }]);
+    // S went from 5 to 3 (the low mark): kept for the office's low-stock email, which goes once it is paid.
+    expect(await events(o.order_id)).toEqual([{
+      kind: 'placed',
+      detail: {
+        method: 'card', totalCents: 9492, items: 3,
+        lowStock: [{ variantId: polo.size.S, productId: polo.product.productId, name: 'Polo shirt', sizeLabel: 'S', left: 3 }],
+      },
+    }]);
 
     // A counted size gives its stock to the order; an uncounted one stays uncounted.
     expect(await stockOf(polo.size.S)).toBe(3);

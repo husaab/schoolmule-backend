@@ -16,6 +16,17 @@
 //                         pay-at-the-office order's hold runs out
 //   shop_daily_summary    to the office, once a day at 4 p.m. school time,
 //                         when the school chose it (services/shop/dailySummary.js)
+//   shop_low_stock        to the office (as shop_order_new), when an order
+//                         took a counted size from above the school's low
+//                         mark to at or below it: one per order, listing
+//                         the sizes that just ran low or sold out. Queued
+//                         with the order (a card order's when it is paid:
+//                         the office hears nothing of a card order before).
+//                         Never when the school turned it off.
+//
+// A counter order (channel 'counter', made by the office for someone in
+// front of them) never sends shop_order_new, and none of the buyer's emails
+// goes to an order without an email address.
 //
 // Each is queued once per event (its dedupe key), and the office can send
 // the buyer's received and ready emails again (each its own). Rows hold ids
@@ -42,7 +53,7 @@ const { formatCents } = require('../payments/paymentField');
 const { balanceCents, canPayOnline } = require('../payments/chargeStatus');
 const { paidWith } = require('../payments/emails');
 const tax = require('../payments/tax');
-const { DEFAULTS, displayNameOf, shopPathOf } = require('./settings');
+const { DEFAULTS, displayNameOf, shopPathOf, lowMarkOf } = require('./settings');
 const { lineLabel, childrenNamed } = require('./orderView');
 const officeView = require('./officeView');
 
@@ -53,6 +64,7 @@ const KINDS = Object.freeze({
   cancelled: 'shop_order_cancelled',
   reminder: 'shop_order_reminder',
   summary: 'shop_daily_summary',
+  lowStock: 'shop_low_stock',
 });
 const SUBJECT_TYPE = 'shop_order';
 
@@ -61,6 +73,9 @@ const orderUrl = (token) => `${site()}/pay/${token}`;
 /** The office's page for one order, and the Orders screen. */
 const staffOrderUrl = (orderId) => `${site()}/admin-panel/shop/orders/${orderId}`;
 const staffOrdersUrl = () => `${site()}/admin-panel/shop/orders`;
+/** The office's page for one product, and the Stock screen. */
+const staffProductUrl = (productId) => `${site()}/admin-panel/shop/products/${productId}`;
+const staffStockUrl = () => `${site()}/admin-panel/shop/stock`;
 
 /** "Tuesday, December 8", school time. */
 const dayOf = (value) => new Date(value).toLocaleDateString('en-CA', { timeZone: 'America/Toronto', weekday: 'long', month: 'long', day: 'numeric' });
@@ -79,22 +94,51 @@ const base = (order) => ({ school: order.school, subjectType: SUBJECT_TYPE, subj
 
 /**
  * Both emails for a new order, inside the caller's transaction: the
- * buyer's, and one for each address the office gets them at (none when the
- * school chose the daily summary).
+ * buyer's (when the order has an email), and one for each address the
+ * office gets them at (none when the school chose the daily summary, and
+ * none for a counter order: the office made it).
  * @returns how many rows were added
  */
 async function queueOrderEmails(tx, order) {
   const { rows: [settings] } = await tx.query(shopQueries.selectSettings, [order.school]);
   const daily = (settings || DEFAULTS).notify_mode === 'daily';
-  const office = daily ? [] : await officeAddresses(order.school, settings);
+  const office = daily || order.channel === 'counter' ? [] : await officeAddresses(order.school, settings);
   return outbox.enqueue(tx, [
-    { ...base(order), kind: KINDS.received, recipientEmail: order.buyer_email, dedupeKey: `shop:received:${order.order_id}` },
+    ...(order.buyer_email
+      ? [{ ...base(order), kind: KINDS.received, recipientEmail: order.buyer_email, dedupeKey: `shop:received:${order.order_id}` }]
+      : []),
     ...office.map((email) => ({ ...base(order), kind: KINDS.placed, recipientEmail: email, dedupeKey: `shop:new:${order.order_id}` })),
   ]);
 }
 
-/** One email to the buyer. `again`: the office asked for it once more (always a new row). */
+/**
+ * The low-stock email for an order that took sizes to the school's mark or
+ * below (`sizes` [{ variantId, productId, name, sizeLabel, left }]), inside
+ * the caller's transaction (the order's own; a card order's payment): one to
+ * each address the office gets its emails at. Nothing when the school
+ * turned it off.
+ * @returns how many rows were added
+ */
+async function queueLowStock(tx, order, sizes) {
+  if (!Array.isArray(sizes) || sizes.length === 0) return 0;
+  const { rows: [settings] } = await tx.query(shopQueries.selectSettings, [order.school]);
+  if ((settings || DEFAULTS).low_stock_alerts === false) return 0;
+  const office = await officeAddresses(order.school, settings);
+  return outbox.enqueue(tx, office.map((email) => ({
+    kind: KINDS.lowStock,
+    school: order.school,
+    recipientEmail: email,
+    subjectType: 'shop_stock',
+    subjectId: order.order_id,
+    dedupeKey: `shop:low:${order.order_id}`,
+    payload: { sizes },
+    priority: 3,
+  })));
+}
+
+/** One email to the buyer (none for an order without an email). `again`: the office asked for it once more (always a new row). */
 function queueToBuyer(tx, order, kind, { again = false } = {}) {
+  if (!order.buyer_email) return Promise.resolve(0);
   const event = kind.replace(/^shop_order_/, '');
   return outbox.enqueue(tx, [{
     ...base(order),
@@ -208,8 +252,9 @@ function studentWords(ctx) {
   return names.length ? names.join(' and ') : null;
 }
 
-/** How they get it: the pickup note, or "It will be sent home with Aisha." */
+/** How they get it: the pickup note, or "It will be sent home with Aisha."; once handed over, that it was. */
 function gettingIt(ctx) {
+  if (ctx.order.status === 'handed_over') return 'Handed over at the office.';
   if (ctx.order.fulfilment === 'send_home') {
     const who = studentWords(ctx);
     return who ? `It will be sent home with ${who}.` : 'It will be sent home with your child.';
@@ -253,6 +298,24 @@ const skipIfCancelled = (ctx) => {
   return null;
 };
 
+/** Can the family pay what is left by card now (the school takes cards, and enough is owed)? */
+async function payableByCard(ctx) {
+  const { charge } = ctx;
+  if (!charge || ctx.order.method !== 'office') return false;
+  const facts_ = { amountCents: charge.amount_cents, amountPaidCents: charge.amount_paid_cents, status: charge.status };
+  if (!canPayOnline(facts_)) return false;
+  const { rows: [account] } = await db.query(
+    `SELECT 1 FROM payment_accounts WHERE school = $1 AND livemode = $2 AND status = 'active'`, [ctx.order.school, charge.livemode],
+  );
+  return Boolean(account);
+}
+
+/** "Delivery" or "Pickup" (or "Handed over" once it was), for the facts. */
+const gettingItLabel = (order) => {
+  if (order.status === 'handed_over') return 'Handed over';
+  return order.fulfilment === 'pickup' ? 'Pickup' : 'Delivery';
+};
+
 const receivedHandler = {
   async build(job) {
     const ctx = await load(job);
@@ -261,13 +324,17 @@ const receivedHandler = {
     const { order } = ctx;
     const subject = `Your order #${order.order_number} from ${ctx.shopName}`;
     const taxes = taxRows(ctx.lines);
+    const thanks = order.channel === 'counter'
+      ? 'Thank you for your order at the office.'
+      : `Thank you, ${escapeHtml(order.buyer_name)}. <strong>${escapeHtml(ctx.shopName)}</strong> has your order.`;
+    const byCard = await payableByCard(ctx);
     return {
       message: message({
         job, ctx, subject,
         heading: `Order #${order.order_number} received`,
         preheader: `${ctx.shopName} has your order #${order.order_number}: ${formatCents(order.total_cents)}.`,
         content: [
-          paragraph(`Thank you, ${escapeHtml(order.buyer_name)}. <strong>${escapeHtml(ctx.shopName)}</strong> has your order.`),
+          paragraph(thanks),
           facts([
             ['Items', itemsHtml(ctx.lines)],
             ['Subtotal', escapeHtml(formatCents(order.subtotal_cents))],
@@ -275,12 +342,13 @@ const receivedHandler = {
             ['Total', `<strong>${escapeHtml(formatCents(order.total_cents))}</strong>`],
             ...taxes.included,
             ['Payment', escapeHtml(paymentLine(ctx))],
-            [order.fulfilment === 'pickup' ? 'Pickup' : 'Delivery', multiline(gettingIt(ctx))],
+            [gettingItLabel(order), multiline(gettingIt(ctx))],
             ['Order', escapeHtml(`#${order.order_number}`)],
             ['Tax no.', ctx.taxNumber ? escapeHtml(ctx.taxNumber) : null],
           ]),
-          button('See your order', orderUrl(order.public_token)),
-        ],
+          byCard ? paragraph('You can pay by card on your order page.') : '',
+          button(byCard ? 'See your order and pay' : 'See your order', orderUrl(order.public_token)),
+        ].filter(Boolean),
       }),
       sentContent: sent(subject, order),
       afterSend: historyAfterSend(job),
@@ -444,6 +512,70 @@ const reminderHandler = {
   },
 };
 
+/** "Polo shirt, navy · Youth M" for a size of a product with sizes; the product's name otherwise. */
+const sizeName = (s) => (s.sizeLabel ? `${s.name} · ${s.sizeLabel}` : s.name);
+const leftWords = (left) => (left === 0 ? 'Sold out' : `${left} left`);
+
+/**
+ * The sizes as they stand when the email is sent: still counted, still at
+ * the school's mark or below (a restock since drops a size), named as now.
+ */
+async function sizesNow(job, mark) {
+  const wanted = (Array.isArray(job.payload?.sizes) ? job.payload.sizes : []).filter((x) => x && x.variantId);
+  if (wanted.length === 0) return [];
+  const { rows } = await db.query(q.selectStockNow, [job.school, wanted.map((x) => x.variantId)]);
+  const byId = new Map(rows.map((r) => [r.variant_id, r]));
+  return wanted
+    .map((w) => byId.get(w.variantId))
+    .filter((r) => r && r.product_status !== 'archived' && r.stock_qty != null && r.stock_qty <= mark)
+    .map((r) => ({
+      variantId: r.variant_id, productId: r.product_id, name: r.product_name, sizeLabel: r.has_sizes ? r.label : null, left: r.stock_qty,
+    }));
+}
+
+const lowStockHandler = {
+  async build(job) {
+    const [{ schoolInfo, schoolName }, { rows: [settings] }] = await Promise.all([
+      schoolOf(job.school),
+      db.query(shopQueries.selectSettings, [job.school]),
+    ]);
+    const row = settings || DEFAULTS;
+    if (row.low_stock_alerts === false) return { skip: 'Low-stock emails are off' };
+    const mark = lowMarkOf(row);
+    const sizes = await sizesNow(job, mark);
+    if (sizes.length === 0) return { skip: 'Nothing is low any more' };
+    const shopName = displayNameOf(row, schoolName);
+    const one = sizes.length === 1;
+    const subject = one
+      ? `Running low: ${sizeName(sizes[0])} (${sizes[0].left === 0 ? 'sold out' : `${sizes[0].left} left`})`
+      : `${sizes.length} sizes are running low`;
+    const list = sizes.map((x) => (
+      `<a href="${escapeHtml(staffProductUrl(x.productId))}" target="_blank" style="font-weight:600;">${escapeHtml(sizeName(x))}</a> · ${escapeHtml(leftWords(x.left))}`
+    )).join('<br>');
+    return {
+      message: render({
+        to: job.recipient_email,
+        school: job.school,
+        schoolInfo,
+        schoolName,
+        subject,
+        heading: one ? 'A size is running low' : subject,
+        preheader: one ? `${sizeName(sizes[0])}: ${leftWords(sizes[0].left)}.` : `${sizes.length} sizes in ${shopName} are running low.`,
+        signed: false,
+        content: [
+          paragraph(one
+            ? `An order just took this size to ${mark} or fewer left in <strong>${escapeHtml(shopName)}</strong>.`
+            : `An order just took these sizes to ${mark} or fewer left in <strong>${escapeHtml(shopName)}</strong>.`),
+          paragraph(list),
+          button('Open stock', staffStockUrl()),
+          paragraph(`You hear about a size again only after its stock goes back above ${mark}. Change this in Shop settings.`, { muted: true, size: 13 }),
+        ],
+      }),
+      sentContent: { subject, orderId: job.subject_id, sizes: sizes.map((x) => ({ variantId: x.variantId, left: x.left })) },
+    };
+  },
+};
+
 /** "Paid" / "To pay $12.00" / "Part paid, $5.00 to pay", for the summary's lines. */
 function summaryPayment(row) {
   const payment = officeView.paymentOf(row);
@@ -457,7 +589,7 @@ const summaryHandler = {
   async build(job) {
     const ids = Array.isArray(job.payload?.orderIds) ? job.payload.orderIds : [];
     const { rows } = ids.length
-      ? await db.query(officeQ.selectOrders, [job.school, Boolean(job.payload?.livemode), null, null, null, null, ids.length, ids, null, null])
+      ? await db.query(officeQ.selectOrders, [job.school, Boolean(job.payload?.livemode), null, null, null, null, ids.length, ids, null, null, null])
       : { rows: [] };
     // Oldest first; none cancelled since.
     const orders = rows.filter((r) => r.status !== 'cancelled').sort((a, b) => a.order_number - b.order_number);
@@ -502,6 +634,7 @@ const summaryHandler = {
 module.exports = {
   KINDS,
   queueOrderEmails,
+  queueLowStock,
   queueReady,
   queueReceivedAgain,
   queueCancelled,
@@ -513,8 +646,11 @@ module.exports = {
   cancelledHandler,
   reminderHandler,
   summaryHandler,
+  lowStockHandler,
   paymentLine,
   gettingIt,
   staffOrderUrl,
   staffOrdersUrl,
+  staffProductUrl,
+  staffStockUrl,
 };

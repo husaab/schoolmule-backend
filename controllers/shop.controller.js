@@ -11,6 +11,7 @@ const logger = require('../logger');
 const { ChargeError } = require('../services/payments/charges');
 const { ShopError } = require('../services/shop/common');
 const settings = require('../services/shop/settings');
+const banner = require('../services/shop/banner');
 const categories = require('../services/shop/categories');
 const catalog = require('../services/shop/catalog');
 const variants = require('../services/shop/variants');
@@ -36,8 +37,8 @@ function fail(res, error, action, req) {
 }
 
 /**
- * One handler: `run` gets { school, user, body, query, file } and the
- * request, and its result is the answer's data. A change (`log`) is logged
+ * One handler: `run` gets { school, user, body, query, file }, the
+ * route's params and the request, and its result is the answer's data. A change (`log`) is logged
  * with who made it.
  */
 const handle = (action, run, { status = 200, log = false } = {}) => async (req, res) => {
@@ -45,7 +46,7 @@ const handle = (action, run, { status = 200, log = false } = {}) => async (req, 
     school: req.user.school, user: req.user, body: req.body || {}, query: req.query || {}, file: req.file,
   };
   try {
-    const data = await run(ctx, req.params);
+    const data = await run(ctx, req.params, req);
     if (log) logger.info({ school: ctx.school, userId: ctx.user.userId, action, ...req.params }, `Shop: ${action}`);
     return res.status(status).json({ status: 'success', data });
   } catch (error) {
@@ -57,6 +58,8 @@ const handle = (action, run, { status = 200, log = false } = {}) => async (req, 
 
 const getSettings = handle('load settings', (c) => settings.load(c.school));
 const updateSettings = handle('settings saved', (c) => settings.update(c), { log: true });
+const setBanner = handle('banner saved', (c) => banner.setBanner(c), { log: true });
+const removeBanner = handle('banner removed', (c) => banner.removeBanner(c), { log: true });
 
 const listCategories = handle('list categories', (c) => categories.list(c.school));
 const createCategory = handle('category added', (c) => categories.create(c), { status: 201, log: true });
@@ -125,7 +128,7 @@ const getQr = handle('shop QR code', (c) => settings.qr(c.school));
 
 module.exports = {
   handle, fail,
-  getSettings, updateSettings, getQr,
+  getSettings, updateSettings, getQr, setBanner, removeBanner,
   listCategories, createCategory, renameCategory, deleteCategory, orderCategories,
   listProducts, createProduct, getProduct, updateProduct, saveVariants, setStatus, duplicateProduct, deleteProduct, orderProducts,
   receivePhoto, addPhoto, updatePhoto, deletePhoto, orderPhotos,

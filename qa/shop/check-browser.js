@@ -7,8 +7,9 @@
 // office, a signed-in parent orders for her child and finds it in My orders,
 // the office's screens (products, the editor with a photo upload, stock,
 // settings with the switch and links, orders, one order, slips, totals, the
-// poster), and a refund from Finance → Payments. Everyone signs in through
-// the real sign-in page.
+// poster), a refund from Finance → Payments, the hand-out screen on a phone
+// (someone with only "Hand out shop orders") and the counter's New order
+// screen. Everyone signs in through the real sign-in page.
 //
 //   node qa/shop/check-browser.js
 //
@@ -191,7 +192,7 @@ async function setUp() {
   r.section('Before anything');
   await assertKitBackend(cfg, db);
   r.pass('The backend on the kit\'s port uses the kit\'s database and the kit\'s sign-in', cfg.apiUrl);
-  for (const key of ['admin', 'finance', 'parent']) await api.login(key);
+  for (const key of ['admin', 'finance', 'parent', 'door']) await api.login(key);
   const s = await api.ok('GET', '/shop/settings', { as: 'admin' });
   state.stripe = s.canTakeCards;
   state.settingsBefore = s;
@@ -638,6 +639,143 @@ async function teacher(browser) {
   await context.close();
 }
 
+/** Types into the first visible search box on the page (the hand-out screen's search). */
+async function search(page, words) {
+  const box = await page.evaluateHandle(() => [...document.querySelectorAll('input')]
+    .find((x) => (x.type === 'search' || /search/i.test(x.placeholder || '') || /search/i.test(x.getAttribute('aria-label') || '')) && x.offsetParent !== null) || null);
+  const el = box.asElement();
+  if (!el) throw new Error('No search box on the page');
+  await el.click({ clickCount: 3 });
+  await page.keyboard.press('Backspace');
+  await el.type(words);
+}
+
+async function handoutDoor(browser) {
+  // A paid order waiting to be handed out, made through the API.
+  const items = [{ variantId: state.polo.v['Adult L'], quantity: 1 }];
+  const priced = await api.ok('POST', `/shop/public/${SCHOOL.slug}/quote`, { body: { items } });
+  const placed = await api.ok('POST', `/shop/public/${SCHOOL.slug}/orders`, {
+    body: {
+      clientKey: crypto.randomUUID(), items, buyer: { name: 'Door Family', email: 'door.family@example.com' }, student: { name: 'Door Student', grade: '2' },
+      fulfilment: 'pickup', method: 'office', expectedTotalCents: priced.totalCents,
+    },
+  });
+  const row = (await db.query('SELECT order_id, order_number FROM shop_orders WHERE public_token = $1', [placed.token])).rows[0];
+  await api.ok('POST', `/shop/orders/${row.order_id}/payment`, { body: { kind: 'cash' }, as: 'admin' });
+  const context = await browser.createBrowserContext();
+  const page = await guardedPage(context, PHONE, 'door');
+  await flow('G. Hand out at the classroom door (only "Hand out shop orders", on a phone)', page, [
+    ['Signs in: the Hand out screen lists the paid order, with no prices', async () => {
+      await signIn(page, 'door');
+      await page.goto(`${WEB}/admin-panel/shop/hand-out`, { waitUntil: 'networkidle2', timeout: LONG });
+      await waitText(page, /Hand out/, { timeout: LONG });
+      await search(page, `#${row.order_number}`);
+      await waitText(page, new RegExp(`#${row.order_number}`), { timeout: 30000 });
+      const t = await text(page, 'main');
+      expect(!/\$\d/.test(t), 'a price is on the hand-out screen');
+      expect(/Door Student/.test(t), 'who it is for is missing');
+      return `#${row.order_number} for Door Student`;
+    }],
+    ['Ticks the item handed over: the order is handed over, in her name', async () => {
+      // An order with one item has one big tick and no "Mark the rest handed over" button.
+      const ticked = await page.evaluate(() => {
+        const rest = [...document.querySelectorAll('main button')].find((b) => /^Mark (the rest|all) handed over/.test(b.textContent.trim()) && !b.disabled);
+        if (rest) { rest.click(); return 'the button'; }
+        const ticks = [...document.querySelectorAll('main [role="checkbox"]')].filter((b) => /^Handed over:/.test(b.getAttribute('aria-label') || '') && b.getAttribute('aria-checked') !== 'true' && !b.disabled);
+        ticks.forEach((b) => b.click());
+        return ticks.length ? `${ticks.length} tick(s)` : null;
+      });
+      expect(ticked, 'nothing to tick on the hand-out screen');
+      let o = null;
+      for (let i = 0; i < 30; i += 1) {
+        o = (await db.query('SELECT status FROM shop_orders WHERE order_id = $1', [row.order_id])).rows[0];
+        if (o.status === 'handed_over') break;
+        await pause(500);
+      }
+      expect(o.status === 'handed_over', `the order is ${o.status}`);
+      const by = (await db.query("SELECT u.first_name FROM shop_order_events e JOIN users u ON u.user_id = e.user_id WHERE e.order_id = $1 AND e.kind = 'handed_over' ORDER BY e.created_at DESC LIMIT 1", [row.order_id])).rows[0];
+      expect(by && by.first_name === person('door').first, `handed over by ${by && by.first_name}`);
+      return `#${row.order_number} handed over by ${by.first_name}`;
+    }],
+    ['The rest of the shop is refused (Orders)', async () => {
+      await page.goto(`${WEB}/admin-panel/shop/orders`, { waitUntil: 'networkidle2', timeout: LONG });
+      await page.waitForFunction(() => !/\/admin-panel\/shop\/orders$/.test(location.pathname) || /access|permission/i.test(document.body.innerText), { timeout: 60000 });
+      expect(!/To collect at the office/.test(await text(page)), 'she sees the Orders screen');
+      return `sent to ${await page.evaluate(() => location.pathname)}`;
+    }],
+  ]);
+  await context.close();
+}
+
+/** At the counter: taps the first size of this product that can be added (not sold out). */
+async function addAtCounter(page, productName) {
+  const added = await page.evaluate((name) => {
+    const b = [...document.querySelectorAll('main button')].find((x) => (x.getAttribute('aria-label') || '').startsWith(`Add ${name}`) && !x.disabled);
+    if (!b) return null;
+    b.click();
+    return b.getAttribute('aria-label');
+  }, productName);
+  expect(added, `no size of ${productName} can be added at the counter`);
+  await page.waitForFunction(() => !/Nothing in it yet/.test(document.querySelector('main')?.innerText || ''), { timeout: 20000 });
+  return added;
+}
+
+async function counterSale(browser) {
+  const context = await browser.createBrowserContext();
+  const page = await guardedPage(context, DESKTOP, 'admin');
+  await flow('H. A sale at the counter (New order, signed in as the full admin)', page, [
+    ['New order from Orders: the product picker, who it\'s for, how it\'s paid, Place order', async () => {
+      await signIn(page, 'admin');
+      await page.goto(`${WEB}/admin-panel/shop/orders`, { waitUntil: 'networkidle2', timeout: LONG });
+      await press(page, 'New order', 'main', 60000);
+      await page.waitForFunction(() => /\/admin-panel\/shop\/orders\/new/.test(location.pathname), { timeout: 60000 });
+      await waitText(page, /Place order/, { timeout: LONG });
+      // The products arrive a moment after the screen does.
+      await page.waitForFunction((name) => (document.querySelector('main')?.innerText || '').includes(name), { timeout: 60000 }, state.polo.name)
+        .catch(() => { throw new Error('the run\'s polo isn\'t in the picker'); });
+      const t = await text(page, 'main');
+      expect(/Card on their phone|card on their phone/i.test(t) && /Cash/.test(t), 'the ways of paying are missing');
+      return 'the New order screen';
+    }],
+    ['A cash sale to someone who isn\'t a student, taking it now: paid and handed over, marked Counter', async () => {
+      await addAtCounter(page, state.polo.name);
+      await press(page, 'Someone else', 'main');
+      await page.waitForSelector('#counter-name', { timeout: 20000 });
+      await page.type('#counter-name', 'Walk-in Parent');
+      await page.waitForFunction(() => [...document.querySelectorAll('main button')].some((b) => /^Place order · \$/.test(b.textContent.trim()) && !b.disabled), { timeout: 30000 });
+      const label = await page.evaluate(() => { const b = [...document.querySelectorAll('main button')].find((x) => /^Place order · \$/.test(x.textContent.trim())); const said = b.textContent.trim(); b.click(); return said; });
+      await page.waitForFunction(() => /\/admin-panel\/shop\/orders\/[0-9a-f-]{36}/.test(location.pathname), { timeout: 60000 });
+      await waitText(page, /History/i, { timeout: LONG });
+      const t = await text(page, 'main');
+      expect(/Counter/.test(t), 'the order isn\'t marked Counter');
+      expect(/Handed over/.test(t) && /Paid/.test(t), 'the order isn\'t shown paid and handed over');
+      return `"${label}" → ${t.match(/Order #\d+/)?.[0]}, paid and handed over`;
+    }],
+    ['Card on their phone: the order opens with the QR code and Copy link in front', async () => {
+      await page.goto(`${WEB}/admin-panel/shop/orders/new`, { waitUntil: 'networkidle2', timeout: LONG });
+      await page.waitForFunction((name) => (document.querySelector('main')?.innerText || '').includes(name), { timeout: 60000 }, state.polo.name);
+      await addAtCounter(page, state.polo.name);
+      await press(page, 'Someone else', 'main');
+      await page.waitForSelector('#counter-name', { timeout: 20000 });
+      await page.type('#counter-name', 'Phone Payer');
+      await press(page, 'Pickup later', 'main');
+      await press(page, 'Card on their phone', 'main');
+      await press(page, 'Place order and show the code', 'main', 30000);
+      await page.waitForFunction(() => /\/admin-panel\/shop\/orders\/[0-9a-f-]{36}/.test(location.pathname), { timeout: 60000 });
+      await page.waitForSelector('#pay-by-phone', { timeout: LONG });
+      // The code is fetched after the order shows.
+      await page.waitForFunction(() => [...document.querySelectorAll('main img')].some((x) => /^data:image\/svg/.test(x.src) && x.naturalWidth > 0), { timeout: 30000 }).catch(() => {});
+      const qr = await page.evaluate(() => { const i = [...document.querySelectorAll('main img')].find((x) => /^data:image\/svg/.test(x.src)); return i ? `${i.naturalWidth}x${i.naturalHeight}` : null; });
+      expect(qr, 'no QR code on the order');
+      const t = await text(page, 'main');
+      expect(/Copy link/.test(t), 'no Copy link beside the code');
+      expect(/To pay at the office|to pay/i.test(t), 'the order isn\'t shown as still to pay');
+      return `${t.match(/Order #\d+/)?.[0]}: QR code ${qr}, Copy link, still to pay`;
+    }],
+  ]);
+  await context.close();
+}
+
 async function cleanUp() {
   for (const id of state.products) await api.call('POST', `/shop/products/${id}/status`, { body: { status: 'archived' }, as: 'admin' }).catch(() => {});
   const b = state.settingsBefore;
@@ -664,7 +802,7 @@ async function main() {
     await db.end();
     process.exit(2);
   }
-  for (const f of [guestCard, guestOffice, parent, officeScreens, refund, teacher]) {
+  for (const f of [guestCard, guestOffice, parent, officeScreens, refund, teacher, handoutDoor, counterSale]) {
     try {
       await f(browser);
     } catch (error) {

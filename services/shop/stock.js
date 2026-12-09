@@ -10,6 +10,9 @@
 //     two adjustments at once both land, one after the other; one that
 //     would take the stock below zero is refused, never clamped.
 //   - Every change is written to shop_stock_movements with who and why.
+//   - The office's "low" is the school's own mark (shop_settings.low_stock_at,
+//     3 unless changed): the summary counts sizes with 1 to that many left.
+//     An adjustment never sends the low-stock email (only orders do).
 
 const db = require('../../config/database');
 const q = require('../../queries/shop.queries');
@@ -25,7 +28,6 @@ const REASONS = ['delivery', 'count', 'correction'];
 const MAX_QUANTITY = 100000;
 const MAX_NOTE = 200;
 const HISTORY_LIMIT = 50;
-const LOW_STOCK_MAX = 3; // 1 to 3 left on a visible size of a product on sale
 const NOT_FOUND = "That size wasn't found.";
 
 const toStockRow = (row) => ({
@@ -121,21 +123,26 @@ async function history(school, variantId) {
   return rows.map(toMovement);
 }
 
-/** GET /api/shop/summary: the counts, the New orders (the count beside Shop in the menu), and the shop's link and whether it is open. */
+/**
+ * GET /api/shop/summary: the counts (low at the school's mark, `lowStockAt`),
+ * the New orders (the count beside Shop in the menu), and the shop's link
+ * and whether it is open.
+ */
 async function summary(school) {
+  const lowStockAt = await officeOrders.lowMark(school);
   const [{ rows: counts }, { rows: [stock] }, shop, newOrders] = await Promise.all([
     db.query(q.countProductsByStatus, [school]),
-    db.query(q.selectStockSummary, [school, LOW_STOCK_MAX]),
+    db.query(q.selectStockSummary, [school, lowStockAt]),
     link(school),
     officeOrders.newOrders(school),
   ]);
   const products = { active: 0, draft: 0, archived: 0 };
   for (const r of counts) products[r.status] = r.n;
   return {
-    products, lowStock: stock.low_stock, soldOut: stock.sold_out, newOrders, shop,
+    products, lowStock: stock.low_stock, soldOut: stock.sold_out, lowStockAt, newOrders, shop,
   };
 }
 
 module.exports = {
-  list, adjust, history, summary, apply, MODES, REASONS, LOW_STOCK_MAX,
+  list, adjust, history, summary, apply, MODES, REASONS,
 };

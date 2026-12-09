@@ -20,10 +20,13 @@ const { pool, readMarker, explainConnectError } = require('./lib/db');
 
 const INTEGRATION = [
   'shopCatalogue', 'shopVariants', 'shopPhotos', 'shopStock', 'shopStorefront', 'shopOrders',
-  'shopOfficeOrders', 'shopOfficeLifecycle', 'shopIsolation', 'parentShop',
+  'shopOfficeOrders', 'shopOfficeLifecycle', 'shopIsolation', 'parentShop', 'shopExtras', 'shopCounter', 'shopHandout',
   'payments', 'paymentsTax', 'paymentsWebhook', 'formPayments', 'officePayments', 'paymentRequests',
 ].map((name) => `__tests__/integration/routes/${name}.routes.test.js`);
-const UNIT = ['__tests__/unit/services/parentShop.test.js', '__tests__/unit/services/shopOfficeView.test.js', '__tests__/unit/services/payments/'];
+const UNIT = [
+  '__tests__/unit/services/parentShop.test.js', '__tests__/unit/services/shopOfficeView.test.js', '__tests__/unit/services/payments/',
+  '__tests__/unit/config/permissions.test.js',
+];
 
 async function ensureTestDb(cfg) {
   let state;

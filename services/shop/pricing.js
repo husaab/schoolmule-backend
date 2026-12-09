@@ -14,6 +14,11 @@
 //     up the lines without a problem.
 //   - Stock is never shown as a number above 3: "Only 2 left." is said from
 //     1 to 3; a larger count that limits the quantity is said as a limit.
+//   - At the counter (`counter`, the office selling to someone in front of
+//     them): any product that isn't archived and has a price, hidden sizes
+//     too; no order-by date, no "signed-in families", no most per order.
+//     Only stock limits a line (SOLD_OUT, LIMITED "Only 5 left."), and a line
+//     is at most 99 (what an order line holds).
 
 const q = require('../../queries/shopOrders.queries');
 const tax = require('../payments/tax');
@@ -22,6 +27,8 @@ const { ShopError, isUuid, torontoDate } = require('./common');
 
 const MAX_SIZES = 20;
 const MAX_ASKED = 999;
+/** What one order line can hold (shop_order_lines.quantity): the counter's limit, with no most per order. */
+const MAX_LINE = 99;
 const MAX_TOTAL_CENTS = 1000000;
 const LOW_STOCK_MAX = 3;
 
@@ -35,9 +42,17 @@ const onlyLeft = (n) => `Only ${n} left.`;
 const upTo = (n) => `You can order up to ${n} of these.`;
 const TOO_MANY_SIZES = `An order can have up to ${MAX_SIZES} different items. Remove some and try again.`;
 const TOO_MUCH = 'An order can be at most $10,000.00. Remove something and try again.';
+const TOO_MANY_OF_ONE = `An order can have up to ${MAX_LINE} of one item.`;
 
 /** May this viewer order it? "Signed-in families" (the shop's setting or the product's) needs a parent of the school. */
 const mayOrder = (viewer, shopWho, productWho) => Boolean(viewer.signedIn) || (shopWho !== 'families' && productWho !== 'families');
+
+/** A size's stock at the counter: out, or how many one order can take (no most per order). */
+const counterStock = (stockQty) => {
+  if (stockQty == null) return { stock: 'in', maxQuantity: MAX_LINE };
+  if (stockQty <= 0) return { stock: 'out', maxQuantity: 0 };
+  return { stock: 'in', maxQuantity: Math.min(MAX_LINE, stockQty) };
+};
 
 /** A size's stock as families see it: in, low (1 to 3, with how many) or out; and how many one order can take. */
 function stockView(stockQty, maxPerOrder) {
@@ -50,9 +65,10 @@ function stockView(stockQty, maxPerOrder) {
 /**
  * The cart's items, checked and merged by size. With `withStudents`, each
  * keeps the child it names (the same size for two different children keeps
- * none). Answers [{ variantId, quantity, studentId }].
+ * none). With `counter`, a size is at most 99 once merged. Answers
+ * [{ variantId, quantity, studentId }].
  */
-function cleanItems(items, { withStudents = false } = {}) {
+function cleanItems(items, { withStudents = false, counter = false } = {}) {
   if (!Array.isArray(items)) throw new ShopError(400, 'Send the cart as a list of items.');
   const merged = new Map();
   for (const item of items) {
@@ -70,6 +86,7 @@ function cleanItems(items, { withStudents = false } = {}) {
     }
   }
   if (merged.size > MAX_SIZES) throw new ShopError(400, TOO_MANY_SIZES);
+  if (counter && [...merged.values()].some((l) => l.quantity > MAX_LINE)) throw new ShopError(400, TOO_MANY_OF_ONE);
   return [...merged.values()].map((l) => ({ variantId: l.variantId, quantity: l.quantity, studentId: l.mixed ? null : l.studentId }));
 }
 
@@ -86,12 +103,17 @@ const goneLine = (item) => ({
   problem: { code: 'GONE', message: PROBLEMS.GONE },
 });
 
+/** Not for sale: online, a product not on sale or a hidden size; at the counter, only an archived product. */
+const isGone = (row, counter) => !row || (counter ? row.product_status === 'archived' : row.product_status !== 'active' || row.is_hidden);
+
 /** One line: its QuoteLine, and (when it can be priced) the row, its tax and the child it is for. */
-function priceLine(item, row, { viewer, settings, today, mode }) {
-  if (!row || row.product_status !== 'active' || row.is_hidden) return { quote: goneLine(item) };
+function priceLine(item, row, {
+  viewer, settings, today, mode, counter = false,
+}) {
+  if (isGone(row, counter)) return { quote: goneLine(item) };
   const unit = row.price_cents ?? row.product_price_cents;
   if (unit == null) return { quote: goneLine(item) };
-  const view = stockView(row.stock_qty, row.max_per_order);
+  const view = counter ? counterStock(row.stock_qty) : stockView(row.stock_qty, row.max_per_order);
   const amount = unit * item.quantity;
   const quote = {
     variantId: row.variant_id,
@@ -105,10 +127,12 @@ function priceLine(item, row, { viewer, settings, today, mode }) {
     maxQuantity: view.maxQuantity,
     problem: null,
   };
-  if (row.order_by && row.order_by < today) quote.problem = { code: 'CLOSED', message: PROBLEMS.CLOSED };
-  else if (!mayOrder(viewer, settings.who_can_order, row.who_can_order)) quote.problem = { code: 'SIGN_IN', message: PROBLEMS.SIGN_IN };
+  if (!counter && row.order_by && row.order_by < today) quote.problem = { code: 'CLOSED', message: PROBLEMS.CLOSED };
+  else if (!counter && !mayOrder(viewer, settings.who_can_order, row.who_can_order)) quote.problem = { code: 'SIGN_IN', message: PROBLEMS.SIGN_IN };
   else if (view.stock === 'out') quote.problem = { code: 'SOLD_OUT', message: PROBLEMS.SOLD_OUT };
-  else if (item.quantity > view.maxQuantity) {
+  else if (counter && item.quantity > view.maxQuantity) {
+    quote.problem = { code: 'LIMITED', message: onlyLeft(row.stock_qty), availableQuantity: view.maxQuantity };
+  } else if (item.quantity > view.maxQuantity) {
     const byStock = row.stock_qty != null && row.stock_qty < row.max_per_order && row.stock_qty <= LOW_STOCK_MAX;
     quote.problem = {
       code: 'LIMITED',
@@ -122,15 +146,20 @@ function priceLine(item, row, { viewer, settings, today, mode }) {
 
 /**
  * Prices cleaned items (cleanItems) against the school's catalogue.
- * `settings` is the shop's settings row; `viewer` { signedIn }.
+ * `settings` is the shop's settings row; `viewer` { signedIn }; `counter`
+ * the counter's rules (see the top of this file).
  * @returns {{ quote: ShopQuote, lines: Array<{ quote, row?, unitPriceCents?, tax?, studentId? }> }}
  *   `lines` carry what an order copies; a line with a problem has no row when it is gone
  */
-async function priceCart(conn, { school, settings, viewer, items }) {
+async function priceCart(conn, {
+  school, settings, viewer, items, counter = false,
+}) {
   const ids = [...new Set(items.map((i) => i.variantId).filter(isUuid))];
   const { rows } = ids.length ? await conn.query(q.selectCartVariants, [school, ids]) : { rows: [] };
   const byId = new Map(rows.map((r) => [r.variant_id, r]));
-  const context = { viewer, settings, today: torontoDate(), mode: tax.normalizeMode(settings.tax_mode) };
+  const context = {
+    viewer, settings, today: torontoDate(), mode: tax.normalizeMode(settings.tax_mode), counter,
+  };
   const lines = items.map((item) => priceLine(item, byId.get(item.variantId), context));
   const ok = lines.filter((l) => !l.quote.problem);
   const taxes = ok.map((l) => l.tax);
@@ -151,5 +180,6 @@ async function priceCart(conn, { school, settings, viewer, items }) {
 }
 
 module.exports = {
-  priceCart, cleanItems, stockView, mayOrder, PROBLEMS, MAX_SIZES, MAX_TOTAL_CENTS, LOW_STOCK_MAX, TOO_MANY_SIZES, TOO_MUCH,
+  priceCart, cleanItems, stockView, counterStock, mayOrder, PROBLEMS, MAX_SIZES, MAX_LINE, MAX_TOTAL_CENTS, LOW_STOCK_MAX,
+  TOO_MANY_SIZES, TOO_MUCH, TOO_MANY_OF_ONE,
 };

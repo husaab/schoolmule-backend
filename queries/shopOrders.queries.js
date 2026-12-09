@@ -9,7 +9,7 @@ const ORDER_COLUMNS = `
   o.order_id, o.school, o.livemode, o.order_number, o.public_token, o.client_key, o.status, o.method, o.fulfilment,
   o.buyer_name, o.buyer_email, o.buyer_phone, o.parent_user_id, o.student_name, o.student_grade, o.note, o.tax_mode,
   o.subtotal_cents, o.tax_cents, o.total_cents, o.charge_id, o.pay_by, o.hold_until, o.cancelled_at, o.cancel_reason,
-  o.office_note, o.ready_at, o.handed_over_at, o.reminded_at, o.cancel_note, o.cancelled_by,
+  o.office_note, o.ready_at, o.handed_over_at, o.reminded_at, o.cancel_note, o.cancelled_by, o.channel, o.placed_by,
   o.created_at, o.updated_at
 `;
 
@@ -85,13 +85,15 @@ const shopOrderQueries = {
     RETURNING next_order_number - 1 AS order_number
   `,
 
+  /** $23 the channel ('online' or 'counter'), $24 the staff member who made a counter order, $25 the office's note. */
   insertOrder: `
     INSERT INTO shop_orders (order_id, school, livemode, order_number, public_token, client_key, status, method, fulfilment,
                              buyer_name, buyer_email, buyer_phone, parent_user_id, student_name, student_grade, note,
-                             tax_mode, subtotal_cents, tax_cents, total_cents, pay_by, hold_until)
+                             tax_mode, subtotal_cents, tax_cents, total_cents, pay_by, hold_until, channel, placed_by, office_note)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
             CASE WHEN $21::int IS NULL THEN NULL ELSE now() + make_interval(mins => $21::int) END,
-            CASE WHEN $22::int IS NULL THEN NULL ELSE now() + make_interval(days => $22::int) END)
+            CASE WHEN $22::int IS NULL THEN NULL ELSE now() + make_interval(days => $22::int) END,
+            $23, $24, $25)
     RETURNING *
   `,
 
@@ -190,6 +192,25 @@ const shopOrderQueries = {
   isOverdue: `
     SELECT (pay_by IS NOT NULL AND pay_by <= now() + make_interval(mins => $2::int)) AS overdue
       FROM shop_orders WHERE order_id = $1
+  `,
+
+  /** The order's `placed` history entry (a card order keeps there the sizes it took to the low mark). */
+  selectPlacedEvent: `
+    SELECT detail FROM shop_order_events WHERE order_id = $1 AND kind = 'placed' ORDER BY created_at LIMIT 1
+  `,
+
+  /** Every line of the order handed over in full, now, by $2 (a counter order taken away at once). */
+  handOverAllLines: `
+    UPDATE shop_order_lines SET handed_over_qty = quantity, handed_over_at = now(), handed_over_by = $2
+     WHERE order_id = $1
+  `,
+
+  /** Sizes of the school's ($2 ids) as they stand now, for the low-stock email. */
+  selectStockNow: `
+    SELECT v.variant_id, v.label, v.stock_qty, p.product_id, p.name AS product_name, p.has_sizes, p.status AS product_status
+      FROM shop_variants v
+      JOIN shop_products p ON p.product_id = v.product_id
+     WHERE p.school = $1 AND v.variant_id = ANY($2::uuid[])
   `,
 
   // ─── The office's catalogue ────────────────────────────────────────

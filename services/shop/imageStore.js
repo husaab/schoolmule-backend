@@ -11,7 +11,8 @@
 //
 // The driver is read on every call, so a test can switch it.
 //
-// Paths are <school>/<productId>/<imageId>.webp and <imageId>-thumb.webp.
+// Paths are <school>/<productId>/<imageId>.webp and <imageId>-thumb.webp;
+// the shop's banner <school>/banner/<bannerId>.webp and <bannerId>-small.webp.
 
 const fs = require('fs/promises');
 const path = require('path');
@@ -29,6 +30,12 @@ const localDir = () => process.env.SHOP_IMAGES_LOCAL_DIR || null;
 const pathsFor = (school, productId, imageId) => ({
   path: `${school}/${productId}/${imageId}.webp`,
   thumbPath: `${school}/${productId}/${imageId}-thumb.webp`,
+});
+
+/** The banner's two files (each upload a new id, so a path never holds new bytes). */
+const bannerPathsFor = (school, bannerId) => ({
+  path: `${school}/banner/${bannerId}.webp`,
+  smallPath: `${school}/banner/${bannerId}-small.webp`,
 });
 
 const encodePath = (p) => p.split('/').map(encodeURIComponent).join('/');
@@ -116,6 +123,7 @@ module.exports = {
   localDir,
   localFile,
   pathsFor,
+  bannerPathsFor,
   put,
   remove,
   discard,

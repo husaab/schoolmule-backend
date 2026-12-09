@@ -3,8 +3,8 @@
 This folder lets any computer check the whole School Shop on its own, with
 fake data, and then walks a person through what to check by hand.
 
-- **Automated checks** go through the shop's API (about 100 checks) and drive
-  a real Chrome window through the website (about 25 steps).
+- **Automated checks** go through the shop's API (about 140 checks) and drive
+  a real Chrome window through the website (about 30 steps).
 - **The manual checklist** (below) is for a person in a browser, with a tick
   box per step and a place to write down the results.
 
@@ -219,13 +219,19 @@ products, sizes, prices, tax, photos and their limits, stock including
 five changes at once), shop settings and opening the shop (and why it
 can't open), the staff preview of a closed shop, what guests and parents
 see, quotes with every problem, orders at the office and by card (the
-total check, the same request twice, a bot, the 20-orders-an-hour limit,
-four people racing for the last item, the hour to pay running out), the
-office's tools (the list, ready, handing over, swapping a size, cash at
-the counter, cancelling, emails again, slips, totals, both CSVs, the QR
-code), refunds with restock, the reminder and expiry of unpaid office
-orders, the daily summary, the parent's shop and My orders, permissions,
-the other school, and the emails each of these queues.
+total check, the same request twice, a bot, 30 orders in a row from one
+network all taken (there is no limit per network), four people racing for
+the last item, the hour to pay running out), the office's tools (the list,
+ready, handing over, swapping a size, cash at the counter, cancelling,
+emails again, slips, totals, both CSVs, the QR code), refunds with restock,
+the reminder and expiry of unpaid office orders, the daily summary, the
+parent's shop and My orders, permissions, the other school, the shop's
+banner, the low-stock email (sent on the crossing, once, not when it is
+off, again after a restock), the hand-out screen (what Hana sees and can't
+see, an unpaid order refused, the other school), selling at the counter
+(each way of paying, taking it now, a student and a typed person, stock
+refused, the shop closed, no email), the pay link, and the emails each of
+these queues.
 
 Each run makes its own products named `QA <4 letters> ...`, archives them at
 the end and puts the shop's settings back. The orders stay, like in a real
@@ -254,7 +260,15 @@ A real Chrome, signing in through the real sign-in page:
   shop), Orders, one order (ready, cash, handed over), slips, totals, poster;
 - E. the Finance person refunds the card order in Finance → Payments and
   puts the items back in stock;
-- F. a teacher without the Shop permission is kept out.
+- F. a teacher without the Shop permission is kept out;
+- G. Hana, who only hands orders out, finds an order on the Hand out screen
+  on a phone, marks it handed over, and is kept out of Orders;
+- H. the office opens **New order** (the counter) from Orders.
+
+*G and H were added with slice 5 and have not been run yet on the laptop
+the kit was made on (the website's screens for them were being built at
+the same time). If one fails, look at its screenshot first: the step may
+need the screen's exact words.*
 
 Every step saves a screenshot in `qa/shop/out/screens/` (look at them!) and
 says whether the page logged any errors. To watch it happen, set
@@ -311,6 +325,7 @@ Sign in at <http://localhost:3471/login>. **Everyone's password is
 | `layla.parent@maple.example` | Layla Haddad, parent of **Noor (Grade 5)** and **Zayd (Grade 2)** | a parent with two children |
 | `karim.parent@maple.example` | Karim Saleh, parent of **Mina (Grade 3)** | a parent with one child |
 | `grace.admin@cedar.example` | Grace Lee, admin of **another school**, Cedar Hill | "another school can't see it" checks |
+| `hana.door@maple.example` | Hana Yusuf, **only "Hand out shop orders"** | handing orders out at a classroom door (no prices, nothing else of the shop) |
 
 - The test school's shop: <http://localhost:3471/maple-grove/shop>. The
   other school's: <http://localhost:3471/cedar-hill/shop>.
@@ -616,6 +631,72 @@ number and what you saw under [Results](#results).
   on it, opened in the app). *The kit doesn't check this part for you, and
   none of it was tried on a phone on the laptop the kit was made on.*
 
+### H. Office extras (slice 5)
+
+Run `node qa/shop/setup-db.js` once after pulling this (it adds Hana).
+
+- [ ] **H1. No limit per network.** In one browser, place more than 20
+  orders in a row (pay at the office; an item not counted, such as the
+  polo's Adult L). **You should see** every one placed: no "Too many
+  orders from this network".
+- [ ] **H2. The banner.** As Sara, Shop → **Settings** → Banner. **You
+  should see** a dashed area with "A wide picture works best, about 1800 by
+  600." Choose a wide photo: progress while it uploads, then the picture.
+  Open the shop: the banner is at the top, above the name and the words
+  (on a phone-sized window too, the smaller copy). Not on a product, the
+  cart or checkout. **Replace** with another picture, then **Remove**: the
+  shop is as before. A PDF or text file: "Use a JPEG, PNG or WebP photo."
+- [ ] **H3. Low stock.** Settings → under "Who hears about new orders",
+  "Email us when a size is running low" is ticked, "when it has 3 or fewer
+  left". Set a size's stock to 4 (Stock → Adjust), and as a guest order 1
+  of it. `node qa/shop/jobs.js emails <number>` shows `shop_low_stock` to
+  Sara, Nadia and the extra address (not to Hana); `render-emails.js` shows
+  "Running low: … (3 left)" with a link to the product and **Open stock**.
+  Order one more: no second one. Adjust it back to 10 and order 7: it comes
+  again. Untick the setting and repeat: none. Set the mark to 10: the
+  Products and Stock screens and the summary call sizes with 10 or fewer
+  "low"; families still see "Only 2 left" only from 3.
+- [ ] **H4. Hand out.** In a private window, sign in as
+  `hana.door@maple.example`. **You should see** in the menu only **Hand
+  out** under Shop (no Orders, Products, Stock or Settings, no count).
+  It lists the New and Ready orders with grade chips, Pickup / Sent home
+  chips and a search. **No prices, totals, emails, phones or notes**
+  anywhere. Tick an item of a paid order (it answers at once), **Mark the
+  rest handed over**, untick one. An unpaid order says "Not paid yet. The
+  office takes payment." and can't be ticked. As Sara, that order's
+  history says "Handed over by Hana Yusuf". Hana opening
+  `/admin-panel/shop/orders` is sent back. As Grace (the other school) the
+  Hand out screen has none of Maple Grove's orders. As Nadia, Orders has a
+  **Hand out** link to the same screen.
+- [ ] **H5. Roles.** As Sara, Users → Roles: the permission list has
+  "Hand out shop orders" with its description, in Operations. It isn't in
+  the Office Staff template.
+- [ ] **H6. New order at the counter.** As Nadia, Orders → **New order**.
+  Close the shop first (Settings) to see it still works. Pick the
+  families-only agenda (more than its "most per order"), a polo size, and
+  the field trip T-shirt (its order-by date passed): all are taken; a sold-
+  out size can't be. Who it's for: search "noor": Noor Haddad (Grade 5)
+  with Layla Haddad and her email offered as the buyer. **They're taking
+  it now**, **Cash**, the amount filled in, **Place order**. **You should
+  see** the order: Handed over, Paid, a "Counter" chip and "by Nadia
+  Rahman". In Orders: the Counter chip and the **Counter** filter. Open the
+  shop again.
+- [ ] **H7. The other ways of paying.** New order again: part cash (less
+  than the total: the rest is owed at the office); a cheque; more cash than
+  the total ("That's more than the total…", nothing saved); **Pay later at
+  the office** with **Sent home** (held like any office order); and a
+  typed person with no email (a visitor's name only): `jobs.js emails
+  <number>` shows nothing for that order. No `shop_order_new` for any
+  counter order.
+- [ ] **H8. Card on their phone.** *(Stripe)* New order, **Card on their
+  phone**. **You should see** the order with a QR code and **Copy link** in
+  front. Open the copied link in a phone-sized private window and pay with
+  the test card. Reload the office's order: Paid. Without Stripe the
+  choice is refused: "Your school isn't taking card payments right now."
+- [ ] **H9. The pay link on any order.** Open an unpaid online
+  pay-at-the-office order (from B6): **Pay by card on their phone** with
+  the QR code, Copy link and Email the link. A paid order has none.
+
 ## Results
 
 Copy this into your notes, or fill it in here.
@@ -644,6 +725,7 @@ Copy this into your notes, or fill it in here.
 | E. The edges | | |
 | F. Printing | | |
 | G. The app | | |
+| H. Office extras (slice 5) | | |
 
 Notes (step number, what you did, what you saw, a screenshot if you can):
 

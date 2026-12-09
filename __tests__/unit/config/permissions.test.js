@@ -1,9 +1,9 @@
 const perms = require('../../../config/permissions');
 
 describe('config/permissions', () => {
-  it('has 16 unique keys, each in a known group', () => {
-    expect(perms.KEYS).toHaveLength(16);
-    expect(new Set(perms.KEYS).size).toBe(16);
+  it('has 17 unique keys, each in a known group', () => {
+    expect(perms.KEYS).toHaveLength(17);
+    expect(new Set(perms.KEYS).size).toBe(17);
     const groups = new Set(perms.GROUPS.map((g) => g.id));
     perms.PERMISSIONS.forEach((p) => {
       expect(groups.has(p.group)).toBe(true);
@@ -19,14 +19,26 @@ describe('config/permissions', () => {
   it("keeps today's teacher access: students, analytics, report cards and general attendance", () => {
     expect([...perms.TEACHER_DEFAULT].sort()).toEqual(['analytics', 'attendance.daily', 'report_cards', 'students']);
     expect(perms.TEACHER_DEFAULT).not.toContain('shop');
+    expect(perms.TEACHER_DEFAULT).not.toContain('shop.handout');
     perms.TEACHER_DEFAULT.forEach((k) => expect(perms.isKnownPermission(k)).toBe(true));
   });
 
-  it('builds the Office Staff preset without classes, analytics or finance', () => {
+  it('builds the Office Staff preset without classes, analytics, finance or hand-out only', () => {
     expect(perms.OFFICE_STAFF_PRESET).toEqual([
       'report_cards', 'students', 'users', 'attendance.daily', 'attendance.classes', 'staff_attendance',
       'messages.all', 'announcements.school', 'forms', 'shop', 'scheduling', 'school_setup',
     ]);
+  });
+
+  it('has "Hand out shop orders" in operations, held by full admins only (in no other default or preset)', () => {
+    const handout = perms.PERMISSIONS.find((p) => p.key === 'shop.handout');
+    expect(handout).toMatchObject({ group: 'operations', label: 'Hand out shop orders' });
+    expect(perms.ADMIN_DEFAULT).toContain('shop.handout');
+    expect(perms.TEACHER_DEFAULT).not.toContain('shop.handout');
+    expect(perms.OFFICE_STAFF_PRESET).not.toContain('shop.handout');
+    const catalog = perms.catalogForApi();
+    expect(catalog.presets.every((p) => !p.permissions.includes('shop.handout'))).toBe(true);
+    expect(catalog.builtIns.find((b) => b.id === 'teacher').permissions).not.toContain('shop.handout');
   });
 
   describe('normalizePermissions', () => {
@@ -45,7 +57,7 @@ describe('config/permissions', () => {
 
   it('describes the catalog for the roles editor', () => {
     const catalog = perms.catalogForApi();
-    expect(catalog.permissions).toHaveLength(16);
+    expect(catalog.permissions).toHaveLength(17);
     expect(catalog.builtIns.map((b) => b.id)).toEqual(['admin', 'teacher']);
     expect(catalog.presets[0]).toEqual({ id: 'office-staff', name: 'Office Staff', permissions: [...perms.OFFICE_STAFF_PRESET] });
   });
