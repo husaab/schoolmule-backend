@@ -144,7 +144,7 @@ const matchAccountByEmail = (rows, typed) => {
 
 // Sign-ins that failed because the person couldn't prove who they are: what
 // a password-guessing spike looks like. An archived or blocked account isn't.
-const GUESS_OUTCOMES = new Set(['bad_password', 'unknown_email', 'ambiguous_email', 'qr_invalid', 'email_link_invalid', 'email_link_refused']);
+const GUESS_OUTCOMES = new Set(['bad_password', 'no_password', 'unknown_email', 'ambiguous_email', 'qr_invalid', 'email_link_invalid', 'email_link_refused']);
 
 // Every sign-in attempt, however it ends, becomes a login_events row.
 const recordLogin = (req, { email, user, outcome }) => {
@@ -257,6 +257,27 @@ const notifyAccountVerified = async (user) => {
 // the NOT NULL column, and '!' is taken: it means "invite not yet accepted".
 // "Forgot password" still lets them set a real one later.
 const unusablePasswordHash = () => bcrypt.hash(crypto.randomBytes(32).toString('hex'), 10);
+
+// What a wrong password says when the owner never chose one: an invite not
+// taken up ('!'), or an account opened or taken up with Google/Apple (the
+// random hash above, password_set_at NULL). "Invalid credentials" had them
+// retrying a password that doesn't exist. Only asked after the password
+// failed: a Google link made before password_set_at existed can still know
+// its old one, so the wording never says there is no password. null = the
+// plain answer.
+const passwordNotSetMessage = (user) => {
+  if (user.password === '!') {
+    return "You haven't set a password yet. Use the link in your invite email, or tap Forgot password to get a new one.";
+  }
+  if (user.password_set_at != null) return null;
+  if (user.google_sub) {
+    return 'This account signs in with Google. Tap Continue with Google, or use Forgot password to set a password.';
+  }
+  if (user.apple_sub) {
+    return 'This account signs in with Apple. Use Sign in with Apple on an iPhone or iPad, or use Forgot password to set a password.';
+  }
+  return null;
+};
 
   const registerUser = async (req, res) => {
     const saltRounds = 10;
@@ -441,8 +462,11 @@ async function assertStudentPasswordAllowed(user) {
       const isPasswordValid = await bcrypt.compare(password, user.password);
 
       if (!isPasswordValid) {
-        recordLogin(req, { email, user, outcome: 'bad_password' });
-        throw { status: 401, message: "Invalid credentials" };
+        const notSet = passwordNotSetMessage(user);
+        recordLogin(req, { email, user, outcome: notSet ? 'no_password' : 'bad_password' });
+        throw notSet
+          ? { status: 401, code: 'PASSWORD_NOT_SET', message: notSet }
+          : { status: 401, message: "Invalid credentials" };
       }
 
       return await openSession(req, user, { email, message: "User login successful" });

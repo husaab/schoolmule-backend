@@ -56,6 +56,62 @@ describe('login observe hooks', () => {
     expect(buffer.push).toHaveBeenCalledWith('login_events', expect.objectContaining({ outcome: 'archived' }));
   });
 
+  describe('a wrong password on an account with no password of its own', () => {
+    const wrong = (row) => {
+      jest.spyOn(bcrypt, 'compare').mockResolvedValue(false);
+      db.query.mockResolvedValueOnce({ rows: [userRow({ role: 'PARENT', email: 'p@test.com', ...row })] });
+      return post({ email: 'p@test.com', password: 'guess' });
+    };
+
+    it('names Google and Forgot password for a Google account', async () => {
+      const res = await wrong({ google_sub: 'g-123', password_set_at: null });
+      expect(res.status).toBe(401);
+      expect(res.body.code).toBe('PASSWORD_NOT_SET');
+      expect(res.body.message).toMatch(/signs in with Google/);
+      expect(res.body.message).toMatch(/Continue with Google/);
+      expect(res.body.message).toMatch(/Forgot password/);
+      expect(buffer.push).toHaveBeenCalledWith('login_events', expect.objectContaining({ outcome: 'no_password', user_id: USER_ID }));
+    });
+
+    it('names Apple for an Apple-only account', async () => {
+      const res = await wrong({ apple_sub: 'a-123', password_set_at: null });
+      expect(res.status).toBe(401);
+      expect(res.body.code).toBe('PASSWORD_NOT_SET');
+      expect(res.body.message).toMatch(/signs in with Apple/);
+      expect(res.body.message).toMatch(/Forgot password/);
+    });
+
+    it('prefers Google when both are linked (it works on every device)', async () => {
+      const res = await wrong({ google_sub: 'g-1', apple_sub: 'a-1', password_set_at: null });
+      expect(res.body.message).toMatch(/signs in with Google/);
+    });
+
+    it('points an invite not yet taken up to the invite email', async () => {
+      const res = await wrong({ password: '!', password_set_at: null });
+      expect(res.status).toBe(401);
+      expect(res.body.code).toBe('PASSWORD_NOT_SET');
+      expect(res.body.message).toMatch(/haven't set a password yet/);
+      expect(res.body.message).toMatch(/invite email/);
+      expect(res.body.message).toMatch(/Forgot password/);
+    });
+
+    it('keeps the plain answer for a linked account whose password was chosen', async () => {
+      const res = await wrong({ google_sub: 'g-123', password_set_at: '2026-12-03T00:00:00Z' });
+      expect(res.status).toBe(401);
+      expect(res.body.code).toBeUndefined();
+      expect(res.body.message).toBe('Invalid credentials');
+      expect(buffer.push).toHaveBeenCalledWith('login_events', expect.objectContaining({ outcome: 'bad_password' }));
+    });
+
+    it('still signs in a linked account whose password matches (checked first)', async () => {
+      jest.spyOn(bcrypt, 'compare').mockResolvedValue(true);
+      db.query.mockResolvedValueOnce({ rows: [userRow({ role: 'PARENT', email: 'p@test.com', google_sub: 'g-1', password_set_at: null })] });
+      db.query.mockResolvedValueOnce({ rows: [] });
+      const res = await post({ email: 'p@test.com', password: 'known' });
+      expect(res.status).toBe(200);
+    });
+  });
+
   it('isPlatformOwner is false for everyone else', async () => {
     jest.spyOn(bcrypt, 'compare').mockResolvedValue(true);
     db.query.mockResolvedValueOnce({ rows: [userRow({ email: 'admin@school.com' })] });

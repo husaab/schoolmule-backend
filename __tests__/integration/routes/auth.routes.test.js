@@ -184,6 +184,18 @@ describe('Integration: Auth Routes', () => {
       expect(decoded.email).toBe('admin@test.com');
     });
 
+    it('tells a Google account with no password of its own how to get in', async () => {
+      await pool.query(`UPDATE users SET google_sub = 'g-int-1', password_set_at = NULL WHERE user_id = $1`, [TEST_USER_ID]);
+
+      const res = await request(app)
+        .post('/api/auth/login')
+        .send({ email: 'admin@test.com', password: 'a-guess' });
+
+      expect(res.status).toBe(401);
+      expect(res.body.code).toBe('PASSWORD_NOT_SET');
+      expect(res.body.message).toMatch(/signs in with Google/);
+    });
+
     it('refuses archived accounts even with the right password', async () => {
       await pool.query(`UPDATE users SET is_archived = true WHERE user_id = $1`, [TEST_USER_ID]);
 
