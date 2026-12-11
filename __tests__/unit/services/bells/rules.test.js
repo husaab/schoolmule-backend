@@ -130,6 +130,14 @@ describe('healthOf', () => {
     expect(healthOf(device({ ...up, audio: 'blocked' }), at).state).toBe('sound_blocked');
     expect(healthOf(device({ ...up, foreground: false }), at).state).toBe('hidden');
   });
+
+  it('knows an app that rings with the screen off is fine', () => {
+    expect(healthOf(device({ ...up, foreground: false, background: 'ok' }), at)).toEqual({ state: 'running', line: 'Running with the screen off, next bell 10:15 a.m.' });
+    expect(healthOf(device({ ...up, foreground: false, background: 'limited' }), at)).toEqual({
+      state: 'running', line: 'Running with the screen off, next bell 10:15 a.m. Finish its setup on the device, so it starts again by itself',
+    });
+    expect(healthOf(device({ ...up, background: 'limited' }), at).line).toBe('Running, next bell 10:15 a.m. Finish its setup on the device, so it starts again by itself');
+  });
 });
 
 describe('the admin overview card', () => {
@@ -155,7 +163,10 @@ describe('what a device sends', () => {
     expect(s).toMatchObject({ running: true, audio: 'blocked', clockOffsetMs: 420000, nextBell: null, lastRing: { timeMin: 495, lateSec: 3 } });
     expect(s.missed).toHaveLength(10);
     expect(s.junk).toBeUndefined();
-    expect(devices.cleanStatus(null)).toMatchObject({ running: false, audio: 'ok' });
+    expect(devices.cleanStatus(null)).toMatchObject({ running: false, audio: 'ok', background: null });
+    expect(devices.cleanStatus({ background: 'limited' }).background).toBe('limited');
+    expect(devices.cleanStatus({ background: 'off' }).background).toBeNull();
+    expect(devices.cleanStatus({ background: 'lots' }).background).toBeNull();
   });
   it('answers a command only with a state we know', () => {
     expect(devices.cleanResult({ id: 'a', state: 'rang' })).toMatchObject({ id: 'a', state: 'rang' });

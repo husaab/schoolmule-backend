@@ -244,6 +244,9 @@ describe('Integration: school bells', () => {
       const [d] = await api('get', '/devices');
       expect(d).toMatchObject({ id, paired: true, codeWaiting: false, health: { state: 'running', line: 'Running, next bell 10:00 a.m.' }, lastRing: { timeMin: 495, lateSec: 2 } });
       expect(JSON.stringify(d)).not.toMatch(/hash|token/i);
+      // The app (1.0.5 on) rings with its screen off: that's running, not "behind another window".
+      await sync(token, { status: { ...UP, foreground: false, background: 'ok', nextBell: { date: today, timeMin: 600 } } });
+      expect((await api('get', '/devices'))[0].health).toEqual({ state: 'running', line: 'Running with the screen off, next bell 10:00 a.m.' });
       await api('patch', `/devices/${id}`, { body: { name: 'Gym tablet' } });
       expect((await sync(token)).name).toBe('Gym tablet');
       await api('delete', `/devices/${id}`);

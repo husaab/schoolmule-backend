@@ -159,6 +159,8 @@ function cleanStatus(raw) {
     audio: s.audio === 'blocked' ? 'blocked' : 'ok',
     foreground: s.foreground !== false,
     keepAwake: s.keepAwake === true,
+    // The app rings with the screen off: 'ok', or 'limited' while its setup on the device isn't finished.
+    background: s.background === 'ok' || s.background === 'limited' ? s.background : null,
     // To the nearest 5 seconds, so a wobble isn't a change worth saving.
     clockOffsetMs: Number.isFinite(s.clockOffsetMs) ? Math.round(s.clockOffsetMs / 5000) * 5000 : null,
     nextBell: moment(s.nextBell),

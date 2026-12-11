@@ -10,7 +10,8 @@ const { clock, momentIn, isoDayOf, DAYS } = require('./time');
 
 const OFFLINE_MS = 90 * 1000;
 // `hidden` (the bell tab is behind another window) is worth showing, never an
-// email: the web page keeps ringing there.
+// email: the web page keeps ringing there. The app rings with its screen off,
+// and says so (`background`): that's simply running.
 const ALERT_STATES = new Set(['offline', 'stopped', 'sound_blocked']);
 
 const nextBellText = (next, today) => {
@@ -34,8 +35,11 @@ function healthOf(device, { now, zone, today }) {
   if (!status.running) return { state: 'stopped', line: "Open, but bells aren't started" };
   if (status.audio === 'blocked') return { state: 'sound_blocked', line: 'Sound is blocked on this device' };
   const next = nextBellText(status.nextBell, today);
+  // The app (1.0.5 on) keeps ringing with the screen off; it says so as `background`.
+  const setup = status.background === 'limited' ? `${next.endsWith('.') ? '' : '.'} Finish its setup on the device, so it starts again by itself` : '';
+  if (status.foreground === false && status.background) return { state: 'running', line: `Running with the screen off, ${next}${setup}` };
   if (status.foreground === false) return { state: 'hidden', line: `Running behind another window, ${next}` };
-  return { state: 'running', line: `Running, ${next}` };
+  return { state: 'running', line: `Running, ${next}${setup}` };
 }
 
 module.exports = { OFFLINE_MS, ALERT_STATES, healthOf };
