@@ -75,14 +75,24 @@ describe('suggestBells', () => {
   it('merges the same time across days and names what it can', () => {
     const out = suggestBells({
       sessions: [session(1, 510, 600), session(2, 510, 600), session(1, 640, 700)],
-      blocks: [{ day_of_week: 1, start_min: 600, end_min: 640, label: 'Recess' }],
+      blocks: [1, 2].map((day_of_week) => ({ day_of_week, start_min: 600, end_min: 640, label: 'Recess' })),
       bells: [],
     });
     expect(out).toEqual([
       { timeMin: 510, days: [1, 2], label: 'School starts' },
       { timeMin: 600, days: [1, 2], label: 'Recess' },
-      { timeMin: 640, days: [1], label: 'End of Recess' },
+      { timeMin: 640, days: [1, 2], label: 'End of Recess' },
       { timeMin: 700, days: [1], label: 'Dismissal' },
+    ]);
+  });
+  it("names a time only when the name holds on every one of its days", () => {
+    const out = suggestBells({
+      sessions: [session(4, 500, 750), session(5, 500, 700), session(4, 750, 800), session(5, 750, 800)],
+      blocks: [{ day_of_week: 5, start_min: 750, end_min: 790, label: 'Friday prayer' }],
+      bells: [],
+    });
+    expect(out.map((b) => [b.timeMin, b.days, b.label])).toEqual([
+      [500, [4, 5], 'School starts'], [700, [5], ''], [750, [4, 5], ''], [790, [5], 'End of Friday prayer'], [800, [4, 5], 'Dismissal'],
     ]);
   });
   it('leaves out times that already have a bell', () => {

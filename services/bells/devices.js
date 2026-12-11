@@ -54,6 +54,8 @@ function toDevice(row, at) {
     name: row.name,
     platform: row.platform,
     paired: Boolean(row.token_hash),
+    // A code was given out and not used yet (it may have run out).
+    codeWaiting: Boolean(row.pair_code_hash),
     lastSeenAt: row.last_seen_at,
     health: healthOf(row, at),
     lastRing: s.lastRing || null,

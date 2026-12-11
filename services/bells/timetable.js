@@ -12,32 +12,34 @@
  * @returns {{ timeMin: number, days: number[], label: string }[]}
  */
 function suggestBells({ sessions, blocks, bells }) {
-  const times = new Map(); // timeMin -> { days:Set, labels: Map(label -> count) }
+  const times = new Map(); // timeMin -> { days: Set, labels: Map(label -> Set of days) }
+  const name = (timeMin, label, days) => {
+    const t = times.get(timeMin);
+    if (t && label) t.labels.set(label, new Set([...(t.labels.get(label) || []), ...days]));
+  };
   const add = (timeMin, day, label = '') => {
     if (!Number.isInteger(timeMin) || timeMin < 0 || timeMin > 1439) return;
-    const t = times.get(timeMin) || { days: new Set(), labels: new Map() };
-    t.days.add(day);
-    if (label) t.labels.set(label, (t.labels.get(label) || 0) + 1);
-    times.set(timeMin, t);
+    if (!times.has(timeMin)) times.set(timeMin, { days: new Set(), labels: new Map() });
+    times.get(timeMin).days.add(day);
+    name(timeMin, label, [day]);
   };
+  const nameOf = (block) => String(block.label || '').trim();
   for (const s of sessions) { add(s.start_min, s.day_of_week); add(s.end_min, s.day_of_week); }
-  // A start outranks another break's end at the same minute ("Lunch", not "End of Recess").
-  for (const b of blocks) {
-    const name = String(b.label || '').trim();
-    add(b.start_min, b.day_of_week, name);
-    add(b.end_min, b.day_of_week);
-  }
-  for (const b of blocks) {
-    const t = times.get(b.end_min);
-    const name = String(b.label || '').trim();
-    if (t && name && t.labels.size === 0) t.labels.set(`End of ${name}`, 1);
-  }
+  for (const b of blocks) { add(b.start_min, b.day_of_week, nameOf(b)); add(b.end_min, b.day_of_week); }
+  // A time is named only when the name holds on all of its days: a prayer on
+  // Fridays alone must not name the bell that rings then all week.
+  const labelOf = (t) => [...t.labels.entries()]
+    .filter(([, days]) => days.size === t.days.size)
+    .map(([label]) => label)[0] || '';
+  // Starts before ends: "Lunch", not "End of Recess".
+  const unnamed = new Set([...times.entries()].filter(([, t]) => !labelOf(t)).map(([timeMin]) => timeMin));
+  for (const b of blocks) if (nameOf(b) && unnamed.has(b.end_min)) name(b.end_min, `End of ${nameOf(b)}`, [b.day_of_week]);
   const all = [...sessions, ...blocks];
   if (all.length > 0) {
     const first = times.get(Math.min(...all.map((x) => x.start_min)));
     const last = times.get(Math.max(...all.map((x) => x.end_min)));
-    if (first && first.labels.size === 0) first.labels.set('School starts', 1);
-    if (last && (last.labels.size === 0 || [...last.labels.keys()].every((l) => l.startsWith('End of ')))) last.labels = new Map([['Dismissal', 1]]);
+    if (first && !labelOf(first)) first.labels = new Map([['School starts', first.days]]);
+    if (last && (!labelOf(last) || labelOf(last).startsWith('End of '))) last.labels = new Map([['Dismissal', last.days]]);
   }
 
   const taken = (timeMin, day) => bells.some((b) => b.timeMin === timeMin && b.days.includes(day));
@@ -45,7 +47,7 @@ function suggestBells({ sessions, blocks, bells }) {
     .map(([timeMin, t]) => ({
       timeMin,
       days: [...t.days].filter((d) => !taken(timeMin, d)).sort((a, b) => a - b),
-      label: ([...t.labels.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || '').slice(0, 60),
+      label: labelOf(t).slice(0, 60),
     }))
     .filter((s) => s.days.length > 0)
     .sort((a, b) => a.timeMin - b.timeMin);

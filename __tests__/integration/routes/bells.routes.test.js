@@ -98,7 +98,7 @@ describe('Integration: school bells', () => {
     it('refuses two bells at once, unless their days differ or one is off', async () => {
       await addBell();
       const clash = await addBell({ days: [5, 6] }, 409);
-      expect(clash).toMatchObject({ code: 'BELL_CLASH', message: "There's already a bell at 8:15 a.m. on Friday." });
+      expect(clash).toMatchObject({ code: 'BELL_CLASH', message: "There's already a bell at 8:15 a.m., Friday." });
       await addBell({ days: [6] });
       const off = await addBell({ enabled: false });
       await api('patch', `/${off.id}`, { body: { enabled: true }, status: 409 });
@@ -192,7 +192,7 @@ describe('Integration: school bells', () => {
     it('pairs with its code once, and the code is not kept', async () => {
       const made = await api('post', '/devices', { body: { name: 'Office tablet' }, status: 201 });
       expect(made.pairingCode).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
-      expect(made.device).toMatchObject({ name: 'Office tablet', paired: false, health: { state: 'waiting' } });
+      expect(made.device).toMatchObject({ name: 'Office tablet', paired: false, codeWaiting: true, health: { state: 'waiting' } });
       const { rows: [row] } = await pool.query(`SELECT * FROM school_bell_devices`);
       expect(JSON.stringify(row)).not.toContain(made.pairingCode.replace('-', ''));
 
@@ -242,7 +242,7 @@ describe('Integration: school bells', () => {
       const { token, id } = await paired();
       await sync(token, { status: { ...UP, lastRing: { date: today, timeMin: 495, at: 1, lateSec: 2 }, nextBell: { date: today, timeMin: 600 } } });
       const [d] = await api('get', '/devices');
-      expect(d).toMatchObject({ id, paired: true, health: { state: 'running', line: 'Running, next bell 10:00 a.m.' }, lastRing: { timeMin: 495, lateSec: 2 } });
+      expect(d).toMatchObject({ id, paired: true, codeWaiting: false, health: { state: 'running', line: 'Running, next bell 10:00 a.m.' }, lastRing: { timeMin: 495, lateSec: 2 } });
       expect(JSON.stringify(d)).not.toMatch(/hash|token/i);
       await api('patch', `/devices/${id}`, { body: { name: 'Gym tablet' } });
       expect((await sync(token)).name).toBe('Gym tablet');

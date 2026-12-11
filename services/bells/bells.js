@@ -89,6 +89,7 @@ async function readSound(run, school, value) {
 }
 
 const listDays = (days) => {
+  if (days.join('') === '12345') return 'Monday to Friday';
   const names = days.map((d) => time.DAYS[d - 1]);
   return names.length < 3 ? names.join(' and ') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 };
@@ -98,7 +99,7 @@ async function refuseClash(run, school, { timeMin, days, enabled }, bellId = nul
   const { rows: [other] } = await run(q.selectClash, [school, timeMin, days, bellId]);
   if (!other) return;
   const shared = days.filter((d) => other.days.includes(d));
-  throw new BellError(409, 'BELL_CLASH', `There's already a bell at ${time.clock(timeMin)} on ${listDays(shared)}.`);
+  throw new BellError(409, 'BELL_CLASH', `There's already a bell at ${time.clock(timeMin)}, ${listDays(shared)}.`);
 }
 
 // ── Shapes ────────────────────────────────────────────────────────────────
