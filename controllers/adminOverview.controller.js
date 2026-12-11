@@ -28,6 +28,7 @@ const BLOCKS = [
   ['users', holds('users')],
   ['agendas', holds('scheduling')],
   ['planner', holds('scheduling')],
+  ['bells', holds('bells')],
   ['finance', holds('finance')],
   ['reportRuns', holds('report_cards')],
   ['forms', holds('forms')],

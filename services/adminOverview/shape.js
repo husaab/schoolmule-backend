@@ -6,6 +6,9 @@
 // no clock of their own: `today` and `now` come in, so tests fix them.
 
 const { phaseOf } = require('../meetings/time');
+const bellTime = require('../bells/time');
+const { bellsForDate } = require('../bells/resolve');
+const { healthOf, ALERT_STATES } = require('../bells/health');
 
 const TZ = 'America/Toronto';
 
@@ -201,8 +204,29 @@ const shapeRoles = (row) => ({ customRoles: int(row?.n) });
 
 const shapePatchNotes = (row) => ({ lastPublishedAt: iso(row?.last_published_at), scheduled: int(row?.scheduled) });
 
+/**
+ * School bells: today's, and the devices that aren't ringing.
+ * @param {object} schedule  services/bells/bells.js loadSchedule
+ * @param {object[]} devices  school_bell_devices rows
+ */
+const shapeBells = (schedule, devices, now) => {
+  const at = bellTime.schoolNow(schedule.timezone, now);
+  const { bells, reason } = bellsForDate(schedule, at.date, at.isoDay);
+  return {
+    bellCount: schedule.bells.length,
+    bellsToday: bells.length,
+    nextBellMin: bells.find((b) => b.timeMin * 60 > at.secOfDay)?.timeMin ?? null,
+    paused: reason === 'paused',
+    devices: devices.filter((d) => d.token_hash).length,
+    unhealthy: devices
+      .map((d) => ({ name: d.name, ...healthOf(d, { now, zone: schedule.timezone, today: at.date }) }))
+      .filter((d) => ALERT_STATES.has(d.state)),
+  };
+};
+
 module.exports = {
   torontoDate,
+  shapeBells,
   shapeApprovals,
   shapeUsers,
   countStudentAccounts,

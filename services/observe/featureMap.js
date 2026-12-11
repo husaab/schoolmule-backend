@@ -23,6 +23,7 @@ const FEATURES = [
   ['/api/parent-students', 'Parent relations'],
   ['/api/parents', 'Parent relations'],
   ['/api/schedule-planner', 'Schedule planner'],
+  ['/api/bells', 'School bells'],
   ['/api/messaging', 'Messaging'],
   ['/api/announcements', 'Messaging'],
   ['/api/finance', 'Finance'],

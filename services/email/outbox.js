@@ -41,6 +41,7 @@ const HANDLERS = {
   reply_nudge: () => require('../replyReminders').replyNudgeHandler,
   report_email: () => require('../reportEmails').reportEmailHandler,
   report_generation_done: () => require('../reportGeneration/doneEmail').reportGenerationDoneHandler,
+  bell_device_alert: () => require('../bells/alertEmail').bellAlertHandler,
   message_correction: () => require('../messageCorrections').messageCorrectionHandler,
   ptm_invite: () => require('../meetings/emails').inviteHandler,
   ptm_family_update: () => require('../meetings/emails').familyUpdateHandler,

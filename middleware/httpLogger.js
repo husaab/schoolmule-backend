@@ -35,9 +35,11 @@ const httpLogger = pinoHttp({
     },
   },
 
-  customLogLevel: (_req, res, error) => {
+  customLogLevel: (req, res, error) => {
     if (res.statusCode >= 500 || error) return "error";
     if (res.statusCode >= 400) return "warn";
+    // A bell device asks every 5 seconds, all year: only trouble is news.
+    if ((req.originalUrl || req.url) === "/api/bells/device/sync") return "silent";
     return "info";
   },
 

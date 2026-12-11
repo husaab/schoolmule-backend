@@ -22,7 +22,7 @@ const PARENT = { userId: '550e8400-e29b-41d4-a716-446655440a04', username: 'Test
 
 const ALL_BLOCKS = [
   'approvals', 'users', 'studentAccounts', 'relations', 'messages', 'schoolSettings', 'calendar', 'assets',
-  'reportTemplates', 'reportRuns', 'forms', 'planner', 'agendas', 'meetings', 'finance', 'roles', 'patchNotes',
+  'reportTemplates', 'reportRuns', 'forms', 'planner', 'agendas', 'meetings', 'finance', 'roles', 'patchNotes', 'bells',
 ].sort();
 const blocksOf = (data) => Object.keys(data).filter((k) => !['generatedAt', 'today', 'schoolYear'].includes(k)).sort();
 

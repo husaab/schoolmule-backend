@@ -82,6 +82,8 @@ const { attachAccess } = require("./middleware/access");
 const parentApiGate = require("./middleware/parentApiGate");
 const staffRoleRoutes = require("./routes/staffRole.routes");
 const reportTemplateRoutes = require("./routes/reportTemplates.routes");
+const bellsRoutes = require("./routes/bells.routes");
+const bellsDeviceRoutes = require("./routes/bellsDevice.routes");
 const requirePlatformOwner = require("./middleware/requirePlatformOwner");
 
 const logger = require('./logger')
@@ -151,6 +153,8 @@ app.use("/api/registration/google", googleSheetsPublicRoutes);
 // Intuit OAuth callback: no JWT on the redirect, school comes from the signed state.
 app.use("/api/finance/qbo", financePublicRoutes);
 app.use("/api/schedule/public", schedulePublicRoutes);
+// A bell device (the tablet by the school's speakers): its own token, no user.
+app.use("/api/bells/device", bellsDeviceRoutes);
 // Stripe's webhook: no JWT, the request is proven by its signature.
 app.use("/api/payments/stripe/webhook", paymentsWebhookRoutes);
 // Shop product photos kept on local disk (local development and tests only):
@@ -187,6 +191,8 @@ app.use("/api/schools", schoolRoutes);
 // AI usage is counted per person and school, not per school year, and the
 // web server reports it without a year header: no year context needed.
 app.use("/api/ai-usage", aiUsageRoutes);
+// School bells belong to no school year.
+app.use("/api/bells", bellsRoutes);
 // Muley. A question about a past school year is a POST, which
 // resolveSchoolYear refuses for most staff: the assistant resolves the year
 // itself and its tools still go through the year rules of the routes they call.
@@ -280,6 +286,9 @@ if (require.main === module) {
   // Prints queued report cards and progress reports. Only where
   // REPORT_GENERATION_WORKER=true (Railway): a local backend uses the prod database.
   require("./services/reportGeneration/worker").startWorker();
+  // Emails a school whose bell device stopped. Only where BELLS_WORKER=true
+  // (Railway): a local backend uses the prod database.
+  require("./services/bells/healthWorker").startWorker();
 
   // A crash should leave a trace in error_events before Railway restarts us.
   process.on("unhandledRejection", (reason) => {

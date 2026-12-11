@@ -15,7 +15,7 @@ const perms = require('../../config/permissions');
 
 // $1 school, $2 key, $3 whether built-in teachers hold it
 const SQL = `/* access:recipients */
-  SELECT DISTINCT lower(trim(u.email)) AS email
+  SELECT DISTINCT lower(trim(u.email)) AS email, u.user_id
     FROM users u
     LEFT JOIN staff_roles r ON r.role_id = u.staff_role_id AND r.school = u.school
    WHERE u.school = $1
@@ -33,7 +33,14 @@ const SQL = `/* access:recipients */
 async function recipientEmails(school, key) {
   if (!perms.isKnownPermission(key)) throw new Error(`Unknown permission key: ${key}`);
   const { rows } = await db.query(SQL, [school, key, perms.TEACHER_DEFAULT.includes(key)]);
-  return rows.map((r) => r.email).filter(Boolean);
+  return [...new Set(rows.map((r) => r.email).filter(Boolean))];
 }
 
-module.exports = { recipientEmails, SQL };
+/** -> { userId, email }[]: the same people, for an email that is also a push. */
+async function recipientUsers(school, key) {
+  if (!perms.isKnownPermission(key)) throw new Error(`Unknown permission key: ${key}`);
+  const { rows } = await db.query(SQL, [school, key, perms.TEACHER_DEFAULT.includes(key)]);
+  return rows.filter((r) => r.email).map((r) => ({ userId: r.user_id, email: r.email }));
+}
+
+module.exports = { recipientEmails, recipientUsers, SQL };

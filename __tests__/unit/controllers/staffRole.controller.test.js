@@ -34,7 +34,7 @@ describe('Roles API (/api/admin/roles)', () => {
   it('returns the catalog', async () => {
     const res = await authenticatedRequest('get', '/api/admin/roles/catalog');
     expect(res.status).toBe(200);
-    expect(res.body.data.permissions).toHaveLength(17);
+    expect(res.body.data.permissions).toHaveLength(18);
     expect(res.body.data.presets[0].name).toBe('Office Staff');
   });
 

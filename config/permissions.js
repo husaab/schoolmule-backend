@@ -84,6 +84,10 @@ const PERMISSIONS = [
     description: 'The schedule planner and the agenda editor.',
   },
   {
+    key: 'bells', group: 'operations', label: 'School bells',
+    description: 'Bell times, sounds and bell devices, and ringing the bell now. Gets the email when a bell device stops.',
+  },
+  {
     key: 'school_setup', group: 'operations', label: 'School setup',
     description: 'School settings, classroom settings, terms, school years and rollover, the calendar and school assets.',
   },

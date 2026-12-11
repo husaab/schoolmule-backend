@@ -44,6 +44,9 @@ const UNFENCED_ROUTES = [
   'GET /api/auth/validate-reset-token',                           // email link
   'POST /api/auth/reset-password',                                // email link
   'GET /api/auth/me',                                             // validateSession: the caller's own session only
+  'POST /api/bells/device/pair',                                  // a bell device's code, rate limited
+  'POST /api/bells/device/sync',                                  // requireBellDevice: the device's own token, never a user's
+  'POST /api/bells/device/unpair',                                // requireBellDevice
   'POST /api/email/contact',                                      // public contact form
   'GET /api/registration/public/:schoolSlug/:formSlug',           // public registration form
   'POST /api/registration/public/:schoolSlug/:formSlug/submit',   // public registration form

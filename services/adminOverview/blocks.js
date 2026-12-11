@@ -19,6 +19,8 @@ const { getSettings } = require('../classroom/classroomSettings');
 const { toStudentAccountRow } = require('../classroom/studentAccounts');
 const { formCreatorFilter } = require('../../middleware/requireFormAccess');
 const S = require('./shape');
+const bellQueries = require('../../queries/bells.queries');
+const { loadSchedule } = require('../bells/bells');
 
 const rowsOf = async (q, text, params) => (await q(text, params)).rows;
 const rowOf = async (q, text, params) => (await rowsOf(q, text, params))[0] || null;
@@ -74,6 +76,13 @@ const finance = async (q, { school }) => S.shapeFinance(
   await rowOf(q, financeQueries.selectLatestJob, [school]),
 );
 
+// The bell devices are judged by the same rule as the School Bells page.
+const bells = async (q, { school, now }) => S.shapeBells(
+  await loadSchedule(school, { run: q, now }),
+  await rowsOf(q, bellQueries.selectDevices, [school]),
+  now,
+);
+
 const roles = async (q, { school }) => S.shapeRoles(await rowOf(q, Q.customRoleCount, [school]));
 
 const patchNotes = async (q) => S.shapePatchNotes(await rowOf(q, Q.patchNoteCounts, []));
@@ -93,6 +102,7 @@ module.exports = {
   planner,
   agendas,
   meetings,
+  bells,
   finance,
   roles,
   patchNotes,
