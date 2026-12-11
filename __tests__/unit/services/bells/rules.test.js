@@ -24,6 +24,15 @@ describe('school time', () => {
     expect(time.zoneOf('America/Vancouver')).toBe('America/Vancouver');
   });
 
+  it('keeps daylight saving when the school setting says EST', () => {
+    // Every school in production is saved as "EST", which on its own is
+    // UTC-5 all year: an 8:30 bell would ring at 9:30 from March to November.
+    expect(time.zoneOf('EST')).toBe(ZONE);
+    expect(time.zoneOf('EDT')).toBe(ZONE);
+    expect(time.zoneOf('PST')).toBe('America/Vancouver');
+    expect(time.schoolNow(time.zoneOf('EST'), new Date('2027-06-14T12:30:00Z')).secOfDay).toBe(8.5 * 3600);
+  });
+
   it('knows a real date', () => {
     expect(time.isDate('2026-02-28')).toBe(true);
     expect(time.isDate('2026-02-30')).toBe(false);

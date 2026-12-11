@@ -8,9 +8,21 @@ const FALLBACK_ZONE = 'America/Toronto';
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-/** The school's zone, or Toronto's when it is empty or not a real zone. */
+// Short names a school setting may hold. "EST" is a real zone, but it is
+// UTC-5 all year, so it would ring every bell an hour late in the summer.
+// Every school in production is saved as "EST".
+const LOCAL_ZONES = {
+  EST: 'America/Toronto', EDT: 'America/Toronto',
+  CST: 'America/Winnipeg', CDT: 'America/Winnipeg',
+  MST: 'America/Edmonton', MDT: 'America/Edmonton',
+  PST: 'America/Vancouver', PDT: 'America/Vancouver',
+};
+
+/** The school's zone, with daylight saving, or Toronto's when it is empty or not a real zone. */
 function zoneOf(timezone) {
   if (!timezone) return FALLBACK_ZONE;
+  const local = LOCAL_ZONES[String(timezone).trim().toUpperCase()];
+  if (local) return local;
   try {
     new Intl.DateTimeFormat('en-CA', { timeZone: timezone });
     return timezone;
