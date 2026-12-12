@@ -87,15 +87,20 @@ const bellsDeviceRoutes = require("./routes/bellsDevice.routes");
 const requirePlatformOwner = require("./middleware/requirePlatformOwner");
 
 const logger = require('./logger')
+const { realClientIp } = require("./middleware/realClientIp");
 const httpLogger = require("./middleware/httpLogger")
 const errorHandler = require("./middleware/errorHandler")
 
 // instantiating
 const app = express();
 
-// Railway terminates TLS and proxies to us: without this req.ip is the
-// proxy and every user shares one rate-limit bucket.
+// Railway terminates TLS and proxies to us (req.protocol / req.secure need
+// this). It does NOT give us the visitor's address: the hops in front of us
+// vary, so req.ip landed on shared edge addresses. realClientIp reads the
+// X-Real-IP header Railway's edge sets instead; it runs before anything that
+// reads req.ip (limiters, logs, sign-in events, check-in network test).
 app.set('trust proxy', 1);
+app.use(realClientIp);
 
 // Local dev is reachable as both localhost and 127.0.0.1; the browser treats
 // them as different origins, so allow the twin too. No effect in production.

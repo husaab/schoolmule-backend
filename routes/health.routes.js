@@ -25,4 +25,11 @@ router.get('/', async (_req, res) => {
   });
 });
 
+// The caller's own address as the server sees it (req.ip, after realClientIp).
+// It tells nobody anything they couldn't learn themselves, and it's how we
+// check that the real address comes through Railway's edge.
+router.get('/ip', (req, res) => {
+  res.set('Cache-Control', 'no-store').json({ ip: req.ip || null });
+});
+
 module.exports = router;

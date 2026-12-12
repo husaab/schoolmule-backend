@@ -11,6 +11,14 @@ describe('GET /api/health', () => {
     expect(typeof res.body.uptime_s).toBe('number');
     expect(res.body.buffer).toEqual(expect.objectContaining({ pending: expect.any(Number) }));
   });
+  it('GET /api/health/ip echoes the address from X-Real-IP, not the proxy hop', async () => {
+    const res = await request(getApp()).get('/api/health/ip')
+      .set('X-Forwarded-For', '152.233.40.1')
+      .set('X-Real-IP', '203.0.113.7');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ip: '203.0.113.7' });
+    expect(res.headers['cache-control']).toBe('no-store');
+  });
   it('returns 503 when the db check fails', async () => {
     db.query.mockRejectedValueOnce(new Error('down'));
     const res = await request(getApp()).get('/api/health');
