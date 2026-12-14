@@ -6,7 +6,9 @@ const { createPDFBuffer } = require("../utils/pdfGenerator");
 const { getStaffAttendanceHTML } = require("../templates/staffAttendanceTemplate");
 const payPeriods = require("../services/payPeriods");
 
-const googleSheetsQueries = require("../queries/googleSheets.queries");
+const { queueStaffHoursSync } = require("../services/staffAttendance/sheetSync");
+const staffCheckIn = require("../services/staffCheckIn/service");
+const { CheckInError, isEnabled: checkInEnabled } = require("../services/staffCheckIn/context");
 const {
   DEFAULT_HOURS_PER_DAY,
   DEFAULT_PROFILE,
@@ -32,20 +34,7 @@ const isAdmin = (req) => can(req, "staff_attendance");
 const forbid = (res) => res.status(403).json({ status: "failed", message: "Admin access required" });
 const fail = (res, code, message) => res.status(code).json({ status: "failed", message });
 const OUTSIDE_YEAR = "That date is outside the school year";
-
-/**
- * Queues a refresh of the school's linked staff-hours Google Sheet. Best
- * effort by design: a sheet that briefly lags is far better than a check-in
- * failing because the outbox is unavailable. A no-op for schools with no
- * linked sheet, and coalesced when a job is already pending.
- */
-const queueStaffHoursSync = async (school) => {
-  try {
-    await db.query(googleSheetsQueries.enqueueStaffHoursJob, [school]);
-  } catch (error) {
-    logger.warn({ err: error, school }, "Could not queue staff hours sheet sync");
-  }
-};
+const ASK_OFFICE = "Ask the office to change a day. Check-in times are kept as they happened.";
 
 // ─── Self-service ─────────────────────────────────────────────────────────
 
@@ -84,7 +73,9 @@ const getTodayStatus = async (req, res) => {
   }
 };
 
-// POST /checkin
+// POST /checkin — the check-in of app builds from before taps (Present or
+// Absent for a date). Once the school checks its network, it goes through
+// staff check-in like a tap: today only, from the school network.
 const checkIn = async (req, res) => {
   try {
     const { userId, school } = req.user;
@@ -98,6 +89,8 @@ const checkIn = async (req, res) => {
     }
 
     const trimmedNotes = notes ? String(notes).trim() || null : null;
+    if (await checkInEnabled(school)) return checkInByTap(req, res, status, trimmedNotes);
+
     const { rows } = await db.query(teacherAttendanceQueries.upsertCheckin, [userId, date, status, school, trimmedNotes]);
     if (rows.length === 0) return fail(res, 400, OUTSIDE_YEAR);
     await queueStaffHoursSync(req.user.school);
@@ -110,6 +103,24 @@ const checkIn = async (req, res) => {
     logger.error(error);
     return fail(res, 500, "Failed to check in");
   }
+};
+
+/** An old app's Present / Absent as a tap, answered in the old shape. */
+const checkInByTap = async (req, res, status, notes) => {
+  const action = status === "PRESENT" ? "in" : "absent";
+  let day;
+  try {
+    day = await staffCheckIn.tap(req.user, { action, source: "app", note: notes }, req.ip);
+  } catch (error) {
+    // Already in: "I'm in" again is a yes, not an error.
+    if (!(error instanceof CheckInError)) throw error;
+    if (error.code !== "ALREADY_IN" || action !== "in") return fail(res, error.status, error.message);
+    day = await staffCheckIn.today(req.user, req.ip);
+  }
+  return res.status(200).json({
+    status: "success",
+    data: { teacherId: req.user.userId, attendanceDate: day.date, status, notes: notes ?? null, hours: null },
+  });
 };
 
 // GET /me?month=YYYY-MM
@@ -156,6 +167,7 @@ const updateMyRecord = async (req, res) => {
       return fail(res, 400, "Status must be PRESENT or ABSENT");
     }
 
+    if (await checkInEnabled(school)) return fail(res, 403, ASK_OFFICE);
     const trimmedNotes = notes ? String(notes).trim() || null : null;
     const { rows } = await db.query(teacherAttendanceQueries.updateMyRecord, [userId, date, status, school, trimmedNotes]);
     if (rows.length === 0) return fail(res, 400, OUTSIDE_YEAR);
@@ -177,6 +189,7 @@ const deleteMyRecord = async (req, res) => {
     const { userId, school } = req.user;
     const { date } = req.params;
     if (!DATE_RE.test(date)) return fail(res, 400, "date must be YYYY-MM-DD");
+    if (await checkInEnabled(school)) return fail(res, 403, ASK_OFFICE);
 
     const { rowCount } = await db.query(teacherAttendanceQueries.deleteRecord, [userId, date, school]);
     if (rowCount > 0) await queueStaffHoursSync(school);

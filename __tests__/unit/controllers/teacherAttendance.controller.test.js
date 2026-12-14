@@ -155,6 +155,7 @@ describe('Teacher Attendance Controller', () => {
         teacher_id: TEST_TEACHER_USER_ID,
         status: 'PRESENT',
       });
+      mockQueryResponse([]); // no school network saved: check-in works as before
       mockQueryResponse([row]);
 
       const res = await request(app)
@@ -173,6 +174,7 @@ describe('Teacher Attendance Controller', () => {
         teacher_id: TEST_TEACHER_USER_ID,
         status: 'ABSENT',
       });
+      mockQueryResponse([]); // no school network saved: check-in works as before
       mockQueryResponse([row]);
 
       const res = await request(app)
@@ -397,6 +399,7 @@ describe('Teacher Attendance Controller', () => {
         teacher_id: TEST_TEACHER_USER_ID,
         status: 'ABSENT',
       });
+      mockQueryResponse([]); // no school network saved: check-in works as before
       mockQueryResponse([row]);
 
       const res = await request(app)
@@ -950,6 +953,7 @@ describe('Teacher Attendance Controller', () => {
     it('lets me remove my own record for a day', async () => {
       const token = mockTeacherUser();
       const db = require('../../__mocks__/config/database');
+      mockQueryResponse([]); // no school network saved: check-in works as before
       db.query.mockResolvedValueOnce({ rows: [{ teacher_id: TEST_TEACHER_USER_ID, attendance_date: '2026-09-10' }], rowCount: 1 });
 
       const res = await request(app).delete('/api/teacher-attendance/me/2026-09-10').set('Authorization', `Bearer ${token}`);
@@ -958,6 +962,23 @@ describe('Teacher Attendance Controller', () => {
       expect(res.body.data).toEqual({ teacherId: TEST_TEACHER_USER_ID, attendanceDate: '2026-09-10', deleted: true });
       const call = db.query.mock.calls.find((c) => c[0].includes('DELETE FROM teacher_attendance'));
       expect(call[1]).toEqual([TEST_TEACHER_USER_ID, '2026-09-10', TEST_SCHOOL]);
+    });
+
+    it('refuses my own edit or removal once the school checks its network', async () => {
+      const token = mockTeacherUser();
+      mockQueryResponse([{ network_id: 'n1', network_key: '203.0.113.7' }]);
+      const edit = await request(app)
+        .patch('/api/teacher-attendance/me/2026-09-10')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ status: 'ABSENT' });
+      expect(edit.status).toBe(403);
+      expect(edit.body.message).toMatch(/Ask the office/);
+
+      mockQueryResponse([{ network_id: 'n1', network_key: '203.0.113.7' }]);
+      const removal = await request(app).delete('/api/teacher-attendance/me/2026-09-10').set('Authorization', `Bearer ${token}`);
+      expect(removal.status).toBe(403);
+      const db = require('../../__mocks__/config/database');
+      expect(db.query.mock.calls.some((c) => c[0].includes('DELETE FROM teacher_attendance'))).toBe(false);
     });
 
     it('reports deleted: false when there was nothing recorded (an assumed-present day)', async () => {
@@ -1111,6 +1132,7 @@ describe('Teacher Attendance Controller', () => {
 
     it('queues a refresh after a teacher checks in', async () => {
       const token = mockTeacherUser();
+      mockQueryResponse([]); // no school network saved: check-in works as before
       mockQueryResponse([buildTeacherAttendanceRow({ teacher_id: TEST_TEACHER_USER_ID, status: 'PRESENT' })]);
 
       const res = await request(app)

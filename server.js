@@ -83,6 +83,7 @@ const parentApiGate = require("./middleware/parentApiGate");
 const staffRoleRoutes = require("./routes/staffRole.routes");
 const reportTemplateRoutes = require("./routes/reportTemplates.routes");
 const bellsRoutes = require("./routes/bells.routes");
+const staffCheckInRoutes = require("./routes/staffCheckIn.routes");
 const bellsDeviceRoutes = require("./routes/bellsDevice.routes");
 const requirePlatformOwner = require("./middleware/requirePlatformOwner");
 
@@ -198,6 +199,8 @@ app.use("/api/schools", schoolRoutes);
 app.use("/api/ai-usage", aiUsageRoutes);
 // School bells belong to no school year.
 app.use("/api/bells", bellsRoutes);
+// Staff check-in belongs to no school year: a teacher with last year picked still checks in today.
+app.use("/api/staff-check-in", staffCheckInRoutes);
 // Muley. A question about a past school year is a POST, which
 // resolveSchoolYear refuses for most staff: the assistant resolves the year
 // itself and its tools still go through the year rules of the routes they call.
@@ -294,6 +297,9 @@ if (require.main === module) {
   // Emails a school whose bell device stopped. Only where BELLS_WORKER=true
   // (Railway): a local backend uses the prod database.
   require("./services/bells/healthWorker").startWorker();
+  // Pushes staff check-in reminders. Only where STAFF_CHECK_IN_REMINDERS=true
+  // (Railway): a local backend uses the prod database.
+  require("./services/staffCheckIn/reminderWorker").startWorker();
 
   // A crash should leave a trace in error_events before Railway restarts us.
   process.on("unhandledRejection", (reason) => {

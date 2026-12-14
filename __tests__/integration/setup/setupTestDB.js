@@ -7,6 +7,13 @@ process.env.EMAIL_DELIVER_RESERVED_DOMAINS = 'true';
 
 // All tables in the test schema — order doesn't matter with CASCADE
 const ALL_TABLES = [
+  'staff_check_in_events',
+  'staff_check_in_networks',
+  'staff_check_in_settings',
+  'staff_expected_times',
+  'staff_check_in_wifi_free_days',
+  'staff_seen_days',
+  'staff_check_in_reminders',
   'school_bell_devices',
   'school_bell_sounds',
   'school_bell_days',
