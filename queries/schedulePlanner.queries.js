@@ -436,7 +436,8 @@ const deleteFixedBlocksForSchedule = `
 `;
 
 const selectFixedBlocksForSchedule = `
-  SELECT * FROM planner_schedule_fixed_blocks WHERE schedule_id = $1 ORDER BY day_of_week, start_min
+  SELECT * FROM planner_schedule_fixed_blocks WHERE schedule_id = $1
+  ORDER BY day_of_week, start_min, end_min, label, snapshot_block_id
 `;
 
 const insertScheduleFixedBlock = `
@@ -469,7 +470,8 @@ const selectMyFixedBlocks = `
   JOIN planner_schedules ps ON ps.schedule_id = psfb.schedule_id
   WHERE ps.school = $1 AND ps.status = 'published'
     AND ($2::uuid IS NULL OR psfb.school_year_id = $2)
-  ORDER BY psfb.day_of_week, psfb.start_min
+  -- A fixed order, so same-time breaks never swap places from one load to the next
+  ORDER BY psfb.day_of_week, psfb.start_min, psfb.end_min, psfb.label, psfb.snapshot_block_id
 `;
 
 module.exports = {
