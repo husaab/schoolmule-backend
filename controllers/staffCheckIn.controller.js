@@ -42,9 +42,10 @@ const postTap = handle('check in', async (req, res) =>
 const postAbsent = handle('mark you absent', async (req, res) =>
   ok(res, await service.tap(req.user, { action: 'absent', source: sourceOf(req), note: req.body?.note }, req.ip)));
 
+// The same answer whatever the network: it is not a way to probe for one.
 const postSeen = async (req, res) => {
   await service.seen(req.user, req.ip);
-  return res.status(204).end();
+  return res.status(200).json({ status: 'success' });
 };
 
 // ─── Office ────────────────────────────────────────────────────────────

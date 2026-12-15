@@ -123,10 +123,10 @@ describe('Integration: staff check-in', () => {
 
     it('seen at school is history only, and says nothing back', async () => {
       await saveSchoolNetwork();
-      await api('post', '/api/staff-check-in/seen', { ip: HOME_IP, status: 204 });
+      await api('post', '/api/staff-check-in/seen', { ip: HOME_IP, status: 200 });
       expect((await pool.query(`SELECT * FROM staff_seen_days`)).rows).toEqual([]);
       // The next ping from the same person within a minute is ignored; another person's is not.
-      await api('post', '/api/staff-check-in/seen', { who: OFFICE, status: 204 });
+      await api('post', '/api/staff-check-in/seen', { who: OFFICE, status: 200 });
       const seen = (await pool.query(`SELECT user_id, to_char(work_date, 'YYYY-MM-DD') AS day FROM staff_seen_days`)).rows;
       expect(seen).toEqual([{ user_id: OFFICE.userId, day: today }]);
       expect(await events()).toEqual([]);
