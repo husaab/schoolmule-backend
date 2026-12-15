@@ -93,25 +93,33 @@ describe('Integration: schools onboarding', () => {
       expect((await pool.query(`SELECT 1 FROM schools WHERE school_code::text = 'OTHERTESTSCHOOL'`)).rows).toHaveLength(0);
     });
 
-    it('invites the first administrator with the co-branded email from the school', async () => {
+    it('invites several administrators, each with the co-branded email from the school', async () => {
       const res = await createSchool({
         name: 'Testwood Islamic School',
-        admins: [{ honorific: 'Mrs.', firstName: 'Pat', lastName: 'Principal', email: 'Principal@Testwood.example' }],
+        admins: [
+          { honorific: 'Mrs.', firstName: 'Pat', lastName: 'Principal', email: 'Principal@Testwood.example' },
+          { firstName: 'Val', lastName: 'Vice', email: 'vice@testwood.example' },
+        ],
       });
       expect(res.status).toBe(201);
-      expect(res.body.data.invites).toEqual([expect.objectContaining({ email: 'principal@testwood.example', inviteSent: true })]);
+      expect(res.body.data.invites).toEqual([
+        expect.objectContaining({ email: 'principal@testwood.example', inviteSent: true }),
+        expect.objectContaining({ email: 'vice@testwood.example', inviteSent: true }),
+      ]);
 
       const { rows: [u] } = await pool.query(`SELECT role, password, school::text, password_set_at FROM users WHERE email = 'principal@testwood.example'`);
       expect(u).toEqual({ role: 'ADMIN', password: '!', school: 'TESTWOODISLAMICSCHOOL', password_set_at: null });
 
-      expect(mockSend).toHaveBeenCalledTimes(1);
-      const mail = mockSend.mock.calls[0][0];
-      expect(mail.to).toBe('principal@testwood.example');
-      expect(mail.subject).toBe("You're invited to join Testwood Islamic School as an administrator");
-      expect(mail.from).toBe('"Testwood Islamic School" <academics@test.com>');
-      expect(mail.html).toContain("You're the school's first administrator. You can invite your teachers!");
-      expect(mail.html).toContain('SchoolMule invited you to join');
-      expect(mail.html).toMatch(/reset-password\?token=[0-9a-f-]{36}&amp;invite=1/);
+      expect(mockSend).toHaveBeenCalledTimes(2);
+      expect(mockSend.mock.calls.map(([m]) => m.to)).toEqual(['principal@testwood.example', 'vice@testwood.example']);
+      for (const [mail] of mockSend.mock.calls) {
+        expect(mail.subject).toBe("You're invited to join Testwood Islamic School as an administrator");
+        expect(mail.from).toBe('"Testwood Islamic School" <academics@test.com>');
+        expect(mail.html).toContain('As an administrator, you can invite your teachers and other administrators!');
+        expect(mail.html).not.toContain('first administrator');
+        expect(mail.html).toContain('SchoolMule invited you to join');
+        expect(mail.html).toMatch(/reset-password\?token=[0-9a-f-]{36}&amp;invite=1/);
+      }
     });
   });
 

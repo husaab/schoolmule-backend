@@ -32,9 +32,8 @@ async function inviterName(userId) {
  * @param {object} p.user          the invited users row (user_id, email, first_name, school, role)
  * @param {string} [p.invitedBy]   the inviter's display name (Admin Panel invites)
  * @param {boolean} [p.fromPlatform] sent from Observe: "SchoolMule invited you", replies to SchoolMule
- * @param {boolean} [p.firstAdmin] the school has no administrator yet
  */
-async function sendInvite({ user, invitedBy = null, fromPlatform = false, firstAdmin = false }) {
+async function sendInvite({ user, invitedBy = null, fromPlatform = false }) {
   const [{ rows: tokenRows }, { rows: schoolRows }] = await Promise.all([
     db.query(adminUserQueries.createInviteToken, [user.user_id]),
     db.query(schoolQueries.selectSchoolByCode, [user.school]),
@@ -51,12 +50,11 @@ async function sendInvite({ user, invitedBy = null, fromPlatform = false, firstA
     role: user.role,
     url,
     email: user.email,
-    firstAdmin,
     fromPlatform,
   });
 
   const sender = schoolSender({ school: user.school, schoolInfo, role: 'academics' });
-  // The first admin has no one at the school to ask yet: replies reach SchoolMule.
+  // Invited by SchoolMule: replies reach SchoolMule, not the school.
   if (fromPlatform) sender.replyTo = platformSender('verify').replyTo;
 
   await sendOrThrow(getResend(), {

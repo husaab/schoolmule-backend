@@ -37,16 +37,23 @@ describe('invite email', () => {
     expect(html).toContain('https://example.com/reset-password?token=t&amp;invite=1');
     expect(html).toContain('If teacher@example.com is a Google account');
     expect(html).toContain('ask your school office to resend it');
-    expect(html).not.toContain('first administrator');
+    expect(html).not.toContain('As an administrator');
   });
 
-  it('the first administrator, invited by SchoolMule, can invite their teachers and reply to SchoolMule', () => {
-    const html = getInviteEmailHTML({ ...base, role: 'ADMIN', invitedBy: null, firstAdmin: true, fromPlatform: true });
+  it('an administrator invited by SchoolMule can invite teachers and other administrators, and replies to SchoolMule', () => {
+    const html = getInviteEmailHTML({ ...base, role: 'ADMIN', invitedBy: null, fromPlatform: true });
     expect(html).toContain('SchoolMule invited you to join');
     expect(html).toContain('<strong>an administrator</strong>');
-    expect(html).toContain("You're the school's first administrator. You can invite your teachers!");
+    expect(html).toContain('As an administrator, you can invite your teachers and other administrators!');
+    expect(html).not.toContain('first administrator');
     expect(html).toContain('reply to this email and SchoolMule will send a new one');
     expect(html).not.toContain('classes and terms');
+  });
+
+  it('an administrator invited by a colleague is told the same', () => {
+    const html = getInviteEmailHTML({ ...base, role: 'ADMIN' });
+    expect(html).toContain('Mrs. Test Principal invited you to join');
+    expect(html).toContain('As an administrator, you can invite your teachers and other administrators!');
   });
 
   it('escapes names', () => {

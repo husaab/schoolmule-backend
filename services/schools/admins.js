@@ -6,9 +6,7 @@
 // unusable password '!' and a 7-day link (services/invites/sendInvite.js), the
 // same as an admin inviting another admin from Admin Panel → Users, except
 // that the email says SchoolMule invited them and replies reach SchoolMule.
-//
-// The school's first administrator (no admin has joined yet, the platform
-// owner's own accounts aside) is told they can invite their teachers.
+// A school can have any number of administrators.
 
 const db = require('../../config/database');
 const adminUserQueries = require('../../queries/adminUser.queries');
@@ -55,12 +53,6 @@ async function listAdmins(code) {
   return rows.map(toAdmin);
 }
 
-// No admin has joined yet, the platform owner's own accounts aside.
-async function hasNoJoinedAdmin(code) {
-  const { rows } = await db.query(selectAdmins, [code]);
-  return !rows.some((r) => !r.pending && !isOwner(r.email));
-}
-
 function readAdminInput(body) {
   const firstName = typeof body?.firstName === 'string' ? body.firstName.trim() : '';
   const lastName = typeof body?.lastName === 'string' ? body.lastName.trim() : '';
@@ -80,7 +72,6 @@ function readAdminInput(body) {
 async function inviteAdmin(code, body) {
   await requireSchool(code);
   const input = readAdminInput(body);
-  const firstAdmin = await hasNoJoinedAdmin(code);
   let created;
   try {
     const { rows } = await db.query(adminUserQueries.insertInvitedUser, [
@@ -95,7 +86,7 @@ async function inviteAdmin(code, body) {
   }
   let inviteSent = true;
   try {
-    await sendInvite({ user: created, fromPlatform: true, firstAdmin });
+    await sendInvite({ user: created, fromPlatform: true });
   } catch {
     inviteSent = false;
   }
@@ -115,11 +106,9 @@ async function resendAdminInvite(code, userId) {
   await requireSchool(code);
   const row = await pendingAdmin(code, userId);
   await db.query(adminUserQueries.deleteTokensForUser, [row.user_id]);
-  const firstAdmin = await hasNoJoinedAdmin(code);
   await sendInvite({
     user: { user_id: row.user_id, email: row.email, first_name: row.first_name, school: code, role: 'ADMIN' },
     fromPlatform: true,
-    firstAdmin,
   });
   return toAdmin(row);
 }

@@ -148,10 +148,10 @@ const inviteSubject = ({ schoolName, role }) => `You're invited to join ${school
  * Sent when someone is given an account at a school: by an admin on Admin
  * Panel → Users, or by SchoolMule from Observe → Schools (`fromPlatform`, the
  * inviter reads "SchoolMule" and replies go to SchoolMule). Co-branded: the
- * school's logo beside SchoolMule's. `firstAdmin`: the school's first
- * administrator, told they can invite their teachers.
+ * school's logo beside SchoolMule's. Every administrator (a school can have
+ * several) is told they can invite their teachers and other administrators.
  */
-const getInviteEmailHTML = ({ name, schoolName, schoolInfo = null, invitedBy, role, url, email, firstAdmin = false, fromPlatform = false }) => {
+const getInviteEmailHTML = ({ name, schoolName, schoolInfo = null, invitedBy, role, url, email, fromPlatform = false }) => {
   const school = escapeHtml(schoolName);
   const inviter = escapeHtml(fromPlatform ? 'SchoolMule' : invitedBy || schoolName);
   const roleWords = inviteRoleWords(role);
@@ -165,7 +165,7 @@ const getInviteEmailHTML = ({ name, schoolName, schoolInfo = null, invitedBy, ro
     content: [
       paragraph(`Hi ${escapeHtml(name || 'there')},`),
       paragraph(`${inviter} invited you to join <strong>${school}</strong> on SchoolMule as <strong>${roleWords}</strong>.`),
-      firstAdmin ? paragraph("You're the school's first administrator. You can invite your teachers!") : '',
+      role === 'ADMIN' ? paragraph('As an administrator, you can invite your teachers and other administrators!') : '',
       button('Set up my account', url),
       email ? finePrint(`If ${escapeHtml(email)} is a Google account, you can use Continue with Google instead of a password.`) : '',
       finePrint(expired),
