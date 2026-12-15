@@ -19,12 +19,11 @@ const { keyOf, matchNetwork } = require('./network');
 const { describeExpected } = require('./expected');
 const { summarizeDay, payStatusFor, nextAction, canMarkAbsent, tapConflict } = require('./day');
 const {
-  CheckInError, bad, mapEvent, byPersonDay, wifiFreeOn, loadContext, expectedFor, personName,
+  CheckInError, bad, mapEvent, byPersonDay, wifiFreeOn, wifiFreeOut, seenOut, loadContext, loadNetworkCheck, expectedFor, personName, UUID_RE,
 } = require('./context');
 
 const SOURCES = new Set(['app', 'web']);
 const NOTE_MAX = 300;
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const OFF_NETWORK = "You're not on the school Wi-Fi. Connect to it and try again.";
 const OUTSIDE_YEAR = 'Check-in is closed outside the school year.';
@@ -90,21 +89,20 @@ async function today({ userId, school }, ip, now = new Date()) {
   const summary = summarizeDay(events, { expectedMinute: expected.minute, now, isToday: true });
   const onNetwork = ctx.enabled ? !!matchNetwork(ip, ctx.networks) : null;
   const free = ctx.enabled ? wifiFreeOn(ctx.wifiFree, date) : null;
-  const seenRow = seen.rows[0];
   return {
     date,
     serverNow: now.toISOString(),
     // The school checks the network (it has saved one).
     networkCheck: ctx.enabled,
     onSchoolNetwork: onNetwork,
-    wifiFree: free ? { startDate: free.start_date, endDate: free.end_date, reason: free.reason ?? null } : null,
+    wifiFree: wifiFreeOut(free),
     // Would a tap from this device be taken?
     canTapHere: !ctx.enabled || onNetwork || !!free,
     schoolDay: work.schoolDay,
     scheduled: work.scheduled,
     expected: describeExpected(expected),
     summary,
-    seen: seenRow ? { firstSeen: new Date(seenRow.first_seen).toISOString(), lastSeen: new Date(seenRow.last_seen).toISOString() } : null,
+    seen: seenOut(seen.rows[0]),
     nextAction: nextAction(summary),
     canMarkAbsent: canMarkAbsent(summary),
   };
@@ -130,7 +128,7 @@ async function tap(user, { action, source, note } = {}, ip, now = new Date()) {
     const { rows: year } = await client.query(q.insideSchoolYear, [school, date]);
     if (year.length === 0) throw new CheckInError(400, 'OUTSIDE_YEAR', OUTSIDE_YEAR);
 
-    const ctx = await loadContext(school, date, date, client);
+    const ctx = await loadNetworkCheck(school, date, client);
     const before = summarizeDay(await dayEvents(client, school, userId, date), { now, isToday: true });
     const conflict = tapConflict(before, action);
     if (conflict) throw new CheckInError(409, conflict.code, conflict.message);
@@ -184,8 +182,6 @@ async function seen({ userId, school }, ip, now = new Date()) {
 
 // ─── The office ────────────────────────────────────────────────────────
 
-const seenOut = (row) => (row ? { firstSeen: new Date(row.first_seen).toISOString(), lastSeen: new Date(row.last_seen).toISOString() } : null);
-
 /** Everyone's day on a date: the office's Today board. */
 async function board(school, date, now = new Date()) {
   const today = torontoNow(now).date;
@@ -228,7 +224,7 @@ async function board(school, date, now = new Date()) {
     date,
     today,
     networkCheck: ctx.enabled,
-    wifiFree: free ? { startDate: free.start_date, endDate: free.end_date, reason: free.reason ?? null } : null,
+    wifiFree: wifiFreeOut(free),
     schoolDay: openDays.length > 0,
     people,
   };
@@ -259,7 +255,8 @@ function officeInstant(date, time, now) {
 /** One person's day for the office's fix window. */
 async function personDay(school, userId, date, now = new Date()) {
   const result = await board(school, date, now);
-  const person = result.people.find((p) => p.userId === userId);
+  const id = String(userId).toLowerCase();
+  const person = result.people.find((p) => p.userId === id);
   if (!person) throw new CheckInError(404, 'NOT_FOUND', 'Staff member not found.');
   return { date: result.date, today: result.today, person };
 }
@@ -278,7 +275,8 @@ async function officeFix(office, kind, body = {}, now = new Date()) {
 
   const { userId, date } = await inTransaction(async (client) => {
     let target = null;
-    let userId = body.userId;
+    // Lower case, so the lock below is the same one a tap takes.
+    let userId = typeof body.userId === 'string' ? body.userId.toLowerCase() : body.userId;
     let date = body.date;
     if (kind !== 'add') {
       if (!UUID_RE.test(String(body.eventId))) throw new CheckInError(404, 'NOT_FOUND', 'That tap was not found.');

@@ -69,6 +69,27 @@ function byPersonDay(rows, userKey = 'user_id', dateKey = 'work_date') {
 /** The Wi-Fi-free range covering a date, or null. */
 const wifiFreeOn = (ranges, date) => ranges.find((r) => r.start_date <= date && date <= r.end_date) ?? null;
 
+/** A Wi-Fi-free row as the API sends it. */
+const wifiFreeOut = (row) => (row ? { startDate: row.start_date, endDate: row.end_date, reason: row.reason ?? null } : null);
+
+/** A staff_seen_days row as the API sends it. */
+const seenOut = (row) => (row ? { firstSeen: new Date(row.first_seen).toISOString(), lastSeen: new Date(row.last_seen).toISOString() } : null);
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Just what a tap needs (the networks and the day's Wi-Fi-free range), on
+ * the caller's connection: a tap reads it inside its transaction, and must
+ * not wait on a second connection from the pool while holding one.
+ */
+async function loadNetworkCheck(school, date, run) {
+  const [networks, wifiFree] = await Promise.all([
+    run.query(q.selectNetworks, [school]),
+    run.query(q.selectWifiFreeBetween, [school, date, date]),
+  ]);
+  return { networks: networks.rows, enabled: networks.rows.length > 0, wifiFree: wifiFree.rows };
+}
+
 /** Everything about the school check-in needs for [from, to]. */
 async function loadContext(school, from, to, run = db) {
   const [networks, settings, overrides, firstClasses, wifiFree, schedule] = await Promise.all([
@@ -117,6 +138,10 @@ module.exports = {
   byPersonDay,
   wifiFreeOn,
   loadContext,
+  loadNetworkCheck,
+  wifiFreeOut,
+  seenOut,
+  UUID_RE,
   expectedFor,
   isEnabled,
   personName,

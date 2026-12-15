@@ -89,7 +89,11 @@ const checkIn = async (req, res) => {
     }
 
     const trimmedNotes = notes ? String(notes).trim() || null : null;
-    if (await checkInEnabled(school)) return checkInByTap(req, res, status, trimmedNotes);
+    if (await checkInEnabled(school)) {
+      // A tap is always today's; another day is the office's to change.
+      if (date !== torontoToday()) return fail(res, 403, ASK_OFFICE);
+      return checkInByTap(req, res, status, trimmedNotes);
+    }
 
     const { rows } = await db.query(teacherAttendanceQueries.upsertCheckin, [userId, date, status, school, trimmedNotes]);
     if (rows.length === 0) return fail(res, 400, OUTSIDE_YEAR);

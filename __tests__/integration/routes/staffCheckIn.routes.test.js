@@ -137,8 +137,11 @@ describe('Integration: staff check-in', () => {
 
     it('the old app check-in goes through the network check, and staff can no longer edit their own days', async () => {
       await saveSchoolNetwork();
-      const old = (ip, status, body = { status: 'PRESENT', date: '2020-01-01' }) =>
+      const old = (ip, status, body = { status: 'PRESENT', date: today }) =>
         api('post', '/api/teacher-attendance/checkin', { body, ip, status });
+      // Another day is the office's to change: never recorded as today.
+      expect((await old(SCHOOL_IP, 403, { status: 'ABSENT', date: '2020-01-01' })).body.message).toMatch(/Ask the office/);
+      expect(await events()).toEqual([]);
       expect((await old(HOME_IP, 403)).body.message).toMatch(/school Wi-Fi/);
       const res = await old(SCHOOL_IP, 200);
       expect(res.body.data).toMatchObject({ attendanceDate: today, status: 'PRESENT' });
@@ -186,6 +189,19 @@ describe('Integration: staff check-in', () => {
 
       await expect(pool.query(`UPDATE staff_check_in_events SET note = 'x'`)).rejects.toThrow(/append-only/);
       await expect(pool.query(`DELETE FROM staff_check_in_events`)).rejects.toThrow(/append-only/);
+
+      // Erasing seeded test accounts says so for its own transaction, and only then.
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(`SET LOCAL staff_check_in.erase_test_data = 'on'`);
+        await client.query('DELETE FROM staff_check_in_events WHERE user_id = $1', [TEACHER.userId]);
+        await client.query('COMMIT');
+      } finally {
+        client.release();
+      }
+      expect(await events()).toEqual([]);
+      await expect(pool.query(`DELETE FROM staff_check_in_events`)).resolves.toBeTruthy(); // nothing left to block
     });
 
     it('exports Days and Every tap as Excel, or one as CSV, formulas neutralised', async () => {
@@ -251,6 +267,26 @@ describe('Integration: staff check-in', () => {
       const count = (await sent()).length;
       await worker.remindSchool(SCHOOL, new Date(now.getTime() + 60 * 1000));
       expect(await sent()).toHaveLength(count);
+    });
+
+    it('never reminds someone the office has already marked absent', async () => {
+      let monday = clock.addDays(today, 1);
+      while (clock.isoDayOf(monday) !== 1) monday = clock.addDays(monday, 1);
+      const now = clock.instantAt(monday, 8 * 60 + 45);
+      await pool.query(
+        `INSERT INTO staff_pay_schedules (school, frequency, pay_day_of_month, default_hours_per_day, work_day_start)
+         VALUES ($1, 'MONTHLY', 25, 7, '08:30')`, [SCHOOL],
+      );
+      await own('get', '/today');
+      await saveSchoolNetwork();
+      await pool.query(
+        `INSERT INTO teacher_attendance (teacher_id, attendance_date, status, school) VALUES ($1, $2, 'ABSENT', $3)`,
+        [TEACHER.userId, monday, SCHOOL],
+      );
+      worker.stopWorker();
+      await worker.remindSchool(SCHOOL, now);
+      const { rows } = await pool.query(`SELECT user_id FROM staff_check_in_reminders WHERE user_id = $1`, [TEACHER.userId]);
+      expect(rows).toEqual([]);
     });
   });
 });

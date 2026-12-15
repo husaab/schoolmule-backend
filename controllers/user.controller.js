@@ -128,6 +128,13 @@ const deleteUser = async (req, res) => {
     logger.info({ status: "success", message: "User deleted" });
     return res.status(200).json({ status: "success", message: "User deleted successfully" });
   } catch (error) {
+    // Records still point at them (check-ins are never deleted, for one).
+    if (error.code === "23503") {
+      return res.status(409).json({
+        status: "failed",
+        message: "This user still has records linked to them, such as check-ins. Archive them instead.",
+      });
+    }
     logger.error(error);
     return res.status(500).json({ status: "failed", message: "Error deleting user" });
   }

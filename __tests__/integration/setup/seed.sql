@@ -3590,6 +3590,11 @@ CREATE INDEX IF NOT EXISTS staff_check_in_events_user_idx ON staff_check_in_even
 -- Append-only, in the database and not just in code. TRUNCATE (tests) still works.
 CREATE OR REPLACE FUNCTION staff_check_in_events_append_only() RETURNS trigger AS $$
 BEGIN
+  -- Erasing seeded test accounts (the Playground reset) says so for its own
+  -- transaction: SET LOCAL staff_check_in.erase_test_data = 'on'. The app never does.
+  IF TG_OP = 'DELETE' AND current_setting('staff_check_in.erase_test_data', true) = 'on' THEN
+    RETURN OLD;
+  END IF;
   RAISE EXCEPTION 'staff_check_in_events is append-only: add a correcting row instead';
 END;
 $$ LANGUAGE plpgsql;

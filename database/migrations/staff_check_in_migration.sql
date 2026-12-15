@@ -58,9 +58,15 @@ CREATE TABLE IF NOT EXISTS staff_check_in_events (
 CREATE INDEX IF NOT EXISTS staff_check_in_events_day_idx ON staff_check_in_events (school, work_date, user_id, occurred_at);
 CREATE INDEX IF NOT EXISTS staff_check_in_events_user_idx ON staff_check_in_events (user_id, work_date);
 
--- Append-only, in the database and not just in code. TRUNCATE (tests) still works.
+-- Append-only, in the database and not just in code. TRUNCATE (tests) still works,
+-- and so does erasing seeded test accounts (see the function).
 CREATE OR REPLACE FUNCTION staff_check_in_events_append_only() RETURNS trigger AS $$
 BEGIN
+  -- Erasing seeded test accounts (the Playground reset) says so for its own
+  -- transaction: SET LOCAL staff_check_in.erase_test_data = 'on'. The app never does.
+  IF TG_OP = 'DELETE' AND current_setting('staff_check_in.erase_test_data', true) = 'on' THEN
+    RETURN OLD;
+  END IF;
   RAISE EXCEPTION 'staff_check_in_events is append-only: add a correcting row instead';
 END;
 $$ LANGUAGE plpgsql;

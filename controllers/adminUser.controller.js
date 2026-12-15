@@ -520,7 +520,7 @@ const deleteUser = async (req, res) => {
     if (error.code === "23503") {
       return res.status(409).json({
         status: "failed",
-        message: "This user is still linked to classes or students. Reassign those first, or revoke their access instead.",
+        message: "This user is still linked to classes, students or check-ins. Reassign those first, or revoke their access instead.",
       });
     }
     logger.error({ err: error }, "Failed to delete user");

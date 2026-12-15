@@ -175,8 +175,7 @@ function addSheet(workbook, name, columns, rows) {
           const [h, m] = String(value).split(':').map(Number);
           return (h * 60 + m) / (24 * 60);
         }
-        // A text cell is never a formula.
-        if (type === 'text' && /^[=+\-@]/.test(String(value))) return `'${value}`;
+        // A string is written as text, never a formula, so it needs no escaping here (the CSV does).
         return value;
       }),
     );

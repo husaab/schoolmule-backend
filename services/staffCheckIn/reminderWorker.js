@@ -63,18 +63,21 @@ async function remindSchool(school, now) {
   if (!day.enabled || day.people.length === 0) return 0;
   if (!day.settings.morningReminder && day.settings.leavingMinute === null) return 0;
 
-  const [events, seen, sent] = await Promise.all([
+  const [events, seen, sent, pay] = await Promise.all([
     db.query(q.selectEvents, [school, date, date, null]),
     db.query(q.selectSeen, [school, date, date, null]),
     db.query(q.selectSentReminders, [school, date]),
+    db.query(q.selectPayRecords, [school, date, date, null]),
   ]);
   const eventsBy = byPersonDay(events.rows);
   const seenIds = new Set(seen.rows.map((r) => r.user_id));
+  // Someone the office has already marked absent (a sick day, leave) isn't reminded.
+  const absentIds = new Set(pay.rows.filter((r) => r.status === 'ABSENT').map((r) => r.user_id));
   const due = dueReminders({
     minute,
     settings: day.settings,
     sent: new Set(sent.rows.map((r) => `${r.user_id}:${r.kind}`)),
-    people: day.people.map((p) => ({
+    people: day.people.filter((p) => !absentIds.has(p.userId)).map((p) => ({
       ...p,
       seen: seenIds.has(p.userId),
       summary: summarizeDay((eventsBy.get(`${p.userId}|${date}`) ?? []).map(mapEvent), { now, isToday: true }),

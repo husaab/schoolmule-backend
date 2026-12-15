@@ -49,6 +49,9 @@ UPDATE conversations SET resolved_by = NULL WHERE resolved_by IN (SELECT * FROM 
 UPDATE jk_skill_assessments SET assessed_by = NULL WHERE assessed_by IN (SELECT * FROM su);
 UPDATE sk_standard_assessments SET assessed_by = NULL WHERE assessed_by IN (SELECT * FROM su);
 DELETE FROM patch_notes WHERE created_by IN (SELECT * FROM su);
+-- Check-ins are append-only; erasing seed accounts is the one exception.
+SET LOCAL staff_check_in.erase_test_data = 'on';
+DELETE FROM staff_check_in_events WHERE user_id IN (SELECT * FROM su) OR recorded_by IN (SELECT * FROM su);
 UPDATE users SET staff_role_id = NULL WHERE user_id IN (SELECT * FROM su);
 DELETE FROM users WHERE user_id IN (SELECT * FROM su);
 

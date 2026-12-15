@@ -13,9 +13,8 @@ const q = require('../../queries/staffCheckIn.queries');
 const { loadPaySchedule } = require('../staffAttendance/assembly');
 const { torontoNow, parseTime, hhmm, isDate, addDays, minuteOfTime } = require('./clock');
 const { keyOf, familyOf, isPublic, normalizeIp } = require('./network');
-const { CheckInError, bad, mapSettings, settingsOut, personName } = require('./context');
+const { CheckInError, bad, mapSettings, settingsOut, personName, UUID_RE } = require('./context');
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const RULES = new Set(['school_start', 'fixed', 'first_class']);
 const PERSON_RULES = new Set(['fixed', 'first_class']);
 const MAX_FREE_SPAN = 31;
