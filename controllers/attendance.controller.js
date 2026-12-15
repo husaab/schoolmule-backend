@@ -3,27 +3,31 @@ const attendanceQueries = require('../queries/attendance.queries');
 const logger = require('../logger');
 
 // Splits a save into the marks to record and the students whose mark was
-// cleared. A student with a mark in `entries` is never also removed.
+// cleared. A student with a mark in `entries` is never also removed, and a
+// student listed twice keeps their last mark (one statement can't write the
+// same row twice).
 const splitSave = (entries, cleared) => {
-  const studentIds = [];
-  const statuses = [];
+  const marks = new Map();
   for (const entry of entries) {
-    if (entry && entry.studentId && entry.status) {
-      studentIds.push(entry.studentId);
-      statuses.push(entry.status);
-    }
+    if (entry && entry.studentId && entry.status) marks.set(entry.studentId, entry.status);
   }
-  const marked = new Set(studentIds);
+  const studentIds = [...marks.keys()];
+  const statuses = [...marks.values()];
   const clearedIds = Array.isArray(cleared)
-    ? [...new Set(cleared.filter((id) => typeof id === 'string' && id && !marked.has(id)))]
+    ? [...new Set(cleared.filter((id) => typeof id === 'string' && id && !marks.has(id)))]
     : [];
   return { studentIds, statuses, clearedIds };
 };
 
+// Where a class mark came from: 'general' when General Attendance put it
+// there, 'class' when it is the teacher's own.
+const sourceOf = (row) => (row.from_general ? 'general' : 'class');
+
 // POST /attendance/general
 // Body: { attendanceDate, entries: [{ studentId, status }], cleared?: [studentId] }.
 // `cleared` lists students whose mark for the day is removed. The school is
-// always the caller's (a `school` in the body is ignored).
+// always the caller's (a `school` in the body is ignored). The marks reach
+// the students' classes in the same statement (queries/attendance.queries.js).
 const submitGeneralAttendance = async (req, res) => {
   const { attendanceDate, entries, cleared } = req.body;
   const { school } = req.user;
@@ -114,7 +118,7 @@ const getGeneralAttendanceByDate = async (req, res) => {
 };
 
 
-// GET /attendance/class/:classId?date=YYYY-MM-DD
+// GET /attendance/class/:classId?date=YYYY-MM-DD -> [{ studentId, status, source }]
 const getClassAttendanceByDate = async (req, res) => {
   const { classId } = req.params;
   const { date } = req.query;
@@ -133,6 +137,7 @@ const getClassAttendanceByDate = async (req, res) => {
       data: rows.map(row => ({
         studentId: row.student_id,
         status: row.status,
+        source: sourceOf(row),
       })),
     });
   } catch (error) {
@@ -161,7 +166,7 @@ const getClassAttendanceRange = async (req, res) => {
   if (range.error) return res.status(400).json({ status: 'failed', message: range.error });
   try {
     const { rows } = await db.query(attendanceQueries.selectClassAttendanceRange, [req.params.classId, range.from, range.to]);
-    return res.status(200).json({ status: 'success', data: rows.map((r) => ({ studentId: r.student_id, date: r.day, status: r.status })) });
+    return res.status(200).json({ status: 'success', data: rows.map((r) => ({ studentId: r.student_id, date: r.day, status: r.status, source: sourceOf(r) })) });
   } catch (error) {
     logger.error(error);
     return res.status(500).json({ status: 'failed', message: 'Database error' });

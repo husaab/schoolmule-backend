@@ -119,7 +119,7 @@ defineTool({
   name: 'get_class_attendance',
   doing: 'Reading attendance',
   description:
-    'The attendance marks of one class on one day: each student and Present, Late, Absent, Excused or unmarked. date is "today" or YYYY-MM-DD.',
+    'The attendance marks of one class on one day: each student and Present, Late, Absent, Excused or unmarked. A student with fromGeneralAttendance has the mark General Attendance (the daily attendance) copied into the class; the teacher has not changed it. date is "today" or YYYY-MM-DD.',
   parameters: {
     type: 'object',
     properties: { class: REF, date: { type: 'string', description: '"today" or a day written YYYY-MM-DD.' } },
@@ -134,8 +134,12 @@ defineTool({
       rosterOf(ctx, cls.id),
       ctx.read('classAttendance', { params: { classId: cls.id }, query: { date } }),
     ]);
-    const statusOf = new Map((marks.data || []).map((m) => [m.studentId, m.status]));
-    const rows = students.map((s) => ({ ref: s.ref, name: s.name, status: STATUS_LABEL[statusOf.get(s.id)] || 'unmarked' }));
+    const markOf = new Map((marks.data || []).map((m) => [m.studentId, m]));
+    const rows = students.map((s) => {
+      const mark = markOf.get(s.id);
+      const row = { ref: s.ref, name: s.name, status: STATUS_LABEL[mark?.status] || 'unmarked' };
+      return mark?.source === 'general' ? { ...row, fromGeneralAttendance: true } : row;
+    });
     const counts = rows.reduce((all, r) => ({ ...all, [r.status]: (all[r.status] || 0) + 1 }), {});
     const marked = rows.length - (counts.unmarked || 0);
     return {

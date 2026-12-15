@@ -315,6 +315,174 @@ describe('Integration: Attendance Routes', () => {
     });
   });
 
+  // A save on General Attendance reaches the student's classes that day
+  // (queries/attendance.queries.js, class_attendance_general_sync_migration.sql).
+  describe('General attendance reaches the classes', () => {
+    const DAY = '2025-10-15';
+    let alice, bob, math, science;
+
+    const addClass = async (subject, { termId = null, yearId = null, archived = false } = {}) => {
+      const { rows } = await pool.query(
+        `INSERT INTO classes (school, grade, subject, teacher_name, teacher_id, term_id, school_year_id, archived_at)
+         VALUES ('ALHAADIACADEMY', '5', $1, 'Teacher One', $2, $3, $4, CASE WHEN $5 THEN NOW() END) RETURNING class_id`,
+        [subject, TEACHER_USER_ID, termId, yearId, archived]
+      );
+      return rows[0].class_id;
+    };
+    const enroll = (classId, ...studentIds) =>
+      Promise.all(studentIds.map((id) => pool.query('INSERT INTO class_students (class_id, student_id) VALUES ($1, $2)', [classId, id])));
+    const saveGeneral = (body) => authenticatedRequest('post', '/api/attendance/general').send({ attendanceDate: DAY, entries: [], ...body });
+    const saveClass = (classId, body) => authenticatedRequest('post', '/api/attendance/class').send({ classId, attendanceDate: DAY, entries: [], ...body });
+    /** One class row, as { status, from_general, teacher_status }, or undefined. */
+    const rowOf = async (classId, studentId) =>
+      (await pool.query(
+        `SELECT status, from_general, teacher_status FROM class_attendance WHERE class_id = $1 AND student_id = $2 AND attendance_date = $3`,
+        [classId, studentId, DAY]
+      )).rows[0];
+
+    beforeEach(async () => {
+      [alice, bob] = await seedStudents();
+      math = await seedClass();
+      const { rows } = await pool.query('SELECT term_id FROM classes WHERE class_id = $1', [math]);
+      science = await addClass('Science', { termId: rows[0].term_id });
+      await enroll(math, alice, bob);
+      await enroll(science, alice);
+    });
+
+    it("copies a general mark into every class the student is in that day", async () => {
+      const res = await saveGeneral({ entries: [{ studentId: alice, status: 'ABSENT' }] });
+
+      expect(res.status).toBe(200);
+      expect(await rowOf(math, alice)).toEqual({ status: 'ABSENT', from_general: true, teacher_status: null });
+      expect(await rowOf(science, alice)).toEqual({ status: 'ABSENT', from_general: true, teacher_status: null });
+      expect(await rowOf(math, bob)).toBeUndefined();
+    });
+
+    it('leaves out classes whose term does not cover the day, archived classes and classes with no term or year', async () => {
+      const { rows: later } = await pool.query(
+        `INSERT INTO terms (school, name, start_date, end_date, academic_year) VALUES ('ALHAADIACADEMY', 'Term 2', '2026-01-05', '2026-03-31', '2025-2026') RETURNING term_id`
+      );
+      const { rows: year } = await pool.query(`SELECT school_year_id FROM school_years WHERE school = 'ALHAADIACADEMY' AND is_active`);
+      const nextTerm = await addClass('Art', { termId: later[0].term_id });
+      const archived = await addClass('Music', { yearId: year[0].school_year_id, archived: true });
+      const loose = await addClass('Gym');
+      const yearOnly = await addClass('French', { yearId: year[0].school_year_id });
+      await enroll(nextTerm, alice);
+      await enroll(archived, alice);
+      await enroll(loose, alice);
+      await enroll(yearOnly, alice);
+
+      await saveGeneral({ entries: [{ studentId: alice, status: 'LATE' }] });
+
+      expect(await rowOf(nextTerm, alice)).toBeUndefined();
+      expect(await rowOf(archived, alice)).toBeUndefined();
+      expect(await rowOf(loose, alice)).toBeUndefined();
+      // No term, but its school year covers the day.
+      expect(await rowOf(yearOnly, alice)).toMatchObject({ status: 'LATE', from_general: true });
+    });
+
+    it("goes over the teacher's mark and brings it back when the general mark is cleared", async () => {
+      await saveClass(math, { entries: [{ studentId: alice, status: 'PRESENT' }] });
+
+      await saveGeneral({ entries: [{ studentId: alice, status: 'ABSENT' }] });
+      expect(await rowOf(math, alice)).toEqual({ status: 'ABSENT', from_general: true, teacher_status: 'PRESENT' });
+      const read = await authenticatedRequest('get', `/api/attendance/class/${math}?date=${DAY}`);
+      expect(read.body.data).toEqual([{ studentId: alice, status: 'ABSENT', source: 'general' }]);
+
+      await saveGeneral({ cleared: [alice] });
+      expect(await rowOf(math, alice)).toEqual({ status: 'PRESENT', from_general: false, teacher_status: null });
+      // A class the teacher never marked goes back to unmarked.
+      expect(await rowOf(science, alice)).toBeUndefined();
+      const after = await authenticatedRequest('get', `/api/attendance/class/${math}?date=${DAY}`);
+      expect(after.body.data).toEqual([{ studentId: alice, status: 'PRESENT', source: 'class' }]);
+    });
+
+    it('lets a later teacher save win in that class until General Attendance saves the student again', async () => {
+      await saveGeneral({ entries: [{ studentId: alice, status: 'ABSENT' }] });
+      await saveClass(math, { entries: [{ studentId: alice, status: 'LATE' }] });
+
+      expect(await rowOf(math, alice)).toEqual({ status: 'LATE', from_general: false, teacher_status: null });
+      expect(await rowOf(science, alice)).toMatchObject({ status: 'ABSENT', from_general: true });
+
+      await saveGeneral({ entries: [{ studentId: alice, status: 'PRESENT' }] });
+      expect(await rowOf(math, alice)).toEqual({ status: 'PRESENT', from_general: true, teacher_status: 'LATE' });
+
+      await saveGeneral({ cleared: [alice] });
+      expect(await rowOf(math, alice)).toEqual({ status: 'LATE', from_general: false, teacher_status: null });
+    });
+
+    it('keeps the first teacher mark underneath when General Attendance changes its mark twice', async () => {
+      await saveClass(math, { entries: [{ studentId: alice, status: 'PRESENT' }] });
+      await saveGeneral({ entries: [{ studentId: alice, status: 'ABSENT' }] });
+      await saveGeneral({ entries: [{ studentId: alice, status: 'LATE' }] });
+
+      expect(await rowOf(math, alice)).toEqual({ status: 'LATE', from_general: true, teacher_status: 'PRESENT' });
+    });
+
+    it("lets a teacher clear a copied mark in their class without touching the general mark", async () => {
+      await saveGeneral({ entries: [{ studentId: alice, status: 'ABSENT' }] });
+      await saveClass(math, { cleared: [alice] });
+
+      expect(await rowOf(math, alice)).toBeUndefined();
+      expect(await rowOf(science, alice)).toMatchObject({ status: 'ABSENT', from_general: true });
+      const { rows } = await pool.query('SELECT status FROM general_attendance WHERE student_id = $1', [alice]);
+      expect(rows).toEqual([{ status: 'ABSENT' }]);
+    });
+
+    it('takes the last mark when a save lists a student twice', async () => {
+      const res = await saveGeneral({ entries: [{ studentId: alice, status: 'ABSENT' }, { studentId: alice, status: 'LATE' }] });
+
+      expect(res.status).toBe(200);
+      expect(await rowOf(math, alice)).toMatchObject({ status: 'LATE', from_general: true });
+    });
+
+    it('says where each mark came from over a range of days', async () => {
+      await saveGeneral({ entries: [{ studentId: alice, status: 'ABSENT' }] });
+      await saveClass(math, { entries: [{ studentId: bob, status: 'PRESENT' }] });
+
+      const res = await authenticatedRequest('get', `/api/attendance/class/${math}/range?from=${DAY}&to=${DAY}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data).toEqual(expect.arrayContaining([
+        { studentId: alice, date: DAY, status: 'ABSENT', source: 'general' },
+        { studentId: bob, date: DAY, status: 'PRESENT', source: 'class' },
+      ]));
+    });
+
+    // scripts/backfillGeneralIntoClasses.js: days saved before marks reached classes.
+    it('copies days saved earlier into the classes, once', async () => {
+      const attendanceQueries = require('../../../queries/attendance.queries');
+      await pool.query(
+        `INSERT INTO general_attendance (student_id, attendance_date, status, school)
+         VALUES ($1, $3, 'ABSENT', 'ALHAADIACADEMY'), ($2, $3, 'PRESENT', 'ALHAADIACADEMY'),
+                ($1, '2026-02-02', 'ABSENT', 'ALHAADIACADEMY')`,
+        [alice, bob, DAY]
+      );
+      await pool.query(
+        `INSERT INTO class_attendance (class_id, student_id, attendance_date, status)
+         VALUES ($1, $2, $4, 'PRESENT'), ($1, $3, $4, 'PRESENT')`,
+        [math, alice, bob, DAY]
+      );
+
+      const { rows } = await pool.query(attendanceQueries.copyGeneralIntoClasses, ['ALHAADIACADEMY', '2025-09-01', '2025-12-31']);
+
+      // Alice: Math replaced (teacher had Present), Science added. Bob: Math already Present.
+      expect(rows.map((r) => r.outcome).sort()).toEqual(['added', 'matched', 'replaced']);
+      expect(await rowOf(math, alice)).toEqual({ status: 'ABSENT', from_general: true, teacher_status: 'PRESENT' });
+      expect(await rowOf(science, alice)).toEqual({ status: 'ABSENT', from_general: true, teacher_status: null });
+      expect(await rowOf(math, bob)).toEqual({ status: 'PRESENT', from_general: true, teacher_status: 'PRESENT' });
+
+      const again = await pool.query(attendanceQueries.copyGeneralIntoClasses, ['ALHAADIACADEMY', '2025-09-01', '2025-12-31']);
+      expect(again.rows).toHaveLength(0);
+
+      // A general mark changed since: the earlier copy is brought up to date, the teacher's mark still underneath.
+      await pool.query(`UPDATE general_attendance SET status = 'LATE' WHERE student_id = $1 AND attendance_date = $2`, [alice, DAY]);
+      const changed = await pool.query(attendanceQueries.copyGeneralIntoClasses, ['ALHAADIACADEMY', '2025-09-01', '2025-12-31']);
+      expect(changed.rows.map((r) => r.outcome)).toEqual(['recopied', 'recopied']);
+      expect(await rowOf(math, alice)).toEqual({ status: 'LATE', from_general: true, teacher_status: 'PRESENT' });
+    });
+  });
+
   describe('Authentication', () => {
     it('returns 401 when no token is provided', async () => {
       const res = await request(app).get('/api/attendance/general?date=2025-10-15&school=ALHAADIACADEMY');

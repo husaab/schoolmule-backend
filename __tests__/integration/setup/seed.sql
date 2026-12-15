@@ -3687,3 +3687,15 @@ ALTER TABLE staff_expected_times          ENABLE ROW LEVEL SECURITY;
 ALTER TABLE staff_check_in_wifi_free_days ENABLE ROW LEVEL SECURITY;
 ALTER TABLE staff_seen_days               ENABLE ROW LEVEL SECURITY;
 ALTER TABLE staff_check_in_reminders      ENABLE ROW LEVEL SECURITY;
+
+-- ─── General attendance writes through to class attendance (class_attendance_general_sync_migration.sql) ───
+
+-- Production's attendance tables have no timestamps: match it, so a query that writes one fails here too.
+ALTER TABLE general_attendance DROP COLUMN IF EXISTS created_at, DROP COLUMN IF EXISTS updated_at;
+ALTER TABLE class_attendance   DROP COLUMN IF EXISTS created_at, DROP COLUMN IF EXISTS updated_at;
+
+ALTER TABLE class_attendance ADD COLUMN IF NOT EXISTS from_general     BOOLEAN NOT NULL DEFAULT FALSE;  -- status came from General Attendance
+ALTER TABLE class_attendance ADD COLUMN IF NOT EXISTS teacher_status attendance_status;               -- while from_general: the teacher's own mark underneath
+ALTER TABLE class_attendance ADD CONSTRAINT class_attendance_teacher_status_only_general CHECK (from_general OR teacher_status IS NULL);
+CREATE INDEX IF NOT EXISTS class_attendance_from_general_idx ON class_attendance (student_id, attendance_date) WHERE from_general;
+CREATE INDEX IF NOT EXISTS class_students_student_idx ON class_students (student_id);

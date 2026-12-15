@@ -83,7 +83,7 @@ describe('attendance over a period', () => {
     const res = await range('from=2026-11-02&to=2026-11-06');
     expect(res.status).toBe(200);
     expect(res.body.data).toHaveLength(4);
-    expect(res.body.data[0]).toEqual({ studentId: ids['Yusuf Rahman'], date: '2026-11-02', status: 'ABSENT' });
+    expect(res.body.data[0]).toEqual({ studentId: ids['Yusuf Rahman'], date: '2026-11-02', status: 'ABSENT', source: 'class' });
     expect((await range('from=2026-11-06&to=2026-11-02')).status).toBe(400);
     expect((await range('from=2026-01-01&to=2026-11-06')).status).toBe(400); // over 92 days
     expect((await range('from=nope&to=2026-11-06')).status).toBe(400);
