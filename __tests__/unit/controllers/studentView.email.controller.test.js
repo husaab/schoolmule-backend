@@ -48,7 +48,12 @@ const { evaluateView } = require('../../../services/studentViewEvaluator');
 const { createPDFBuffer, createPDFBuffers } = require('../../../utils/pdfGenerator');
 const { certificateSetup } = require('../../../services/certificates/templates');
 
+const studentViewCache = require('../../../services/studentViewCache');
+
 const app = getApp();
+
+// Each test decides who qualifies: no answer is carried over from the one before.
+beforeEach(() => studentViewCache.clear());
 
 const VIEW_ID = '11111111-1111-1111-1111-111111111111';
 const url = `/api/student-views/${VIEW_ID}/email`;

@@ -10,9 +10,11 @@ const PAPERS = ['letter', 'a4'];
 const HEADERS = ['auto', 'logo', 'name', 'both'];
 const DATE_POSITIONS = ['above', 'below'];
 const DATE_FORMATS = ['long', 'dmy', 'iso'];
+const NAME_SIZES = ['small', 'medium', 'large'];
 
 const HEX = /^#[0-9a-f]{6}$/i;
-const MAX_TEXT = { title: 80, presented: 80, body: 400, name: 60, signerTitle: 40 };
+const MAX_TEXT = { title: 80, presented: 80, body: 400, name: 60, signerTitle: 40, label: 40 };
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 /** What every school prints until it has a design of its own. */
 const DEFAULT_DESIGN = Object.freeze({
@@ -23,16 +25,25 @@ const DEFAULT_DESIGN = Object.freeze({
   accent: '#9aa5b1',
   frame: 'double',
   lettering: 'classic',
+  // How large the student's name is set.
+  nameSize: 'medium',
   // '' = the Student View's name / description.
   title: '',
   presented: 'is proudly presented to',
   body: '',
   showGrade: true,
   showMetric: true,
+  // The words before the student's average ('' prints the number alone).
+  metricLabel: 'Achieved Average',
   datePosition: 'above',
   dateFormat: 'long',
+  // The word under the date's line ('' prints none).
+  dateLabel: 'Date',
+  // 'YYYY-MM-DD' prints that day on every certificate; '' prints the day it is made.
+  dateFixed: '',
   // A signer with `principal` takes the name from School Settings and the
-  // signature image from School Assets; `name` overrides the name.
+  // signature image from School Assets; `name` overrides the name. A
+  // signature that prints takes the name's place above the line.
   signers: [{ principal: true, name: '', title: 'Principal', signature: true }],
   stamp: false,
 });
@@ -50,6 +61,12 @@ const hex = (value, fallback) => (typeof value === 'string' && HEX.test(value) ?
 const flag = (value, fallback) => (typeof value === 'boolean' ? value : fallback);
 const line = (value, max, fallback) =>
   typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : fallback;
+/** A real calendar day as 'YYYY-MM-DD', else ''. */
+function day(value) {
+  if (typeof value !== 'string' || !ISO_DAY.test(value)) return '';
+  const d = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === value ? value : '';
+}
 
 function normalizeSigners(value) {
   if (!Array.isArray(value) || value.length === 0) return DEFAULT_DESIGN.signers.map((s) => ({ ...s }));
@@ -72,13 +89,17 @@ function normalizeDesign(input = {}) {
     accent: hex(d.accent, base.accent),
     frame: oneOf(d.frame, FRAMES, base.frame),
     lettering: oneOf(d.lettering, LETTERINGS, base.lettering),
+    nameSize: oneOf(d.nameSize, NAME_SIZES, base.nameSize),
     title: line(d.title, MAX_TEXT.title, base.title),
     presented: line(d.presented, MAX_TEXT.presented, base.presented),
     body: line(d.body, MAX_TEXT.body, base.body),
     showGrade: flag(d.showGrade, base.showGrade),
     showMetric: flag(d.showMetric, base.showMetric),
+    metricLabel: line(d.metricLabel, MAX_TEXT.label, base.metricLabel),
     datePosition: oneOf(d.datePosition, DATE_POSITIONS, base.datePosition),
     dateFormat: oneOf(d.dateFormat, DATE_FORMATS, base.dateFormat),
+    dateLabel: line(d.dateLabel, MAX_TEXT.label, base.dateLabel),
+    dateFixed: day(d.dateFixed),
     signers: normalizeSigners(d.signers),
     stamp: flag(d.stamp, base.stamp),
   };
@@ -100,6 +121,7 @@ module.exports = {
   HEADERS,
   DATE_POSITIONS,
   DATE_FORMATS,
+  NAME_SIZES,
   normalizeDesign,
   designFor,
 };

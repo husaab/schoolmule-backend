@@ -139,8 +139,19 @@ async function evaluateTerm(school, termId, criteria) {
   // For each class, compute every enrolled student's %.
   const perStudentClassPcts = new Map(); // studentId → { studentName, grade, homeroomTeacherId, pcts: number[] }
 
+  // Every class's rows in one read (it used to be a query per class, one
+  // after another: minutes of round trips at a school with many classes).
+  const rowsByClass = new Map();
+  if (classes.length > 0) {
+    const { rows } = await db.query(q.selectScoresForClasses, [classes.map((c) => c.class_id)]);
+    for (const r of rows) {
+      if (!rowsByClass.has(r.class_id)) rowsByClass.set(r.class_id, []);
+      rowsByClass.get(r.class_id).push(r);
+    }
+  }
+
   for (const cls of classes) {
-    const { rows: scoreRows } = await db.query(q.selectScoresForClass, [cls.class_id]);
+    const scoreRows = rowsByClass.get(cls.class_id) || [];
     if (scoreRows.length === 0) continue;
 
     // Build assessment list (de-duped) from the joined rows.
@@ -328,10 +339,9 @@ async function evaluateView(viewRow) {
   const termIds = await resolveTermIds(school, criteria);
   if (termIds.length === 0) return [];
 
-  const termResults = new Map();
-  for (const termId of termIds) {
-    termResults.set(termId, await evaluateTerm(school, termId, criteria));
-  }
+  // Terms don't depend on each other: read them side by side.
+  const perTerm = await Promise.all(termIds.map((termId) => evaluateTerm(school, termId, criteria)));
+  const termResults = new Map(termIds.map((termId, i) => [termId, perTerm[i]]));
 
   let combined = combinePerTerm(termResults, termIds, criteria.termScope, criteria);
   combined = await applyAttendanceFilter(combined, school, termIds, criteria);

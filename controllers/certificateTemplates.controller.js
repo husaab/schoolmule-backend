@@ -32,6 +32,7 @@ const {
   HEADERS,
   DATE_POSITIONS,
   DATE_FORMATS,
+  NAME_SIZES,
   normalizeDesign,
   designFor,
 } = require('../services/certificates/design');
@@ -152,6 +153,7 @@ const getSetup = async (req, res) => {
         headers: HEADERS,
         datePositions: DATE_POSITIONS,
         dateFormats: DATE_FORMATS,
+        nameSizes: NAME_SIZES,
         blanks: ['student', 'grade', 'average', 'award', 'school', 'date'],
       },
       neutral: { color: DEFAULT_DESIGN.color, accent: DEFAULT_DESIGN.accent },

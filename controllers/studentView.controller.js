@@ -8,6 +8,7 @@ const q = require('../queries/studentView.queries');
 const studentViewEmailsQueries = require('../queries/studentViewEmails.queries');
 const schoolQueries = require('../queries/school.queries');
 const { evaluateView } = require('../services/studentViewEvaluator');
+const { evaluateViewCached } = require('../services/studentViewCache');
 const { createPDFBuffer, createPDFBuffers } = require('../utils/pdfGenerator');
 const certificateTemplate = require('../templates/certificateTemplate');
 const { getCertificateEmailHTML } = require('../templates/emailTemplate');
@@ -275,8 +276,11 @@ const evaluateSavedView = async (req, res) => {
     if (!view) return res.status(404).json({ status: 'failed', message: 'View not found' });
     if (!canAccess(view, req)) return res.status(403).json({ status: 'failed', message: 'Forbidden' });
 
-    const students = await evaluateView(view);
-    return res.status(200).json({ status: 'success', data: { view: mapViewRow(view), students } });
+    // The answer is kept for a few minutes (the certificates, previews and
+    // emails of one visit reuse it); `fresh` works it out again.
+    const fresh = req.query.fresh === '1' || req.body?.fresh === true;
+    const { students, evaluatedAt } = await evaluateViewCached(view, { fresh });
+    return res.status(200).json({ status: 'success', data: { view: mapViewRow(view), students, evaluatedAt } });
   } catch (e) {
     logger.error({ err: e }, 'evaluateSavedView failed');
     return res.status(500).json({ status: 'failed', message: 'Failed to evaluate view' });
@@ -311,7 +315,7 @@ const exportCsv = async (req, res) => {
     if (!view) return res.status(404).json({ status: 'failed', message: 'View not found' });
     if (!canAccess(view, req)) return res.status(403).json({ status: 'failed', message: 'Forbidden' });
 
-    const students = await evaluateView(view);
+    const { students } = await evaluateViewCached(view);
 
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet(view.name.slice(0, 31)); // sheet name max 31 chars
@@ -376,7 +380,7 @@ const generateCertificates = async (req, res) => {
     if (!view) return res.status(404).json({ status: 'failed', message: 'View not found' });
     if (!canAccess(view, req)) return res.status(403).json({ status: 'failed', message: 'Forbidden' });
 
-    const students = await evaluateView(view);
+    const { students } = await evaluateViewCached(view);
     const selected = students.filter((s) => studentIds.includes(s.studentId));
     if (selected.length === 0) {
       return res.status(400).json({ status: 'failed', message: 'No matching students for given studentIds' });
@@ -450,7 +454,7 @@ const sendStudentViewCertificateEmails = async (req, res) => {
     if (!canAccess(view, req)) return res.status(403).json({ status: 'failed', message: 'Forbidden' });
 
     // Qualifying students for this view, narrowed to the caller's selection.
-    const evaluated = await evaluateView(view);
+    const { students: evaluated } = await evaluateViewCached(view);
     const selected = evaluated.filter((s) => studentIds.includes(s.studentId));
     if (selected.length === 0) {
       return res.status(400).json({ status: 'failed', message: 'No matching students for given studentIds' });
@@ -628,7 +632,7 @@ const sendSingleStudentViewCertificateEmail = async (req, res) => {
 
     // The certificate states the student's metric/award, so only send for a
     // student who currently qualifies for this view.
-    const evaluated = await evaluateView(view);
+    const { students: evaluated } = await evaluateViewCached(view);
     const student = evaluated.find((s) => s.studentId === studentId);
     if (!student) {
       return res.status(400).json({ status: 'failed', message: 'Student does not currently qualify for this view' });

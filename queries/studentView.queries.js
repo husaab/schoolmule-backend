@@ -133,6 +133,41 @@ const studentViewQueries = {
     WHERE cs.class_id = $1
   `,
 
+  // The same rows for many classes in one read (each row says its class), so
+  // a view over a whole school costs one query per term, not one per class.
+  selectScoresForClasses: `
+    SELECT
+      cs.class_id,
+      cs.student_id,
+      s.name             AS student_name,
+      s.grade::text      AS student_grade,
+      s.homeroom_teacher_id,
+      a.assessment_id,
+      a.name             AS assessment_name,
+      a.weight_percent,
+      a.weight_points,
+      a.max_score,
+      a.is_parent,
+      a.parent_assessment_id,
+      sa.score,
+      COALESCE(sa.status, 'graded') AS status,
+      (COALESCE(sa.status, 'graded') = 'excused') AS is_excluded,
+      (mm.student_id IS NOT NULL) AS is_modified,
+      mm.label AS modified_label
+    FROM class_students AS cs
+    JOIN students AS s
+      ON cs.student_id = s.student_id
+    JOIN assessments AS a
+      ON a.class_id = cs.class_id
+    LEFT JOIN student_assessments AS sa
+      ON sa.student_id   = cs.student_id
+     AND sa.assessment_id = a.assessment_id
+    LEFT JOIN modified_marks AS mm
+      ON mm.student_id   = cs.student_id
+     AND mm.assessment_id = a.assessment_id
+    WHERE cs.class_id = ANY($1::uuid[])
+  `,
+
   // Per-student attendance percentage over the term window
   // (present-or-late counted as "in attendance"). Used only when
   // criteria.attendanceMinPercent is set.

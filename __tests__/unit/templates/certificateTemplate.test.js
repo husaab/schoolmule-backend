@@ -41,11 +41,31 @@ describe('certificateTemplate', () => {
     );
   });
 
-  it("puts the principal's signature and name above the line and \"Principal\" under it", () => {
+  it("puts the principal's signature alone above the line, in place of the name, and \"Principal\" under it", () => {
     const body = bodyOf(render());
     expect(body).toMatch(
-      /<div class="above"><img class="signature" src="data:image\/png;base64,[^"]+" alt=""><span>Majida Saab<\/span><\/div><div class="rule"><\/div><div class="under">Principal<\/div>/,
+      /<div class="above"><img class="signature" src="data:image\/png;base64,[^"]+" alt=""><\/div><div class="rule"><\/div><div class="under">Principal<\/div>/,
     );
+    expect(body).not.toContain('Majida Saab');
+  });
+
+  it('prints the name when the design leaves the signature off', () => {
+    const design = normalizeDesign({ signers: [{ principal: true, name: '', title: 'Head of School', signature: false }] });
+    const body = bodyOf(render({ design }));
+    expect(body).toContain('<div class="above"><span>Majida Saab</span></div><div class="rule"></div><div class="under">Head of School</div>');
+    expect(body).not.toContain('class="signature"');
+  });
+
+  it('prints the labels and the date the design chooses', () => {
+    const design = normalizeDesign({ dateLabel: 'Awarded on', dateFixed: '2027-06-18', metricLabel: 'Final Average', nameSize: 'small' });
+    const body = bodyOf(render({ design }));
+    expect(body).toContain('<span>June 18, 2027</span></div><div class="rule"></div><div class="under">Awarded on</div>');
+    expect(body).toContain('Final Average: <strong>94.5%</strong>');
+    expect(body).toContain(' name-small">');
+    // No label at all: the line carries the date alone, and the number stands alone.
+    const bare = bodyOf(render({ design: normalizeDesign({ dateLabel: '', metricLabel: '', signers: [{ principal: true, title: '', signature: false }] }) }));
+    expect(bare).toContain('<span>December 16, 2026</span></div><div class="rule"></div></div>');
+    expect(bare).toContain('<div class="metric"><strong>94.5%</strong></div>');
   });
 
   it('prints the name alone when no signature is on file', () => {
@@ -161,6 +181,14 @@ describe('certificate design', () => {
     expect(d.signers).toHaveLength(2);
     expect(d.signers[0].name).toHaveLength(60);
     expect(d.signers[0].signature).toBe(false);
+  });
+
+  it('keeps a fixed date only when it is a real day', () => {
+    expect(normalizeDesign({ dateFixed: '2027-06-18' }).dateFixed).toBe('2027-06-18');
+    expect(normalizeDesign({ dateFixed: '2027-02-30' }).dateFixed).toBe('');
+    expect(normalizeDesign({ dateFixed: 'June 18' }).dateFixed).toBe('');
+    expect(normalizeDesign({ nameSize: 'huge' }).nameSize).toBe('medium');
+    expect(normalizeDesign({}).dateLabel).toBe('Date');
   });
 
   it('ignores an unset paper choice', () => {

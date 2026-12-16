@@ -75,11 +75,15 @@ function fillBlanks(text, values) {
   return escapeHtml(text).replace(/\{(student|grade|average|award|school|date)\}/g, (m, key) => escapeHtml(values[key] ?? ''));
 }
 
-/** Each signer as { name, title, signature } with the principal's details filled in. */
+/**
+ * Each signer as { name, title, signature } with the principal's details
+ * filled in. A signature that prints stands in for the name: the line carries
+ * one or the other, never both.
+ */
 function resolveSigners(design, school, assets) {
   return design.signers.map((s) => {
-    const name = s.name || (s.principal ? school.principal || '' : '');
     const signature = s.principal && s.signature ? assets.principalSignature : null;
+    const name = signature ? '' : s.name || (s.principal ? school.principal || '' : '');
     // Nobody named and nothing to show: a blank line to sign by hand.
     const title = !name && !signature && s.principal ? 'Authorized Signature' : s.title;
     return { name, title, signature };
@@ -107,10 +111,12 @@ function certificatePage({ design, school, assets, viewName, viewDescription, st
   const grade = design.showGrade ? gradeLine(student.grade) : '';
   const showMetric = design.showMetric && student.metric !== undefined && student.metric !== null && student.metric !== '';
 
+  const dateLabel = design.dateLabel ? `<div class="under">${escapeHtml(design.dateLabel)}</div>` : '';
   const dateCell =
     design.datePosition === 'below'
-      ? `<div class="cell"><div class="above"></div><div class="rule"></div><div class="under">Date</div><div class="value">${escapeHtml(dateText)}</div></div>`
-      : `<div class="cell"><div class="above"><span>${escapeHtml(dateText)}</span></div><div class="rule"></div><div class="under">Date</div></div>`;
+      ? `<div class="cell"><div class="above"></div><div class="rule"></div>${dateLabel}<div class="value">${escapeHtml(dateText)}</div></div>`
+      : `<div class="cell"><div class="above"><span>${escapeHtml(dateText)}</span></div><div class="rule"></div>${dateLabel}</div>`;
+  const metricLabel = design.metricLabel ? `${escapeHtml(design.metricLabel)}: ` : '';
 
   const signers = resolveSigners(design, school, assets)
     .map(
@@ -126,7 +132,7 @@ function certificatePage({ design, school, assets, viewName, viewDescription, st
   const corners = design.frame === 'corners' ? '<i class="k k1"></i><i class="k k2"></i><i class="k k3"></i><i class="k k4"></i>' : '';
 
   return `
-    <section class="certificate frame-${design.frame} lettering-${design.lettering}">
+    <section class="certificate frame-${design.frame} lettering-${design.lettering} name-${design.nameSize}">
       <div class="frame">${corners}
         <div class="top">${header}</div>
         <div class="middle">
@@ -135,7 +141,7 @@ function certificatePage({ design, school, assets, viewName, viewDescription, st
           <div class="student${nameSize(student.studentName)}">${escapeHtml(student.studentName)}</div>
           ${grade ? `<div class="grade">${escapeHtml(grade)}</div>` : ''}
           ${body ? `<div class="body">${body}</div>` : ''}
-          ${showMetric ? `<div class="metric">Achieved Average: <strong>${escapeHtml(student.metric)}%</strong></div>` : ''}
+          ${showMetric ? `<div class="metric">${metricLabel}<strong>${escapeHtml(student.metric)}%</strong></div>` : ''}
         </div>
         <div class="footer${cells >= 3 ? ' three' : ''}">${dateCell}${stamp}${signers}</div>
       </div>
@@ -189,16 +195,19 @@ function styles(design, fontBase) {
   .title { font-size: 4.1U; font-weight: 700; line-height: 1.1; }
   .lettering-script .title { font-size: 5.2U; }
   .lettering-script .presented { font-size: 1.9U; }
-  .lettering-script .student { font-family: ${fonts.nameStack}; font-size: 6.6U; padding-bottom: 0.2U; }
-  .lettering-script .student.long { font-size: 5.4U; }
-  .lettering-script .student.longer { font-size: 4.3U; }
+  .lettering-script .student { font-family: ${fonts.nameStack}; font-size: calc(5.6U * var(--name)); padding-bottom: 0.2U; }
+  .lettering-script .student.long { font-size: calc(4.8U * var(--name)); }
+  .lettering-script .student.longer { font-size: calc(3.9U * var(--name)); }
   .lettering-script .grade, .lettering-script .body { font-size: 1.85U; }
   .lettering-script .metric, .lettering-script .above { font-size: 2U; }
   .lettering-modern .title { font-weight: 800; text-transform: uppercase; letter-spacing: 0.34U; font-size: 3.6U; }
   .presented { font-size: 1.6U; font-style: italic; margin-top: 2.2U; opacity: 0.8; }
-  .student { font-size: 4.8U; line-height: 1.15; margin-top: 0.9U; padding: 0 4U 0.7U; min-width: 54%; border-bottom: 0.18U solid var(--a); }
-  .student.long { font-size: 3.8U; }
-  .student.longer { font-size: 3U; }
+  .student { font-size: calc(4.1U * var(--name)); line-height: 1.15; margin-top: 0.9U; padding: 0 4U 0.7U; min-width: 54%; border-bottom: 0.18U solid var(--a); }
+  .student.long { font-size: calc(3.5U * var(--name)); }
+  .student.longer { font-size: calc(2.9U * var(--name)); }
+  .name-small { --name: 0.85; }
+  .name-medium { --name: 1; }
+  .name-large { --name: 1.17; }
   .lettering-modern .student { font-weight: 800; }
   .grade { font-size: 1.55U; margin-top: 0.9U; opacity: 0.8; }
   .body { font-size: 1.6U; line-height: 1.55; max-width: 60U; margin-top: 1.8U; }
@@ -208,7 +217,7 @@ function styles(design, fontBase) {
   .cell { flex: 0 1 27U; min-width: 0; }
   .footer.three .cell { flex-basis: 21U; }
   .above { min-height: 2.8U; padding-bottom: 0.55U; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; font-size: 1.65U; line-height: 1.2; }
-  .signature { display: block; max-height: 6.2U; max-width: 22U; width: auto; height: auto; object-fit: contain; margin-bottom: 0.3U; }
+  .signature { display: block; max-height: 7U; max-width: 22U; width: auto; height: auto; object-fit: contain; }
   .rule { border-top: 0.13U solid var(--c); }
   .under { font-size: 1.1U; letter-spacing: 0.2U; text-transform: uppercase; margin-top: 0.65U; opacity: 0.8; }
   .value { font-size: 1.35U; margin-top: 0.35U; }
@@ -233,7 +242,10 @@ function certificateTemplate({ design: rawDesign, school = {}, assets: rawAssets
   const design = normalizeDesign(rawDesign);
   const assets = imageSources(rawAssets || {}, !!preview);
   const theSchool = { name: String(school.name ?? ''), principal: String(school.principal ?? ''), timezone: school.timezone };
-  const dateText = formatIssuedDate(issuedAt, design.dateFormat, theSchool.timezone);
+  // A day the design fixes prints as that day wherever the school is.
+  const dateText = design.dateFixed
+    ? formatIssuedDate(new Date(`${design.dateFixed}T12:00:00Z`), design.dateFormat, 'UTC')
+    : formatIssuedDate(issuedAt, design.dateFormat, theSchool.timezone);
   const pages = students
     .map((student) => certificatePage({ design, school: theSchool, assets, viewName, viewDescription, student, dateText }))
     .join('');
