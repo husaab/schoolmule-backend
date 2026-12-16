@@ -36,6 +36,7 @@ const FEATURES = Object.freeze([
   'weekly_summary',
   'assistant',
   'assistant_voice',
+  'certificate_design',
 ]);
 const isFeature = (feature) => FEATURES.includes(feature);
 

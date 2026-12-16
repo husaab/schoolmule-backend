@@ -15,6 +15,7 @@ const FEATURES = [
   ['/api/report-emails', 'Report cards'],
   ['/api/report-generation', 'Report cards'],
   ['/api/report-templates', 'Report designer'],
+  ['/api/certificate-templates', 'Certificates'],
   ['/api/teacher-attendance', 'Staff attendance'],
   ['/api/staff-check-in', 'Staff check-in'],
   ['/api/attendance', 'Attendance'],

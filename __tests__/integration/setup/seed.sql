@@ -3699,3 +3699,22 @@ ALTER TABLE class_attendance ADD COLUMN IF NOT EXISTS teacher_status attendance_
 ALTER TABLE class_attendance ADD CONSTRAINT class_attendance_teacher_status_only_general CHECK (from_general OR teacher_status IS NULL);
 CREATE INDEX IF NOT EXISTS class_attendance_from_general_idx ON class_attendance (student_id, attendance_date) WHERE from_general;
 CREATE INDEX IF NOT EXISTS class_students_student_idx ON class_students (student_id);
+
+-- ─── Certificate Templates (certificate_templates_migration.sql) ───
+CREATE TABLE IF NOT EXISTS certificate_templates (
+  template_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  school      school NOT NULL,
+  name        TEXT NOT NULL CONSTRAINT certificate_templates_name_check
+                CHECK (char_length(btrim(name)) BETWEEN 1 AND 100),
+  design      JSONB NOT NULL,
+  is_default  BOOLEAN NOT NULL DEFAULT FALSE,
+  created_by  UUID REFERENCES users(user_id) ON DELETE SET NULL,
+  updated_by  UUID REFERENCES users(user_id) ON DELETE SET NULL,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS certificate_templates_school_name_key ON certificate_templates (school, lower(name));
+CREATE UNIQUE INDEX IF NOT EXISTS certificate_templates_one_default ON certificate_templates (school) WHERE is_default;
+ALTER TABLE student_views ADD COLUMN IF NOT EXISTS certificate_template_id UUID REFERENCES certificate_templates(template_id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS student_views_certificate_template_idx ON student_views (certificate_template_id) WHERE certificate_template_id IS NOT NULL;
+ALTER TABLE certificate_templates ENABLE ROW LEVEL SECURITY;

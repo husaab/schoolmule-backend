@@ -26,7 +26,7 @@ const AI_MODEL = process.env.OPENAI_MODEL || 'gpt-6-luna';
 const isLegacyModel = (model) => model.startsWith('gpt-4');
 
 /** The request body for these options, in the shape the model expects. */
-function chatBody({ messages, maxTokens, temperature, model = AI_MODEL }) {
+function chatBody({ messages, maxTokens, temperature, responseFormat, model = AI_MODEL }) {
   const body = { model, messages };
   if (isLegacyModel(model)) {
     body.max_tokens = maxTokens;
@@ -35,6 +35,8 @@ function chatBody({ messages, maxTokens, temperature, model = AI_MODEL }) {
     body.reasoning_effort = 'none';
   }
   if (temperature !== undefined) body.temperature = temperature;
+  // e.g. { type: 'json_object' }: the answer is one JSON object.
+  if (responseFormat !== undefined) body.response_format = responseFormat;
   return body;
 }
 
@@ -49,7 +51,7 @@ function withoutRefused(body, refused) {
   if (!refused || !(refused in body)) return null;
   if (refused === 'max_tokens') return { ...without(body, 'max_tokens'), max_completion_tokens: body.max_tokens };
   if (refused === 'max_completion_tokens') return { ...without(body, 'max_completion_tokens'), max_tokens: body.max_completion_tokens };
-  if (refused === 'temperature' || refused === 'reasoning_effort') return without(body, refused);
+  if (refused === 'temperature' || refused === 'reasoning_effort' || refused === 'response_format') return without(body, refused);
   return null;
 }
 

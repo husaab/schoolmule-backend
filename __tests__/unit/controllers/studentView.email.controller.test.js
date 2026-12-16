@@ -15,15 +15,24 @@ jest.mock('../../../utils/pdfGenerator', () => ({
   ),
 }));
 
-// The certificate's school details and images come from one loader; a fixed
-// answer keeps these tests to the queries of the endpoints themselves
-// (its own reads are covered in services/certificates/context.test.js).
-jest.mock('../../../services/certificates/context', () => ({
-  loadCertificateContext: jest.fn().mockResolvedValue({
-    school: { code: 'TESTSCHOOL', name: 'Test School', principal: 'Pat Principal', timezone: 'America/Toronto' },
-    assets: { logo: null, principalSignature: null, stamp: null },
-  }),
-}));
+// What a print shares (the school's details and images, and the design it
+// prints with) comes from one place; a fixed answer keeps these tests to the
+// queries of the endpoints themselves. Its own reads are covered in
+// services/certificates/{context,templates}.test.js.
+jest.mock('../../../services/certificates/templates', () => {
+  const actual = jest.requireActual('../../../services/certificates/templates');
+  const { designFor } = jest.requireActual('../../../services/certificates/design');
+  return {
+    ...actual,
+    certificateSetup: jest.fn(async (view, { paper } = {}) => ({
+      school: { code: view.school, name: 'Test School', principal: 'Pat Principal', timezone: 'America/Toronto' },
+      assets: { logo: null, principalSignature: null, stamp: null },
+      design: designFor(view.school, { paper }),
+      template: null,
+      issuedAt: new Date('2026-12-16T17:00:00Z'),
+    })),
+  };
+});
 
 // Mock the evaluator so we control which students "qualify"
 jest.mock('../../../services/studentViewEvaluator', () => ({
@@ -32,12 +41,12 @@ jest.mock('../../../services/studentViewEvaluator', () => ({
 
 const request = require('supertest');
 const { getApp } = require('../../helpers/testApp');
-const { mockAdminUser, TEST_SCHOOL } = require('../../helpers/mockAuth');
+const { mockAdminUser, mockTeacherUser, TEST_SCHOOL } = require('../../helpers/mockAuth');
 const { mockQueryResponse } = require('../../helpers/mockDb');
 const { buildSchoolRow } = require('../../helpers/factories');
 const { evaluateView } = require('../../../services/studentViewEvaluator');
 const { createPDFBuffer, createPDFBuffers } = require('../../../utils/pdfGenerator');
-const { loadCertificateContext } = require('../../../services/certificates/context');
+const { certificateSetup } = require('../../../services/certificates/templates');
 
 const app = getApp();
 
@@ -142,7 +151,7 @@ describe('POST /api/student-views/:viewId/email', () => {
     expect(htmls[0]).toContain('Alice Adams');
     expect(htmls[0]).toContain('Pat Principal');
     expect(options).toMatchObject({ preferCSSPageSize: true });
-    expect(loadCertificateContext.mock.calls.at(-1)[1].schoolInfo).toMatchObject({ school_code: buildSchoolRow().school_code });
+    expect(certificateSetup.mock.calls.at(-1)[1].schoolInfo).toMatchObject({ school_code: buildSchoolRow().school_code });
   });
 
   it('continues the batch and reports students with no parent email as failed', async () => {
@@ -271,6 +280,20 @@ describe('POST /api/student-views/:viewId/certificates.pdf', () => {
     expect(options).toMatchObject({ preferCSSPageSize: true });
   });
 
+  it('prints with the template picked for this print', async () => {
+    const token = mockAdminUser();
+    mockQueryResponse([buildView({ certificate_template_id: 'view-template' })]); // selectViewById
+    evaluateView.mockResolvedValue([buildEvaluated()]);
+    const templateId = '22222222-2222-4222-8222-222222222222';
+
+    const res = await request(app).post(pdfUrl).set('Authorization', `Bearer ${token}`).send({ studentIds: ['s1'], templateId });
+
+    expect(res.status).toBe(200);
+    const [view, options] = certificateSetup.mock.calls.at(-1);
+    expect(view.certificate_template_id).toBe('view-template');
+    expect(options).toMatchObject({ templateId });
+  });
+
   it('prints on A4 when asked', async () => {
     const token = mockAdminUser();
     mockQueryResponse([buildView()]); // selectViewById
@@ -280,5 +303,47 @@ describe('POST /api/student-views/:viewId/certificates.pdf', () => {
 
     expect(res.status).toBe(200);
     expect(createPDFBuffer.mock.calls.at(-1)[0]).toContain('@page { size: 297mm 210mm; margin: 0; }');
+  });
+});
+
+describe('PUT /api/student-views/:viewId/certificate-template', () => {
+  const rememberUrl = `/api/student-views/${VIEW_ID}/certificate-template`;
+  const TEMPLATE_ID = '22222222-2222-4222-8222-222222222222';
+
+  it('refuses something that is not a template id', async () => {
+    const token = mockAdminUser();
+    const res = await request(app).put(rememberUrl).set('Authorization', `Bearer ${token}`).send({ templateId: 'nope' });
+    expect(res.status).toBe(400);
+  });
+
+  it("refuses a view the caller can't edit", async () => {
+    const token = mockTeacherUser();
+    mockQueryResponse([buildView()]); // a system view: admins only
+    const res = await request(app).put(rememberUrl).set('Authorization', `Bearer ${token}`).send({ templateId: TEMPLATE_ID });
+    expect(res.status).toBe(403);
+  });
+
+  it("answers 404 for a template that isn't the school's", async () => {
+    const token = mockAdminUser();
+    mockQueryResponse([buildView()]); // selectViewById
+    mockQueryResponse([]); // selectTemplate -> none
+    const res = await request(app).put(rememberUrl).set('Authorization', `Bearer ${token}`).send({ templateId: TEMPLATE_ID });
+    expect(res.status).toBe(404);
+  });
+
+  it('remembers the template, and null goes back to the default', async () => {
+    const token = mockAdminUser();
+    mockQueryResponse([buildView()]); // selectViewById
+    mockQueryResponse([{ template_id: TEMPLATE_ID }]); // selectTemplate
+    mockQueryResponse([{ view_id: VIEW_ID, certificate_template_id: TEMPLATE_ID }]); // setViewTemplate
+    const saved = await request(app).put(rememberUrl).set('Authorization', `Bearer ${token}`).send({ templateId: TEMPLATE_ID });
+    expect(saved.status).toBe(200);
+    expect(saved.body.data).toEqual({ viewId: VIEW_ID, certificateTemplateId: TEMPLATE_ID });
+
+    mockQueryResponse([buildView()]); // selectViewById
+    mockQueryResponse([{ view_id: VIEW_ID, certificate_template_id: null }]); // setViewTemplate
+    const cleared = await request(app).put(rememberUrl).set('Authorization', `Bearer ${token}`).send({ templateId: null });
+    expect(cleared.status).toBe(200);
+    expect(cleared.body.data.certificateTemplateId).toBeNull();
   });
 });

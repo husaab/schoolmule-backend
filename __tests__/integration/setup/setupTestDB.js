@@ -43,6 +43,7 @@ const ALL_TABLES = [
   'report_template_assignments',
   'report_template_versions',
   'report_templates',
+  'certificate_templates',
   'student_account_requests',
   'student_invites',
   'quiz_answers',

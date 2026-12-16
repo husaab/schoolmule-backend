@@ -82,6 +82,7 @@ const { attachAccess } = require("./middleware/access");
 const parentApiGate = require("./middleware/parentApiGate");
 const staffRoleRoutes = require("./routes/staffRole.routes");
 const reportTemplateRoutes = require("./routes/reportTemplates.routes");
+const certificateTemplateRoutes = require("./routes/certificateTemplates.routes");
 const bellsRoutes = require("./routes/bells.routes");
 const staffCheckInRoutes = require("./routes/staffCheckIn.routes");
 const bellsDeviceRoutes = require("./routes/bellsDevice.routes");
@@ -259,6 +260,7 @@ app.use("/api/finance", financeRoutes);
 app.use("/api/payments", paymentsRoutes);
 app.use("/api/shop", shopRoutes);
 app.use("/api/report-templates", reportTemplateRoutes);
+app.use("/api/certificate-templates", certificateTemplateRoutes);
 
 // Global error handler — must be after all routes
 app.use(errorHandler);

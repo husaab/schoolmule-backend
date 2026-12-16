@@ -5,7 +5,7 @@
 // stored or requested design can never carry markup or free CSS.
 
 const FRAMES = ['double', 'corners', 'band', 'plain'];
-const LETTERINGS = ['classic', 'modern'];
+const LETTERINGS = ['classic', 'modern', 'script'];
 const PAPERS = ['letter', 'a4'];
 const HEADERS = ['auto', 'logo', 'name', 'both'];
 const DATE_POSITIONS = ['above', 'below'];

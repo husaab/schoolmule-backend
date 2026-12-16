@@ -19,7 +19,7 @@ const studentViewQueries = {
   //   - system-seeded
   selectVisibleViews: `
     SELECT view_id, school, owner_user_id, name, description,
-           is_shared, is_system, criteria, created_at, updated_at
+           is_shared, is_system, criteria, certificate_template_id, created_at, updated_at
     FROM public.student_views
     WHERE school = $1
       AND (owner_user_id = $2 OR is_shared = TRUE OR is_system = TRUE)
@@ -28,7 +28,7 @@ const studentViewQueries = {
 
   selectViewById: `
     SELECT view_id, school, owner_user_id, name, description,
-           is_shared, is_system, criteria, created_at, updated_at
+           is_shared, is_system, criteria, certificate_template_id, created_at, updated_at
     FROM public.student_views
     WHERE view_id = $1
   `,
@@ -41,7 +41,7 @@ const studentViewQueries = {
       (school, owner_user_id, name, description, is_shared, is_system, criteria)
     VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
     RETURNING view_id, school, owner_user_id, name, description,
-              is_shared, is_system, criteria, created_at, updated_at
+              is_shared, is_system, criteria, certificate_template_id, created_at, updated_at
   `,
 
   // System-view editability is enforced in the controller (admin-only).
@@ -61,7 +61,7 @@ const studentViewQueries = {
            END
      WHERE view_id = $1
     RETURNING view_id, school, owner_user_id, name, description,
-              is_shared, is_system, criteria, created_at, updated_at
+              is_shared, is_system, criteria, certificate_template_id, created_at, updated_at
   `,
 
   // System-view deletion guard is enforced in the controller (admin-only),

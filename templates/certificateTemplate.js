@@ -26,8 +26,18 @@ function escapeHtml(s) {
     .replace(/'/g, '&#039;');
 }
 
-/** Only an image data URI may become an <img src>. */
-const imageUri = (v) => (typeof v === 'string' && /^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=]+$/i.test(v) ? v : null);
+const DATA_IMAGE = /^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=]+$/i;
+const HTTPS_URL = /^https:\/\/[^\s"'<>]+$/i;
+
+/**
+ * Only an image data URI may become an <img src> in a print (the page has no
+ * network). The on-screen preview may also point at an https URL.
+ */
+function imageSources(assets, allowUrls) {
+  const ok = (v) => typeof v === 'string' && (DATA_IMAGE.test(v) || (allowUrls && HTTPS_URL.test(v)));
+  const src = (v) => (ok(v) ? escapeHtml(v) : null);
+  return { logo: src(assets.logo), principalSignature: src(assets.principalSignature), stamp: src(assets.stamp) };
+}
 
 /** "Grade 5", "Junior Kindergarten", "Senior Kindergarten"; '' when unknown. */
 function gradeLine(grade) {
@@ -69,7 +79,7 @@ function fillBlanks(text, values) {
 function resolveSigners(design, school, assets) {
   return design.signers.map((s) => {
     const name = s.name || (s.principal ? school.principal || '' : '');
-    const signature = s.principal && s.signature ? imageUri(assets.principalSignature) : null;
+    const signature = s.principal && s.signature ? assets.principalSignature : null;
     // Nobody named and nothing to show: a blank line to sign by hand.
     const title = !name && !signature && s.principal ? 'Authorized Signature' : s.title;
     return { name, title, signature };
@@ -85,7 +95,7 @@ function certificatePage({ design, school, assets, viewName, viewDescription, st
     school: school.name,
     date: dateText,
   };
-  const logo = imageUri(assets.logo);
+  const { logo } = assets;
   const showLogo = logo && design.header !== 'name';
   const showName = design.header === 'name' || design.header === 'both' || !showLogo;
   const header =
@@ -111,7 +121,7 @@ function certificatePage({ design, school, assets, viewName, viewDescription, st
         `</div><div class="rule"></div><div class="under">${escapeHtml(s.title)}</div></div>`,
     )
     .join('');
-  const stamp = design.stamp && imageUri(assets.stamp) ? `<div class="stamp"><img src="${imageUri(assets.stamp)}" alt=""></div>` : '';
+  const stamp = design.stamp && assets.stamp ? `<div class="stamp"><img src="${assets.stamp}" alt=""></div>` : '';
   const cells = 1 + design.signers.length;
   const corners = design.frame === 'corners' ? '<i class="k k1"></i><i class="k k2"></i><i class="k k3"></i><i class="k k4"></i>' : '';
 
@@ -136,9 +146,9 @@ function certificatePage({ design, school, assets, viewName, viewDescription, st
 // Lengths are written as "4.1U" (4.1 hundredths of the page width).
 const units = (css) => css.replace(/(-?\d*\.?\d+)U\b/g, 'calc(var(--u) * $1)');
 
-function styles(design) {
+function styles(design, fontBase) {
   const paper = PAPER[design.paper];
-  const fonts = fontsFor(design.lettering);
+  const fonts = fontsFor(design.lettering, { urlBase: fontBase });
   return `${fonts.css}
   @page { size: ${paper.width} ${paper.height}; margin: 0; }
   * { box-sizing: border-box; }
@@ -177,6 +187,13 @@ function styles(design) {
   .school.small { font-size: 1.3U; margin-top: 0.6U; }
   .middle { display: flex; flex-direction: column; align-items: center; width: 100%; }
   .title { font-size: 4.1U; font-weight: 700; line-height: 1.1; }
+  .lettering-script .title { font-size: 5.2U; }
+  .lettering-script .presented { font-size: 1.9U; }
+  .lettering-script .student { font-family: ${fonts.nameStack}; font-size: 6.6U; padding-bottom: 0.2U; }
+  .lettering-script .student.long { font-size: 5.4U; }
+  .lettering-script .student.longer { font-size: 4.3U; }
+  .lettering-script .grade, .lettering-script .body { font-size: 1.85U; }
+  .lettering-script .metric, .lettering-script .above { font-size: 2U; }
   .lettering-modern .title { font-weight: 800; text-transform: uppercase; letter-spacing: 0.34U; font-size: 3.6U; }
   .presented { font-size: 1.6U; font-style: italic; margin-top: 2.2U; opacity: 0.8; }
   .student { font-size: 4.8U; line-height: 1.15; margin-top: 0.9U; padding: 0 4U 0.7U; min-width: 54%; border-bottom: 0.18U solid var(--a); }
@@ -209,9 +226,12 @@ function styles(design) {
  * @param {string|null} [p.viewDescription]
  * @param {{ studentName: string, grade: string, metric: number|string }[]} p.students
  * @param {Date} [p.issuedAt]            defaults to now
+ * @param {{ fontBase: string }} [p.preview] on-screen preview: fonts are loaded from
+ *   `fontBase` (the web app's own copies) and images may be https URLs
  */
-function certificateTemplate({ design: rawDesign, school = {}, assets = {}, viewName, viewDescription, students = [], issuedAt }) {
+function certificateTemplate({ design: rawDesign, school = {}, assets: rawAssets = {}, viewName, viewDescription, students = [], issuedAt, preview = null }) {
   const design = normalizeDesign(rawDesign);
+  const assets = imageSources(rawAssets || {}, !!preview);
   const theSchool = { name: String(school.name ?? ''), principal: String(school.principal ?? ''), timezone: school.timezone };
   const dateText = formatIssuedDate(issuedAt, design.dateFormat, theSchool.timezone);
   const pages = students
@@ -223,7 +243,7 @@ function certificateTemplate({ design: rawDesign, school = {}, assets = {}, view
 <head>
 <meta charset="utf-8" />
 <title>${escapeHtml(viewName)} — Certificates</title>
-<style>${styles(design)}</style>
+<style>${styles(design, preview ? preview.fontBase : null)}</style>
 </head>
 <body>
 ${pages}

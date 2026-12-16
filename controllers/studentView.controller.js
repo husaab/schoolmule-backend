@@ -12,8 +12,8 @@ const { createPDFBuffer, createPDFBuffers } = require('../utils/pdfGenerator');
 const certificateTemplate = require('../templates/certificateTemplate');
 const { getCertificateEmailHTML } = require('../templates/emailTemplate');
 const { getSchoolName } = require('../utils/schoolUtils');
-const { loadCertificateContext } = require('../services/certificates/context');
-const { designFor } = require('../services/certificates/design');
+const certificateTemplateQueries = require('../queries/certificateTemplates.queries');
+const { certificateSetup, isUuid } = require('../services/certificates/templates');
 const { cleanEmailArray, getResend } = require('../utils/emailUtils');
 const { schoolSender } = require('../services/email/senderIdentity');
 
@@ -36,6 +36,8 @@ const mapViewRow = (row) => ({
   isShared: row.is_shared,
   isSystem: row.is_system,
   criteria: row.criteria,
+  // The certificate template this view prints with (null = the school's default).
+  certificateTemplateId: row.certificate_template_id ?? null,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
 });
@@ -344,16 +346,6 @@ const exportCsv = async (req, res) => {
 // The page size comes from the certificate's own CSS (Letter or A4).
 const CERTIFICATE_PDF = { preferCSSPageSize: true, margin: { top: '0', bottom: '0', left: '0', right: '0' } };
 
-/**
- * What every certificate of one request shares: the school's name, principal
- * and images, the design it prints with and the moment it was issued.
- * `paper` ('letter' | 'a4') is the caller's choice for this print.
- */
-async function certificateSetup(view, { schoolInfo = null, paper } = {}) {
-  const context = await loadCertificateContext(view.school, { schoolInfo });
-  return { ...context, design: designFor(view.school, { paper }), issuedAt: new Date() };
-}
-
 /** The certificate HTML for these students of a view (one page each). */
 function certificateHtml(view, students, setup) {
   return certificateTemplate({
@@ -366,14 +358,15 @@ function certificateHtml(view, students, setup) {
     students: students.map((s) => ({
       studentName: s.studentName,
       grade: s.grade,
-      metric: Number(s.displayMetric.toFixed(2)),
+      // No graded work in scope: the certificate prints without an average.
+      metric: typeof s.displayMetric === 'number' ? Number(s.displayMetric.toFixed(2)) : null,
     })),
   });
 }
 
 const generateCertificates = async (req, res) => {
   const { viewId } = req.params;
-  const { studentIds, paper } = req.body;
+  const { studentIds, paper, templateId } = req.body;
   if (!Array.isArray(studentIds) || studentIds.length === 0) {
     return res.status(400).json({ status: 'failed', message: 'studentIds is required' });
   }
@@ -389,7 +382,7 @@ const generateCertificates = async (req, res) => {
       return res.status(400).json({ status: 'failed', message: 'No matching students for given studentIds' });
     }
 
-    const setup = await certificateSetup(view, { paper });
+    const setup = await certificateSetup(view, { paper, templateId });
     const pdfBuffer = await createPDFBuffer(certificateHtml(view, selected, setup), CERTIFICATE_PDF);
     const safeName = view.name.replace(/[^a-z0-9-_]+/gi, '_');
     res.setHeader('Content-Type', 'application/pdf');
@@ -398,6 +391,33 @@ const generateCertificates = async (req, res) => {
   } catch (e) {
     logger.error({ err: e }, 'generateCertificates failed');
     return res.status(500).json({ status: 'failed', message: 'Failed to generate certificates' });
+  }
+};
+
+// PUT /api/student-views/:viewId/certificate-template  { templateId | null }
+// The template this view's certificates print with from now on. Whoever may
+// edit the view may set it; null goes back to the school's default.
+const setCertificateTemplate = async (req, res) => {
+  const { viewId } = req.params;
+  const { templateId = null } = req.body ?? {};
+  if (templateId !== null && !isUuid(templateId)) {
+    return res.status(400).json({ status: 'failed', message: 'templateId must be a template id or null' });
+  }
+  try {
+    const { rows } = await db.query(q.selectViewById, [viewId]);
+    const view = rows[0];
+    if (!view) return res.status(404).json({ status: 'failed', message: 'View not found' });
+    if (!canEdit(view, req)) return res.status(403).json({ status: 'failed', message: 'Forbidden' });
+
+    if (templateId !== null) {
+      const found = await db.query(certificateTemplateQueries.selectTemplate, [templateId, view.school]);
+      if (found.rows.length === 0) return res.status(404).json({ status: 'failed', message: 'Template not found' });
+    }
+    await db.query(certificateTemplateQueries.setViewTemplate, [viewId, templateId]);
+    return res.status(200).json({ status: 'success', data: { viewId, certificateTemplateId: templateId } });
+  } catch (err) {
+    logger.error({ err }, 'setCertificateTemplate failed');
+    return res.status(500).json({ status: 'failed', message: 'Failed to save the certificate template' });
   }
 };
 
@@ -417,7 +437,7 @@ const sendStudentViewCertificateEmails = async (req, res) => {
   const startTime = Date.now();
   const { userId, school } = req.user;
   const { viewId } = req.params;
-  const { studentIds, customHeader, customMessage, ccAddresses: rawCcAddresses, paper } = req.body;
+  const { studentIds, customHeader, customMessage, ccAddresses: rawCcAddresses, paper, templateId } = req.body;
 
   if (!Array.isArray(studentIds) || studentIds.length === 0) {
     return res.status(400).json({ status: 'failed', message: 'studentIds is required' });
@@ -477,7 +497,7 @@ const sendStudentViewCertificateEmails = async (req, res) => {
 
     // Render every certificate PDF in a SINGLE browser launch (one page per
     // child), instead of relaunching Puppeteer inside the rate-limited loop.
-    const setup = tasks.length > 0 ? await certificateSetup(view, { schoolInfo, paper }) : null;
+    const setup = tasks.length > 0 ? await certificateSetup(view, { schoolInfo, paper, templateId }) : null;
     const pdfBuffers = await createPDFBuffers(
       tasks.map((t) => certificateHtml(view, [t.student], setup)),
       CERTIFICATE_PDF,
@@ -593,7 +613,7 @@ const sendStudentViewCertificateEmails = async (req, res) => {
 const sendSingleStudentViewCertificateEmail = async (req, res) => {
   const { userId } = req.user;
   const { viewId, studentId } = req.params;
-  const { emailAddresses: rawEmailAddresses, customHeader, customMessage, ccAddresses: rawCcAddresses, paper } = req.body;
+  const { emailAddresses: rawEmailAddresses, customHeader, customMessage, ccAddresses: rawCcAddresses, paper, templateId } = req.body;
 
   const emailAddresses = cleanEmailArray(rawEmailAddresses);
   if (emailAddresses.length === 0) {
@@ -627,7 +647,7 @@ const sendSingleStudentViewCertificateEmail = async (req, res) => {
     const resend = getResend();
     const ccAddresses = cleanEmailArray(rawCcAddresses);
 
-    const setup = await certificateSetup(view, { schoolInfo, paper });
+    const setup = await certificateSetup(view, { schoolInfo, paper, templateId });
     const pdfBuffer = await createPDFBuffer(certificateHtml(view, [student], setup), CERTIFICATE_PDF);
 
     const subject = customHeader && customHeader.trim()
@@ -705,6 +725,7 @@ module.exports = {
   evaluatePreview,
   exportCsv,
   generateCertificates,
+  setCertificateTemplate,
   sendStudentViewCertificateEmails,
   sendSingleStudentViewCertificateEmail,
 };

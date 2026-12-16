@@ -143,4 +143,19 @@ async function createPDFBuffers(htmls, options = {}) {
   }
 }
 
-module.exports = { createPDFBuffer, createPDFBuffers, launchPDFBrowser };
+// A picture of the page's first screen (a certificate preview for the app,
+// which can't show the HTML). `width` and `height` are CSS pixels.
+async function createPNGBuffer(html, { width, height, scale = 1 } = {}) {
+  const browser = await puppeteer.launch(LAUNCH_OPTIONS);
+  try {
+    const page = await browser.newPage();
+    await page.setViewport({ width, height, deviceScaleFactor: scale });
+    await page.setContent(html, { waitUntil: 'networkidle0' });
+    if (html.includes('@font-face')) await page.evaluate(() => document.fonts.ready);
+    return Buffer.from(await page.screenshot({ type: 'png', clip: { x: 0, y: 0, width, height } }));
+  } finally {
+    await browser.close();
+  }
+}
+
+module.exports = { createPDFBuffer, createPDFBuffers, createPNGBuffer, launchPDFBrowser };
