@@ -122,6 +122,8 @@ async function createPDFBuffers(htmls, options = {}) {
       const page = await browser.newPage();
       try {
         await page.setContent(html, { waitUntil: 'networkidle0' });
+        // Same wait as createPDFBuffer: inline fonts must be decoded before the print.
+        if (html.includes('@font-face')) await page.evaluate(() => document.fonts.ready);
         buffers.push(
           await page.pdf({
             format: 'A4',

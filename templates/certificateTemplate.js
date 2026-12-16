@@ -1,7 +1,21 @@
 // templates/certificateTemplate.js
 //
-// Renders one PDF page per student listing them as a recipient of the
-// view's award (e.g., "Academic Excellence"). Print-friendly A4.
+// One page per student, each a certificate for the view's award (e.g.
+// "Academic Excellence"). What it looks like is a design
+// (services/certificates/design.js): paper, colours, frame, lettering,
+// wording, where the date sits and who signs. The school's logo, the
+// principal's signature and the stamp arrive as data URIs.
+//
+// Every length is a multiple of --u, a hundredth of the page's width, so the
+// same layout prints on Letter and on A4.
+
+const { normalizeDesign } = require('../services/certificates/design');
+const { fontsFor } = require('../services/certificates/fonts');
+
+const PAPER = {
+  letter: { width: '11in', height: '8.5in', unit: '0.11in' },
+  a4: { width: '297mm', height: '210mm', unit: '2.97mm' },
+};
 
 function escapeHtml(s) {
   return String(s ?? '')
@@ -12,46 +26,196 @@ function escapeHtml(s) {
     .replace(/'/g, '&#039;');
 }
 
-function certificatePage({ schoolName, viewName, viewDescription, studentName, grade, metric, issuedDate }) {
+/** Only an image data URI may become an <img src>. */
+const imageUri = (v) => (typeof v === 'string' && /^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=]+$/i.test(v) ? v : null);
+
+/** "Grade 5", "Junior Kindergarten", "Senior Kindergarten"; '' when unknown. */
+function gradeLine(grade) {
+  const g = String(grade ?? '').trim().toUpperCase();
+  if (g === 'JK') return 'Junior Kindergarten';
+  if (g === 'SK') return 'Senior Kindergarten';
+  return g ? `Grade ${g}` : '';
+}
+
+/** A long name is set smaller so it stays on one line. */
+function nameSize(name) {
+  const length = String(name ?? '').trim().length;
+  if (length > 34) return ' longer';
+  if (length > 24) return ' long';
+  return '';
+}
+
+/** The issue date as the design writes it, in the school's timezone. */
+function formatIssuedDate(date, format, timeZone) {
+  const d = date instanceof Date && !Number.isNaN(date.getTime()) ? date : new Date();
+  const zone = (locale, options) => {
+    try {
+      return new Intl.DateTimeFormat(locale, { ...options, timeZone }).format(d);
+    } catch (err) {
+      return new Intl.DateTimeFormat(locale, options).format(d); // an unknown timezone
+    }
+  };
+  if (format === 'iso') return zone('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' });
+  if (format === 'dmy') return zone('en-GB', { dateStyle: 'long' });
+  return zone('en-US', { dateStyle: 'long' });
+}
+
+/** Wording with its blanks ({student}, {grade}, {average}, {award}, {school}, {date}) filled, escaped. */
+function fillBlanks(text, values) {
+  return escapeHtml(text).replace(/\{(student|grade|average|award|school|date)\}/g, (m, key) => escapeHtml(values[key] ?? ''));
+}
+
+/** Each signer as { name, title, signature } with the principal's details filled in. */
+function resolveSigners(design, school, assets) {
+  return design.signers.map((s) => {
+    const name = s.name || (s.principal ? school.principal || '' : '');
+    const signature = s.principal && s.signature ? imageUri(assets.principalSignature) : null;
+    // Nobody named and nothing to show: a blank line to sign by hand.
+    const title = !name && !signature && s.principal ? 'Authorized Signature' : s.title;
+    return { name, title, signature };
+  });
+}
+
+function certificatePage({ design, school, assets, viewName, viewDescription, student, dateText }) {
+  const values = {
+    student: student.studentName,
+    grade: String(student.grade ?? ''),
+    average: student.metric,
+    award: viewName,
+    school: school.name,
+    date: dateText,
+  };
+  const logo = imageUri(assets.logo);
+  const showLogo = logo && design.header !== 'name';
+  const showName = design.header === 'name' || design.header === 'both' || !showLogo;
+  const header =
+    (showLogo ? `<img class="logo" src="${logo}" alt="">` : '') +
+    (showName ? `<div class="school${showLogo ? ' small' : ''}">${escapeHtml(school.name)}</div>` : '');
+
+  const title = fillBlanks(design.title || viewName, values);
+  const body = fillBlanks(design.body || viewDescription || '', values);
+  const grade = design.showGrade ? gradeLine(student.grade) : '';
+  const showMetric = design.showMetric && student.metric !== undefined && student.metric !== null && student.metric !== '';
+
+  const dateCell =
+    design.datePosition === 'below'
+      ? `<div class="cell"><div class="above"></div><div class="rule"></div><div class="under">Date</div><div class="value">${escapeHtml(dateText)}</div></div>`
+      : `<div class="cell"><div class="above"><span>${escapeHtml(dateText)}</span></div><div class="rule"></div><div class="under">Date</div></div>`;
+
+  const signers = resolveSigners(design, school, assets)
+    .map(
+      (s) =>
+        `<div class="cell"><div class="above">` +
+        (s.signature ? `<img class="signature" src="${s.signature}" alt="">` : '') +
+        (s.name ? `<span>${escapeHtml(s.name)}</span>` : '') +
+        `</div><div class="rule"></div><div class="under">${escapeHtml(s.title)}</div></div>`,
+    )
+    .join('');
+  const stamp = design.stamp && imageUri(assets.stamp) ? `<div class="stamp"><img src="${imageUri(assets.stamp)}" alt=""></div>` : '';
+  const cells = 1 + design.signers.length;
+  const corners = design.frame === 'corners' ? '<i class="k k1"></i><i class="k k2"></i><i class="k k3"></i><i class="k k4"></i>' : '';
+
   return `
-    <section class="certificate">
-      <div class="border-frame">
-        <div class="school-name">${escapeHtml(schoolName)}</div>
-        <div class="award-title">${escapeHtml(viewName)}</div>
-        <div class="presented-line">is proudly presented to</div>
-        <div class="student-name">${escapeHtml(studentName)}</div>
-        <div class="grade-line">Grade ${escapeHtml(grade)}</div>
-        <div class="description">${escapeHtml(viewDescription)}</div>
-        <div class="metric-line">Achieved Average: <strong>${escapeHtml(metric)}%</strong></div>
-        <div class="footer-row">
-          <div class="footer-cell">
-            <div class="footer-rule"></div>
-            <div class="footer-label">Date Issued</div>
-            <div class="footer-value">${escapeHtml(issuedDate)}</div>
-          </div>
-          <div class="footer-cell">
-            <div class="footer-rule"></div>
-            <div class="footer-label">Authorized Signature</div>
-          </div>
+    <section class="certificate frame-${design.frame} lettering-${design.lettering}">
+      <div class="frame">${corners}
+        <div class="top">${header}</div>
+        <div class="middle">
+          <div class="title">${title}</div>
+          <div class="presented">${fillBlanks(design.presented, values)}</div>
+          <div class="student${nameSize(student.studentName)}">${escapeHtml(student.studentName)}</div>
+          ${grade ? `<div class="grade">${escapeHtml(grade)}</div>` : ''}
+          ${body ? `<div class="body">${body}</div>` : ''}
+          ${showMetric ? `<div class="metric">Achieved Average: <strong>${escapeHtml(student.metric)}%</strong></div>` : ''}
         </div>
+        <div class="footer${cells >= 3 ? ' three' : ''}">${dateCell}${stamp}${signers}</div>
       </div>
     </section>
   `;
 }
 
-function certificateTemplate({ schoolName, viewName, viewDescription, students, issuedDate }) {
+// Lengths are written as "4.1U" (4.1 hundredths of the page width).
+const units = (css) => css.replace(/(-?\d*\.?\d+)U\b/g, 'calc(var(--u) * $1)');
+
+function styles(design) {
+  const paper = PAPER[design.paper];
+  const fonts = fontsFor(design.lettering);
+  return `${fonts.css}
+  @page { size: ${paper.width} ${paper.height}; margin: 0; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body { font-family: ${fonts.stack}; color: ${design.color}; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  ${units(`
+  .certificate {
+    --u: ${paper.unit}; --c: ${design.color}; --a: ${design.accent};
+    width: ${paper.width}; height: ${paper.height};
+    padding: 2.4U; background: #fff; overflow: hidden;
+    break-after: page; page-break-after: always;
+  }
+  .certificate:last-child { break-after: auto; page-break-after: auto; }
+  .frame {
+    position: relative; height: 100%;
+    display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+    text-align: center; padding: 3.2U 6U 2.8U;
+  }
+  .frame-double .frame { border: 0.5U solid var(--c); }
+  .frame-double .frame::before { content: ""; position: absolute; inset: 0.7U; border: 0.14U solid var(--a); }
+  .frame-corners .frame { border: 0.14U solid var(--c); }
+  .k { position: absolute; width: 6.5U; height: 6.5U; border: 0 solid var(--a); }
+  .k1 { top: 0.9U; left: 0.9U; border-top-width: 0.5U; border-left-width: 0.5U; }
+  .k2 { top: 0.9U; right: 0.9U; border-top-width: 0.5U; border-right-width: 0.5U; }
+  .k3 { bottom: 0.9U; left: 0.9U; border-bottom-width: 0.5U; border-left-width: 0.5U; }
+  .k4 { bottom: 0.9U; right: 0.9U; border-bottom-width: 0.5U; border-right-width: 0.5U; }
+  .certificate.frame-band { padding: 0; }
+  .frame-band .frame { padding: 6.4U 8U 5.6U; }
+  .frame-band .frame::before, .frame-band .frame::after { content: ""; position: absolute; left: 0; right: 0; height: 2.6U; background: var(--c); }
+  .frame-band .frame::before { top: 0; box-shadow: 0 0.4U 0 var(--a); }
+  .frame-band .frame::after { bottom: 0; box-shadow: 0 -0.4U 0 var(--a); }
+
+  .top { display: flex; flex-direction: column; align-items: center; }
+  .logo { display: block; max-height: 11U; max-width: 36U; width: auto; height: auto; object-fit: contain; }
+  .school { font-size: 2.2U; letter-spacing: 0.42U; text-transform: uppercase; font-weight: 700; }
+  .school.small { font-size: 1.3U; margin-top: 0.6U; }
+  .middle { display: flex; flex-direction: column; align-items: center; width: 100%; }
+  .title { font-size: 4.1U; font-weight: 700; line-height: 1.1; }
+  .lettering-modern .title { font-weight: 800; text-transform: uppercase; letter-spacing: 0.34U; font-size: 3.6U; }
+  .presented { font-size: 1.6U; font-style: italic; margin-top: 2.2U; opacity: 0.8; }
+  .student { font-size: 4.8U; line-height: 1.15; margin-top: 0.9U; padding: 0 4U 0.7U; min-width: 54%; border-bottom: 0.18U solid var(--a); }
+  .student.long { font-size: 3.8U; }
+  .student.longer { font-size: 3U; }
+  .lettering-modern .student { font-weight: 800; }
+  .grade { font-size: 1.55U; margin-top: 0.9U; opacity: 0.8; }
+  .body { font-size: 1.6U; line-height: 1.55; max-width: 60U; margin-top: 1.8U; }
+  .metric { font-size: 1.7U; margin-top: 1.3U; }
+
+  .footer { display: flex; justify-content: space-between; align-items: flex-end; width: 100%; gap: 2U; }
+  .cell { flex: 0 1 27U; min-width: 0; }
+  .footer.three .cell { flex-basis: 21U; }
+  .above { min-height: 2.8U; padding-bottom: 0.55U; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; font-size: 1.65U; line-height: 1.2; }
+  .signature { display: block; max-height: 6.2U; max-width: 22U; width: auto; height: auto; object-fit: contain; margin-bottom: 0.3U; }
+  .rule { border-top: 0.13U solid var(--c); }
+  .under { font-size: 1.1U; letter-spacing: 0.2U; text-transform: uppercase; margin-top: 0.65U; opacity: 0.8; }
+  .value { font-size: 1.35U; margin-top: 0.35U; }
+  .stamp { flex: 0 0 auto; line-height: 0; }
+  .stamp img { width: 10.5U; height: 10.5U; object-fit: contain; }
+  `)}`;
+}
+
+/**
+ * @param {object} p
+ * @param {object} [p.design]            a certificate design (normalized here)
+ * @param {{ name: string, principal?: string, timezone?: string }} p.school
+ * @param {{ logo?: string|null, principalSignature?: string|null, stamp?: string|null }} [p.assets] data URIs
+ * @param {string} p.viewName
+ * @param {string|null} [p.viewDescription]
+ * @param {{ studentName: string, grade: string, metric: number|string }[]} p.students
+ * @param {Date} [p.issuedAt]            defaults to now
+ */
+function certificateTemplate({ design: rawDesign, school = {}, assets = {}, viewName, viewDescription, students = [], issuedAt }) {
+  const design = normalizeDesign(rawDesign);
+  const theSchool = { name: String(school.name ?? ''), principal: String(school.principal ?? ''), timezone: school.timezone };
+  const dateText = formatIssuedDate(issuedAt, design.dateFormat, theSchool.timezone);
   const pages = students
-    .map((s) =>
-      certificatePage({
-        schoolName,
-        viewName,
-        viewDescription,
-        studentName: s.studentName,
-        grade: s.grade,
-        metric: s.metric,
-        issuedDate,
-      }),
-    )
+    .map((student) => certificatePage({ design, school: theSchool, assets, viewName, viewDescription, student, dateText }))
     .join('');
 
   return `<!DOCTYPE html>
@@ -59,95 +223,7 @@ function certificateTemplate({ schoolName, viewName, viewDescription, students, 
 <head>
 <meta charset="utf-8" />
 <title>${escapeHtml(viewName)} — Certificates</title>
-<style>
-  @page { size: A4 landscape; margin: 0; }
-  * { box-sizing: border-box; }
-  body { margin: 0; font-family: 'Georgia', 'Times New Roman', serif; color: #1f2937; }
-  .certificate {
-    width: 100%;
-    height: 100vh;
-    page-break-after: always;
-    padding: 32px;
-    background: #fffdf5;
-  }
-  .certificate:last-child { page-break-after: auto; }
-  .border-frame {
-    height: 100%;
-    border: 6px double #b45309;
-    padding: 48px 64px;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: space-between;
-    text-align: center;
-  }
-  .school-name {
-    font-size: 22px;
-    letter-spacing: 4px;
-    text-transform: uppercase;
-    color: #92400e;
-  }
-  .award-title {
-    font-size: 48px;
-    font-weight: 700;
-    color: #78350f;
-    margin-top: 8px;
-  }
-  .presented-line {
-    font-size: 18px;
-    font-style: italic;
-    color: #4b5563;
-    margin-top: 32px;
-  }
-  .student-name {
-    font-size: 56px;
-    margin-top: 8px;
-    border-bottom: 2px solid #b45309;
-    padding-bottom: 8px;
-    min-width: 60%;
-  }
-  .grade-line {
-    font-size: 18px;
-    margin-top: 8px;
-    color: #6b7280;
-  }
-  .description {
-    font-size: 16px;
-    color: #374151;
-    max-width: 720px;
-    margin-top: 24px;
-    line-height: 1.5;
-  }
-  .metric-line {
-    font-size: 20px;
-    margin-top: 16px;
-    color: #1f2937;
-  }
-  .footer-row {
-    display: flex;
-    justify-content: space-between;
-    width: 100%;
-    margin-top: 48px;
-  }
-  .footer-cell {
-    width: 38%;
-    text-align: center;
-  }
-  .footer-rule {
-    border-top: 1px solid #1f2937;
-    margin-bottom: 6px;
-  }
-  .footer-label {
-    font-size: 12px;
-    color: #6b7280;
-    text-transform: uppercase;
-    letter-spacing: 1px;
-  }
-  .footer-value {
-    font-size: 14px;
-    margin-top: 4px;
-  }
-</style>
+<style>${styles(design)}</style>
 </head>
 <body>
 ${pages}
@@ -156,3 +232,5 @@ ${pages}
 }
 
 module.exports = certificateTemplate;
+module.exports.formatIssuedDate = formatIssuedDate;
+module.exports.gradeLine = gradeLine;

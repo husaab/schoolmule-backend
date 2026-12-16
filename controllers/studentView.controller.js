@@ -12,6 +12,8 @@ const { createPDFBuffer, createPDFBuffers } = require('../utils/pdfGenerator');
 const certificateTemplate = require('../templates/certificateTemplate');
 const { getCertificateEmailHTML } = require('../templates/emailTemplate');
 const { getSchoolName } = require('../utils/schoolUtils');
+const { loadCertificateContext } = require('../services/certificates/context');
+const { designFor } = require('../services/certificates/design');
 const { cleanEmailArray, getResend } = require('../utils/emailUtils');
 const { schoolSender } = require('../services/email/senderIdentity');
 
@@ -339,10 +341,39 @@ const exportCsv = async (req, res) => {
 // PDF certificates
 // ────────────────────────────────────────────────────────────────────
 
+// The page size comes from the certificate's own CSS (Letter or A4).
+const CERTIFICATE_PDF = { preferCSSPageSize: true, margin: { top: '0', bottom: '0', left: '0', right: '0' } };
+
+/**
+ * What every certificate of one request shares: the school's name, principal
+ * and images, the design it prints with and the moment it was issued.
+ * `paper` ('letter' | 'a4') is the caller's choice for this print.
+ */
+async function certificateSetup(view, { schoolInfo = null, paper } = {}) {
+  const context = await loadCertificateContext(view.school, { schoolInfo });
+  return { ...context, design: designFor(view.school, { paper }), issuedAt: new Date() };
+}
+
+/** The certificate HTML for these students of a view (one page each). */
+function certificateHtml(view, students, setup) {
+  return certificateTemplate({
+    design: setup.design,
+    school: setup.school,
+    assets: setup.assets,
+    issuedAt: setup.issuedAt,
+    viewName: view.name,
+    viewDescription: view.description,
+    students: students.map((s) => ({
+      studentName: s.studentName,
+      grade: s.grade,
+      metric: Number(s.displayMetric.toFixed(2)),
+    })),
+  });
+}
+
 const generateCertificates = async (req, res) => {
-  const { userId, school } = req.user;
   const { viewId } = req.params;
-  const { studentIds } = req.body;
+  const { studentIds, paper } = req.body;
   if (!Array.isArray(studentIds) || studentIds.length === 0) {
     return res.status(400).json({ status: 'failed', message: 'studentIds is required' });
   }
@@ -358,22 +389,8 @@ const generateCertificates = async (req, res) => {
       return res.status(400).json({ status: 'failed', message: 'No matching students for given studentIds' });
     }
 
-    const html = certificateTemplate({
-      schoolName: school,
-      viewName: view.name,
-      viewDescription: view.description,
-      students: selected.map((s) => ({
-        studentName: s.studentName,
-        grade: s.grade,
-        metric: Number(s.displayMetric.toFixed(2)),
-      })),
-      issuedDate: new Date().toLocaleDateString('en-CA'),
-    });
-
-    const pdfBuffer = await createPDFBuffer(html, {
-      landscape: true,
-      margin: { top: '0', bottom: '0', left: '0', right: '0' },
-    });
+    const setup = await certificateSetup(view, { paper });
+    const pdfBuffer = await createPDFBuffer(certificateHtml(view, selected, setup), CERTIFICATE_PDF);
     const safeName = view.name.replace(/[^a-z0-9-_]+/gi, '_');
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${safeName}_certificates.pdf"`);
@@ -400,7 +417,7 @@ const sendStudentViewCertificateEmails = async (req, res) => {
   const startTime = Date.now();
   const { userId, school } = req.user;
   const { viewId } = req.params;
-  const { studentIds, customHeader, customMessage, ccAddresses: rawCcAddresses } = req.body;
+  const { studentIds, customHeader, customMessage, ccAddresses: rawCcAddresses, paper } = req.body;
 
   if (!Array.isArray(studentIds) || studentIds.length === 0) {
     return res.status(400).json({ status: 'failed', message: 'studentIds is required' });
@@ -439,7 +456,6 @@ const sendStudentViewCertificateEmails = async (req, res) => {
     const sender = schoolSender({ school: view.school, schoolInfo, role: 'academics' });
     const resend = getResend();
     const ccAddresses = cleanEmailArray(rawCcAddresses);
-    const issuedDate = new Date().toLocaleDateString('en-CA');
 
     // Split the selection into sendable tasks vs. students with no parent email.
     const results = [];
@@ -461,23 +477,10 @@ const sendStudentViewCertificateEmails = async (req, res) => {
 
     // Render every certificate PDF in a SINGLE browser launch (one page per
     // child), instead of relaunching Puppeteer inside the rate-limited loop.
+    const setup = tasks.length > 0 ? await certificateSetup(view, { schoolInfo, paper }) : null;
     const pdfBuffers = await createPDFBuffers(
-      tasks.map((t) =>
-        certificateTemplate({
-          schoolName: view.school,
-          viewName: view.name,
-          viewDescription: view.description,
-          students: [
-            {
-              studentName: t.student.studentName,
-              grade: t.student.grade,
-              metric: Number(t.student.displayMetric.toFixed(2)),
-            },
-          ],
-          issuedDate,
-        }),
-      ),
-      { landscape: true, margin: { top: '0', bottom: '0', left: '0', right: '0' } },
+      tasks.map((t) => certificateHtml(view, [t.student], setup)),
+      CERTIFICATE_PDF,
     );
 
     // Send sequentially, respecting Resend's rate limit (2 req/sec max).
@@ -590,7 +593,7 @@ const sendStudentViewCertificateEmails = async (req, res) => {
 const sendSingleStudentViewCertificateEmail = async (req, res) => {
   const { userId } = req.user;
   const { viewId, studentId } = req.params;
-  const { emailAddresses: rawEmailAddresses, customHeader, customMessage, ccAddresses: rawCcAddresses } = req.body;
+  const { emailAddresses: rawEmailAddresses, customHeader, customMessage, ccAddresses: rawCcAddresses, paper } = req.body;
 
   const emailAddresses = cleanEmailArray(rawEmailAddresses);
   if (emailAddresses.length === 0) {
@@ -624,22 +627,8 @@ const sendSingleStudentViewCertificateEmail = async (req, res) => {
     const resend = getResend();
     const ccAddresses = cleanEmailArray(rawCcAddresses);
 
-    const pdfBuffer = await createPDFBuffer(
-      certificateTemplate({
-        schoolName: view.school,
-        viewName: view.name,
-        viewDescription: view.description,
-        students: [
-          {
-            studentName: student.studentName,
-            grade: student.grade,
-            metric: Number(student.displayMetric.toFixed(2)),
-          },
-        ],
-        issuedDate: new Date().toLocaleDateString('en-CA'),
-      }),
-      { landscape: true, margin: { top: '0', bottom: '0', left: '0', right: '0' } },
-    );
+    const setup = await certificateSetup(view, { schoolInfo, paper });
+    const pdfBuffer = await createPDFBuffer(certificateHtml(view, [student], setup), CERTIFICATE_PDF);
 
     const subject = customHeader && customHeader.trim()
       ? customHeader.trim()
