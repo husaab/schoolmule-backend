@@ -166,15 +166,22 @@ describe('Integration: school bells', () => {
   });
 
   describe('sounds', () => {
-    const upload = (file, name, status = 201) => authenticatedRequest('post', '/api/bells/sounds', ADMIN)
-      .field('name', name).attach('file', file, 'bell.mp3').then((res) => {
+    // Form fields go as text, the way a browser sends them.
+    const upload = (file, name, status = 201, fields = {}) => {
+      const req = authenticatedRequest('post', '/api/bells/sounds', ADMIN).field('name', name);
+      Object.entries(fields).forEach(([key, value]) => req.field(key, String(value)));
+      return req.attach('file', file, 'bell.mp3').then((res) => {
         if (res.status !== status) throw new Error(`expected ${status}, got ${res.status}: ${JSON.stringify(res.body)}`);
         return res.body.data ?? res.body;
       });
+    };
+    const rev = async () => (await page()).settings.rev;
 
     it('keeps an mp3, renames it, and will not delete one a bell uses', async () => {
       const sound = await upload(MP3, 'Morning nasheed');
-      expect(sound).toMatchObject({ name: 'Morning nasheed', bytes: MP3.length, url: expect.stringContaining(`${SCHOOL}/`) });
+      expect(sound).toMatchObject({
+        name: 'Morning nasheed', bytes: MP3.length, url: expect.stringContaining(`${SCHOOL}/`), durationMs: null, startMs: null, endMs: null,
+      });
       expect(await api('patch', `/sounds/${sound.id}`, { body: { name: 'Nasheed' } })).toMatchObject({ name: 'Nasheed' });
       const bell = await addBell({ sound: sound.id });
       expect(await api('delete', `/sounds/${sound.id}`, { status: 409 })).toMatchObject({ code: 'SOUND_IN_USE' });
@@ -184,7 +191,63 @@ describe('Integration: school bells', () => {
     });
     it('refuses a file that is not audio, or too big', async () => {
       expect(await upload(Buffer.from('<html>not a sound at all</html>'), 'Nope', 400)).toMatchObject({ code: 'NOT_AUDIO' });
-      expect(await upload(Buffer.concat([MP3, Buffer.alloc(2 * 1024 * 1024)]), 'Huge', 400)).toMatchObject({ code: 'SOUND_TOO_BIG' });
+      expect(await upload(Buffer.concat([MP3, Buffer.alloc(20 * 1024 * 1024)]), 'Huge', 400))
+        .toMatchObject({ code: 'SOUND_TOO_BIG', message: 'A sound can be up to 20 MB.' });
+    });
+
+    it('keeps where an upload starts and ends, and how long the file is', async () => {
+      const sound = await upload(MP3, 'Athan', 201, { startMs: 1500, endMs: 61000, durationMs: 240000.4 });
+      expect(sound).toMatchObject({ name: 'Athan', startMs: 1500, endMs: 61000, durationMs: 240000 });
+      expect((await page()).sounds).toEqual([{
+        id: sound.id, name: 'Athan', bytes: MP3.length, url: expect.any(String), durationMs: 240000, startMs: 1500, endMs: 61000,
+      }]);
+      // An empty field is no start: the sound plays from the top.
+      expect(await upload(MP3, 'Chime', 201, { startMs: '', endMs: 500 })).toMatchObject({ startMs: null, endMs: 500 });
+    });
+
+    it('refuses a part under half a second, a made-up time, and a file over 10 minutes, before storing it', async () => {
+      supabase._mockStorage.upload.mockClear();
+      const refused = await upload(MP3, 'Short', 400, { startMs: 1000, endMs: 1499 });
+      expect(refused).toMatchObject({ code: 'BAD_TRIM', message: 'Choose where the sound starts and ends.' });
+      expect(await upload(MP3, 'Odd', 400, { startMs: 'soon' })).toMatchObject({ code: 'BAD_TRIM' });
+      expect(await upload(MP3, 'Late', 400, { startMs: 3600001 })).toMatchObject({ code: 'BAD_TRIM' });
+      const long = await upload(MP3, 'Long', 400, { durationMs: 600001 });
+      expect(long).toMatchObject({ code: 'SOUND_TOO_LONG', message: 'A sound can be up to 10 minutes long.' });
+      expect(supabase._mockStorage.upload).not.toHaveBeenCalled();
+      expect((await page()).sounds).toEqual([]);
+    });
+
+    it('changes where a sound starts and ends, and tells the devices', async () => {
+      const sound = await upload(MP3, 'Athan', 201, { durationMs: 240000 });
+      const before = await rev();
+      expect(await api('patch', `/sounds/${sound.id}`, { body: { startMs: 2000, endMs: 90000 } }))
+        .toMatchObject({ id: sound.id, name: 'Athan', durationMs: 240000, startMs: 2000, endMs: 90000, url: expect.any(String) });
+      expect(await rev()).toBeGreaterThan(before);
+
+      // null clears only the key given; a key left out stays.
+      expect(await api('patch', `/sounds/${sound.id}`, { body: { endMs: null } })).toMatchObject({ startMs: 2000, endMs: null });
+      expect(await api('patch', `/sounds/${sound.id}`, { body: { name: 'Athan (short)' } }))
+        .toMatchObject({ name: 'Athan (short)', startMs: 2000, endMs: null });
+
+      // The pair is checked as it would be saved; a refusal changes nothing.
+      const kept = await rev();
+      expect(await api('patch', `/sounds/${sound.id}`, { body: { endMs: 2400 }, status: 400 })).toMatchObject({ code: 'BAD_TRIM' });
+      expect(await api('patch', `/sounds/${sound.id}`, { body: {}, status: 400 })).toMatchObject({ code: 'BAD_REQUEST' });
+      expect(await rev()).toBe(kept);
+      await api('patch', '/sounds/not-an-id', { body: { name: 'x' }, status: 404 });
+      await api('patch', `/sounds/${sound.id}`, { who: OTHER_ADMIN, body: { startMs: 0 }, status: 404 });
+      expect((await page()).sounds[0]).toMatchObject({ name: 'Athan (short)', startMs: 2000, endMs: null });
+    });
+
+    it('gives a device each sound with where it starts and ends', async () => {
+      const { token } = await paired();
+      const sound = await upload(MP3, 'Athan', 201, { startMs: 1000, endMs: 30000, durationMs: 240000 });
+      const first = await sync(token);
+      expect(first.schedule.sounds).toEqual([{ id: sound.id, url: expect.any(String), startMs: 1000, endMs: 30000 }]);
+      await api('patch', `/sounds/${sound.id}`, { body: { startMs: null } });
+      const next = await sync(token, { rev: first.rev });
+      expect(next.rev).toBeGreaterThan(first.rev);
+      expect(next.schedule.sounds).toEqual([{ id: sound.id, url: expect.any(String), startMs: null, endMs: 30000 }]);
     });
   });
 

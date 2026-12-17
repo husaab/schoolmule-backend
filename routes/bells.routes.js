@@ -19,7 +19,7 @@ router.put('/days/:date', c.saveDay);
 router.delete('/days/:date', c.deleteDay);
 
 router.post('/sounds', c.receiveSound, c.addSound);
-router.patch('/sounds/:soundId', c.renameSound);
+router.patch('/sounds/:soundId', c.updateSound);
 router.delete('/sounds/:soundId', c.deleteSound);
 
 router.get('/devices', c.getDevices);

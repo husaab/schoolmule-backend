@@ -28,7 +28,9 @@ const read = (req) =>
     req.on('data', (c) => chunks.push(c));
     req.on('end', () => resolve(Buffer.concat(chunks)));
   });
-const mime = (f) => ({ '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg' })[path.extname(f).toLowerCase()] || 'application/octet-stream';
+const mime = (f) => ({
+  '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.mp3': 'audio/mpeg', '.wav': 'audio/wav',
+})[path.extname(f).toLowerCase()] || 'application/octet-stream';
 
 http
   .createServer(async (req, res) => {
@@ -48,7 +50,17 @@ http
         const key = p.replace(/^(sign|authenticated|public)\//, '');
         const file = safe(key);
         if (!fs.existsSync(file)) return json(res, 404, { statusCode: '404', error: 'not_found', message: 'Object not found' });
-        res.writeHead(200, { 'Content-Type': mime(file), 'Access-Control-Allow-Origin': '*' });
+        // Ranges, as the real storage answers them: an audio element seeks with them.
+        const size = fs.statSync(file).size;
+        const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+        const head = { 'Content-Type': mime(file), 'Access-Control-Allow-Origin': '*', 'Accept-Ranges': 'bytes' };
+        if (range && (range[1] || range[2])) {
+          const start = range[1] ? Number(range[1]) : size - Number(range[2]);
+          const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+          res.writeHead(206, { ...head, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': end - start + 1 });
+          return fs.createReadStream(file, { start, end }).pipe(res);
+        }
+        res.writeHead(200, { ...head, 'Content-Length': size });
         return fs.createReadStream(file).pipe(res);
       }
       if (req.method === 'POST' || req.method === 'PUT') {

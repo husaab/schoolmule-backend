@@ -3519,8 +3519,14 @@ CREATE TABLE IF NOT EXISTS school_bell_sounds (
   storage_path  TEXT NOT NULL,                                   -- <SCHOOL>/<sound_id>.<ext>
   mime          TEXT NOT NULL,
   bytes         INTEGER NOT NULL,
+  -- school_bells_sounds_v2_migration.sql: the file's length as measured at
+  -- upload, and the part that plays (NULL start = file start, NULL end = file end).
+  duration_ms   INTEGER CONSTRAINT school_bell_sounds_duration_check CHECK (duration_ms IS NULL OR duration_ms > 0),
+  start_ms      INTEGER CONSTRAINT school_bell_sounds_start_check CHECK (start_ms IS NULL OR start_ms >= 0),
+  end_ms        INTEGER,
   created_by    UUID REFERENCES users(user_id) ON DELETE SET NULL,
-  created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT school_bell_sounds_range_check CHECK (end_ms IS NULL OR end_ms > COALESCE(start_ms, 0))
 );
 CREATE INDEX IF NOT EXISTS idx_school_bell_sounds_school ON school_bell_sounds (school);
 

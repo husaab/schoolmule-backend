@@ -65,9 +65,11 @@ module.exports = {
   selectSounds: `SELECT * FROM school_bell_sounds WHERE school = $1 ORDER BY lower(name), sound_id`,
   selectSound: `SELECT * FROM school_bell_sounds WHERE school = $1 AND sound_id = $2`,
   insertSound: `
-    INSERT INTO school_bell_sounds (sound_id, school, name, storage_path, mime, bytes, created_by)
-    VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
-  renameSound: `UPDATE school_bell_sounds SET name = $3 WHERE school = $1 AND sound_id = $2 RETURNING *`,
+    INSERT INTO school_bell_sounds (sound_id, school, name, storage_path, mime, bytes, created_by, duration_ms, start_ms, end_ms)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
+  updateSound: `
+    UPDATE school_bell_sounds SET name = $3, start_ms = $4, end_ms = $5
+     WHERE school = $1 AND sound_id = $2 RETURNING *`,
   deleteSound: `DELETE FROM school_bell_sounds WHERE school = $1 AND sound_id = $2 RETURNING *`,
   // Where a sound is used: a bell, or a one-day list from today on.
   selectSoundUses: `

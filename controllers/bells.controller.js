@@ -9,7 +9,7 @@ const bells = require('../services/bells/bells');
 const devices = require('../services/bells/devices');
 const audit = require('../services/audit/auditLog');
 
-const MAX_SOUND_BYTES = 2 * 1024 * 1024;
+const MAX_SOUND_BYTES = 20 * 1024 * 1024;
 
 const fail = (res, error) => {
   if (error instanceof bells.BellError) {
@@ -52,11 +52,15 @@ const receiveSound = (req, res, next) => receive(req, res, (err) => {
   const big = err.code === 'LIMIT_FILE_SIZE';
   return res.status(400).json({
     status: 'failed', code: big ? 'SOUND_TOO_BIG' : 'BAD_REQUEST',
-    message: big ? 'A sound can be up to 2 MB.' : "The sound couldn't be read. Try again.",
+    message: big ? 'A sound can be up to 20 MB.' : "The sound couldn't be read. Try again.",
   });
 });
-const addSound = route((req, school, user) => bells.addSound(school, user, { buffer: req.file?.buffer, name: req.body?.name }), 201);
-const renameSound = route((req, school, user) => bells.renameSound(school, user, req.params.soundId, req.body?.name));
+// Form fields arrive as text; the service reads the numbers.
+const addSound = route((req, school, user) => bells.addSound(school, user, {
+  buffer: req.file?.buffer, name: req.body?.name,
+  startMs: req.body?.startMs, endMs: req.body?.endMs, durationMs: req.body?.durationMs,
+}), 201);
+const updateSound = route((req, school, user) => bells.updateSound(school, user, req.params.soundId, req.body));
 const deleteSound = route((req, school, user) => bells.deleteSound(school, user, req.params.soundId));
 
 const getDevices = route((_req, school) => devices.listDevices(school));
@@ -77,6 +81,6 @@ const stop = command('stop', 'Stopped the school bell');
 
 module.exports = {
   getPage, createBell, updateBell, deleteBell, updateSettings, getTimetable, addFromTimetable, saveDay, deleteDay,
-  receiveSound, addSound, renameSound, deleteSound,
+  receiveSound, addSound, updateSound, deleteSound,
   getDevices, createDevice, newCode, renameDevice, deleteDevice, ring, stop, fail,
 };

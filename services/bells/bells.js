@@ -19,6 +19,9 @@ const SIGNED_URL_SECONDS = 3600;
 const WINDOW_DAYS = 14;        // closed days a device is told about
 const MAX_BELLS = 60;
 const MAX_SOUNDS = 20;
+const MAX_SOUND_MS = 10 * 60 * 1000;  // a file's length
+const MAX_TRIM_MS = 60 * 60 * 1000;   // where a sound starts or ends
+const MIN_PLAY_MS = 500;
 const MAX_DAYS_AHEAD = 400;
 const RING_SECONDS = [5, 10, 15, 20, 30, 45, 60];
 const BUILTIN_SOUNDS = ['builtin:bell', 'builtin:chime', 'builtin:tone'];
@@ -121,7 +124,10 @@ async function withUrls(rows) {
   } catch (err) {
     logger.error({ err }, 'Bell sounds: could not sign URLs');
   }
-  return rows.map((r) => ({ id: r.sound_id, name: r.name, bytes: r.bytes, url: signed.get(r.storage_path) || null }));
+  return rows.map((r) => ({
+    id: r.sound_id, name: r.name, bytes: r.bytes, url: signed.get(r.storage_path) || null,
+    durationMs: r.duration_ms, startMs: r.start_ms, endMs: r.end_ms,
+  }));
 }
 
 // ── The schedule ──────────────────────────────────────────────────────────
@@ -158,7 +164,7 @@ async function loadSchedule(school, { run = runQuery, now = new Date(), sounds =
     bells: bells.filter((b) => b.enabled).map(({ id, timeMin, days: on, label, sound, ringSeconds }) => ({ id, timeMin, days: on, label, sound, ringSeconds })),
     days: days.map(({ date, silent, bells: list }) => ({ date, silent, bells: list })),
     closed,
-    ...(sounds && { sounds: (await withUrls((await run(q.selectSounds, [school])).rows)).filter((s) => s.url).map(({ id, url }) => ({ id, url })) }),
+    ...(sounds && { sounds: (await withUrls((await run(q.selectSounds, [school])).rows)).filter((s) => s.url).map(({ id, url, startMs, endMs }) => ({ id, url, startMs, endMs })) }),
     today,
   };
 }
@@ -354,12 +360,47 @@ const readName = (value) => {
   if (name.length > 60) throw bad('A name can be up to 60 characters.');
   return name;
 };
+
+/** Whole milliseconds from JSON or a form field (which sends text). null when not given, NaN when not a number. */
+const readMs = (value) => {
+  const raw = typeof value === 'string' ? value.trim() : value;
+  if (raw === null || raw === undefined || raw === '') return null;
+  const n = typeof raw === 'number' || typeof raw === 'string' ? Number(raw) : NaN;
+  return Number.isFinite(n) ? Math.round(n) : NaN;
+};
+
+/**
+ * The part of a sound that plays: a null start is the file's start, a null
+ * end its end. Not checked against the file's length: browsers measure it a
+ * little differently, and a device stops at the end of the file anyway.
+ */
+function readTrim({ startMs, endMs } = {}) {
+  const start = readMs(startMs);
+  const end = readMs(endMs);
+  const ok = !Number.isNaN(start) && !Number.isNaN(end)
+    && (start === null || (start >= 0 && start <= MAX_TRIM_MS))
+    && (end === null || (end <= MAX_TRIM_MS && end - (start ?? 0) >= MIN_PLAY_MS));
+  if (!ok) throw new BellError(400, 'BAD_TRIM', 'Choose where the sound starts and ends.');
+  return { startMs: start, endMs: end };
+}
+
+/** The file's length as the uploader's browser measured it; null when it didn't say. */
+function readDuration(value) {
+  const ms = readMs(value);
+  if (ms === null) return null;
+  if (Number.isNaN(ms) || ms < 1) throw bad("The sound couldn't be read. Try again.");
+  if (ms > MAX_SOUND_MS) throw new BellError(400, 'SOUND_TOO_LONG', 'A sound can be up to 10 minutes long.');
+  return ms;
+}
+
 const oneSound = async (row) => (await withUrls([row]))[0];
 
-async function addSound(school, userId, { buffer, name }) {
+async function addSound(school, userId, { buffer, name, startMs, endMs, durationMs }) {
   const clean = readName(name);
   const kind = sniffAudio(buffer);
   if (!kind) throw new BellError(400, 'NOT_AUDIO', 'Choose an mp3 or wav file.');
+  const duration = readDuration(durationMs);
+  const trim = readTrim({ startMs, endMs });
   const id = crypto.randomUUID();
   const storagePath = `${school}/${id}.${kind.ext}`;
   const { error } = await supabase.storage.from(BUCKET).upload(storagePath, buffer, { contentType: kind.mime, upsert: false });
@@ -371,7 +412,9 @@ async function addSound(school, userId, { buffer, name }) {
     const row = await write(school, userId, async (run) => {
       const { rows } = await run(q.selectSounds, [school]);
       if (rows.length >= MAX_SOUNDS) throw new BellError(409, 'TOO_MANY_SOUNDS', `A school can keep up to ${MAX_SOUNDS} sounds.`);
-      return (await run(q.insertSound, [id, school, clean, storagePath, kind.mime, buffer.length, userId])).rows[0];
+      return (await run(q.insertSound, [
+        id, school, clean, storagePath, kind.mime, buffer.length, userId, duration, trim.startMs, trim.endMs,
+      ])).rows[0];
     });
     return oneSound(row);
   } catch (err) {
@@ -389,10 +432,26 @@ async function removeFile(storagePath) {
   }
 }
 
-async function renameSound(school, userId, soundId, name) {
-  const clean = readName(name);
-  const { rows: [row] } = await db.query(q.renameSound, [school, requireId(soundId, 'Sound'), clean]);
-  if (!row) throw notFound('Sound');
+/**
+ * Renames a sound or changes the part that plays. A key left out keeps its
+ * value; a null start or end goes back to the file's own. Bumps rev, so a
+ * device fetches the new start and end.
+ */
+async function updateSound(school, userId, soundId, body = {}) {
+  requireId(soundId, 'Sound');
+  const given = body || {};
+  const has = (k) => Object.prototype.hasOwnProperty.call(given, k);
+  if (!['name', 'startMs', 'endMs'].some(has)) throw bad('Say what to change about the sound.');
+  const name = has('name') ? readName(given.name) : null;
+  const row = await write(school, userId, async (run) => {
+    const { rows: [current] } = await run(q.selectSound, [school, soundId]);
+    if (!current) throw notFound('Sound');
+    const trim = readTrim({
+      startMs: has('startMs') ? given.startMs : current.start_ms,
+      endMs: has('endMs') ? given.endMs : current.end_ms,
+    });
+    return (await run(q.updateSound, [school, soundId, name ?? current.name, trim.startMs, trim.endMs])).rows[0];
+  });
   return oneSound(row);
 }
 
@@ -414,6 +473,7 @@ async function deleteSound(school, userId, soundId) {
 
 module.exports = {
   BellError, BUCKET, MAX_BELLS, RING_SECONDS, BUILTIN_SOUNDS, runQuery, requireId, readSound, readSeconds, sniffAudio,
+  readTrim, readDuration,
   loadSchedule, loadPage, createBell, updateBell, deleteBell, setEnabled, suggestions, addMany,
-  saveDay, deleteDay, addSound, renameSound, deleteSound,
+  saveDay, deleteDay, addSound, updateSound, deleteSound,
 };

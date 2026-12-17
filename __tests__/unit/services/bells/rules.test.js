@@ -2,7 +2,7 @@ const time = require('../../../../services/bells/time');
 const { bellsForDate } = require('../../../../services/bells/resolve');
 const { suggestBells } = require('../../../../services/bells/timetable');
 const { healthOf } = require('../../../../services/bells/health');
-const { sniffAudio } = require('../../../../services/bells/bells');
+const { sniffAudio, readTrim, readDuration } = require('../../../../services/bells/bells');
 const devices = require('../../../../services/bells/devices');
 const { shapeBells } = require('../../../../services/adminOverview/shape');
 
@@ -196,5 +196,35 @@ describe('sniffAudio', () => {
     expect(sniffAudio(file('\x89PNG\r\n'))).toBeNull();
     expect(sniffAudio(file('<html>'))).toBeNull();
     expect(sniffAudio(undefined)).toBeNull();
+  });
+});
+
+describe('where a sound starts and ends', () => {
+  const code = (fn) => { try { fn(); } catch (e) { return e.code; } return 'ok'; };
+
+  it('reads numbers or form text as whole milliseconds; blank is the file\'s own start or end', () => {
+    expect(readTrim({})).toEqual({ startMs: null, endMs: null });
+    expect(readTrim({ startMs: '', endMs: null })).toEqual({ startMs: null, endMs: null });
+    expect(readTrim({ startMs: '1500.6', endMs: ' 61000 ' })).toEqual({ startMs: 1501, endMs: 61000 });
+    expect(readTrim({ startMs: 0, endMs: 500 })).toEqual({ startMs: 0, endMs: 500 });
+    expect(readTrim({ startMs: 3600000 })).toEqual({ startMs: 3600000, endMs: null });
+  });
+
+  it('refuses a part under half a second, a negative or made-up time, and past an hour', () => {
+    for (const trim of [
+      { endMs: 499 }, { startMs: 1000, endMs: 1499 }, { startMs: 2000, endMs: 1000 }, { startMs: -1 },
+      { startMs: 'soon' }, { endMs: Infinity }, { startMs: NaN }, { startMs: true }, { startMs: [1] },
+      { startMs: 3600001 }, { endMs: 3600001 },
+    ]) expect(code(() => readTrim(trim))).toBe('BAD_TRIM');
+  });
+
+  it('keeps a file up to 10 minutes long', () => {
+    expect(readDuration(undefined)).toBeNull();
+    expect(readDuration('')).toBeNull();
+    expect(readDuration('240000.4')).toBe(240000);
+    expect(readDuration(600000)).toBe(600000);
+    expect(code(() => readDuration(600001))).toBe('SOUND_TOO_LONG');
+    expect(code(() => readDuration(0))).toBe('BAD_REQUEST');
+    expect(code(() => readDuration('long'))).toBe('BAD_REQUEST');
   });
 });
