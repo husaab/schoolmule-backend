@@ -13,14 +13,19 @@
   { status: 'failed', message }.
 */
 
+const crypto = require('crypto');
+const multer = require('multer');
+const sharp = require('sharp');
 const db = require('../config/database');
+const supabase = require('../config/supabaseClient');
 const logger = require('../logger');
 const q = require('../queries/certificateTemplates.queries');
 const aiUsage = require('../services/aiUsage');
 const { can } = require('../services/access/access');
 const certificateTemplate = require('../templates/certificateTemplate');
 const { createPDFBuffer, createPNGBuffer } = require('../utils/pdfGenerator');
-const { loadCertificateContext } = require('../services/certificates/context');
+const { loadCertificateContext, uploadFolder, UPLOADS_BUCKET } = require('../services/certificates/context');
+const { toFreeLayout } = require('../services/certificates/layout');
 const { suggestColors, dataUriBytes } = require('../services/certificates/colors');
 const { suggestDesigns, MAX_PROMPT } = require('../services/certificates/suggest');
 const { SAMPLE, resolveDesign } = require('../services/certificates/templates');
@@ -33,8 +38,13 @@ const {
   DATE_POSITIONS,
   DATE_FORMATS,
   NAME_SIZES,
+  ORIENTATIONS,
+  TEXT_FONTS,
+  MAX_ELEMENTS,
   normalizeDesign,
   designFor,
+  uploadsOf,
+  pageOf,
 } = require('../services/certificates/design');
 
 const MAX_NAME = 100;
@@ -44,8 +54,15 @@ const DEFAULT_MOVED = 'The default certificate was changed somewhere else at the
 // Two saves moving the default at once: the one-default index stops the second.
 const conflictMessage = (err) => (err.constraint === 'certificate_templates_one_default' ? DEFAULT_MOVED : DUPLICATE_NAME);
 const CERTIFICATE_PDF = { preferCSSPageSize: true, margin: { top: '0', bottom: '0', left: '0', right: '0' } };
-// CSS pixels of a landscape page (96 per inch).
-const PAGE_PX = { letter: { width: 1056, height: 816 }, a4: { width: 1123, height: 794 } };
+// A picture a school uploads for its certificates: a border, a seal, a background.
+const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
+const MAX_UPLOAD_SIDE = 2400;
+const UPLOAD_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
+const uploadPicture = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_UPLOAD_BYTES, files: 1 },
+  fileFilter: (req, file, cb) => cb(null, UPLOAD_TYPES.includes(file.mimetype)),
+}).single('file');
 
 const fail = (res, status, message, extra = {}) => res.status(status).json({ status: 'failed', message, ...extra });
 const notFound = (res) => fail(res, 404, 'Template not found');
@@ -102,6 +119,7 @@ function previewHtml({ design, context, sample, preview = null }) {
     design,
     school: context.school,
     assets: context.assets,
+    uploads: context.uploads,
     viewName: sample.viewName,
     viewDescription: sample.viewDescription,
     students: [sample.student],
@@ -154,6 +172,9 @@ const getSetup = async (req, res) => {
         datePositions: DATE_POSITIONS,
         dateFormats: DATE_FORMATS,
         nameSizes: NAME_SIZES,
+        orientations: ORIENTATIONS,
+        textFonts: TEXT_FONTS,
+        maxElements: MAX_ELEMENTS,
         blanks: ['student', 'grade', 'average', 'award', 'school', 'date'],
       },
       neutral: { color: DEFAULT_DESIGN.color, accent: DEFAULT_DESIGN.accent },
@@ -183,12 +204,10 @@ const getTemplate = async (req, res) => {
 // own copies and images are 1-hour links, so the answer is small.
 const preview = async (req, res) => {
   try {
-    const [design, context] = await Promise.all([
-      previewDesign(req),
-      loadCertificateContext(req.user.school, { inline: false }),
-    ]);
+    const design = await previewDesign(req);
+    const context = await loadCertificateContext(req.user.school, { inline: false, uploads: uploadsOf(design) });
     const html = previewHtml({ design, context, sample: readSample(req.body), preview: { fontBase: '' } });
-    return res.status(200).json({ html, design, page: PAGE_PX[design.paper] });
+    return res.status(200).json({ html, design, page: pageOf(design).px });
   } catch (err) {
     logger.error({ err }, 'Failed to preview a certificate');
     return fail(res, 500, 'Error drawing the preview');
@@ -198,7 +217,8 @@ const preview = async (req, res) => {
 // POST /api/certificate-templates/preview.pdf  { design? | templateId?, paper?, sample? }
 const previewPdf = async (req, res) => {
   try {
-    const [design, context] = await Promise.all([previewDesign(req), loadCertificateContext(req.user.school)]);
+    const design = await previewDesign(req);
+    const context = await loadCertificateContext(req.user.school, { uploads: uploadsOf(design) });
     const pdf = await createPDFBuffer(previewHtml({ design, context, sample: readSample(req.body) }), CERTIFICATE_PDF);
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', 'inline; filename="certificate_preview.pdf"');
@@ -213,8 +233,9 @@ const previewPdf = async (req, res) => {
 // A picture of the certificate, for the app (which can't show the page).
 const previewPng = async (req, res) => {
   try {
-    const [design, context] = await Promise.all([previewDesign(req), loadCertificateContext(req.user.school)]);
-    const png = await createPNGBuffer(previewHtml({ design, context, sample: readSample(req.body) }), PAGE_PX[design.paper]);
+    const design = await previewDesign(req);
+    const context = await loadCertificateContext(req.user.school, { uploads: uploadsOf(design) });
+    const png = await createPNGBuffer(previewHtml({ design, context, sample: readSample(req.body) }), pageOf(design).px);
     res.setHeader('Content-Type', 'image/png');
     res.setHeader('Cache-Control', 'no-store');
     return res.send(png);
@@ -320,6 +341,65 @@ const deleteTemplate = async (req, res) => {
   }
 };
 
+// ───────────────────────────────────────────────────── free layout ──
+
+// POST /api/certificate-templates/free-layout  { design }
+// The design as loose pieces, laid out to match what it prints now. Nothing
+// is saved: the builder shows it and the person saves when they are happy.
+const freeLayout = async (req, res) => {
+  if (!isDesign(req.body?.design)) return fail(res, 400, 'design is required');
+  try {
+    const design = normalizeDesign(req.body.design);
+    if (design.layout) return res.status(200).json({ design });
+    const context = await loadCertificateContext(req.user.school, { inline: false });
+    return res.status(200).json({
+      design: toFreeLayout(design, {
+        hasLogo: !!context.assets.logo,
+        hasSignature: !!context.assets.principalSignature,
+        hasStamp: !!context.assets.stamp,
+      }),
+    });
+  } catch (err) {
+    logger.error({ err }, 'Failed to make a free layout');
+    return fail(res, 500, 'Error switching to free layout');
+  }
+};
+
+// POST /api/certificate-templates/uploads  (multipart: file)
+// A picture of the school's own for a free layout. It is redrawn as WebP (so
+// only a real picture is ever kept, at a size that prints well) under the
+// school's own folder; the answer is the path a picture piece carries.
+const upload = (req, res) => {
+  uploadPicture(req, res, async (uploadError) => {
+    if (uploadError) {
+      const tooBig = uploadError.code === 'LIMIT_FILE_SIZE';
+      return fail(res, 400, tooBig ? 'That picture is over 8 MB. Choose a smaller one.' : 'The picture could not be read.');
+    }
+    if (!req.file) return fail(res, 400, 'Choose a PNG, JPEG or WebP picture.');
+    const { school, userId } = req.user;
+    try {
+      let picture;
+      try {
+        picture = await sharp(req.file.buffer)
+          .rotate()
+          .resize({ width: MAX_UPLOAD_SIDE, height: MAX_UPLOAD_SIDE, fit: 'inside', withoutEnlargement: true })
+          .webp({ quality: 90 })
+          .toBuffer();
+      } catch (err) {
+        return fail(res, 400, 'That file is not a picture we can read. Choose a PNG, JPEG or WebP.');
+      }
+      const path = `${uploadFolder(school)}${crypto.randomUUID()}.webp`;
+      const { error } = await supabase.storage.from(UPLOADS_BUCKET).upload(path, picture, { contentType: 'image/webp', upsert: false });
+      if (error) throw new Error(error.message || 'Upload to storage failed');
+      logger.info({ actor: userId, school, path, bytes: picture.length }, 'Certificate picture uploaded');
+      return res.status(201).json({ path });
+    } catch (err) {
+      logger.error({ err }, 'Failed to upload a certificate picture');
+      return fail(res, 500, 'The picture could not be saved. Try again.');
+    }
+  });
+};
+
 // ─────────────────────────────────────────────────────────────── AI ──
 
 // POST /api/certificate-templates/suggest  { prompt, design? }
@@ -366,5 +446,7 @@ module.exports = {
   createTemplate,
   updateTemplate,
   deleteTemplate,
+  freeLayout,
+  upload,
   suggest,
 };

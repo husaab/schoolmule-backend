@@ -356,6 +356,7 @@ function certificateHtml(view, students, setup) {
     design: setup.design,
     school: setup.school,
     assets: setup.assets,
+    uploads: setup.uploads,
     issuedAt: setup.issuedAt,
     viewName: view.name,
     viewDescription: view.description,

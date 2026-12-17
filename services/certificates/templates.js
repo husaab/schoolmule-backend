@@ -13,7 +13,7 @@
 const db = require('../../config/database');
 const logger = require('../../logger');
 const q = require('../../queries/certificateTemplates.queries');
-const { designFor, normalizeDesign, PAPERS } = require('./design');
+const { designFor, normalizeDesign, uploadsOf, PAPERS } = require('./design');
 const { loadCertificateContext } = require('./context');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -64,10 +64,9 @@ async function resolveDesign({ school, viewTemplateId = null, templateId = null,
  * @param {{ schoolInfo?: object|null, templateId?: string|null, paper?: string }} [options]
  */
 async function certificateSetup(view, { schoolInfo = null, templateId = null, paper } = {}) {
-  const [context, resolved] = await Promise.all([
-    loadCertificateContext(view.school, { schoolInfo }),
-    resolveDesign({ school: view.school, viewTemplateId: view.certificate_template_id, templateId, paper }),
-  ]);
+  // The design first: it says which of the school's uploaded pictures to read.
+  const resolved = await resolveDesign({ school: view.school, viewTemplateId: view.certificate_template_id, templateId, paper });
+  const context = await loadCertificateContext(view.school, { schoolInfo, uploads: uploadsOf(resolved.design) });
   return { ...context, design: resolved.design, template: resolved.template, issuedAt: new Date() };
 }
 

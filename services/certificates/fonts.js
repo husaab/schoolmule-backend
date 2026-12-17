@@ -106,4 +106,26 @@ function fontsFor(lettering, { urlBase = null } = {}) {
   return cache.get(cacheKey);
 }
 
-module.exports = { fontsFor, LETTERING_FONTS };
+/** A free layout's text fonts → the family each is set in. */
+const TEXT_FONT_FAMILIES = { classic: 'baskerville', modern: 'mulish', elegant: 'cormorant', script: 'pinyon' };
+const TEXT_FONT_FALLBACK = { classic: SERIF, modern: SANS, elegant: SERIF, script: `'Cormorant Garamond', ${SERIF}` };
+
+/**
+ * { css, stacks } for the text fonts a free layout uses: the @font-face rules
+ * of just those families, and the font-family value of each.
+ */
+function fontsForText(fonts, { urlBase = null } = {}) {
+  const keys = [...new Set(fonts)].filter((f) => TEXT_FONT_FAMILIES[f]).sort();
+  const base = urlBase === null || urlBase === undefined ? null : safeBase(urlBase);
+  const cacheKey = `text:${keys.join(',')}|${base === null ? 'inline' : base}`;
+  if (!cache.has(cacheKey)) {
+    const css = [...keys.map((k) => faces(FAMILIES[TEXT_FONT_FAMILIES[k]], base)), faces(FAMILIES.arabic, base)].filter(Boolean).join('\n');
+    cache.set(cacheKey, { css });
+  }
+  const stacks = Object.fromEntries(
+    Object.keys(TEXT_FONT_FAMILIES).map((k) => [k, `'${FAMILIES[TEXT_FONT_FAMILIES[k]].family}', '${FAMILIES.arabic.family}', ${TEXT_FONT_FALLBACK[k]}`]),
+  );
+  return { css: cache.get(cacheKey).css, stacks };
+}
+
+module.exports = { fontsFor, fontsForText, LETTERING_FONTS };

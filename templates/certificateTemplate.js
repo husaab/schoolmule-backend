@@ -9,13 +9,8 @@
 // Every length is a multiple of --u, a hundredth of the page's width, so the
 // same layout prints on Letter and on A4.
 
-const { normalizeDesign } = require('../services/certificates/design');
-const { fontsFor } = require('../services/certificates/fonts');
-
-const PAPER = {
-  letter: { width: '11in', height: '8.5in', unit: '0.11in' },
-  a4: { width: '297mm', height: '210mm', unit: '2.97mm' },
-};
+const { normalizeDesign, pageOf } = require('../services/certificates/design');
+const { fontsFor, fontsForText } = require('../services/certificates/fonts');
 
 function escapeHtml(s) {
   return String(s ?? '')
@@ -33,10 +28,16 @@ const HTTPS_URL = /^https:\/\/[^\s"'<>]+$/i;
  * Only an image data URI may become an <img src> in a print (the page has no
  * network). The on-screen preview may also point at an https URL.
  */
-function imageSources(assets, allowUrls) {
+function imageSources(assets, uploads, allowUrls) {
   const ok = (v) => typeof v === 'string' && (DATA_IMAGE.test(v) || (allowUrls && HTTPS_URL.test(v)));
   const src = (v) => (ok(v) ? escapeHtml(v) : null);
-  return { logo: src(assets.logo), principalSignature: src(assets.principalSignature), stamp: src(assets.stamp) };
+  return {
+    logo: src(assets.logo),
+    principalSignature: src(assets.principalSignature),
+    stamp: src(assets.stamp),
+    // The school's own uploaded pictures, by storage path.
+    uploads: Object.fromEntries(Object.entries(uploads || {}).map(([path, v]) => [path, src(v)])),
+  };
 }
 
 /** "Grade 5", "Junior Kindergarten", "Senior Kindergarten"; '' when unknown. */
@@ -70,9 +71,108 @@ function formatIssuedDate(date, format, timeZone) {
   return zone('en-US', { dateStyle: 'long' });
 }
 
-/** Wording with its blanks ({student}, {grade}, {average}, {award}, {school}, {date}) filled, escaped. */
+const BLANK = /\{(student|grade|gradeline|average|award|message|school|principal|date)\}/g;
+
+/** Wording with its blanks ({student}, {grade}, {average}, {award}, {school}, {date}…) filled, escaped. */
 function fillBlanks(text, values) {
-  return escapeHtml(text).replace(/\{(student|grade|average|award|school|date)\}/g, (m, key) => escapeHtml(values[key] ?? ''));
+  return escapeHtml(text).replace(BLANK, (m, key) => escapeHtml(values[key] ?? ''));
+}
+
+/** What each blank says for one student. */
+function blankValues({ school, viewName, viewDescription, student, dateText }) {
+  const hasMetric = student.metric !== undefined && student.metric !== null && student.metric !== '';
+  return {
+    student: student.studentName,
+    grade: String(student.grade ?? ''),
+    gradeline: gradeLine(student.grade),
+    average: hasMetric ? student.metric : '',
+    award: viewName,
+    message: viewDescription || '',
+    school: school.name,
+    principal: school.principal,
+    date: dateText,
+  };
+}
+
+// ───────────────────────────────────────────────────────── free layout ──
+
+// About how wide a character is, as a share of the font size (for `fit`).
+const CHAR_WIDTH = { classic: 0.56, modern: 0.56, elegant: 0.47, script: 0.45 };
+const pct = (n) => `${n}%`;
+const colorOf = (design, ref) => (ref === 'text' ? design.color : ref === 'accent' ? design.accent : ref);
+
+/**
+ * The size a text piece is set in: its own, or smaller when `fit` is on and
+ * its longest line would not stay inside the box.
+ */
+function fittedSize(el, textLength) {
+  if (!el.fit || textLength === 0) return el.size;
+  const wide = textLength * el.size * CHAR_WIDTH[el.font] * (el.caps ? 1.22 : 1) * (el.bold ? 1.05 : 1);
+  // el.w is percent of the page's width, the unit sizes are in.
+  return wide > el.w ? Math.max(0.6, Math.round((el.size * el.w * 100) / wide) / 100) : el.size;
+}
+
+function layoutElement(el, { design, assets, values, stacks }) {
+  const place = `left:${pct(el.x)};top:${pct(el.y)};width:${pct(el.w)};height:${pct(el.h)}`;
+  const open = (cls, extra = '') => `<div class="el ${cls}" data-el="${escapeHtml(el.id)}" style="${place}${extra}">`;
+  if (el.type === 'text') {
+    // A piece whose blank has nothing to say (no average, no principal) is left out.
+    const used = el.text.match(BLANK) || [];
+    if (used.some((b) => !String(values[b.slice(1, -1)] ?? '').trim())) return '';
+    const raw = el.text.replace(BLANK, (m, key) => String(values[key] ?? ''));
+    if (!raw.trim()) return '';
+    const longest = Math.max(...raw.split('\n').map((l) => l.length));
+    const size = fittedSize(el, longest);
+    const style =
+      `font-family:${stacks[el.font]};font-size:calc(var(--u) * ${size});font-weight:${el.bold ? 700 : 400};` +
+      `font-style:${el.italic ? 'italic' : 'normal'};text-align:${el.align};color:${colorOf(design, el.color)};` +
+      (el.caps ? 'text-transform:uppercase;letter-spacing:calc(var(--u) * 0.2);' : '') +
+      (el.fit ? 'white-space:nowrap;' : '');
+    return `${open('text')}<div class="tx" style="${style}">${fillBlanks(el.text, values)}</div></div>`;
+  }
+  if (el.type === 'image') {
+    const src =
+      el.source === 'logo' ? assets.logo : el.source === 'signature' ? assets.principalSignature : el.source === 'stamp' ? assets.stamp : assets.uploads[el.path];
+    // Nothing on file: the piece keeps its place (the designer can still pick it) and prints nothing.
+    return src ? `${open('image')}<img src="${src}" alt="" style="object-fit:${el.fit}"></div>` : `${open('image missing')}</div>`;
+  }
+  if (el.type === 'line') {
+    return `${open('line')}<div class="ln" style="border-top:calc(var(--u) * ${el.thick}) solid ${colorOf(design, el.color)}"></div></div>`;
+  }
+  const border = el.thick > 0 ? `;border:calc(var(--u) * ${el.thick}) solid ${colorOf(design, el.color)}` : '';
+  const fill = el.fill !== 'none' ? `;background:${colorOf(design, el.fill)}` : '';
+  return `${open('box', border + fill)}</div>`;
+}
+
+function layoutPage({ design, assets, stacks, values }) {
+  const pieces = design.layout.elements.map((el) => layoutElement(el, { design, assets, values, stacks })).join('');
+  return `
+    <section class="certificate free">${pieces}</section>
+  `;
+}
+
+function layoutStyles(design, fontBase) {
+  const page = pageOf(design);
+  const fonts = fontsForText(design.layout.elements.filter((e) => e.type === 'text').map((e) => e.font), { urlBase: fontBase });
+  return {
+    stacks: fonts.stacks,
+    css: `${fonts.css}
+  @page { size: ${page.width} ${page.height}; margin: 0; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body { font-family: ${fonts.stacks.classic}; color: ${design.color}; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .certificate {
+    --u: ${page.unit};
+    position: relative; width: ${page.width}; height: ${page.height};
+    background: #fff; overflow: hidden;
+    break-after: page; page-break-after: always;
+  }
+  .certificate:last-child { break-after: auto; page-break-after: auto; }
+  .el { position: absolute; display: flex; align-items: center; justify-content: center; }
+  .el .tx { width: 100%; line-height: 1.2; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .el img { display: block; width: 100%; height: 100%; }
+  .el .ln { width: 100%; }`,
+  };
 }
 
 /**
@@ -91,14 +191,7 @@ function resolveSigners(design, school, assets) {
 }
 
 function certificatePage({ design, school, assets, viewName, viewDescription, student, dateText }) {
-  const values = {
-    student: student.studentName,
-    grade: String(student.grade ?? ''),
-    average: student.metric,
-    award: viewName,
-    school: school.name,
-    date: dateText,
-  };
+  const values = { ...blankValues({ school, viewName, viewDescription, student, dateText }), average: student.metric };
   const { logo } = assets;
   const showLogo = logo && design.header !== 'name';
   const showName = design.header === 'name' || design.header === 'both' || !showLogo;
@@ -153,7 +246,7 @@ function certificatePage({ design, school, assets, viewName, viewDescription, st
 const units = (css) => css.replace(/(-?\d*\.?\d+)U\b/g, 'calc(var(--u) * $1)');
 
 function styles(design, fontBase) {
-  const paper = PAPER[design.paper];
+  const paper = pageOf(design);
   const fonts = fontsFor(design.lettering, { urlBase: fontBase });
   return `${fonts.css}
   @page { size: ${paper.width} ${paper.height}; margin: 0; }
@@ -231,6 +324,7 @@ function styles(design, fontBase) {
  * @param {object} [p.design]            a certificate design (normalized here)
  * @param {{ name: string, principal?: string, timezone?: string }} p.school
  * @param {{ logo?: string|null, principalSignature?: string|null, stamp?: string|null }} [p.assets] data URIs
+ * @param {Object<string, string>} [p.uploads] the school's uploaded pictures a free layout uses, by storage path
  * @param {string} p.viewName
  * @param {string|null} [p.viewDescription]
  * @param {{ studentName: string, grade: string, metric: number|string }[]} p.students
@@ -238,16 +332,23 @@ function styles(design, fontBase) {
  * @param {{ fontBase: string }} [p.preview] on-screen preview: fonts are loaded from
  *   `fontBase` (the web app's own copies) and images may be https URLs
  */
-function certificateTemplate({ design: rawDesign, school = {}, assets: rawAssets = {}, viewName, viewDescription, students = [], issuedAt, preview = null }) {
+function certificateTemplate({ design: rawDesign, school = {}, assets: rawAssets = {}, uploads = {}, viewName, viewDescription, students = [], issuedAt, preview = null }) {
   const design = normalizeDesign(rawDesign);
-  const assets = imageSources(rawAssets || {}, !!preview);
+  const assets = imageSources(rawAssets || {}, uploads, !!preview);
   const theSchool = { name: String(school.name ?? ''), principal: String(school.principal ?? ''), timezone: school.timezone };
   // A day the design fixes prints as that day wherever the school is.
   const dateText = design.dateFixed
     ? formatIssuedDate(new Date(`${design.dateFixed}T12:00:00Z`), design.dateFormat, 'UTC')
     : formatIssuedDate(issuedAt, design.dateFormat, theSchool.timezone);
+  const fontBase = preview ? preview.fontBase : null;
+  // A free layout draws its own pieces; otherwise the design's choices are laid out.
+  const free = design.layout ? layoutStyles(design, fontBase) : null;
   const pages = students
-    .map((student) => certificatePage({ design, school: theSchool, assets, viewName, viewDescription, student, dateText }))
+    .map((student) =>
+      free
+        ? layoutPage({ design, assets, stacks: free.stacks, values: blankValues({ school: theSchool, viewName, viewDescription, student, dateText }) })
+        : certificatePage({ design, school: theSchool, assets, viewName, viewDescription, student, dateText }),
+    )
     .join('');
 
   return `<!DOCTYPE html>
@@ -255,7 +356,7 @@ function certificateTemplate({ design: rawDesign, school = {}, assets: rawAssets
 <head>
 <meta charset="utf-8" />
 <title>${escapeHtml(viewName)} — Certificates</title>
-<style>${styles(design, preview ? preview.fontBase : null)}</style>
+<style>${free ? free.css : styles(design, fontBase)}</style>
 </head>
 <body>
 ${pages}

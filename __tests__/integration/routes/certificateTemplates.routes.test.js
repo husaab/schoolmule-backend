@@ -11,6 +11,8 @@ const fs = require('fs');
 const path = require('path');
 const { getTestPool } = require('../setup/setupTestDB');
 const { authenticatedRequest } = require('../setup/integrationApp');
+const sharp = require('sharp');
+const supabase = require('../../../config/supabaseClient');
 const { DEFAULT_DESIGN } = require('../../../services/certificates/design');
 
 const SCHOOL = 'ALHAADIACADEMY';
@@ -33,6 +35,17 @@ async function create(name, design = NAVY, extra = {}) {
   const res = await admin('post', BASE).send({ name, design, ...extra });
   expect(res.status).toBe(201);
   return res.body;
+}
+
+/** A write needs the caller's school to have a school year: give the other school one. */
+async function otherSchoolYear() {
+  await pool.query(`INSERT INTO schools (school_code, name) VALUES ($1, 'Playground Academy') ON CONFLICT DO NOTHING`, [OTHER_SCHOOL]);
+  await pool.query(
+    `INSERT INTO school_years (school, school_id, label, start_date, end_date, is_active)
+     SELECT $1, school_id, '2025-2026', '2025-09-01', '2026-06-30', TRUE FROM schools WHERE school_code = $1
+     ON CONFLICT DO NOTHING`,
+    [OTHER_SCHOOL],
+  );
 }
 
 async function createView(overrides = {}) {
@@ -145,13 +158,7 @@ describe('templates', () => {
 
   it("never shows or changes another school's template", async () => {
     // A write needs the caller's school to have a school year.
-    await pool.query(`INSERT INTO schools (school_code, name) VALUES ($1, 'Playground Academy') ON CONFLICT DO NOTHING`, [OTHER_SCHOOL]);
-    await pool.query(
-      `INSERT INTO school_years (school, school_id, label, start_date, end_date, is_active)
-       SELECT $1, school_id, '2025-2026', '2025-09-01', '2026-06-30', TRUE FROM schools WHERE school_code = $1
-       ON CONFLICT DO NOTHING`,
-      [OTHER_SCHOOL],
-    );
+    await otherSchoolYear();
     const mine = await create('Mine');
     expect((await otherAdmin('get', BASE)).body.templates).toEqual([]);
     expect((await otherAdmin('get', `${BASE}/${mine.templateId}`)).status).toBe(404);
@@ -248,5 +255,68 @@ describe('the builder', () => {
     const after = await admin('post', `${BASE}/preview`).send({ paper: 'a4' });
     expect(after.body.design).toMatchObject({ color: '#14532d', frame: 'plain', paper: 'a4' });
     expect(after.body.page).toEqual({ width: 1123, height: 794 });
+  });
+});
+
+describe('free layout', () => {
+  beforeEach(() => supabase._reset());
+
+  it('turns a simple design into loose pieces without saving anything, and saves them when asked', async () => {
+    const res = await admin('post', `${BASE}/free-layout`).send({ design: { ...NAVY, title: 'Honour Roll' } });
+    expect(res.status).toBe(200);
+    const { design } = res.body;
+    expect(design.layout.orientation).toBe('landscape');
+    expect(design.layout.elements.length).toBeGreaterThan(8);
+    expect(design.layout.elements.map((e) => e.text)).toContain('Honour Roll');
+    expect((await admin('get', BASE)).body.templates).toEqual([]);
+
+    // Moved, restyled and turned portrait, then saved and read back the same.
+    const name = design.layout.elements.find((e) => e.text === '{student}');
+    Object.assign(name, { x: 5, y: 30, size: 6, color: '#14532d' });
+    design.layout.orientation = 'portrait';
+    const saved = await create('Free one', design);
+    expect(saved.design.layout.orientation).toBe('portrait');
+    expect(saved.design.layout.elements.find((e) => e.id === name.id)).toMatchObject({ x: 5, y: 30, size: 6, color: '#14532d' });
+    expect((await admin('get', `${BASE}/${saved.templateId}`)).body.design.layout).toEqual(saved.design.layout);
+
+    const preview = await admin('post', `${BASE}/preview`).send({ templateId: saved.templateId });
+    expect(preview.body.page).toEqual({ width: 816, height: 1056 });
+    expect(preview.body.html).toContain(`data-el="${name.id}"`);
+    expect(preview.body.html).toContain('Sample Student');
+
+    // Asking again for a design that already has a layout changes nothing.
+    const again = await admin('post', `${BASE}/free-layout`).send({ design: saved.design });
+    expect(again.body.design.layout).toEqual(saved.design.layout);
+    expect((await teacher('post', `${BASE}/free-layout`).send({ design: NAVY })).status).toBe(403);
+  });
+
+  it("keeps an uploaded picture as WebP in the school's own folder, and prints it only for that school", async () => {
+    const png = await sharp({ create: { width: 40, height: 20, channels: 4, background: '#062f6e' } }).png().toBuffer();
+    const res = await admin('post', `${BASE}/uploads`).attach('file', png, { filename: 'border.png', contentType: 'image/png' });
+    expect(res.status).toBe(201);
+    expect(res.body.path).toMatch(/^ALHAADIACADEMY\/certificates\/[0-9a-f-]{36}\.webp$/);
+    const [path, bytes, options] = supabase._mockStorage.upload.mock.calls.at(-1);
+    expect(path).toBe(res.body.path);
+    expect(options).toMatchObject({ contentType: 'image/webp', upsert: false });
+    expect((await sharp(bytes).metadata()).format).toBe('webp');
+
+    const layout = { orientation: 'landscape', elements: [{ id: 'art', type: 'image', x: 0, y: 0, w: 100, h: 100, source: 'upload', path: res.body.path, fit: 'cover' }] };
+    const mine = await admin('post', `${BASE}/preview`).send({ design: { ...NAVY, layout } });
+    expect(mine.body.html).toMatch(/data-el="art"[^>]*><img src="https:\/\/mock-signed-url\.com/);
+    // Another school naming this school's picture gets nothing printed.
+    await otherSchoolYear();
+    const theirs = await otherAdmin('post', `${BASE}/preview`).send({ design: { ...NAVY, layout } });
+    expect(theirs.status).toBe(200);
+    expect(theirs.body.html).not.toContain('<img');
+  });
+
+  it('refuses a file that is not a picture, and anyone who cannot design', async () => {
+    const notPicture = await admin('post', `${BASE}/uploads`).attach('file', Buffer.from('<svg onload=alert(1)>'), { filename: 'x.svg', contentType: 'image/svg+xml' });
+    expect(notPicture.status).toBe(400);
+    const fake = await admin('post', `${BASE}/uploads`).attach('file', Buffer.from('not really a png'), { filename: 'x.png', contentType: 'image/png' });
+    expect(fake.status).toBe(400);
+    expect(supabase._mockStorage.upload).not.toHaveBeenCalled();
+    const png = await sharp({ create: { width: 4, height: 4, channels: 3, background: '#fff' } }).png().toBuffer();
+    expect((await teacher('post', `${BASE}/uploads`).attach('file', png, { filename: 'a.png', contentType: 'image/png' })).status).toBe(403);
   });
 });
