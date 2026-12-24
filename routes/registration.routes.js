@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const controller = require('../controllers/registration.controller');
+const filesController = require('../controllers/registrationFiles.controller');
 const importController = require('../controllers/registrationImport.controller');
 const statusController = require('../controllers/registrationStatus.controller');
 const sheetsController = require('../controllers/googleSheets.controller');
@@ -45,6 +46,10 @@ router.get('/forms/:formId/submissions/:submissionId', ownSubmission, controller
 router.patch('/submissions/:submissionId/status', ownSubmission, controller.updateSubmission);
 router.patch('/submissions/:submissionId/answers', ownSubmission, controller.updateSubmissionAnswers);
 router.delete('/submissions/:submissionId', ownSubmission, controller.deleteSubmission);
+// A family's files: the response's own access rule guards every one.
+router.get('/submissions/:submissionId', ownSubmission, controller.getSubmission);
+router.get('/submissions/:submissionId/files.zip', ownSubmission, filesController.downloadAllFiles);
+router.get('/submissions/:submissionId/files/:fileId', ownSubmission, filesController.getFileLink);
 // The office takes a payment for a student whose family never sent the form: money needs `finance`, and the form must be theirs to open.
 router.post('/forms/:formId/office-payments', finance, ownForm, controller.recordOfficePayment);
 

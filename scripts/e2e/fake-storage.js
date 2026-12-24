@@ -7,6 +7,9 @@
  *   GET      /storage/v1/object/sign/<bucket>/<path>   fetch via signed URL
  *   GET      /storage/v1/object/(authenticated|public)/<bucket>/<path>, and /<bucket>/<path>
  *   DELETE   /storage/v1/object/<bucket>                remove { prefixes }
+ *   POST     /storage/v1/object/upload/sign/<bucket>/<path>   signed upload link; PUT to it uploads
+ *   POST|HEAD|PATCH /storage/v1/upload/resumable/sign[/<id>]  resumable (TUS) upload
+ * Set FAKE_STORAGE_FAIL_EVERY=n to drop every nth resumable chunk (tests retry).
  * Usage: node fake-storage.js <port> <root>
  */
 const http = require('http');
@@ -32,12 +35,56 @@ const mime = (f) => ({
   '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.mp3': 'audio/mpeg', '.wav': 'audio/wav',
 })[path.extname(f).toLowerCase()] || 'application/octet-stream';
 
+const TUS = '/storage/v1/upload/resumable/sign';
+const tusHeaders = {
+  'Access-Control-Allow-Origin': '*', 'Tus-Resumable': '1.0.0', 'Cache-Control': 'no-store',
+  'Access-Control-Allow-Headers': '*, authorization, x-signature, x-upsert, tus-resumable, upload-length, upload-metadata, upload-offset, content-type',
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, HEAD, DELETE, OPTIONS',
+  'Access-Control-Expose-Headers': 'Location, Upload-Offset, Upload-Length, Tus-Resumable',
+};
+const failEvery = Number(process.env.FAKE_STORAGE_FAIL_EVERY || 0);
+let chunks = 0;
+
+/** Resumable uploads: the object is written as it arrives, its length kept beside it. */
+async function tus(req, res, url) {
+  const done = (code, headers = {}) => { res.writeHead(code, { ...tusHeaders, ...headers }); res.end(); };
+  if (!req.headers['x-signature']) return done(403);
+  if (req.method === 'POST') {
+    const meta = Object.fromEntries((req.headers['upload-metadata'] || '').split(',').map((kv) => kv.trim().split(' ')).map(([k, v]) => [k, Buffer.from(v || '', 'base64').toString()]));
+    const key = `${meta.bucketName}/${meta.objectName}`;
+    const file = safe(key);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, await read(req));
+    fs.writeFileSync(`${file}.tus`, req.headers['upload-length']);
+    return done(201, { Location: `http://${req.headers.host}${TUS}/${Buffer.from(key).toString('base64url')}`, 'Upload-Offset': fs.statSync(file).size });
+  }
+  const file = safe(Buffer.from(url.pathname.slice(TUS.length + 1), 'base64url').toString());
+  if (!fs.existsSync(`${file}.tus`)) return done(404);
+  const length = fs.readFileSync(`${file}.tus`, 'utf8');
+  if (req.method === 'HEAD') return done(200, { 'Upload-Offset': fs.statSync(file).size, 'Upload-Length': length });
+  const body = await read(req);
+  chunks += 1;
+  if (failEvery && chunks % failEvery === 0) return done(500);
+  if (Number(req.headers['upload-offset']) !== fs.statSync(file).size) return done(409);
+  fs.appendFileSync(file, body);
+  return done(204, { 'Upload-Offset': fs.statSync(file).size });
+}
+
 http
   .createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
+    if (req.method === 'OPTIONS') { res.writeHead(200, tusHeaders); return res.end(); }
+    if (url.pathname.startsWith(TUS)) return tus(req, res, url);
     const p = url.pathname.replace(/^\/storage\/v1\/object\//, '');
-    if (req.method === 'OPTIONS') return json(res, 200, {});
     try {
+      if (p.startsWith('upload/sign/')) {
+        const key = p.slice('upload/sign/'.length);
+        if (req.method === 'POST') return json(res, 200, { url: `/object/upload/sign/${key}?token=fake-upload` });
+        const file = safe(key);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, await read(req));
+        return json(res, 200, { Key: key });
+      }
       if (p.startsWith('sign/') && req.method === 'POST') {
         const key = p.slice(5);
         const body = JSON.parse((await read(req)).toString() || '{}');

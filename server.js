@@ -136,6 +136,9 @@ app.use("/api/finance/families/import", express.json({ limit: "2mb" }));
 // unparsed. body-parser skips a body it has already read, so the global JSON
 // parser below leaves this one alone.
 app.use("/api/payments/stripe/webhook", express.raw({ type: "application/json", limit: "1mb" }));
+// A form response may name hundreds of uploaded files and carry a drawn
+// signature. The files themselves go straight to Storage, never through here.
+app.use("/api/registration/public", express.json({ limit: "1mb" }));
 const defaultJson = express.json();
 const jsonBodies = (req, res, next) => (req.path.startsWith("/api/report-templates") ? next() : defaultJson(req, res, next));
 app.use(jsonBodies);
@@ -299,6 +302,9 @@ if (require.main === module) {
   // Emails a school whose bell device stopped. Only where BELLS_WORKER=true
   // (Railway): a local backend uses the prod database.
   require("./services/bells/healthWorker").startWorker();
+  // Deletes form files whose response is gone or was never sent. Railway only
+  // (or FORM_FILES_WORKER=true): a local backend can't reach the storage.
+  require("./services/forms/cleanup").startWorker();
   // Pushes staff check-in reminders. Only where STAFF_CHECK_IN_REMINDERS=true
   // (Railway): a local backend uses the prod database.
   require("./services/staffCheckIn/reminderWorker").startWorker();

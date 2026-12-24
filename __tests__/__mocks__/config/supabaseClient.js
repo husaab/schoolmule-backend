@@ -5,6 +5,8 @@ const mockRemove = jest.fn().mockResolvedValue({ data: {}, error: null });
 const mockCreateSignedUrl = jest.fn().mockResolvedValue({ data: { signedUrl: 'https://mock-signed-url.com' }, error: null });
 const signedUrlsImpl = (paths) => Promise.resolve({ data: paths.map((p) => ({ path: p, signedUrl: `https://mock-signed-url.com/${p}`, error: null })), error: null });
 const mockCreateSignedUrls = jest.fn(signedUrlsImpl);
+const signedUploadImpl = (path) => Promise.resolve({ data: { path, token: 'upload-token', signedUrl: `https://mock-upload-url.com/${path}?token=upload-token` }, error: null });
+const mockCreateSignedUploadUrl = jest.fn(signedUploadImpl);
 const mockDownload = jest.fn().mockResolvedValue({ data: null, error: { message: 'Not configured' } });
 const mockCopy = jest.fn().mockResolvedValue({ data: { path: 'mock-copy-path' }, error: null });
 const mockGetPublicUrl = jest.fn().mockReturnValue({ data: { publicUrl: 'https://mock-public-url.com' } });
@@ -15,6 +17,7 @@ const mockBucket = {
   remove: mockRemove,
   createSignedUrl: mockCreateSignedUrl,
   createSignedUrls: mockCreateSignedUrls,
+  createSignedUploadUrl: mockCreateSignedUploadUrl,
   download: mockDownload,
   copy: mockCopy,
   getPublicUrl: mockGetPublicUrl,
@@ -31,6 +34,7 @@ const supabase = {
     mockRemove.mockReset().mockResolvedValue({ data: {}, error: null });
     mockCreateSignedUrl.mockReset().mockResolvedValue({ data: { signedUrl: 'https://mock-signed-url.com' }, error: null });
     mockCreateSignedUrls.mockReset().mockImplementation(signedUrlsImpl);
+    mockCreateSignedUploadUrl.mockReset().mockImplementation(signedUploadImpl);
     mockDownload.mockReset().mockResolvedValue({ data: null, error: { message: 'Not configured' } });
     mockCopy.mockReset().mockResolvedValue({ data: { path: 'mock-copy-path' }, error: null });
     mockGetPublicUrl.mockReset().mockReturnValue({ data: { publicUrl: 'https://mock-public-url.com' } });

@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const controller = require('../controllers/registrationPublic.controller');
+const filesController = require('../controllers/registrationFiles.controller');
 const { honeypotValidation } = require('../middleware/spamProtection');
 const rateLimit = require('express-rate-limit');
 
@@ -31,6 +32,19 @@ const paymentStartLimiter = rateLimit({
 });
 router.get('/payments/:token', paymentReadLimiter, controller.getPayment);
 router.post('/payments/:token/checkout', paymentStartLimiter, controller.startPayment);
+
+// Files on a form. No limit on how many a family adds, so these are far above
+// what a person does; the page waits and tries again on a 429.
+const uploadLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: 1500,
+  message: { status: 'failed', code: 'BUSY', message: 'Too many uploads from this network. Please try again later.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+router.post('/:schoolSlug/:formSlug/uploads', uploadLimiter, filesController.reserveUpload);
+router.post('/:schoolSlug/:formSlug/uploads/:fileId/complete', uploadLimiter, filesController.completeUpload);
+router.post('/:schoolSlug/:formSlug/uploads/:fileId/remove', uploadLimiter, filesController.removeUpload);
 
 // GET published form (public, no auth)
 router.get('/:schoolSlug/:formSlug', controller.getPublicForm);

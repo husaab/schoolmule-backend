@@ -2,7 +2,7 @@
 //
 // Works out what to write into a sheet tab we own a block of.
 //
-// Pure and dependency-free: given what is currently in the sheet and what
+// Pure: given what is currently in the sheet and what
 // should be there, it returns a list of writes. No Google calls, no database.
 // Every edge case a real sheet throws at us — a school re-sorting rows, adding
 // their own columns, pasting a row by hand — is therefore cheap to test.
@@ -18,6 +18,8 @@
 //
 // planReconcileGrid is the general planner (any ID-keyed rows under any
 // header rows); planReconcile is the registration-form adapter on top of it.
+
+const { answerCell } = require('../forms/answers');
 
 const FIXED_COLUMNS = ['Submission ID', 'Submitted', 'Status'];
 
@@ -40,15 +42,11 @@ function buildHeaderRow(fields) {
 
 /** One submission as a row of owned-column values. */
 function buildRow(submission, fields) {
-  const answers = submission.answers || {};
   return [
     submission.submission_id,
     formatDate(submission.submitted_at),
     submission.status_label || submission.status || '',
-    ...fields.map((f) => {
-      const v = answers[f.field_id];
-      return v === null || v === undefined ? '' : String(v);
-    }),
+    ...fields.map((f) => answerCell(f, submission)),
   ];
 }
 

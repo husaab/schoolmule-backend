@@ -7,6 +7,7 @@
 // with the same inputs, so what the admin approved in the preview is exactly
 // what the import writes — they cannot drift, because it is one function.
 
+const { answerText } = require('../forms/answers');
 const { buildCandidateIndex, addCandidate, resolveMatch } = require('./matching');
 
 /**
@@ -29,7 +30,8 @@ function mapAnswers(submission, mappings, target) {
 
   for (const m of mappings) {
     const key = keyOf(m);
-    const result = coerce(m, answers[m.field_id]);
+    // A tick list reads as its options: "Fall, Winter".
+    const result = coerce(m, Array.isArray(answers[m.field_id]) ? answerText(answers[m.field_id]) : answers[m.field_id]);
     if (result.ok) {
       if (result.value !== null) values[key] = result.value;
     } else {

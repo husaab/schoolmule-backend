@@ -23,6 +23,11 @@ const { normalizePaymentConfig, staffPaymentConfig, PaymentFieldError, formatCen
 const { paidWith } = require('../services/payments/emails');
 const taxSettings = require('../services/payments/taxSettings');
 const officePayments = require('../services/payments/officePayments');
+const formFileQueries = require('../queries/formFiles.queries');
+const formFilesCleanup = require('../services/forms/cleanup');
+const {
+  SERVER_WRITTEN, FIXED_TYPES, readTicks, ticksGiven, answersForClient, answerText, answerCell, csvSafe, changedSinceSigning,
+} = require('../services/forms/answers');
 
 // ─── Helpers ──────────────────────────────────────────────────────────
 
@@ -71,12 +76,22 @@ const PAYMENT_LABELS = {
   refunded: 'Refunded', waived: 'Waived', settled: 'Settled',
 };
 
+// A signature as staff see it: who, how, when, and what was changed since.
+const toSignature = (answers) => ({ signedAnswers, ...sig }) => ({ ...sig, changedAnswers: changedSinceSigning(signedAnswers, answers) });
+
 function toCamelSubmission(row, { finance = false } = {}) {
+  // Answers are sent as text, a tick list's options beside them in `choices`.
+  const { answers, choices } = answersForClient(row.answers);
   return {
     submissionId: row.submission_id,
     formId: row.form_id,
     school: row.school,
-    answers: row.answers,
+    answers,
+    choices,
+    files: row.files || [],
+    signatures: (row.signatures || []).map(toSignature(row.answers)),
+    answersEditedAt: row.answers_edited_at || null,
+    answersEditedByName: row.answers_edited_by_name || null,
     submittedAt: row.submitted_at,
     ipAddress: row.ip_address,
     status: row.status,
@@ -321,6 +336,8 @@ const deleteForm = async (req, res) => {
     if (rows[0].banner_image_path) {
       await supabase.storage.from('registration-forms').remove([rows[0].banner_image_path]);
     }
+    // The families' files went into the deletion queue with their rows.
+    await formFilesCleanup.drainSoon();
 
     return res.status(200).json({ status: 'success', message: 'Form deleted successfully' });
   } catch (error) {
@@ -430,7 +447,8 @@ const upsertFields = async (req, res) => {
       .filter((f) => f.field_type === 'payment')
       .flatMap((f) => (f.payment_config?.items || []).map((item) => item.taxRateId).filter(Boolean));
 
-    const validTypes = ['text', 'email', 'phone', 'date', 'select', 'radio', 'textarea', 'payment'];
+    const validTypes = ['text', 'email', 'phone', 'date', 'select', 'radio', 'textarea', 'payment', 'file', 'checkbox', 'signature'];
+    const existingById = new Map(existingFields.map((f) => [f.field_id, f]));
     const incomingIds = new Set();
 
     if (fields.filter((f) => f && f.fieldType === 'payment').length > 1) {
@@ -448,6 +466,18 @@ const upsertFields = async (req, res) => {
         await client.query('ROLLBACK');
         return res.status(400).json({ status: 'failed', message: 'Field label is required' });
       }
+      const existing = f.fieldId ? existingById.get(f.fieldId) : null;
+      if (existing && existing.field_type !== f.fieldType && (FIXED_TYPES.has(existing.field_type) || FIXED_TYPES.has(f.fieldType))) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ status: 'failed', message: `"${f.label.trim()}" can’t change its type. Delete it and add a new question.` });
+      }
+      if (f.fieldType === 'checkbox') {
+        // No options: one box. Otherwise a list, each option once.
+        const options = [...new Set((Array.isArray(f.options) ? f.options : []).map((o) => String(o).trim()).filter(Boolean))];
+        f.options = options.length > 0 ? options : null;
+      }
+      // An app version from before instructions existed doesn't send them: keep what is there.
+      const helpText = f.helpText === undefined ? existing?.help_text ?? null : String(f.helpText || '').trim().slice(0, 5000) || null;
       // A payment field's price list is checked and tidied here; it has no
       // options, and whether it must be paid comes from its required items.
       let paymentConfig = null;
@@ -475,6 +505,7 @@ const upsertFields = async (req, res) => {
           f.fieldId,
           formId,
           paymentConfig ? JSON.stringify(paymentConfig) : null,
+          helpText,
         ]);
         incomingIds.add(f.fieldId);
       } else {
@@ -488,6 +519,7 @@ const upsertFields = async (req, res) => {
           f.options ? JSON.stringify(f.options) : null,
           i,
           paymentConfig ? JSON.stringify(paymentConfig) : null,
+          helpText,
         ]);
       }
     }
@@ -511,6 +543,7 @@ const upsertFields = async (req, res) => {
         fieldType: ff.field_type,
         label: ff.label,
         placeholder: ff.placeholder,
+        helpText: ff.help_text,
         isRequired: ff.is_required,
         options: ff.options,
         payment: ff.field_type === 'payment' && ff.payment_config ? staffPaymentConfig(ff.payment_config, rates) : ff.payment_config,
@@ -616,7 +649,16 @@ const getSubmission = async (req, res) => {
     if (rows.length === 0) {
       return res.status(404).json({ status: 'failed', message: 'Submission not found' });
     }
-    return res.status(200).json({ status: 'success', data: toCamelSubmission(rows[0], { finance: isFinance(req) }) });
+    const data = toCamelSubmission(rows[0], { finance: isFinance(req) });
+    if (data.signatures.length > 0) {
+      // One open response also gets the drawing and the wording that was signed.
+      const { rows: records } = await db.query(formFileQueries.selectSignatureRecords, [submissionId, school]);
+      const byId = new Map(records.map((r) => [r.signature_id, r]));
+      data.signatures = data.signatures.map((s) => ({
+        ...s, drawing: byId.get(s.signatureId)?.drawing ?? null, wording: byId.get(s.signatureId)?.wording ?? null,
+      }));
+    }
+    return res.status(200).json({ status: 'success', data });
   } catch (error) {
     logger.error({ err: error }, 'Error fetching submission');
     return res.status(500).json({ status: 'failed', message: 'Error fetching submission' });
@@ -673,7 +715,18 @@ const updateSubmissionAnswers = async (req, res) => {
     // Validate required fields, allowed options, and strip unknown keys —
     // mirrors the public submit handler in registrationPublic.controller.js.
     const missingFields = [];
+    const stored = subRows[0].answers || {};
+    const ticks = {};
     for (const field of fields) {
+      // Files and signatures are the family's: staff neither add nor change them.
+      if (field.field_type === 'file' || field.field_type === 'signature') continue;
+      if (field.field_type === 'checkbox') {
+        const read = readTicks(field, answers[field.field_id], stored[field.field_id]);
+        if (read.error) return res.status(400).json({ status: 'failed', message: read.error });
+        ticks[field.field_id] = read.value;
+        if (field.is_required && !ticksGiven(field, read.value)) missingFields.push(field.label);
+        continue;
+      }
       if (field.is_required) {
         const answer = answers[field.field_id];
         if (answer === undefined || answer === null || String(answer).trim() === '') {
@@ -689,16 +742,25 @@ const updateSubmissionAnswers = async (req, res) => {
     }
 
     const sanitizedAnswers = {};
-    // The payment field's answer is written by the server from the charge; it is never edited here.
+    // The payment's, files' and signature's answers are written by the server; they are never edited here.
     for (const field of fields) {
-      if (field.field_type === 'payment' && subRows[0].answers && subRows[0].answers[field.field_id] !== undefined) {
-        sanitizedAnswers[field.field_id] = subRows[0].answers[field.field_id];
+      if (SERVER_WRITTEN.has(field.field_type) && stored[field.field_id] !== undefined) {
+        sanitizedAnswers[field.field_id] = stored[field.field_id];
       }
+    }
+    // On a signed response, answers to questions since taken off the form stay: they were signed too.
+    if (subRows[0].signatures) {
+      for (const [id, value] of Object.entries(stored)) {
+        if (!fieldMap.has(id)) sanitizedAnswers[id] = value;
+      }
+    }
+    for (const [id, value] of Object.entries(ticks)) {
+      if (value.length > 0) sanitizedAnswers[id] = value;
     }
     for (const [key, value] of Object.entries(answers)) {
       const field = fieldMap.get(key);
       if (!field) continue; // ignore unknown field IDs
-      if (field.field_type === 'payment') continue;
+      if (SERVER_WRITTEN.has(field.field_type) || field.field_type === 'checkbox') continue;
 
       const cleaned = String(value)
         .replace(/<[^>]*>/g, '') // strip HTML tags
@@ -720,10 +782,17 @@ const updateSubmissionAnswers = async (req, res) => {
       sanitizedAnswers[key] = cleaned;
     }
 
+    // Save pressed with nothing changed is not an edit.
+    const ids = new Set([...Object.keys(stored), ...Object.keys(sanitizedAnswers)]);
+    if ([...ids].every((id) => answerText(stored[id]) === answerText(sanitizedAnswers[id]))) {
+      return res.status(200).json({ status: 'success', data: toCamelSubmission(subRows[0], { finance: isFinance(req) }) });
+    }
+
     const { rows } = await db.query(registrationQueries.updateSubmissionAnswers, [
       JSON.stringify(sanitizedAnswers),
       submissionId,
       school,
+      req.user.userId,
     ]);
     if (rows.length === 0) {
       return res.status(404).json({ status: 'failed', message: 'Submission not found' });
@@ -762,6 +831,7 @@ const deleteSubmission = async (req, res) => {
     // The row stays in the sheet; the reconciler marks it (deleted) so the
     // school's notes on that family are not destroyed.
     await queueSheetSync(rows[0].form_id);
+    await formFilesCleanup.drainSoon();
     return res.status(200).json({ status: 'success', message: 'Submission deleted' });
   } catch (error) {
     logger.error({ err: error }, 'Error deleting submission');
@@ -832,7 +902,8 @@ const exportSubmissions = async (req, res) => {
         sub.status,
       ];
       fields.forEach(f => {
-        row.push(sub.answers[f.field_id] || '');
+        const cell = answerCell(f, sub);
+        row.push(f.field_type === 'file' || f.field_type === 'signature' ? csvSafe(cell) : cell);
       });
       if (hasPayment) {
         const pay = toSubmissionPayment(sub.payment, finance);

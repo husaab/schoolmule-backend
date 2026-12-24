@@ -14,6 +14,7 @@ const registrationPublicQueries = {
             'fieldType', ff.field_type,
             'label', ff.label,
             'placeholder', ff.placeholder,
+            'helpText', ff.help_text,
             'isRequired', ff.is_required,
             'options', ff.options,
             'payment', ff.payment_config,

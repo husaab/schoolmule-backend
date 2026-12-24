@@ -37,9 +37,9 @@ describe('studentFence', () => {
       expect(isStudentAllowed(path)).toBe(false);
     });
 
-    it('is a frozen allowlist of exactly the three student-safe prefixes', () => {
+    it('is a frozen allowlist of exactly the student-safe prefixes', () => {
       expect(Object.isFrozen(STUDENT_ALLOWED)).toBe(true);
-      expect([...STUDENT_ALLOWED]).toEqual(['/api/student', '/api/profile', '/api/observe/client-events', '/api/auth/apple/connect', '/api/auth/delete-user']);
+      expect([...STUDENT_ALLOWED]).toEqual(['/api/student', '/api/profile', '/api/tours', '/api/observe/client-events', '/api/auth/apple/connect', '/api/auth/delete-user']);
     });
   });
 

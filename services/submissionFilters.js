@@ -12,6 +12,9 @@
 // import resolved its scope with its own copy of this logic, the batch would
 // silently import a different set of rows than the admin sees on screen.
 
+const { SUBMISSION_ATTACHMENTS } = require('../queries/formFiles.queries');
+const { isTickList } = require('./forms/answers');
+
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // ─── Sorting ──────────────────────────────────────────────────────────
@@ -154,6 +157,10 @@ function parsePaymentState(query) {
   return raw === 'none' || Object.prototype.hasOwnProperty.call(PAYMENT_STATES, raw) ? raw : null;
 }
 
+// Filter values for a file or signature question.
+const GIVEN = '__given__';
+const MISSING = '__missing__';
+
 // Builds the WHERE body (excluding the leading "WHERE") for submissions queries.
 // form_id is always bound to $1 by the caller; this returns the remaining bind
 // values in order ($2, $3, ...). Used by the list, count, export, and import-scope
@@ -196,7 +203,26 @@ function buildSubmissionsWhere(fields, { status, dateFrom, dateTo, fieldFilters,
       .filter(v => v !== '');
     if (values.length === 0) continue;
 
-    if (field.field_type === 'select' || field.field_type === 'radio') {
+    if (isTickList(field)) {
+      // Any of the chosen options is ticked.
+      idx++; params.push(values);
+      conds.push(`answers->'${field.field_id}' ?| $${idx}::text[]`);
+    } else if (field.field_type === 'checkbox') {
+      // "No" is also a box nobody answered (a response from before the question was added).
+      const wants = [];
+      if (values.includes('Yes')) wants.push(`answers->>'${field.field_id}' = 'Yes'`);
+      if (values.includes('No')) wants.push(`COALESCE(answers->>'${field.field_id}', '') <> 'Yes'`);
+      if (wants.length > 0) conds.push(`(${wants.join(' OR ')})`);
+    } else if (field.field_type === 'file' || field.field_type === 'signature') {
+      // 'given' or 'missing'; anything else is text to look for in the file names or the signer's name.
+      const ors = values.map((v) => {
+        if (v === GIVEN) return `COALESCE(answers->>'${field.field_id}', '') <> ''`;
+        if (v === MISSING) return `COALESCE(answers->>'${field.field_id}', '') = ''`;
+        idx++; params.push(`%${v}%`);
+        return `answers->>'${field.field_id}' ILIKE $${idx}`;
+      });
+      conds.push(`(${ors.join(' OR ')})`);
+    } else if (field.field_type === 'select' || field.field_type === 'radio') {
       idx++; params.push(values);
       conds.push(`answers->>'${field.field_id}' = ANY($${idx}::text[])`);
     } else {
@@ -230,7 +256,9 @@ const SUBMISSION_SELECT = `*,
                             FROM charge_payments p
                            WHERE p.charge_id = c.charge_id AND p.kind IN ('card','cash','cheque','other') AND p.status = 'succeeded'
                            ORDER BY p.created_at DESC LIMIT 1))
-         FROM charges c WHERE c.submission_id = registration_form_submissions.submission_id) AS payment`;
+         FROM charges c WHERE c.submission_id = registration_form_submissions.submission_id) AS payment,
+      (SELECT COALESCE(NULLIF(TRIM(CONCAT(u.first_name, ' ', u.last_name)), ''), u.username, u.email) FROM users u
+        WHERE u.user_id = registration_form_submissions.answers_edited_by) AS answers_edited_by_name,${SUBMISSION_ATTACHMENTS('registration_form_submissions.submission_id')}`;
 
 /**
  * Composes a complete submissions query's WHERE and ORDER BY with one correctly

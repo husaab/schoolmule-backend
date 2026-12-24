@@ -1,3 +1,5 @@
+const { SUBMISSION_ATTACHMENTS } = require('./formFiles.queries');
+
 const registrationQueries = {
   // ─── Forms ────────────────────────────────────────────────────────────
 
@@ -27,6 +29,7 @@ const registrationQueries = {
             'fieldType', ff.field_type,
             'label', ff.label,
             'placeholder', ff.placeholder,
+            'helpText', ff.help_text,
             'isRequired', ff.is_required,
             'options', ff.options,
             'payment', ff.payment_config,
@@ -96,15 +99,15 @@ const registrationQueries = {
 
   updateField: `
     UPDATE registration_form_fields
-    SET field_type = $1, label = $2, placeholder = $3, is_required = $4, options = $5, sort_order = $6, payment_config = $9
+    SET field_type = $1, label = $2, placeholder = $3, is_required = $4, options = $5, sort_order = $6, payment_config = $9, help_text = $10
     WHERE field_id = $7 AND form_id = $8
     RETURNING *
   `,
 
   insertField: `
     INSERT INTO registration_form_fields
-      (form_id, field_type, label, placeholder, is_required, options, sort_order, payment_config)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      (form_id, field_type, label, placeholder, is_required, options, sort_order, payment_config, help_text)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
     RETURNING *
   `,
 
@@ -150,7 +153,9 @@ const registrationQueries = {
                             FROM charge_payments p
                            WHERE p.charge_id = c.charge_id AND p.kind IN ('card','cash','cheque','other') AND p.status = 'succeeded'
                            ORDER BY p.created_at DESC LIMIT 1))
-         FROM charges c WHERE c.submission_id = s.submission_id) AS payment
+         FROM charges c WHERE c.submission_id = s.submission_id) AS payment,
+      (SELECT COALESCE(NULLIF(TRIM(CONCAT(u.first_name, ' ', u.last_name)), ''), u.username, u.email) FROM users u
+        WHERE u.user_id = s.answers_edited_by) AS answers_edited_by_name,${SUBMISSION_ATTACHMENTS('s.submission_id')}
     FROM registration_form_submissions s
     JOIN registration_forms f ON s.form_id = f.form_id
     WHERE s.submission_id = $1 AND f.school = $2
@@ -193,7 +198,7 @@ const registrationQueries = {
   // belonging to their own school.
   updateSubmissionAnswers: `
     UPDATE registration_form_submissions s
-    SET answers = $1
+    SET answers = $1, answers_edited_at = NOW(), answers_edited_by = $4
     FROM registration_forms f
     WHERE s.submission_id = $2
       AND s.form_id = f.form_id

@@ -16,6 +16,9 @@ const { isTeachingStaffOfSchool } = require('../services/access/teaching');
 const { loadLiveFields, fieldsById, toField } = require('../services/customFields/fields');
 const { validateNewField, LIMITS, UUID_RE } = require('../services/customFields/values');
 
+/** A file or a signature stays on the response: neither can feed a student field. */
+const importable = (fields) => fields.filter((f) => f.field_type !== 'file' && f.field_type !== 'signature');
+
 const VALID_TARGETS = new Set(target.mappableFields.map(f => f.targetField));
 
 // Confirms the form exists and belongs to the caller's school. Every handler
@@ -54,7 +57,8 @@ const getMapping = async (req, res) => {
     const form = await loadForm(formId, school);
     if (!form) return res.status(404).json({ status: 'failed', message: 'Form not found' });
 
-    const { rows: fields } = await db.query(registrationQueries.selectFieldsByFormId, [formId]);
+    const { rows: allFields } = await db.query(registrationQueries.selectFieldsByFormId, [formId]);
+    const fields = importable(allFields);
     const { rows: saved } = await db.query(importQueries.selectMappingsByForm, [formId, school]);
     const customFields = await loadLiveFields(db, school);
 
@@ -115,7 +119,7 @@ const saveMapping = async (req, res) => {
   if (!form) return res.status(404).json({ status: 'failed', message: 'Form not found' });
 
   const { rows: fields } = await db.query(registrationQueries.selectFieldsByFormId, [formId]);
-  const fieldById = new Map(fields.map(f => [f.field_id, f]));
+  const fieldById = new Map(importable(fields).map(f => [f.field_id, f]));
 
   // Validate the whole set before writing any of it, so a bad row can't leave
   // a half-saved mapping behind.

@@ -9,6 +9,12 @@ const shopOrderView = require('../services/shop/orderView');
 const shopLifecycle = require('../services/shop/lifecycle');
 const { priceSelection, summaryAnswer, publicPaymentConfig, PaymentFieldError } = require('../services/payments/paymentField');
 const taxSettings = require('../services/payments/taxSettings');
+const formFileQueries = require('../queries/formFiles.queries');
+const { hashSecret } = require('./registrationFiles.controller');
+const fileStore = require('../services/forms/fileStore');
+const { ACCEPT } = require('../services/forms/fileTypes');
+const { readTicks, ticksGiven, signedAnswers } = require('../services/forms/answers');
+const { formWording, wordingHash, readSignature } = require('../services/forms/signatures');
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -86,6 +92,7 @@ const getPublicForm = async (req, res) => {
     form.fields = form.fields.map(publicField(hasPayment ? await taxSettings.ratesById(schoolCode) : null));
     const pay = hasPayment ? await charges.availability(schoolCode) : { online: false, client: null };
     const { online } = pay;
+    const has = (type) => form.fields.some((f) => f.fieldType === type);
 
     // Build banner image URL if it exists
     let bannerImageUrl = null;
@@ -103,6 +110,11 @@ const getPublicForm = async (req, res) => {
         schoolSlug,
         // Whether the family can pay by card right now (a payment field only).
         // testMode lets the page check its Stripe.js key is for the same mode before showing Stripe's form inside it.
+        // For a file question: the largest file, and the kinds taken.
+        uploads: has('file') ? { maxBytes: fileStore.maxBytes(), accept: ACCEPT } : null,
+        // For a signature: which wording this page shows. It comes back with the
+        // answers, so nobody signs words they never saw.
+        wordingVersion: has('signature') ? wordingHash(formWording({ ...form, schoolName })) : null,
         payments: hasPayment ? { online, currency: 'cad', testMode: pay.client ? !pay.client.livemode : null } : null,
       },
     });
@@ -130,6 +142,56 @@ const getChildren = async (req, res) => {
     return res.status(500).json({ status: 'failed', message: 'Error loading your children' });
   }
 };
+
+/** A form that can't be sent as it is: the answer to give, thrown to leave the transaction. */
+class SubmitError extends Error {
+  constructor(status, code, message, data) {
+    super(message);
+    Object.assign(this, { status, code, data });
+  }
+}
+
+const isUuid = (v) => typeof v === 'string' && UUID_RE.test(v);
+
+/** The files named for one file question: [{ fileId, secret }], each once. Anything else (an old app's text) is no file. */
+const namedFiles = (raw) => {
+  const seen = new Set();
+  return (Array.isArray(raw) ? raw : []).filter((f) => {
+    if (!f || !isUuid(f.fileId) || typeof f.secret !== 'string' || seen.has(f.fileId.toLowerCase())) return false;
+    seen.add(f.fileId.toLowerCase());
+    return true;
+  });
+};
+
+/**
+ * Looks up the files a response names and locks them. Every one must be on
+ * this form, for its question, uploaded and checked, sent with its own secret
+ * and not on a response yet. Writes their names into `answers`.
+ */
+async function takeFiles(client, form, wanted, answers) {
+  const named = wanted.flatMap(({ field, files }) => files.map((f) => ({ fieldId: field.field_id, fileId: f.fileId.toLowerCase(), hash: hashSecret(f.secret) })));
+  if (named.length === 0) return [];
+  const { rows } = await client.query(formFileQueries.selectNamed, [
+    named.map((f) => f.fileId), named.map((f) => f.fieldId), named.map((f) => f.hash), form.form_id,
+  ]);
+  const byId = new Map(rows.map((r) => [r.file_id, r]));
+  const sent = rows.find((r) => r.submission_id);
+  if (sent) {
+    // The first try got through and only its answer was lost on the way back.
+    const { rows: [charge] } = await client.query(formFileQueries.selectPayToken, [sent.submission_id]);
+    throw new SubmitError(409, 'ALREADY_SENT', 'This form was already received. You don’t need to send it again.', {
+      payPath: charge ? `/pay/${charge.public_token}` : null,
+    });
+  }
+  const gone = named.filter((f) => byId.get(f.fileId)?.status !== 'uploaded').map((f) => f.fileId);
+  if (gone.length > 0) {
+    throw new SubmitError(409, 'FILES_GONE', 'Some files didn’t come through. Add them again, then submit.', { fileIds: gone });
+  }
+  for (const { field, files } of wanted) {
+    if (files.length > 0) answers[field.field_id] = files.map((f) => byId.get(f.fileId.toLowerCase()).file_name).join(', ');
+  }
+  return named.map((f) => f.fileId);
+}
 
 /**
  * POST /api/registration/public/:schoolSlug/:formSlug/submit
@@ -163,7 +225,30 @@ const submitForm = async (req, res) => {
     // Validate required fields
     const { rows: fields } = await db.query(queries.selectFormFieldsForValidation, [form.form_id]);
     const missingFields = [];
+    const ticks = {};
+    const files = [];
+    const signatures = [];
     for (const field of fields) {
+      if (field.field_type === 'checkbox') {
+        const read = readTicks(field, answers[field.field_id]);
+        if (read.error) return res.status(400).json({ status: 'failed', message: read.error });
+        if (read.value.length > 0) ticks[field.field_id] = read.value;
+        if (field.is_required && !ticksGiven(field, read.value)) missingFields.push(field.label);
+        continue;
+      }
+      if (field.field_type === 'file') {
+        const named = namedFiles(answers[field.field_id]);
+        files.push({ field, files: named });
+        if (field.is_required && named.length === 0) missingFields.push(field.label);
+        continue;
+      }
+      if (field.field_type === 'signature') {
+        const read = readSignature(answers[field.field_id]);
+        if (read.error) return res.status(400).json({ status: 'failed', message: read.error });
+        if (read.value) signatures.push({ field, ...read.value });
+        else if (field.is_required) missingFields.push(field.label);
+        continue;
+      }
       if (field.is_required && field.field_type !== 'payment') {
         const answer = answers[field.field_id];
         if (answer === undefined || answer === null || String(answer).trim() === '') {
@@ -181,8 +266,23 @@ const submitForm = async (req, res) => {
 
     // Sanitize answers — only keep answers for known field IDs, strip HTML, trim.
     // The payment field's answer is written below from the prices, never taken as sent.
-    const fieldIds = new Set(fields.filter((f) => f.field_type !== 'payment').map(f => f.field_id));
-    const sanitizedAnswers = {};
+    const fieldIds = new Set(fields.filter((f) => !['payment', 'file', 'signature', 'checkbox'].includes(f.field_type)).map(f => f.field_id));
+    const sanitizedAnswers = { ...ticks };
+    for (const s of signatures) sanitizedAnswers[s.field.field_id] = `Signed by ${s.name}`;
+
+    // Signed words must be the words on the page: a form the school changed
+    // while it was open is shown again before it can be signed.
+    let wording = null;
+    if (signatures.length > 0) {
+      const publicForm = toCamelForm(form);
+      const rates = publicForm.fields.some((f) => f.fieldType === 'payment') ? await taxSettings.ratesById(schoolCode) : null;
+      wording = formWording({ ...publicForm, fields: publicForm.fields.map(publicField(rates)), schoolName: schoolRows[0].name });
+      if (req.body.wordingVersion !== wordingHash(wording)) {
+        return res.status(409).json({
+          status: 'failed', code: 'FORM_CHANGED', message: 'The school changed this form while you had it open. Read it again, then sign and submit.',
+        });
+      }
+    }
     for (const [key, value] of Object.entries(answers)) {
       if (fieldIds.has(key)) {
         sanitizedAnswers[key] = String(value)
@@ -252,6 +352,7 @@ const submitForm = async (req, res) => {
     let charge = null;
     try {
       await client.query('BEGIN');
+      const fileIds = await takeFiles(client, form, files, sanitizedAnswers);
       ({ rows } = await client.query(queries.insertSubmission, [
         form.form_id,
         schoolCode,
@@ -260,6 +361,20 @@ const submitForm = async (req, res) => {
         studentId,
         parent ? parent.userId : null,
       ]));
+      const submissionId = rows[0].submission_id;
+      if (fileIds.length > 0) {
+        const { rowCount } = await client.query(formFileQueries.claim, [submissionId, fileIds]);
+        if (rowCount !== fileIds.length) throw new Error('A form’s files changed while it was being saved');
+      }
+      if (signatures.length > 0) {
+        const covered = JSON.stringify(signedAnswers(fields, sanitizedAnswers));
+        for (const s of signatures) {
+          await client.query(formFileQueries.insertSignature, [
+            schoolCode, submissionId, s.field.field_id, s.field.label, s.name, s.method, s.drawing ? JSON.stringify(s.drawing) : null,
+            JSON.stringify(wording), wordingHash(wording), covered, ipAddress,
+          ]);
+        }
+      }
       if (priced && priced.totalCents > 0) {
         charge = await charges.createForSubmission(client, {
           school: schoolCode,
@@ -323,7 +438,10 @@ const submitForm = async (req, res) => {
       data: { submissionId: rows[0].submission_id, payment },
     });
   } catch (error) {
-    logger.error('Error submitting form:', error);
+    if (error instanceof SubmitError) {
+      return res.status(error.status).json({ status: 'failed', code: error.code, message: error.message, data: error.data });
+    }
+    logger.error({ err: error }, 'Error submitting form');
     return res.status(500).json({ status: 'failed', message: 'Error submitting form' });
   }
 };

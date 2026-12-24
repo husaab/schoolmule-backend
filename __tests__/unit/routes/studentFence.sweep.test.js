@@ -51,6 +51,9 @@ const UNFENCED_ROUTES = [
   'POST /api/email/contact',                                      // public contact form
   'GET /api/registration/public/:schoolSlug/:formSlug',           // public registration form
   'POST /api/registration/public/:schoolSlug/:formSlug/submit',   // public registration form
+  'POST /api/registration/public/:schoolSlug/:formSlug/uploads',  // a family's file for one question: a signed upload link, rate limited
+  'POST /api/registration/public/:schoolSlug/:formSlug/uploads/:fileId/complete', // that file arrived (its own secret), rate limited
+  'POST /api/registration/public/:schoolSlug/:formSlug/uploads/:fileId/remove', // take that file off again (its own secret), rate limited
   'GET /api/registration/public/:schoolSlug/:formSlug/children', // a signed-in parent's children (checks a PARENT token itself), rate limited
   'GET /api/registration/public/payments/:token',                 // a family's payment link (the token is the secret), rate limited
   'POST /api/registration/public/payments/:token/checkout',       // a family's payment link: open Stripe's page, rate limited
@@ -65,7 +68,7 @@ const UNFENCED_ROUTES = [
 ];
 
 // server.js mounts on an /api path that are not routers.
-const NON_ROUTER_MOUNTS = ['/api/finance/families/import', '/api/payments/stripe/webhook']; // larger JSON body limit; Stripe's raw body
+const NON_ROUTER_MOUNTS = ['/api/finance/families/import', '/api/registration/public', '/api/payments/stripe/webhook']; // larger JSON body limits; Stripe's raw body
 // Path-less app.use(...) calls in server.js (global middleware, not routes).
 const GLOBAL_MIDDLEWARE = [
   'realClientIp', 'cors(corsOptions)', 'jsonBodies', 'globalLimiter', 'httpLogger', 'alertRequestCounter',
