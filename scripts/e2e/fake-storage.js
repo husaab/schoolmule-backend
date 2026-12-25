@@ -9,6 +9,9 @@
  *   DELETE   /storage/v1/object/<bucket>                remove { prefixes }
  *   POST     /storage/v1/object/upload/sign/<bucket>/<path>   signed upload link; PUT to it uploads
  *   POST|HEAD|PATCH /storage/v1/upload/resumable/sign[/<id>]  resumable (TUS) upload
+ *   GET      /storage/v1/bucket/<bucket>                is the bucket there (every one is, unless FAKE_STORAGE_NO_BUCKET names it)
+ * As the real one: an upload link can't overwrite an object, and an upload's
+ * cache time (metadata.cacheControl or the Cache-Control header) comes back on reads.
  * Set FAKE_STORAGE_FAIL_EVERY=n to drop every nth resumable chunk (tests retry).
  * Usage: node fake-storage.js <port> <root>
  */
@@ -33,7 +36,13 @@ const read = (req) =>
   });
 const mime = (f) => ({
   '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.mp3': 'audio/mpeg', '.wav': 'audio/wav',
+  '.webp': 'image/webp', '.gif': 'image/gif', '.heic': 'image/heic', '.heif': 'image/heif',
 })[path.extname(f).toLowerCase()] || 'application/octet-stream';
+
+const isStored = (file) => fs.existsSync(file) && !fs.existsSync(`${file}.tus`);
+const keepCache = (file, value) => { if (value) fs.writeFileSync(`${file}.cache`, value); };
+const cacheOf = (file) => (fs.existsSync(`${file}.cache`) ? fs.readFileSync(`${file}.cache`, 'utf8') : 'no-cache');
+const taken = (res) => json(res, 400, { statusCode: '409', error: 'Duplicate', message: 'The resource already exists' });
 
 const TUS = '/storage/v1/upload/resumable/sign';
 const tusHeaders = {
@@ -53,9 +62,12 @@ async function tus(req, res, url) {
     const meta = Object.fromEntries((req.headers['upload-metadata'] || '').split(',').map((kv) => kv.trim().split(' ')).map(([k, v]) => [k, Buffer.from(v || '', 'base64').toString()]));
     const key = `${meta.bucketName}/${meta.objectName}`;
     const file = safe(key);
+    if (isStored(file)) return done(409);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, await read(req));
-    fs.writeFileSync(`${file}.tus`, req.headers['upload-length']);
+    if (fs.statSync(file).size < Number(req.headers['upload-length'])) fs.writeFileSync(`${file}.tus`, req.headers['upload-length']);
+    else fs.rmSync(`${file}.tus`, { force: true });
+    keepCache(file, meta.cacheControl && `max-age=${meta.cacheControl}`);
     return done(201, { Location: `http://${req.headers.host}${TUS}/${Buffer.from(key).toString('base64url')}`, 'Upload-Offset': fs.statSync(file).size });
   }
   const file = safe(Buffer.from(url.pathname.slice(TUS.length + 1), 'base64url').toString());
@@ -67,7 +79,9 @@ async function tus(req, res, url) {
   if (failEvery && chunks % failEvery === 0) return done(500);
   if (Number(req.headers['upload-offset']) !== fs.statSync(file).size) return done(409);
   fs.appendFileSync(file, body);
-  return done(204, { 'Upload-Offset': fs.statSync(file).size });
+  const size = fs.statSync(file).size;
+  if (size >= Number(length)) fs.rmSync(`${file}.tus`);
+  return done(204, { 'Upload-Offset': size });
 }
 
 http
@@ -75,14 +89,21 @@ http
     const url = new URL(req.url, 'http://x');
     if (req.method === 'OPTIONS') { res.writeHead(200, tusHeaders); return res.end(); }
     if (url.pathname.startsWith(TUS)) return tus(req, res, url);
+    if (url.pathname.startsWith('/storage/v1/bucket/')) {
+      const id = url.pathname.split('/').pop();
+      return id === process.env.FAKE_STORAGE_NO_BUCKET ? json(res, 404, { statusCode: '404', error: 'Bucket not found', message: 'Bucket not found' }) : json(res, 200, { id, name: id, public: false });
+    }
     const p = url.pathname.replace(/^\/storage\/v1\/object\//, '');
     try {
       if (p.startsWith('upload/sign/')) {
         const key = p.slice('upload/sign/'.length);
-        if (req.method === 'POST') return json(res, 200, { url: `/object/upload/sign/${key}?token=fake-upload` });
         const file = safe(key);
+        if (isStored(file)) return taken(res);
+        if (req.method === 'POST') return json(res, 200, { url: `/object/upload/sign/${key}?token=fake-upload` });
         fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.writeFileSync(file, await read(req));
+        fs.rmSync(`${file}.tus`, { force: true });
+        keepCache(file, req.headers['cache-control']);
         return json(res, 200, { Key: key });
       }
       if (p.startsWith('sign/') && req.method === 'POST') {
@@ -96,11 +117,11 @@ http
       if (req.method === 'GET') {
         const key = p.replace(/^(sign|authenticated|public)\//, '');
         const file = safe(key);
-        if (!fs.existsSync(file)) return json(res, 404, { statusCode: '404', error: 'not_found', message: 'Object not found' });
+        if (!isStored(file)) return json(res, 404, { statusCode: '404', error: 'not_found', message: 'Object not found' });
         // Ranges, as the real storage answers them: an audio element seeks with them.
         const size = fs.statSync(file).size;
         const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
-        const head = { 'Content-Type': mime(file), 'Access-Control-Allow-Origin': '*', 'Accept-Ranges': 'bytes' };
+        const head = { 'Content-Type': mime(file), 'Access-Control-Allow-Origin': '*', 'Accept-Ranges': 'bytes', 'Cache-Control': cacheOf(file) };
         if (range && (range[1] || range[2])) {
           const start = range[1] ? Number(range[1]) : size - Number(range[2]);
           const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
@@ -120,7 +141,7 @@ http
       if (req.method === 'DELETE') {
         const bucket = p.split('/')[0];
         const body = JSON.parse((await read(req)).toString() || '{}');
-        for (const k of body.prefixes || []) fs.rmSync(safe(`${bucket}/${k}`), { force: true });
+        for (const k of body.prefixes || []) for (const end of ['', '.tus', '.cache']) fs.rmSync(safe(`${bucket}/${k}${end}`), { force: true });
         return json(res, 200, (body.prefixes || []).map((k) => ({ name: k })));
       }
       json(res, 404, { message: 'unsupported' });

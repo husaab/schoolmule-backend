@@ -191,7 +191,7 @@ describe('POST /api/admin/users/:id/impersonate', () => {
       mockHappyPath(teacherRow());
       const res = await post(TEST_TEACHER_USER_ID);
       expect(res.body.data).toMatchObject({
-        permissions: ['report_cards', 'students', 'analytics', 'attendance.daily'].sort((a, b) => KEYS.indexOf(a) - KEYS.indexOf(b)),
+        permissions: ['report_cards', 'students', 'analytics', 'attendance.daily', 'media'].sort((a, b) => KEYS.indexOf(a) - KEYS.indexOf(b)),
         isFullAdmin: false,
         accessRole: null,
         teachesClasses: true,

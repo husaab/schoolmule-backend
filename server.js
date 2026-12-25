@@ -85,6 +85,7 @@ const reportTemplateRoutes = require("./routes/reportTemplates.routes");
 const certificateTemplateRoutes = require("./routes/certificateTemplates.routes");
 const bellsRoutes = require("./routes/bells.routes");
 const staffCheckInRoutes = require("./routes/staffCheckIn.routes");
+const mediaLibraryRoutes = require("./routes/mediaLibrary.routes");
 const bellsDeviceRoutes = require("./routes/bellsDevice.routes");
 const requirePlatformOwner = require("./middleware/requirePlatformOwner");
 
@@ -205,6 +206,8 @@ app.use("/api/ai-usage", aiUsageRoutes);
 app.use("/api/bells", bellsRoutes);
 // Staff check-in belongs to no school year: a teacher with last year picked still checks in today.
 app.use("/api/staff-check-in", staffCheckInRoutes);
+// The Media Library belongs to no school year: its folders stay when the year changes.
+app.use("/api/media-library", mediaLibraryRoutes);
 // Muley. A question about a past school year is a POST, which
 // resolveSchoolYear refuses for most staff: the assistant resolves the year
 // itself and its tools still go through the year rules of the routes they call.
@@ -305,6 +308,8 @@ if (require.main === module) {
   // Deletes form files whose response is gone or was never sent. Railway only
   // (or FORM_FILES_WORKER=true): a local backend can't reach the storage.
   require("./services/forms/cleanup").startWorker();
+  // Empties old trash and erases deleted Media Library files. Railway only (or MEDIA_LIBRARY_WORKER=true).
+  require("./services/media/cleanup").startWorker();
   // Pushes staff check-in reminders. Only where STAFF_CHECK_IN_REMINDERS=true
   // (Railway): a local backend uses the prod database.
   require("./services/staffCheckIn/reminderWorker").startWorker();

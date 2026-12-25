@@ -8,10 +8,13 @@ const schools = require('../services/schools/schools');
 const logos = require('../services/schools/logo');
 const admins = require('../services/schools/admins');
 
+const mediaSettings = require('../services/media/settings');
+const { MediaError } = require('../services/media/common');
+
 const { SchoolError } = schools;
 
 const fail = (res, err, what) => {
-  if (err instanceof SchoolError) {
+  if (err instanceof SchoolError || err instanceof MediaError) {
     return res.status(err.status).json({ status: 'failed', code: err.code, message: err.message });
   }
   logger.error({ err }, `Observe schools: ${what} failed`);
@@ -33,9 +36,29 @@ const record = (req, school, action, summary, extra = {}) => audit.record({
 // GET /api/observe/schools
 const listSchools = async (req, res) => {
   try {
-    return res.json({ status: 'success', data: await schools.listSchools() });
+    const [list, media] = await Promise.all([schools.listSchools(), mediaSettings.forObserve()]);
+    // null until media_library_migration.sql is applied: the page leaves the section out.
+    return res.json({ status: 'success', data: list.map((s) => ({ ...s, mediaLibrary: media && (media.get(s.code) ?? mediaSettings.OBSERVE_OFF) })) });
   } catch (err) {
     return fail(res, err, 'load the schools');
+  }
+};
+
+// PATCH /api/observe/schools/:code/media-library { enabled?, limitGb? }
+const setMediaLibrary = async (req, res) => {
+  const { enabled, limitGb } = req.body ?? {};
+  try {
+    const school = await schools.getSchool(req.params.code);
+    const { before, after } = await mediaSettings.change(school.code, { enabled, limitGb });
+    const gb = (bytes) => Math.round((bytes / 1024 ** 3) * 10) / 10;
+    const changes = [];
+    if (before.enabled !== after.enabled) changes.push({ key: 'enabled', label: 'On', before: before.enabled, after: after.enabled });
+    if (before.limitBytes !== after.limitBytes) changes.push({ key: 'limit', label: 'Limit (GB)', before: gb(before.limitBytes), after: gb(after.limitBytes) });
+    if (changes.length) await record(req, school.code, 'school.media_library', 'Media Library changed from Observe', { changes });
+    const all = await mediaSettings.forObserve();
+    return res.json({ status: 'success', data: all.get(school.code) });
+  } catch (err) {
+    return fail(res, err, 'change the Media Library');
   }
 };
 
@@ -195,6 +218,7 @@ const listDirectory = async (req, res) => {
 
 module.exports = {
   listSchools,
+  setMediaLibrary,
   createSchool,
   updateSchool,
   moveSchool,

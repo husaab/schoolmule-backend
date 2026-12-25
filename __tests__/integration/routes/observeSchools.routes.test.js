@@ -268,6 +268,31 @@ describe('Integration: schools onboarding', () => {
     });
   });
 
+  describe('Media Library switch', () => {
+    const patch = (body, who = owner) => as(who, 'patch', '/api/observe/schools/ALHAADIACADEMY/media-library').send(body);
+    const listed = async () => (await as(owner, 'get', '/api/observe/schools')).body.data.find((s) => s.code === 'ALHAADIACADEMY').mediaLibrary;
+
+    it('is off until the owner turns it on, and the change is recorded', async () => {
+      expect(await listed()).toMatchObject({ enabled: false, limitBytes: 50 * 1024 ** 3, usedBytes: 0, downloadsThisMonth: 0 });
+      const res = await patch({ enabled: true, limitGb: 80 });
+      expect(res.status).toBe(200);
+      expect(res.body.data).toMatchObject({ enabled: true, limitBytes: 80 * 1024 ** 3 });
+      expect((await patch({ enabled: false })).body.data).toMatchObject({ enabled: false, limitBytes: 80 * 1024 ** 3 });
+      const { rows } = await pool.query("SELECT count(*)::int AS n FROM audit_log WHERE action = 'school.media_library'");
+      expect(rows[0].n).toBe(2);
+    });
+
+    it('refuses anyone else, bad limits, and turning it on without the bucket', async () => {
+      expect([403, 404]).toContain((await patch({ enabled: true }, schoolAdmin)).status);
+      for (const body of [{ limitGb: 0 }, { limitGb: '50' }, { enabled: 'yes' }]) expect((await patch(body)).status).toBe(400);
+      supabase.storage.getBucket.mockResolvedValue({ data: null, error: { message: 'Bucket not found', statusCode: '404' } });
+      const res = await patch({ enabled: true });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('NO_BUCKET');
+      expect((await listed()).enabled).toBe(false);
+    });
+  });
+
   describe('Settings → password', () => {
     const put = (body, claims = {}) => authenticatedRequest('put', `/api/users/${ADMIN_ID}/password`, { ...schoolAdmin, ...claims }).send(body);
 

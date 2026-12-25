@@ -68,6 +68,14 @@ const PERMISSIONS = [
     description: 'Announce to the whole school, a grade, any class or a custom audience, and edit or remove any announcement.',
   },
   {
+    key: 'media', group: 'communication', label: 'Media Library',
+    description: "Open the school's shared photo and file library, add files and folders, and edit or delete what they added. Everyone with this sees every folder.",
+  },
+  {
+    key: 'media.manage', group: 'communication', label: 'Manage the Media Library',
+    description: "Edit, move, pin and delete anyone's files and folders in the Media Library, and empty its trash. Needs Media Library too.",
+  },
+  {
     key: 'forms', group: 'operations', label: 'Forms',
     description: 'Every form, including registration, all submissions, statuses, imports and linked sheets. Anyone can still build their own forms.',
   },
@@ -102,12 +110,12 @@ const KEY_SET = new Set(KEYS);
 
 const ADMIN_DEFAULT = Object.freeze([...KEYS]);
 // Today's teacher access, made explicit. Their own classes come on top.
-const TEACHER_DEFAULT = Object.freeze(['analytics', 'report_cards', 'students', 'attendance.daily']); // catalog order
+const TEACHER_DEFAULT = Object.freeze(['analytics', 'report_cards', 'students', 'attendance.daily', 'media']); // catalog order
 // "Start from" template in the roles editor; not seeded. `shop.handout` is
 // for someone who only hands orders out (`shop` already covers it), so no
 // default holds it: only full admins, who hold every key.
 const OFFICE_STAFF_PRESET = Object.freeze(
-  KEYS.filter((k) => !['classes.all', 'classes.manage', 'analytics', 'finance', 'shop.handout'].includes(k)),
+  KEYS.filter((k) => !['classes.all', 'classes.manage', 'analytics', 'finance', 'shop.handout', 'media.manage'].includes(k)),
 );
 
 // A custom role can't take a built-in's name, so the Users page never shows
@@ -137,7 +145,7 @@ const catalogForApi = () => ({
     },
     {
       id: 'teacher', name: 'Teacher', builtIn: true, permissions: [...TEACHER_DEFAULT],
-      description: 'Their own classes, plus students, analytics, report cards and general attendance.',
+      description: 'Their own classes, plus students, analytics, report cards, general attendance and the Media Library.',
     },
   ],
 });

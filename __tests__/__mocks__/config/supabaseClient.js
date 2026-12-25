@@ -12,6 +12,8 @@ const mockCopy = jest.fn().mockResolvedValue({ data: { path: 'mock-copy-path' },
 const mockGetPublicUrl = jest.fn().mockReturnValue({ data: { publicUrl: 'https://mock-public-url.com' } });
 const mockList = jest.fn().mockResolvedValue({ data: [], error: null });
 
+const mockGetBucket = jest.fn(async (id) => ({ data: { id }, error: null }));
+
 const mockBucket = {
   upload: mockUpload,
   remove: mockRemove,
@@ -27,6 +29,7 @@ const mockBucket = {
 const supabase = {
   storage: {
     from: jest.fn().mockReturnValue(mockBucket),
+    getBucket: mockGetBucket,
   },
   _mockStorage: mockBucket,
   _reset() {
@@ -39,6 +42,7 @@ const supabase = {
     mockCopy.mockReset().mockResolvedValue({ data: { path: 'mock-copy-path' }, error: null });
     mockGetPublicUrl.mockReset().mockReturnValue({ data: { publicUrl: 'https://mock-public-url.com' } });
     mockList.mockReset().mockResolvedValue({ data: [], error: null });
+    mockGetBucket.mockReset().mockImplementation(async (id) => ({ data: { id }, error: null }));
     this.storage.from.mockReturnValue(mockBucket);
   },
 };
