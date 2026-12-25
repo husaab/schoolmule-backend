@@ -164,6 +164,7 @@ const ALL_TABLES = [
   'student_assessments',
   'class_attendance',
   'general_attendance',
+  'attendance_reasons',
   'parent_students',
   'staff',
   'staff_directory_settings',

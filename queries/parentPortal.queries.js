@@ -45,16 +45,18 @@ const parentPortalQueries = {
   /**
    * Day-by-day general attendance for one student in a date range.
    * Status enum: 'PRESENT' | 'LATE' | 'ABSENT' (present = PRESENT or LATE,
-   * matching the analytics attendance convention).
+   * matching the analytics attendance convention). The staff note on a mark
+   * (general_attendance.note) is never selected here: families don't see it.
    * Params: student_id, school, range_start (date), range_end (date)
    */
   selectStudentAttendanceRange: `
-    SELECT attendance_date, status
-    FROM general_attendance
-    WHERE student_id = $1
-      AND school = $2
-      AND attendance_date BETWEEN $3 AND $4
-    ORDER BY attendance_date
+    SELECT ga.attendance_date, ga.status, r.label AS reason, r.excused
+    FROM general_attendance ga
+    LEFT JOIN attendance_reasons r ON r.reason_id = ga.reason_id
+    WHERE ga.student_id = $1
+      AND ga.school = $2
+      AND ga.attendance_date BETWEEN $3 AND $4
+    ORDER BY ga.attendance_date
   `,
 
   /**

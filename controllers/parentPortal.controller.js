@@ -292,7 +292,7 @@ const getStudentAttendance = async (req, res) => {
         from,
         to,
         summary: { presentDays, lateDays, absentDays, totalDays, pct },
-        days: rows.map((r) => ({ date: r.attendance_date, status: r.status })),
+        days: rows.map((r) => ({ date: r.attendance_date, status: r.status, reason: r.reason ?? null, excused: r.excused ?? null })),
       },
     });
   } catch (error) {

@@ -57,7 +57,7 @@ describe('POST /api/attendance/general', () => {
     expect(res.status).toBe(200);
     const db = require('../../__mocks__/config/database');
     const call = db.query.mock.calls.find(([sql]) => /DELETE FROM general_attendance/.test(sql));
-    expect(call[1]).toEqual([['student-1'], '2025-10-15', ['LATE'], TEST_SCHOOL, ['student-2']]);
+    expect(call[1]).toEqual([['student-1'], '2025-10-15', ['LATE'], TEST_SCHOOL, ['student-2'], [null], [false], [null], [false]]);
   });
 
   it('clears nothing when the body has no cleared list', async () => {
@@ -166,7 +166,7 @@ describe('POST /api/attendance/class', () => {
     expect(res.status).toBe(200);
     const db = require('../../__mocks__/config/database');
     const call = db.query.mock.calls.find(([sql]) => /DELETE FROM class_attendance/.test(sql));
-    expect(call[1]).toEqual(['class-123', [], '2025-10-15', [], ['student-2']]);
+    expect(call[1]).toEqual(['class-123', [], '2025-10-15', [], ['student-2'], [], [], [], []]);
   });
 
   it('returns 400 when required fields are missing', async () => {

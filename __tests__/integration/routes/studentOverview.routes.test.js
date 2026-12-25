@@ -102,9 +102,9 @@ describe('student profile endpoints', () => {
     ]);
     expect(d.terms[0].attendance).toMatchObject({ totalDays: 2, pct: 50 });
     expect(d.attendance.days).toEqual([
-      { date: '2025-10-01', status: 'PRESENT' },
-      { date: '2025-10-02', status: 'ABSENT' },
-      { date: '2026-02-02', status: 'LATE' },
+      { date: '2025-10-01', status: 'PRESENT', reason: null, excused: null, note: null },
+      { date: '2025-10-02', status: 'ABSENT', reason: null, excused: null, note: null },
+      { date: '2026-02-02', status: 'LATE', reason: null, excused: null, note: null },
     ]);
     expect(d.enrollments.map((e) => e.termId)).toEqual([term1, term2]);
     expect(d.guardianAccounts).toEqual(expect.arrayContaining([

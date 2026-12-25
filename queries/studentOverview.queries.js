@@ -57,10 +57,12 @@ const studentOverviewQueries = {
 
   // $1 student_id, $2 school
   selectAttendanceDays: `
-    SELECT to_char(attendance_date, 'YYYY-MM-DD') AS date, status::text AS status
-    FROM general_attendance
-    WHERE student_id = $1 AND school = $2
-    ORDER BY attendance_date
+    SELECT to_char(ga.attendance_date, 'YYYY-MM-DD') AS date, ga.status::text AS status,
+           r.label AS reason, r.excused, ga.note
+    FROM general_attendance ga
+    LEFT JOIN attendance_reasons r ON r.reason_id = ga.reason_id
+    WHERE ga.student_id = $1 AND ga.school = $2
+    ORDER BY ga.attendance_date
   `,
 
   // Parent-portal links: a parent_id means a live account; no parent_id with

@@ -387,14 +387,14 @@ describe('Integration: Attendance Routes', () => {
       await saveGeneral({ entries: [{ studentId: alice, status: 'ABSENT' }] });
       expect(await rowOf(math, alice)).toEqual({ status: 'ABSENT', from_general: true, teacher_status: 'PRESENT' });
       const read = await authenticatedRequest('get', `/api/attendance/class/${math}?date=${DAY}`);
-      expect(read.body.data).toEqual([{ studentId: alice, status: 'ABSENT', source: 'general' }]);
+      expect(read.body.data).toEqual([{ studentId: alice, status: 'ABSENT', source: 'general', reasonId: null, note: null }]);
 
       await saveGeneral({ cleared: [alice] });
       expect(await rowOf(math, alice)).toEqual({ status: 'PRESENT', from_general: false, teacher_status: null });
       // A class the teacher never marked goes back to unmarked.
       expect(await rowOf(science, alice)).toBeUndefined();
       const after = await authenticatedRequest('get', `/api/attendance/class/${math}?date=${DAY}`);
-      expect(after.body.data).toEqual([{ studentId: alice, status: 'PRESENT', source: 'class' }]);
+      expect(after.body.data).toEqual([{ studentId: alice, status: 'PRESENT', source: 'class', reasonId: null, note: null }]);
     });
 
     it('lets a later teacher save win in that class until General Attendance saves the student again', async () => {
@@ -444,8 +444,8 @@ describe('Integration: Attendance Routes', () => {
 
       expect(res.status).toBe(200);
       expect(res.body.data).toEqual(expect.arrayContaining([
-        { studentId: alice, date: DAY, status: 'ABSENT', source: 'general' },
-        { studentId: bob, date: DAY, status: 'PRESENT', source: 'class' },
+        { studentId: alice, date: DAY, status: 'ABSENT', source: 'general', reasonId: null, note: null },
+        { studentId: bob, date: DAY, status: 'PRESENT', source: 'class', reasonId: null, note: null },
       ]));
     });
 

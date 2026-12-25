@@ -15,6 +15,40 @@ const sortedIds = (ids) => [...(ids || [])].sort();
 const ASSET_LABELS = { logo: 'school logo', principal_signature: 'principal signature', school_stamp: 'school stamp' };
 const LIVE_PATH_FIELD = { logo: 'logoPath', principal_signature: 'principalSignaturePath', school_stamp: 'schoolStampPath' };
 
+/**
+ * Attendance marks by student, with the reasons and notes beside them under
+ * `details`. Muley neither sees nor sets those; they are kept so an undo puts
+ * back the whole mark, not only Absent or Late.
+ */
+const DETAILS = 'details';
+const marksOf = (data) => {
+  const current = { [DETAILS]: {} };
+  for (const mark of data || []) {
+    current[mark.studentId] = mark.status;
+    if (mark.reasonId || mark.note) current[DETAILS][mark.studentId] = { reasonId: mark.reasonId ?? null, note: mark.note ?? null };
+  }
+  return current;
+};
+
+/** Write marks through `save(entries, cleared)`. -> what an undo needs: the reasons and notes this write drops. */
+async function writeMarks(save, values, { result, current } = {}) {
+  const back = (result && result.extra && result.extra[DETAILS]) || {};
+  const cleared = Object.entries(values).filter(([, status]) => !status).map(([studentId]) => studentId);
+  const entries = (withReasons) => Object.entries(values).filter(([, status]) => status).map(([studentId, status]) => ({
+    studentId, status, ...(back[studentId] && { note: back[studentId].note, ...(withReasons && { reasonId: back[studentId].reasonId }) }),
+  }));
+  try {
+    await save(entries(true), cleared);
+  } catch (err) {
+    // A reason deleted since: the mark and its note still come back.
+    if (err.code !== 'REASON_GONE') throw err;
+    await save(entries(false), cleared);
+  }
+  const had = (current && current[DETAILS]) || {};
+  const dropped = Object.fromEntries(Object.keys(values).filter((id) => had[id]).map((id) => [id, had[id]]));
+  return Object.keys(dropped).length > 0 ? { [DETAILS]: dropped } : null;
+}
+
 const KINDS = {
   // args: { classId, date, className }; a value is 'PRESENT' | 'LATE' | 'ABSENT' | 'EXCUSED' | null (unmarked)
   class_attendance: {
@@ -22,17 +56,12 @@ const KINDS = {
     topics: (args) => [`attendance:class:${args.classId}:${args.date}`],
     async read(read, args) {
       const { data } = await read('classAttendance', { params: { classId: args.classId }, query: { date: args.date } });
-      const current = {};
-      for (const mark of data || []) current[mark.studentId] = mark.status;
-      return current;
+      return marksOf(data);
     },
     valueOf: (current, key) => current[key] ?? null,
     same: (a, b) => (a ?? null) === (b ?? null),
-    async write(write, args, values) {
-      const entries = Object.entries(values).filter(([, status]) => status).map(([studentId, status]) => ({ studentId, status }));
-      const cleared = Object.entries(values).filter(([, status]) => !status).map(([studentId]) => studentId);
-      await write('saveClassAttendance', { body: { classId: args.classId, attendanceDate: args.date, entries, cleared } });
-    },
+    write: (write, args, values, held) => writeMarks(
+      (entries, cleared) => write('saveClassAttendance', { body: { classId: args.classId, attendanceDate: args.date, entries, cleared } }), values, held),
     label: (value) => STATUS_LABEL[value] || 'unmarked',
     count: (n) => `${n} ${n === 1 ? 'mark' : 'marks'}`,
   },
@@ -43,18 +72,12 @@ const KINDS = {
     topics: (args) => [`attendance:general:${args.date}`],
     async read(read, args) {
       const { data } = await read('generalAttendance', { query: { date: args.date } });
-      const current = {};
-      for (const mark of data || []) current[mark.studentId] = mark.status;
-      return current;
+      return marksOf(data);
     },
     valueOf: (current, key) => current[key] ?? null,
     same: (a, b) => (a ?? null) === (b ?? null),
-    async write(write, args, values) {
-      const entries = Object.entries(values).filter(([, status]) => status).map(([studentId, status]) => ({ studentId, status }));
-      const cleared = Object.entries(values).filter(([, status]) => !status).map(([studentId]) => studentId);
-      await write('saveGeneralAttendance', { body: { attendanceDate: args.date, entries, cleared } });
-      return null;
-    },
+    write: (write, args, values, held) => writeMarks(
+      (entries, cleared) => write('saveGeneralAttendance', { body: { attendanceDate: args.date, entries, cleared } }), values, held),
     label: (value) => STATUS_LABEL[value] || 'unmarked',
     count: (n) => `${n} ${n === 1 ? 'mark' : 'marks'}`,
   },
