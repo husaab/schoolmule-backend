@@ -13,9 +13,9 @@ const uploads = require('../services/media/uploads');
 const changes = require('../services/media/changes');
 const { TRASH_DAYS } = require('../services/media/cleanup');
 const { ACCEPT, maxFileBytes } = require('../services/media/fileRules');
+const places = require('../services/media/places');
 const { MediaError, readIds } = require('../services/media/common');
 
-const BATCH_MAX = 500;
 const LINKS_MAX = 100;
 
 const whoOf = (req) => ({ school: req.user.school, userId: req.user.userId, manage: can(req, 'media.manage') });
@@ -54,6 +54,7 @@ const getStatus = handle('read the Media Library', async (req, who) => {
 
 const listFolders = handle('load the folders', (req, who) => changes.listFolders(who));
 const createFolder = handle('make the folder', (req, who) => changes.createFolder(who, req.body ?? {}), 201);
+const ensureFolders = handle('make the folders', (req, who) => changes.ensureFolders(who, req.body));
 const updateFolder = handle('change the folder', (req, who) => changes.updateFolder(who, req.params.folderId, req.body ?? {}));
 
 const listItems = handle('load the files', (req, who) => items.list(who, req.query));
@@ -69,25 +70,30 @@ const startPreview = handle('make the preview', (req, who) => uploads.startPrevi
 const finishPreview = handle('make the preview', (req, who) => uploads.finishPreview(who, req.params.itemId, req.body));
 const findDuplicates = handle('check the files', (req, who) => uploads.duplicates(who, req.body));
 
+/** What a selection comes to: "Select all" of a place, or some folders with what is in them. */
+const getSelection = handle('count the files', (req, who) => places.summary(who, req.query.all
+  ? { place: places.readPlace(req.query), exceptItemIds: [], exceptFolderIds: [] }
+  : places.readSelection({ itemIds: [], folderIds: String(req.query.folders ?? '').split(',').filter(Boolean) })));
+const getManifest = handle('list the files', (req, who) => places.manifest(who, places.readSelection(req.body)));
+
 const act = handle('do that', async (req, who) => {
-  const { action, toFolderId } = req.body ?? {};
-  const itemIds = readIds(req.body?.itemIds, BATCH_MAX);
-  const folderIds = readIds(req.body?.folderIds, BATCH_MAX);
-  if (itemIds.length + folderIds.length === 0) throw new MediaError(400, 'BAD_INPUT', 'Choose at least one file or folder.');
-  await changes.act(who, action, { itemIds, folderIds, toFolderId });
+  const { action, toFolderId, newFolder } = req.body ?? {};
+  const done = await changes.act(who, action, places.readSelection(req.body), { toFolderId, newFolder });
   if (action === 'erase') {
-    await audit.record({ ...audit.actorOf(req), action: 'media.erase', entityType: 'media_library', summary: `Erased ${itemIds.length} files and ${folderIds.length} folders from the trash` });
+    await audit.record({ ...audit.actorOf(req), action: 'media.erase', entityType: 'media_library', summary: `Erased ${done.files + done.inside} files and ${done.folders} folders from the trash` });
   }
+  return done;
 });
+const undo = handle('undo that', (req, who) => changes.undo(who, req.params.changeId));
 
 const getTrash = handle('load the trash', (req, who) => items.trash(who, req.query.before));
 const emptyTrash = handle('empty the trash', async (req, who) => {
-  const files = await changes.emptyTrash(who);
+  const files = await changes.emptyTrash(who, req.query.asOf ? places.readMoment(req.query.asOf) : null);
   await audit.record({ ...audit.actorOf(req), action: 'media.empty_trash', entityType: 'media_library', summary: `Emptied the Media Library’s trash (${files} files)` });
   return { files };
 });
 
 module.exports = {
-  requireLibrary, getStatus, listFolders, createFolder, updateFolder, listItems, listPeople, updateItem, getLink, getLinks,
-  startUpload, finishUpload, cancelUpload, startPreview, finishPreview, findDuplicates, act, getTrash, emptyTrash,
+  requireLibrary, getStatus, listFolders, createFolder, ensureFolders, updateFolder, listItems, listPeople, updateItem, getLink, getLinks,
+  startUpload, finishUpload, cancelUpload, startPreview, finishPreview, findDuplicates, getSelection, getManifest, act, undo, getTrash, emptyTrash,
 };

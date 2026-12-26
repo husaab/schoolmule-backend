@@ -19,6 +19,8 @@ const TICK_MS = 10 * 60 * 1000;
 const BATCH = 100;
 const TRASH_DAYS = 30;
 const PENDING_HOURS = 48;
+/** Undo reaches this far back. */
+const UNDO_DAYS = 2;
 
 let timer = null;
 let running = false;
@@ -66,6 +68,7 @@ async function tick() {
   const items = await db.query(`DELETE FROM media_library_items WHERE deleted_at < NOW() - INTERVAL '${TRASH_DAYS} days'`);
   const folders = await db.query(`DELETE FROM media_library_folders WHERE deleted_at < NOW() - INTERVAL '${TRASH_DAYS} days'`);
   const pending = await db.query(`DELETE FROM media_library_items WHERE status = 'pending' AND last_ticket_at < NOW() - INTERVAL '${PENDING_HOURS} hours'`);
+  await db.query(`DELETE FROM media_library_changes WHERE created_at < NOW() - INTERVAL '${UNDO_DAYS} days'`);
   const removed = await drainDeletions();
   if (items.rowCount || folders.rowCount || pending.rowCount || removed) {
     logger.info({ trashed: items.rowCount, folders: folders.rowCount, unfinished: pending.rowCount, removed }, 'Media library: cleaned up');

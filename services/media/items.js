@@ -9,12 +9,11 @@ const logger = require('../../logger');
 const { PERSON_NAME } = require('../../queries/personName');
 const store = require('./store');
 const settings = require('./settings');
+const { LIVE, readPlace, checkPlace, values, filesIn, foldersIn } = require('./places');
 const { MediaError, isUuid, notFound, schoolZone } = require('./common');
-const { KINDS } = require('./fileRules');
 
 const PAGE = 100;
 const PAGE_MAX = 200;
-const LIVE = "i.status = 'ready' AND i.deleted_at IS NULL";
 /** A kept link works for three days and is handed out until one day is left. */
 const LINK_SECONDS = 3 * 24 * 60 * 60;
 const RENEW_WITHIN = "INTERVAL '1 day'";
@@ -85,6 +84,7 @@ const SORTS = {
   added: { column: 'i.created_at', type: 'timestamptz' },
   name: { column: 'lower(i.file_name)', type: 'text' },
   size: { column: 'i.size_bytes', type: 'bigint' },
+  person: { column: `lower(${PERSON_NAME('u')})`, type: 'text' },
 };
 
 const readCursor = (raw) => {
@@ -95,75 +95,77 @@ const readCursor = (raw) => {
   } catch { /* below */ }
   throw new MediaError(400, 'BAD_INPUT', 'That page of the library isn’t valid. Reload the page.');
 };
-const writeCursor = (r) => Buffer.from(JSON.stringify([r.pinned_run, r.sort_value, r.item_id])).toString('base64url');
-
-const likeOf = (q) => `%${q.replace(/[\\%_]/g, '\\$&')}%`;
+const writeCursor = (pinned, value, id) => Buffer.from(JSON.stringify([pinned, value, id])).toString('base64url');
 
 /**
- * One page of files.
- * Browsing: one folder (or the top level), pinned files first under any sort.
- * Searching (`q`): the whole library, by file name, caption and folder name.
+ * One page of a place (places.js): an open folder, a search of the whole
+ * library, Recent or Pinned. In an open folder pinned files come first under
+ * any sort. The first page also says how the whole place is made up
+ * (`outline`), so the screen can hold the room for what isn't loaded yet.
  */
 async function list(who, query) {
-  const q = String(query.q ?? '').trim().slice(0, 100);
-  const sort = SORTS[query.sort] ?? SORTS.taken;
-  const down = query.dir !== 'asc';
+  const place = readPlace(query);
+  if (place.view === 'trash') throw new MediaError(400, 'BAD_INPUT', 'The trash has its own list.');
+  await checkPlace(who, place);
+  const sortName = place.view === 'recent' ? 'added' : Object.hasOwn(SORTS, query.sort ?? '') ? query.sort : 'taken';
+  const sort = SORTS[sortName];
+  const down = place.view === 'recent' || query.dir !== 'asc';
   const limit = Math.min(PAGE_MAX, Math.max(1, Number(query.limit) || PAGE));
   const cursor = readCursor(query.cursor);
   const zone = await schoolZone(who.school);
-
-  const params = [who.school, zone];
-  const add = (value) => `$${params.push(value)}`;
-  const where = ['i.school = $1', LIVE];
-  let folders = [];
-  if (q) {
-    const like = add(likeOf(q));
-    ({ rows: folders } = await db.query(
-      `SELECT folder_id FROM media_library_folders WHERE school = $1 AND deleted_at IS NULL AND name ILIKE $2 ORDER BY lower(name) LIMIT 200`,
-      [who.school, likeOf(q)]));
-    where.push(`(i.file_name ILIKE ${like} OR i.caption ILIKE ${like} OR i.folder_id = ANY(${add(folders.map((f) => f.folder_id))}::uuid[]))`);
-  } else if (query.folder) {
-    if (!isUuid(query.folder)) throw notFound('folder');
-    const { rowCount } = await db.query('SELECT 1 FROM media_library_folders WHERE folder_id = $1 AND school = $2 AND deleted_at IS NULL', [query.folder, who.school]);
-    if (!rowCount) throw notFound('folder');
-    where.push(`i.folder_id = ${add(query.folder)}`);
-  } else {
-    where.push('i.folder_id IS NULL');
-  }
-  if (Object.values(KINDS).includes(query.type)) where.push(`i.kind = ${add(query.type)}`);
-  if (isUuid(query.by)) where.push(`i.uploaded_by = ${add(query.by)}`);
+  const pinnedFirst = !place.q && !place.view;
 
   const order = down ? 'DESC' : 'ASC';
   // Pinned files are their own run ahead of the rest, so each run reads straight off one index.
   const run = async (pinned, from, count) => {
-    const args = [...params];
-    const put = (value) => `$${args.push(value)}`;
-    const conditions = [...where];
-    if (pinned !== null) conditions.push(`i.pinned = ${put(pinned)}`);
-    if (from) conditions.push(`(${sort.column}, i.item_id) ${down ? '<' : '>'} (${put(from.value)}::${sort.type}, ${put(from.id)}::uuid)`);
+    const { list: args, add } = values();
+    const conditions = filesIn(who, place, add);
+    if (pinned !== null) conditions.push(`i.pinned = ${add(pinned)}`);
+    if (from) conditions.push(`(${sort.column}, i.item_id) ${down ? '<' : '>'} (${add(from.value)}::${sort.type}, ${add(from.id)}::uuid)`);
     const { rows } = await db.query(
-      `SELECT ${COLUMNS('$2')}, ${sort.column}::text AS sort_value, ${put(Boolean(pinned))}::boolean AS pinned_run
+      `SELECT ${COLUMNS(add(zone))}, ${sort.column}::text AS sort_value, ${add(Boolean(pinned))}::boolean AS pinned_run
          FROM media_library_items i LEFT JOIN users u ON u.user_id = i.uploaded_by
         WHERE ${conditions.join(' AND ')}
         ORDER BY ${sort.column} ${order}, i.item_id ${order}
-        LIMIT ${put(count)}`, args);
+        LIMIT ${add(count)}`, args);
     return rows;
   };
 
   const want = limit + 1; // one more, to know whether there is a next page
   let rows = [];
-  if (q) {
-    rows = await run(null, cursor, want);
-  } else {
+  if (pinnedFirst) {
     if (!cursor || cursor.pinned) rows = await run(true, cursor, want);
     if (rows.length < want) rows = rows.concat(await run(false, cursor && !cursor.pinned ? cursor : null, want - rows.length));
+  } else {
+    rows = await run(null, cursor, want);
   }
   const page = rows.slice(0, limit);
+  const last = page[page.length - 1];
   return {
     items: await withThumbs(page, who),
-    next: rows.length > limit ? writeCursor(page[page.length - 1]) : null,
-    folderIds: folders.map((f) => f.folder_id),
+    next: rows.length > limit ? writeCursor(last.pinned_run, last.sort_value, last.item_id) : null,
+    folderIds: place.q && !cursor ? await matchingFolders(who, place) : [],
+    ...(cursor ? {} : { outline: await outline(who, place, { sortName, down, pinnedFirst, zone }) }),
   };
+}
+
+async function matchingFolders(who, place) {
+  const { list: args, add } = values();
+  const where = foldersIn(who, place, add);
+  if (!where) return [];
+  const { rows } = await db.query(`SELECT f.folder_id FROM media_library_folders f WHERE ${where.join(' AND ')} ORDER BY lower(f.name)`, args);
+  return rows.map((r) => r.folder_id);
+}
+
+/** How many files stand under each heading, in the order they come: [{ pinned, day, count }]. `day` is null when the sort has no days. */
+async function outline(who, place, { sortName, down, pinnedFirst, zone }) {
+  const { list: args, add } = values();
+  const where = filesIn(who, place, add);
+  const day = sortName === 'taken' ? "to_char(i.sorted_at, 'YYYY-MM-DD')" : sortName === 'added' ? `to_char(i.created_at AT TIME ZONE ${add(zone)}, 'YYYY-MM-DD')` : 'NULL::text';
+  const { rows } = await db.query(
+    `SELECT ${pinnedFirst ? 'i.pinned' : 'false'} AS pinned, ${day} AS day, count(*)::int AS count FROM media_library_items i
+      WHERE ${where.join(' AND ')} GROUP BY 1, 2 ORDER BY 1 DESC, 2 ${down ? 'DESC' : 'ASC'}`, args);
+  return rows;
 }
 
 /** Some files by id, as the list shows them. */
@@ -234,27 +236,31 @@ async function links(who, ids) {
 
 /** The trash: what was deleted itself (a folder stands for everything in it), newest first. */
 async function trash(who, before) {
-  const until = before && !Number.isNaN(Date.parse(before)) ? new Date(before) : new Date(Date.now() + 60_000);
-  // Without media.manage: what they added (or made) and what they deleted.
-  const mine = (t, owner, at) => (who.manage ? '' : `AND (${t}.${owner} = ${at} OR ${t}.deleted_by = ${at})`);
-  const args = who.manage ? [] : [who.userId];
-  const [items, folders] = await Promise.all([
+  const cursor = readCursor(before);
+  const place = readPlace({ view: 'trash' });
+  const files = values();
+  const conditions = filesIn(who, place, files.add);
+  // Files deleted together share a moment, so the id says which came before.
+  if (cursor) conditions.push(`(i.deleted_at, i.item_id) < (${files.add(cursor.value)}::timestamptz, ${files.add(cursor.id)}::uuid)`);
+  const folders = values();
+  const [items, folderRows] = await Promise.all([
     db.query(
-      `SELECT ${COLUMNS('$2')} FROM media_library_items i LEFT JOIN users u ON u.user_id = i.uploaded_by
-        WHERE i.school = $1 AND i.deleted_at < $3 AND i.trash_root IS NULL ${mine('i', 'uploaded_by', '$4')}
-        ORDER BY i.deleted_at DESC LIMIT ${PAGE + 1}`, [who.school, await schoolZone(who.school), until, ...args]),
-    before ? { rows: [] } : db.query(
-      `SELECT f.folder_id, f.name, f.deleted_at,
+      `SELECT ${COLUMNS(files.add(await schoolZone(who.school)))}, i.deleted_at::text AS sort_value
+         FROM media_library_items i LEFT JOIN users u ON u.user_id = i.uploaded_by
+        WHERE ${conditions.join(' AND ')} ORDER BY i.deleted_at DESC, i.item_id DESC LIMIT ${PAGE + 1}`, files.list),
+    cursor ? { rows: [] } : db.query(
+      `SELECT f.folder_id, f.name, f.deleted_at, f.created_by,
               (SELECT count(*)::int FROM media_library_items i WHERE i.school = f.school AND i.deleted_at IS NOT NULL AND i.trash_root = f.folder_id) AS files
-         FROM media_library_folders f
-        WHERE f.school = $1 AND f.deleted_at < $2 AND f.trash_root IS NULL ${mine('f', 'created_by', '$3')}
-        ORDER BY f.deleted_at DESC LIMIT 200`, [who.school, until, ...args]),
+         FROM media_library_folders f WHERE ${foldersIn(who, place, folders.add).join(' AND ')}
+        ORDER BY f.deleted_at DESC, f.folder_id LIMIT 500`, folders.list),
   ]);
   const page = items.rows.slice(0, PAGE);
+  const last = page[page.length - 1];
   return {
     items: await withThumbs(page, who),
-    folders: folders.rows.map((f) => ({ folderId: f.folder_id, name: f.name, deletedAt: f.deleted_at, files: f.files })),
-    next: items.rows.length > PAGE ? page[page.length - 1].deleted_at : null,
+    folders: folderRows.rows.map((f) => ({ folderId: f.folder_id, name: f.name, deletedAt: f.deleted_at, files: f.files, mine: f.created_by === who.userId })),
+    next: items.rows.length > PAGE ? writeCursor(false, last.sort_value, last.item_id) : null,
+    ...(cursor ? {} : { outline: await outline(who, place, { sortName: '', down: true, pinnedFirst: false }) }),
   };
 }
 

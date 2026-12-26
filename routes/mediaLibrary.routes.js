@@ -19,6 +19,8 @@ router.use(c.requireLibrary);
 
 router.get('/folders', c.listFolders);
 router.post('/folders', c.createFolder);
+// The folders inside a folder being uploaded.
+router.post('/folders/ensure', c.ensureFolders);
 router.patch('/folders/:folderId', c.updateFolder);
 
 router.get('/items', c.listItems);
@@ -33,8 +35,12 @@ router.get('/items/:itemId/link', c.getLink);
 
 router.post('/links', c.getLinks);
 router.post('/duplicates', c.findDuplicates);
-// move, pin, unpin, trash, restore, erase: files and folders together.
+// What "Select all" or some folders come to, and the files a download of a selection holds.
+router.get('/selection', c.getSelection);
+router.post('/manifest', c.getManifest);
+// move, pin, unpin, trash, restore, erase: files and folders together, by id or a whole place.
 router.post('/actions', c.act);
+router.post('/changes/:changeId/undo', c.undo);
 
 router.get('/trash', c.getTrash);
 router.delete('/trash', requirePermission('media.manage'), c.emptyTrash);

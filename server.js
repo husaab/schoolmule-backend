@@ -140,6 +140,8 @@ app.use("/api/payments/stripe/webhook", express.raw({ type: "application/json", 
 // A form response may name hundreds of uploaded files and carry a drawn
 // signature. The files themselves go straight to Storage, never through here.
 app.use("/api/registration/public", express.json({ limit: "1mb" }));
+// One action on the Media Library may name thousands of files by id.
+app.use("/api/media-library", express.json({ limit: "1mb" }));
 const defaultJson = express.json();
 const jsonBodies = (req, res, next) => (req.path.startsWith("/api/report-templates") ? next() : defaultJson(req, res, next));
 app.use(jsonBodies);

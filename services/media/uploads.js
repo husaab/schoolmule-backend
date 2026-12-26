@@ -157,7 +157,7 @@ async function finish(who, itemId) {
   const copied = goodCopy('view', view, Number(row.view_bytes)) && goodCopy('thumb', thumb, Number(row.thumb_bytes));
   await inTransaction(async (client) => {
     const { rowCount } = await client.query(
-      `UPDATE media_library_items i SET status = 'ready', updated_at = NOW(),
+      `UPDATE media_library_items i SET status = 'ready', placed_at = clock_timestamp(), updated_at = NOW(),
               view_path = CASE WHEN $2 THEN view_path END, view_bytes = CASE WHEN $2 THEN view_bytes ELSE 0 END,
               thumb_path = CASE WHEN $2 THEN thumb_path END, thumb_bytes = CASE WHEN $2 THEN thumb_bytes ELSE 0 END,
               -- Its folder went to the trash meanwhile: the file goes to the top level.
