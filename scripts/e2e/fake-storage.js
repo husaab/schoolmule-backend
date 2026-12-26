@@ -127,6 +127,9 @@ http
         const size = fs.statSync(file).size;
         const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
         const head = { 'Content-Type': mime(file), 'Access-Control-Allow-Origin': '*', 'Accept-Ranges': 'bytes', 'Cache-Control': cacheOf(file) };
+        // ?download=name: saved rather than shown, as Supabase does.
+        const saveAs = new URL(req.url, 'http://x').searchParams.get('download');
+        if (saveAs !== null) head['Content-Disposition'] = `attachment; filename*=UTF-8''${encodeURIComponent(saveAs)}`;
         if (range && (range[1] || range[2])) {
           const start = range[1] ? Number(range[1]) : size - Number(range[2]);
           const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;

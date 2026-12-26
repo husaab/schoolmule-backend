@@ -1029,7 +1029,7 @@ describe('Integration: classroom emails', () => {
     const put = async (body, status = 200) => expectStatus(authenticatedRequest('put', url, asMona).send(body), status);
 
     expect((await get()).data).toEqual({
-      weeklySummary: true, summaryFrequency: 'weekly', summaryDow: 5, missingAlerts: true, schoolDefaultDow: 5,
+      weeklySummary: true, summaryFrequency: 'weekly', summaryDow: 5, missingAlerts: true, photoAlbums: true, schoolDefaultDow: 5,
     });
     await settings({ summary_dow: 4 });
     expect((await get()).data).toMatchObject({ summaryDow: 4, schoolDefaultDow: 4 });
@@ -1045,8 +1045,8 @@ describe('Integration: classroom emails', () => {
     ]) await put(bad, 400);
     expect((await pool.query(`SELECT * FROM notification_prefs`)).rows).toEqual([]);
 
-    const saved = await put({ weeklySummary: false, summaryFrequency: 'daily', summaryDow: 1, missingAlerts: false });
-    expect(saved.data).toEqual({ weeklySummary: false, summaryFrequency: 'daily', summaryDow: 1, missingAlerts: false, schoolDefaultDow: 4 });
+    const saved = await put({ weeklySummary: false, summaryFrequency: 'daily', summaryDow: 1, missingAlerts: false, photoAlbums: false });
+    expect(saved.data).toEqual({ weeklySummary: false, summaryFrequency: 'daily', summaryDow: 1, missingAlerts: false, photoAlbums: false, schoolDefaultDow: 4 });
     const { rows: [row] } = await pool.query(`SELECT * FROM notification_prefs WHERE user_id = $1`, [MONA_ID]);
     expect(row).toMatchObject({ weekly_summary: false, summary_frequency: 'daily', summary_dow: 1, missing_alerts: false });
     expect((await get()).data).toEqual(saved.data);

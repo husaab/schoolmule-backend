@@ -262,6 +262,7 @@ async function loadPrefs(userId, school) {
     summaryFrequency: p?.summary_frequency ?? 'weekly',
     summaryDow: p?.summary_dow ?? null,
     missingAlerts: p?.missing_alerts ?? true,
+    photoAlbums: p?.photo_albums ?? true,
     schoolDow: Number(schoolDow),
   };
 }

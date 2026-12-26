@@ -71,6 +71,8 @@ const toItem = (r, who) => ({
   sharedAt: r.shared_at ?? null,
   sharedBy: r.shared_by_name || null,
   shared: null,
+  // 'shown', 'waiting' or 'hidden' in an album families have; null in none.
+  families: null,
   hasPreview: r.kind === 'photo' ? Boolean(r.has_view) : r.kind !== 'video' || Boolean(r.thumb_path),
   // 'preparing' until there is a copy every browser plays; the original can be downloaded all along.
   video: r.kind !== 'video' ? null : { state: r.has_play ? 'ready' : r.video_state === 'failed' ? 'failed' : 'preparing', durationMs: r.duration_ms },
@@ -78,8 +80,8 @@ const toItem = (r, who) => ({
   deletedAt: r.deleted_at ?? null,
 });
 
-/** Fills in the thumbnail links that are missing or nearly out, in one request to storage, and keeps them. */
-async function withThumbs(rows, who) {
+/** Fills in the thumbnail links that are missing or nearly out, in one request to storage, and keeps them. `who.family`: a parent is looking. */
+async function signThumbs(rows, who) {
   const need = rows.filter((r) => r.thumb_path && !r.thumb_link);
   if (need.length > 0) {
     try {
@@ -97,7 +99,10 @@ async function withThumbs(rows, who) {
     }
   }
   const bytes = rows.reduce((sum, r) => sum + (r.thumb_link && settings.firstTime(who.userId, r.thumb_link) ? Number(r.thumb_bytes) : 0), 0);
-  await settings.countDownload(who.school, bytes);
+  await settings.countDownload(who.school, bytes, who.family);
+}
+async function withThumbs(rows, who) {
+  await signThumbs(rows, who);
   return withBadges(who, rows, rows.map((r) => toItem(r, who)));
 }
 
@@ -224,11 +229,13 @@ async function people(who) {
   return rows.map((r) => ({ userId: r.user_id, name: r.name }));
 }
 
+/** What `screenLink` reads of a file. */
+const LINK_COLUMNS = `item_id, folder_id, uploaded_by, kind, file_name, original_path, size_bytes, view_path, view_bytes, play_path, play_bytes, duration_ms,
+            CASE WHEN ${stillGood('view_link_until')} OR kind = 'video' THEN view_link END AS view_link, EXTRACT(EPOCH FROM view_link_until - NOW())::int AS link_left`;
 const findRow = async (who, itemId) => {
   if (!isUuid(itemId)) throw notFound();
   const { rows: [row] } = await db.query(
-    `SELECT item_id, folder_id, uploaded_by, kind, file_name, original_path, size_bytes, view_path, view_bytes, play_path, play_bytes, duration_ms,
-            CASE WHEN ${stillGood('view_link_until')} OR kind = 'video' THEN view_link END AS view_link, EXTRACT(EPOCH FROM view_link_until - NOW())::int AS link_left
+    `SELECT ${LINK_COLUMNS}
        FROM media_library_items i WHERE i.item_id = $1 AND i.school = $2 AND ${LIVE}`, [itemId, who.school]);
   if (!row || !who.reach.seesItem(row)) throw notFound();
   return row;
@@ -242,6 +249,11 @@ const findRow = async (who, itemId) => {
 async function link(who, itemId, of) {
   const row = await findRow(who, itemId);
   if (of === 'original') return (await originals(who, [row]))[0];
+  return screenLink(who, row);
+}
+
+/** What the viewer shows of a row that `findRow` (or a parent's album, familyAlbums.js) found. */
+async function screenLink(who, row) {
   if (row.kind === 'video') return playLink(who, row);
   if (row.kind === 'photo' && !row.view_path) throw new MediaError(409, 'NO_PREVIEW', 'This photo has no preview yet. You can still download it.');
   if (row.kind === 'document') throw new MediaError(409, 'NO_PREVIEW', 'This kind of file opens after you download it.');
@@ -252,7 +264,7 @@ async function link(who, itemId, of) {
     if (!url) throw notFound();
     await db.query('UPDATE media_library_items SET view_link = $2, view_link_until = NOW() + make_interval(secs => $3) WHERE item_id = $1', [row.item_id, url, LINK_SECONDS]);
   }
-  if (settings.firstTime(who.userId, url)) await settings.countDownload(who.school, Number(row.view_path ? row.view_bytes : row.size_bytes));
+  if (settings.firstTime(who.userId, url)) await settings.countDownload(who.school, Number(row.view_path ? row.view_bytes : row.size_bytes), who.family);
   return { itemId: row.item_id, url, name: row.file_name, sizeBytes: Number(row.view_path ? row.view_bytes : row.size_bytes) };
 }
 
@@ -271,7 +283,7 @@ async function playLink(who, row) {
     if (!url) throw notFound();
     await db.query('UPDATE media_library_items SET view_link = $2, view_link_until = NOW() + make_interval(secs => $3) WHERE item_id = $1', [row.item_id, url, 2 * watch]);
   }
-  if (settings.firstTime(who.userId, url)) await settings.countDownload(who.school, Number(row.play_bytes));
+  if (settings.firstTime(who.userId, url)) await settings.countDownload(who.school, Number(row.play_bytes), who.family);
   // The large still, for before it plays. The video opens without it too.
   const poster = row.view_path ? (await store.readLinks([row.view_path], LINK_SECONDS).catch(() => new Map())).get(row.view_path) ?? null : null;
   return { itemId: row.item_id, url, name: row.file_name, sizeBytes: Number(row.play_bytes), poster };
@@ -325,4 +337,4 @@ async function trash(who, before) {
   };
 }
 
-module.exports = { list, byIds, look, people, link, links, trash, extOf, LINK_SECONDS };
+module.exports = { list, byIds, look, people, link, links, trash, extOf, LINK_SECONDS, LINK_COLUMNS, ORIGINAL_SECONDS, stillGood, signThumbs, screenLink };

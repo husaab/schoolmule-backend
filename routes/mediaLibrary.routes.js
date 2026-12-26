@@ -61,6 +61,18 @@ router.post('/manifest', c.getManifest);
 router.post('/actions', c.act);
 router.post('/changes/:changeId/undo', c.undo);
 
+// Albums: a folder shared with families. Only for those who manage the library.
+const albums = [requirePermission('media.manage'), c.requireFamilies];
+router.get('/albums/audience', ...albums, c.albumAudience);
+router.post('/albums/families', ...albums, c.albumFamilies);
+router.get('/albums/:folderId', ...albums, c.lookAtAlbum);
+router.get('/albums/:folderId/items', ...albums, c.listAlbum);
+router.post('/albums/:folderId', ...albums, c.shareAlbum);
+router.patch('/albums/:folderId', ...albums, c.updateAlbum);
+router.post('/albums/:folderId/review', ...albums, c.reviewAlbum);
+router.post('/albums/:folderId/tell', ...albums, c.tellFamilies);
+router.delete('/albums/:folderId', ...albums, c.stopAlbum);
+
 router.get('/trash', c.getTrash);
 router.delete('/trash', requirePermission('media.manage'), c.emptyTrash);
 

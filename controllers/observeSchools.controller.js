@@ -46,13 +46,14 @@ const listSchools = async (req, res) => {
 
 // PATCH /api/observe/schools/:code/media-library { enabled?, limitGb? }
 const setMediaLibrary = async (req, res) => {
-  const { enabled, limitGb } = req.body ?? {};
+  const { enabled, familiesEnabled, limitGb } = req.body ?? {};
   try {
     const school = await schools.getSchool(req.params.code);
-    const { before, after } = await mediaSettings.change(school.code, { enabled, limitGb });
+    const { before, after } = await mediaSettings.change(school.code, { enabled, familiesEnabled, limitGb });
     const gb = (bytes) => Math.round((bytes / 1024 ** 3) * 10) / 10;
     const changes = [];
     if (before.enabled !== after.enabled) changes.push({ key: 'enabled', label: 'On', before: before.enabled, after: after.enabled });
+    if (before.familiesEnabled !== after.familiesEnabled) changes.push({ key: 'families', label: 'Sharing with families', before: before.familiesEnabled, after: after.familiesEnabled });
     if (before.limitBytes !== after.limitBytes) changes.push({ key: 'limit', label: 'Limit (GB)', before: gb(before.limitBytes), after: gb(after.limitBytes) });
     if (changes.length) await record(req, school.code, 'school.media_library', 'Media Library changed from Observe', { changes });
     const all = await mediaSettings.forObserve();

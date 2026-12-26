@@ -17,7 +17,8 @@
     "docker:test:down": "docker compose -f docker-compose.test.yml down -v",
     "dev": "nodemon server.js",
     "start": "node server.js",
-    "worker:media": "node workers/media.js"
+    "worker:media": "node workers/media.js",
+    "check:media": "node --test workers/media.check.js"
   },
   "repository": {
     "type": "git",

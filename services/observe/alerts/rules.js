@@ -350,6 +350,27 @@ const RULES = [
     },
   },
 
+  {
+    id: 'media_downloads',
+    tier: 'warning',
+    name: 'Media Library downloads near the allowance',
+    description: 'This month’s estimated Media Library downloads, every school together, against what the Supabase plan includes. Past it each GB costs extra. The other parts of the app use the same allowance.',
+    source: 'Media Library',
+    window: 'Month',
+    params: {
+      percent: { label: 'Of the allowance', unit: '%', default: 70, min: 10, max: 100 },
+      allowanceGb: { label: 'Allowance', unit: 'GB', default: 250, min: 1, max: 100000 },
+    },
+    evaluate(s, p) {
+      if (!fresh(s.slow, SLOW_STALE_MS, s.now) || !Number.isFinite(s.slow.mediaDownloadBytes)) {
+        return { tripped: null, value: null, summary: 'Media Library reading unavailable.' };
+      }
+      const gb = s.slow.mediaDownloadBytes / 1024 ** 3;
+      const percent = Math.round((gb / p.allowanceGb) * 100);
+      return { tripped: percent >= p.percent, value: percent, summary: `About ${gb.toFixed(gb < 10 ? 1 : 0)} GB downloaded this month, ${percent}% of ${p.allowanceGb} GB.` };
+    },
+  },
+
   // ─── Info: one email, no reminders, overnight ones in the morning ─────
   {
     id: 'new_error_type',

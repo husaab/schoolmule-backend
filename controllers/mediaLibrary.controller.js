@@ -17,6 +17,7 @@ const { TRASH_DAYS } = require('../services/media/cleanup');
 const { ACCEPT, maxBytes } = require('../services/media/fileRules');
 const places = require('../services/media/places');
 const sharing = require('../services/media/sharing');
+const albums = require('../services/media/albums');
 const { reachOf } = require('../services/media/access');
 const outbox = require('../services/email/outbox');
 const { MediaError, readIds } = require('../services/media/common');
@@ -76,7 +77,8 @@ const getStatus = handle('read the Media Library', async (req) => {
   if (!who.reach.any) return { enabled: false, on: true };
   const stored = await store.largest();
   return {
-    enabled: true, on: true, canManage: who.manage, canOwn: who.own, stamp: who.reach.stamp,
+    // `families`: may share folders with families (the school's own switch, and media.manage).
+    enabled: true, on: true, canManage: who.manage, families: who.manage && open.familiesEnabled, canOwn: who.own, stamp: who.reach.stamp,
     usedBytes: open.usedBytes, limitBytes: open.limitBytes, maxFileBytes: maxBytes('photo', stored), maxVideoBytes: maxBytes('video', stored), accept: ACCEPT, trashDays: TRASH_DAYS,
   };
 });
@@ -169,7 +171,49 @@ const enterLink = handle('open the link', (req, who) => sharing.openLink(who, re
 const hideShared = handle('remove that', (req, who) => sharing.hide(who, places.readSelection(req.body)));
 const unhideShared = handle('undo that', (req, who) => sharing.unhide(who, req.body));
 
+// ─── Albums for families (media.manage) ───
+
+const requireFamilies = (req, res, next) => (req.mediaLibrary.familiesEnabled ? next()
+  : res.status(404).json({ status: 'failed', code: 'FAMILIES_OFF', message: 'Sharing with families is off for your school.' }));
+
+const noteAlbum = (req, action, album, summary, after = {}) => audit.record({
+  ...audit.actorOf(req), action, entityType: 'media_library', entityId: album.folderId, summary,
+  changes: Object.entries(after).map(([key, value]) => ({ key, before: null, after: value })),
+});
+const whoSees = ({ album }) => ({ who: album.who, scope: album.scope, grades: album.grades, classIds: album.classIds });
+
+const albumAudience = handle('load the grades and classes', (req, who) => albums.audienceOptions(who));
+const albumFamilies = handle('count the families', (req, who) => albums.families(who, req.body));
+const lookAtAlbum = handle('open the album', (req, who) => albums.look(who, req.params.folderId, req.query.sub === undefined ? undefined : req.query.sub === '1'));
+const listAlbum = handle('load the photos', (req, who) => albums.list(who, req.params.folderId, req.query));
+const shareAlbum = handle('share the album', async (req, who) => {
+  const album = await albums.share(who, req.params.folderId, req.body);
+  await noteAlbum(req, 'media.album_share', album, `Shared an album of ${count(album.counts.shown, 'photo or video', 'photos and videos')} with families: ${album.album.who}`, whoSees(album));
+  return album;
+}, 201);
+const updateAlbum = handle('change the album', async (req, who) => {
+  const { changed, ...album } = await albums.update(who, req.params.folderId, req.body);
+  if (changed.audience) await noteAlbum(req, 'media.album_audience', album, `Changed which families see an album: ${album.album.who}`, whoSees(album));
+  return album;
+});
+const reviewAlbum = handle('do that', async (req, who) => {
+  const album = await albums.review(who, req.params.folderId, req.body);
+  if (album.files) await noteAlbum(req, req.body.state === 'shown' ? 'media.album_approve' : 'media.album_hide', album, `${req.body.state === 'shown' ? 'Approved' : 'Hid'} ${count(album.files, 'photo or video', 'photos and videos')} ${req.body.state === 'shown' ? 'for' : 'from'} families in an album`);
+  return album;
+});
+const tellFamilies = handle('tell families', async (req, who) => {
+  const album = await albums.tell(who, req.params.folderId);
+  await noteAlbum(req, 'media.album_tell', album, 'Told families about new photos in an album');
+  return album;
+});
+const stopAlbum = handle('stop sharing', async (req, who) => {
+  const album = await albums.stop(who, req.params.folderId);
+  await noteAlbum(req, 'media.album_stop', album, 'Stopped sharing an album with families');
+  return album;
+});
+
 module.exports = {
+  requireFamilies, albumAudience, albumFamilies, lookAtAlbum, listAlbum, shareAlbum, updateAlbum, reviewAlbum, tellFamilies, stopAlbum,
   requireReach, requireSomething, listStaff, lookAtSharing, share, changeAccess, setLink, seeLink, enterLink, hideShared, unhideShared,
   requireLibrary, getStatus, listFolders, createFolder, ensureFolders, updateFolder, listItems, lookAtItems, listPeople, updateItem, getLink, getLinks,
   startUpload, finishUpload, cancelUpload, startPreview, finishPreview, retryVideo, findDuplicates, getSelection, getManifest, act, undo, getTrash, emptyTrash,

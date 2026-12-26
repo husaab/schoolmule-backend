@@ -137,6 +137,11 @@ module.exports = {
       AND GREATEST(r.queued_at, (SELECT MAX(f.finished_at) FROM report_generation_items f WHERE f.run_id = r.run_id))
           < NOW() - INTERVAL '15 minutes'`,
 
+  // Estimated Media Library downloads this billing month, every school together.
+  mediaDownloads: `
+    SELECT COALESCE(SUM(bytes), 0)::float8 AS n FROM media_library_downloads
+    WHERE month = date_trunc('month', NOW() AT TIME ZONE 'UTC')::date`,
+
   // Console.
   listIncidents: `
     SELECT ${INCIDENT_COLUMNS},

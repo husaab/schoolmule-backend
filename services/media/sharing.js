@@ -14,6 +14,7 @@ const { withPhotoUrls } = require('../profile/photos');
 const { LEVEL, LEVEL_NAME, fresh } = require('./access');
 const { LIVE, resolve } = require('./places');
 const shareEmail = require('./shareEmail');
+const { itemStates } = require('./albumRules');
 const { MediaError, isUuid, readIds, notFound, notYours, lockTree } = require('./common');
 
 const EVERYONE = '*';
@@ -122,7 +123,8 @@ async function withBadges(who, rows, items) {
   if (items.length === 0) return items;
   const audience = await audienceOf(db, who.school);
   const own = await sharesOfItems(db, rows.map((r) => r.item_id));
-  return items.map((item, i) => ({ ...item, shared: audience.badge(rows[i].folder_id, own.get(item.itemId)) }));
+  const families = await itemStates(who.school, rows.map((r) => r.item_id));
+  return items.map((item, i) => ({ ...item, shared: audience.badge(rows[i].folder_id, own.get(item.itemId)), families: families.get(item.itemId) ?? null }));
 }
 
 // ─── What a move changes ───

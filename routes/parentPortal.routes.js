@@ -18,6 +18,8 @@ const meetings = require('../controllers/meetings.controller');
 const parentPayments = require('../controllers/parentPayments.controller');
 const parentShop = require('../controllers/parentShop.controller');
 
+const parentAlbums = require('../controllers/parentAlbums.controller');
+
 const router = express.Router();
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -77,6 +79,11 @@ router.get('/payments', parentPayments.listPayments);
 // The School Shop: the shop's facts for the parent's school and the orders
 // they placed signed in (My orders). Always on; the sidebar asks on each page.
 router.get('/shop', parentShop.getShop);
+
+// Photo albums the school shared with their children.
+router.get('/albums', parentAlbums.listAlbums);
+router.get('/albums/:albumId', parentAlbums.openAlbum);
+router.get('/albums/:albumId/items/:albumItemId/link', parentAlbums.openAlbumItem);
 
 // Email preferences: the weekly (or daily) summary and missing-work alerts.
 router.get('/notification-prefs', classroom.getNotificationPrefs);

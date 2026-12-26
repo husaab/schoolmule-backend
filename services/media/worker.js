@@ -18,6 +18,8 @@ const jobs = require('./jobs');
 const { extOf } = require('./items');
 const { schoolZone } = require('./common');
 const { ConvertError, convertVideo } = require('./convert');
+const { familyPhoto, screenCopies, bare, tells } = require('./familyCopy');
+const { tellDue } = require('./albumNotices');
 
 const IDLE_MS = 10 * 1000;
 const UNDEFINED_TABLE = '42P01';
@@ -70,7 +72,49 @@ async function makeVideo(run, item, dir, signal) {
   });
 }
 
-const MAKERS = { video: makeVideo };
+/**
+ * What families are given of a photo: a copy to download, and a screen copy
+ * and thumbnail that say nothing either (a device made those, so they are
+ * looked at, not trusted).
+ */
+async function makeFamily(run, item, dir, signal) {
+  const file = path.join(dir, 'original');
+  await store.download(item.original_path, file, signal);
+  const made = await familyPhoto(file, dir, signal);
+  const list = [{ part: 'family', file: made.file, path: newPath(item.item_id, made.ext), type: made.type }];
+  if (item.view_path && item.thumb_path) {
+    for (const part of ['view', 'thumb']) {
+      const own = path.join(dir, `${part}.jpg`);
+      await store.download(item[`${part}_path`], own, signal);
+      if ((await tells(own, signal)).length === 0) continue;
+      const clean = path.join(dir, `${part}-bare.jpg`);
+      await bare(own, clean, { signal });
+      list.push({ part, file: clean, path: newPath(item.item_id, 'jpg'), type: 'image/jpeg' });
+    }
+  } else {
+    const screen = await screenCopies(made.file, dir, signal);
+    for (const part of ['view', 'thumb']) list.push({ part, file: screen[part], path: newPath(item.item_id, 'jpg'), type: 'image/jpeg' });
+  }
+  const copies = await sized(list);
+  await put(copies, signal);
+  await inTransaction(async (client) => {
+    if (!await jobs.finish(client, run)) throw new ConvertError('NOT_OURS');
+    await keep(client, copies);
+    for (const { part, path: at, bytes } of copies) {
+      const { rowCount } = await client.query(
+        `UPDATE media_library_items SET ${part}_path = $2, ${part}_bytes = $3, updated_at = NOW()${part === 'family' ? '' : `, ${part}_link = NULL, ${part}_link_until = NULL`}
+          WHERE item_id = $1 AND ${part}_path IS NOT DISTINCT FROM $4`, [item.item_id, at, bytes, item[`${part}_path`]]);
+      // Its device sent a new preview meanwhile: again, with that one.
+      if (!rowCount) throw new ConvertError('CHANGED');
+      if (item[`${part}_path`]) {
+        await client.query(
+          `INSERT INTO media_library_deletions (storage_path, final_after) VALUES ($1, NOW() + INTERVAL '3 hours') ON CONFLICT (storage_path) DO NOTHING`, [item[`${part}_path`]]);
+      }
+    }
+  });
+}
+
+const MAKERS = { video: makeVideo, family: makeFamily };
 
 /** Does one job, if there is one. @returns {Promise<boolean>} whether there was */
 async function once(signal) {
@@ -119,6 +163,8 @@ async function work(signal) {
     let did = false;
     try {
       did = await once(signal);
+      // Families hear of an album once what they'd open is there.
+      await tellDue();
     } catch (err) {
       if (err.code === UNDEFINED_TABLE) logger.warn('Media worker: media_library_videos_migration.sql is not applied yet');
       else logger.error({ err }, 'Media worker failed');

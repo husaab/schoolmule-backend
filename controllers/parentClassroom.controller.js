@@ -220,11 +220,11 @@ const getLensGrades = async (req, res) => {
 // ── Email preferences (T21) ─────────────────────────────────────────────
 
 const FREQUENCIES = ['weekly', 'daily'];
-const PREF_KEYS = ['weeklySummary', 'summaryFrequency', 'summaryDow', 'missingAlerts'];
+const PREF_KEYS = ['weeklySummary', 'summaryFrequency', 'summaryDow', 'missingAlerts', 'photoAlbums'];
 const hasKey = (body, key) => Object.prototype.hasOwnProperty.call(body, key) && body[key] !== undefined;
 
 /**
- * A change to the parent's email choices: any of the four keys (the others
+ * A change to the parent's email choices: any of these keys (the others
  * keep their saved value). summaryDow null means "the school's day".
  * @returns {{ value: object } | { error: string }}
  */
@@ -232,7 +232,7 @@ function validatePrefs(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return { error: 'Send your email preferences' };
   if (!PREF_KEYS.some((k) => hasKey(body, k))) return { error: 'Send at least one preference to change' };
   const value = {};
-  for (const key of ['weeklySummary', 'missingAlerts']) {
+  for (const key of ['weeklySummary', 'missingAlerts', 'photoAlbums']) {
     if (!hasKey(body, key)) continue;
     if (typeof body[key] !== 'boolean') return { error: `${key} must be true or false` };
     value[key] = body[key];
@@ -257,6 +257,7 @@ const toPrefs = (p) => ({
   summaryFrequency: p.summaryFrequency,
   summaryDow: p.summaryDow ?? p.schoolDow,
   missingAlerts: p.missingAlerts,
+  photoAlbums: p.photoAlbums,
   schoolDefaultDow: p.schoolDow,
 });
 
@@ -282,13 +283,14 @@ const updateNotificationPrefs = async (req, res) => {
     const next = { ...current, ...checked.value };
     if (hasKey(checked.value, 'summaryDow') && next.summaryDow === current.schoolDow) next.summaryDow = null;
     const { rows: [saved] } = await db.query(emailQueries.upsertPrefs, [
-      userId, next.weeklySummary, next.summaryFrequency, next.summaryDow, next.missingAlerts,
+      userId, next.weeklySummary, next.summaryFrequency, next.summaryDow, next.missingAlerts, next.photoAlbums,
     ]);
     return ok(res, toPrefs({
       weeklySummary: saved.weekly_summary,
       summaryFrequency: saved.summary_frequency,
       summaryDow: saved.summary_dow,
       missingAlerts: saved.missing_alerts,
+      photoAlbums: saved.photo_albums,
       schoolDow: current.schoolDow,
     }));
   } catch (error) {

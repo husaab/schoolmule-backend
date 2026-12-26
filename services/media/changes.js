@@ -17,6 +17,7 @@ const { readTaken, readOffset } = require('./uploads');
 const { resolve, values } = require('./places');
 const { fresh } = require('./access');
 const { audienceOf, moveChanges } = require('./sharing');
+const { folderBadges, decided, afterChange } = require('./albumRules');
 const { MediaError, isUuid, notFound, notYours, schoolZone, lockTree } = require('./common');
 
 const CAPTION_MAX = 500;
@@ -87,7 +88,7 @@ async function writeDown(client, who, action, { itemIds = [], itemFolders = [], 
 
 // ─── Folders ───
 
-const toFolder = (r, who, audience) => ({
+const toFolder = (r, who, audience, families) => ({
   folderId: r.folder_id,
   // Null too when the folder above isn't one they can see: its name is never sent.
   parentId: who.reach.shown(r.parent_id),
@@ -99,6 +100,8 @@ const toFolder = (r, who, audience) => ({
   canShare: who.reach.mayShare(r.created_by),
   shared: audience.badge(r.folder_id),
   audience: audience.key(r.folder_id, who.userId),
+  // The album families see it in, if any (albumRules.js).
+  families: families.get(r.folder_id) ?? null,
   // Shared with them, and still on their own list: when and by whom, last.
   sharedAt: r.shared_at,
   sharedBy: r.shared_at ? r.shared_by_name || null : null,
@@ -116,7 +119,8 @@ async function listFolders(who) {
           ORDER BY s.shared_at DESC LIMIT 1) sh ON TRUE
       WHERE f.school = $1 AND f.deleted_at IS NULL AND ${who.reach.seesFolders(add)} ORDER BY lower(f.name), f.folder_id`, args);
   const audience = await audienceOf(db, who.school);
-  return rows.map((r) => toFolder(r, who, audience));
+  const families = await folderBadges(who.school);
+  return rows.map((r) => toFolder(r, who, audience, families));
 }
 
 const liveFolder = async (client, who, folderId) => {
@@ -364,6 +368,7 @@ const ACTIONS = {
     if (to && !made) await liveFolder(client, who, to);
     mustAdd(who, to);
     const audience = await audienceOf(client, who.school);
+    const shown = await decided(client, who.school);
     const before = [];
     const folders = await takeFolders(client, who, what.folderIds, async (folder, tree) => {
       if (folder.parent_id === to) return;
@@ -374,15 +379,16 @@ const ACTIONS = {
       travelling: folders.travelling, reason: 'STAYS_HERE', may: (r) => who.reach.mayChange(r) && (r.folder_id === to || who.reach.mayTake(r.uploaded_by, r.folder_id, to)),
     });
     const moving = files.rows.filter((r) => r.folder_id !== to);
+    await client.query('UPDATE media_library_items SET folder_id = $2, placed_at = clock_timestamp(), updated_at = NOW() WHERE item_id = ANY($1::uuid[])', [moving.map((r) => r.item_id), to]);
+    const families = await afterChange(client, who.school, shown);
     if (!confirmed) {
       const changes = await moveChanges(client, who, audience, moving, before, to);
-      if (changes) {
+      if (changes || families) {
         const inside = before.flatMap((f) => folders.trees.get(f.folder_id).tree.map((x) => x.folder_id));
         const { rows: [{ n }] } = await client.query("SELECT count(*)::int AS n FROM media_library_items WHERE folder_id = ANY($1::uuid[]) AND status = 'ready' AND deleted_at IS NULL", [inside]);
-        throw new MediaError(409, 'WHO_CAN_SEE', 'This changes who can see these files.', { ...changes, files: moving.length + n, folders: before.length });
+        throw new MediaError(409, 'WHO_CAN_SEE', 'This changes who can see these files.', { more: 0, fewer: 0, ...changes, ...(families && { families }), files: moving.length + n, folders: before.length });
       }
     }
-    await client.query('UPDATE media_library_items SET folder_id = $2, placed_at = clock_timestamp(), updated_at = NOW() WHERE item_id = ANY($1::uuid[])', [moving.map((r) => r.item_id), to]);
     const result = settle(files, folders, null, { toFolderId: to });
     if (moving.length + before.length) {
       result.changeId = await writeDown(client, who, 'move', {
@@ -393,7 +399,7 @@ const ACTIONS = {
     return result;
   },
 
-  async pin(client, who, what, _to, pinned = true) {
+  async pin(client, who, what, _options, pinned = true) {
     const files = await takeFiles(client, who, what);
     const ids = files.rows.filter((r) => r.pinned !== pinned).map((r) => r.item_id);
     await client.query('UPDATE media_library_items SET pinned = $2, updated_at = NOW() WHERE item_id = ANY($1::uuid[])', [ids, pinned]);
@@ -401,9 +407,11 @@ const ACTIONS = {
     if (ids.length) result.changeId = await writeDown(client, who, pinned ? 'pin' : 'unpin', { itemIds: ids });
     return result;
   },
-  unpin: (client, who, what, to) => ACTIONS.pin(client, who, what, to, false),
+  unpin: (client, who, what, options) => ACTIONS.pin(client, who, what, options, false),
 
-  async trash(client, who, what) {
+  /** What families can see goes to the trash only once the person was told. */
+  async trash(client, who, what, { confirmed }) {
+    const shown = await decided(client, who.school);
     const roots = [];
     const folders = await takeFolders(client, who, what.folderIds, async (folder, tree) => {
       const all = tree.map((f) => f.folder_id);
@@ -419,12 +427,19 @@ const ACTIONS = {
     const ids = files.rows.map((r) => r.item_id);
     await client.query('UPDATE media_library_items SET deleted_at = NOW(), deleted_by = $2, trash_root = NULL WHERE item_id = ANY($1::uuid[])', [ids, who.userId]);
     const result = settle(files, folders);
+    const families = await afterChange(client, who.school, shown);
+    if (families && !confirmed) throw new MediaError(409, 'WHO_CAN_SEE', 'Families can see some of these.', { more: 0, fewer: 0, families, files: families.files, folders: roots.length });
     result.changeId = await writeDown(client, who, 'trash', { itemIds: ids, folderIds: roots });
     return result;
   },
 
   async restore(client, who, what) {
-    const folders = await eachFolder(what.folderIds, async (id) => restoreFolder(client, who, await trashedFolder(client, who, id, (f) => f.created_by === who.userId || f.deleted_by === who.userId)));
+    const folders = await eachFolder(what.folderIds, async (id) => {
+      const { rows: inside } = await client.query('SELECT folder_id FROM media_library_folders WHERE folder_id = $1 OR trash_root = $1', [id]);
+      await restoreFolder(client, who, await trashedFolder(client, who, id, (f) => f.created_by === who.userId || f.deleted_by === who.userId));
+      // Weeks later nobody remembers it was an album: families see it again only when someone shares it again. Undo does bring it back.
+      await client.query('UPDATE media_library_albums SET stopped_at = NOW(), tell_asked_at = NULL WHERE folder_id = ANY($1::uuid[]) AND stopped_at IS NULL', [inside.map((f) => f.folder_id)]);
+    });
     const files = await takeFiles(client, who, what, { trashed: true, may: (r) => r.uploaded_by === who.userId || r.deleted_by === who.userId });
     await restoreFiles(client, files.rows.map((r) => r.item_id));
     return settle(files, folders);
@@ -583,7 +598,9 @@ async function undo(who, changeId) {
     const { rows: [c] } = await client.query('SELECT * FROM media_library_changes WHERE change_id = $1 AND school = $2 AND user_id = $3 FOR UPDATE', [changeId, who.school, who.userId]);
     if (!c) throw new MediaError(404, 'NOT_FOUND', 'That can’t be undone any more.');
     if (c.undone_at) throw new MediaError(409, 'ALREADY_UNDONE', 'That was already undone.');
+    const shown = await decided(client, who.school);
     const done = await UNDO[c.action](client, await fresh(client, who), c);
+    await afterChange(client, who.school, shown);
     const left = c.item_ids.length + c.folder_ids.length - done.files - done.folders;
     if (done.files + done.folders === 0) throw new MediaError(409, 'CHANGED_SINCE', 'Someone has changed this since, so it can’t be undone.');
     await client.query('UPDATE media_library_changes SET undone_at = NOW() WHERE change_id = $1', [changeId]);

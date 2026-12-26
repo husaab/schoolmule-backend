@@ -599,19 +599,19 @@ const classroomEmailQueries = {
 
   //  The parent's saved row (all NULL when none) and the school's day. $1 user_id, $2 school
   selectPrefs: `
-    SELECT np.weekly_summary, np.summary_frequency, np.summary_dow, np.missing_alerts,
+    SELECT np.weekly_summary, np.summary_frequency, np.summary_dow, np.missing_alerts, np.photo_albums,
            (SELECT scs.summary_dow FROM school_classroom_settings scs WHERE scs.school = $2) AS school_dow
     FROM (SELECT $1::uuid AS user_id) me
     LEFT JOIN notification_prefs np ON np.user_id = me.user_id`,
 
-  //  $1 user_id, $2 weekly_summary, $3 summary_frequency, $4 summary_dow, $5 missing_alerts
+  //  $1 user_id, $2 weekly_summary, $3 summary_frequency, $4 summary_dow, $5 missing_alerts, $6 photo_albums
   upsertPrefs: `
-    INSERT INTO notification_prefs (user_id, weekly_summary, summary_frequency, summary_dow, missing_alerts, updated_at)
-    VALUES ($1, $2, $3, $4, $5, NOW())
+    INSERT INTO notification_prefs (user_id, weekly_summary, summary_frequency, summary_dow, missing_alerts, photo_albums, updated_at)
+    VALUES ($1, $2, $3, $4, $5, $6, NOW())
     ON CONFLICT (user_id) DO UPDATE
     SET weekly_summary = EXCLUDED.weekly_summary, summary_frequency = EXCLUDED.summary_frequency,
-        summary_dow = EXCLUDED.summary_dow, missing_alerts = EXCLUDED.missing_alerts, updated_at = NOW()
-    RETURNING weekly_summary, summary_frequency, summary_dow, missing_alerts`,
+        summary_dow = EXCLUDED.summary_dow, missing_alerts = EXCLUDED.missing_alerts, photo_albums = EXCLUDED.photo_albums, updated_at = NOW()
+    RETURNING weekly_summary, summary_frequency, summary_dow, missing_alerts, photo_albums`,
 };
 
 module.exports = classroomEmailQueries;
