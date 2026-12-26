@@ -1,8 +1,9 @@
 // controllers/mediaLibrary.controller.js
 //
 // The Media Library's API. The rules live in services/media; this reads the
-// request, says who is asking and turns a refusal into its answer. File names
-// are never logged.
+// request, says who is asking (with what they may reach, services/media/access)
+// and turns a refusal into its answer. File names are never logged; the audit
+// log says how many, to whom and how much, not what.
 
 const logger = require('../logger');
 const audit = require('../services/audit/auditLog');
@@ -14,15 +15,23 @@ const changes = require('../services/media/changes');
 const { TRASH_DAYS } = require('../services/media/cleanup');
 const { ACCEPT, maxFileBytes } = require('../services/media/fileRules');
 const places = require('../services/media/places');
+const sharing = require('../services/media/sharing');
+const { reachOf } = require('../services/media/access');
+const outbox = require('../services/email/outbox');
 const { MediaError, readIds } = require('../services/media/common');
 
 const LINKS_MAX = 100;
 
-const whoOf = (req) => ({ school: req.user.school, userId: req.user.userId, manage: can(req, 'media.manage') });
+/** Who is asking. `media.manage` alone opens the library too. */
+const whoOf = async (req) => {
+  const manage = can(req, 'media.manage');
+  const who = { school: req.user.school, userId: req.user.userId, manage, own: manage || can(req, 'media') };
+  return { ...who, reach: await reachOf(who) };
+};
 
 const handle = (what, work, status = 200) => async (req, res) => {
   try {
-    const data = await work(req, whoOf(req), res);
+    const data = await work(req, req.mediaWho, res);
     return res.status(status).json({ status: 'success', data: data ?? null });
   } catch (err) {
     if (err instanceof MediaError) return res.status(err.status).json({ status: 'failed', code: err.code, message: err.message, data: err.data });
@@ -43,12 +52,29 @@ const requireLibrary = async (req, res, next) => {
   return res.status(404).json({ status: 'failed', code: 'MEDIA_LIBRARY_OFF', message: 'The Media Library is off for your school.' });
 };
 
+/** Nothing of theirs and nothing shared with them: no library, though the school has one. */
+const requireReach = async (req, res, next) => {
+  try {
+    req.mediaWho = await whoOf(req);
+  } catch (err) {
+    logger.error({ err }, 'Media library: could not read who may see what');
+    return res.status(500).json({ status: 'failed', message: 'Could not open the Media Library. Try again.' });
+  }
+  return next();
+};
+const requireSomething = (req, res, next) => (req.mediaWho.reach.any ? next()
+  : res.status(403).json({ status: 'failed', code: 'NO_LIBRARY', message: 'Nothing in the Media Library is shared with you.' }));
+
 /** For the menu and the page: may they open it, how full it is, what it takes. */
-const getStatus = handle('read the Media Library', async (req, who) => {
-  const open = can(req, 'media') ? await settings.openLibrary(who.school) : null;
-  if (!open) return { enabled: false };
+const getStatus = handle('read the Media Library', async (req) => {
+  const open = await settings.openLibrary(req.user.school);
+  if (!open) return { enabled: false, on: false };
+  const who = await whoOf(req);
+  // `on`: the school has one, so something may yet be shared with them.
+  if (!who.reach.any) return { enabled: false, on: true };
   return {
-    enabled: true, canManage: who.manage, usedBytes: open.usedBytes, limitBytes: open.limitBytes, maxFileBytes: maxFileBytes(), accept: ACCEPT, trashDays: TRASH_DAYS,
+    enabled: true, on: true, canManage: who.manage, canOwn: who.own, stamp: who.reach.stamp,
+    usedBytes: open.usedBytes, limitBytes: open.limitBytes, maxFileBytes: maxFileBytes(), accept: ACCEPT, trashDays: TRASH_DAYS,
   };
 });
 
@@ -77,8 +103,8 @@ const getSelection = handle('count the files', (req, who) => places.summary(who,
 const getManifest = handle('list the files', (req, who) => places.manifest(who, places.readSelection(req.body)));
 
 const act = handle('do that', async (req, who) => {
-  const { action, toFolderId, newFolder } = req.body ?? {};
-  const done = await changes.act(who, action, places.readSelection(req.body), { toFolderId, newFolder });
+  const { action, toFolderId, newFolder, confirmed } = req.body ?? {};
+  const done = await changes.act(who, action, places.readSelection(req.body), { toFolderId, newFolder, confirmed });
   if (action === 'erase') {
     await audit.record({ ...audit.actorOf(req), action: 'media.erase', entityType: 'media_library', summary: `Erased ${done.files + done.inside} files and ${done.folders} folders from the trash` });
   }
@@ -93,7 +119,53 @@ const emptyTrash = handle('empty the trash', async (req, who) => {
   return { files };
 });
 
+// ─── Sharing ───
+
+const MAY = { view: 'Can view', add: 'Can add', edit: 'Can edit' };
+const LISTED = 200;
+const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const whatOf = (things) => {
+  const files = things.filter((t) => t.kind === 'file').length;
+  const folders = things.length - files;
+  return [folders && count(folders, 'folder', 'folders'), files && count(files, 'file', 'files')].filter(Boolean).join(' and ');
+};
+const noteShare = (req, action, things, summary, after = {}) => audit.record({
+  ...audit.actorOf(req), action, entityType: 'media_library', entityId: things.length === 1 ? things[0].id : null, summary,
+  changes: Object.entries({ ...after, ids: things.slice(0, LISTED).map((t) => t.id) }).map(([key, value]) => ({ key, before: null, after: value })),
+});
+
+const listStaff = handle('load the staff', (req, who) => sharing.listStaff(who));
+const lookAtSharing = handle('see who has access', (req, who) => sharing.window(who, places.readSelection(req.body)));
+const share = handle('share that', async (req, who) => {
+  const done = await sharing.add(who, places.readSelection(req.body), req.body);
+  outbox.kick();
+  await noteShare(req, 'media.share', done.things, `Shared ${whatOf(done.things)} in the Media Library with ${done.names.join(', ')} (${MAY[req.body.level]})`, { level: req.body.level, userIds: req.body.userIds ?? [], everyone: req.body.everyone === true });
+  return { window: done.window, people: done.people, left: done.left };
+});
+const changeAccess = handle('change that', async (req, who) => {
+  const { userId = null, level } = req.body ?? {};
+  const done = await sharing.change(who, places.readSelection(req.body), req.body);
+  if (done.changed) {
+    await (level === null
+      ? noteShare(req, 'media.unshare', done.things, `Removed ${done.names[0]}’s access to ${whatOf(done.things)} in the Media Library`, { userId })
+      : noteShare(req, 'media.access_change', done.things, `Changed ${done.names[0]}’s access to ${whatOf(done.things)} in the Media Library to ${MAY[level]}`, { userId, level }));
+  }
+  return { window: done.window, left: done.left };
+});
+const setLink = handle('change the link', async (req, who) => {
+  const done = await sharing.setLink(who, places.readSelection(req.body), req.body);
+  await noteShare(req, req.body.open ? 'media.link_on' : 'media.link_off', done.things,
+    `${req.body.open ? 'Let any staff member with the link see' : 'Turned off the staff link to'} ${whatOf(done.things)} in the Media Library`);
+  return { window: done.window, left: done.left };
+});
+const readLink = (req) => { const s = req.method === 'GET' ? req.query : req.body ?? {}; return s.file ? { kind: 'file', id: s.file } : { kind: 'folder', id: s.folder }; };
+const seeLink = handle('open the link', (req, who) => sharing.openLink(who, readLink(req), false));
+const enterLink = handle('open the link', (req, who) => sharing.openLink(who, readLink(req), true));
+const hideShared = handle('remove that', (req, who) => sharing.hide(who, places.readSelection(req.body)));
+const unhideShared = handle('undo that', (req, who) => sharing.unhide(who, req.body));
+
 module.exports = {
+  requireReach, requireSomething, listStaff, lookAtSharing, share, changeAccess, setLink, seeLink, enterLink, hideShared, unhideShared,
   requireLibrary, getStatus, listFolders, createFolder, ensureFolders, updateFolder, listItems, listPeople, updateItem, getLink, getLinks,
   startUpload, finishUpload, cancelUpload, startPreview, finishPreview, findDuplicates, getSelection, getManifest, act, undo, getTrash, emptyTrash,
 };

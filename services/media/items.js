@@ -2,7 +2,8 @@
 //
 // Reading the Media Library: a page of files, one file's link, the people who
 // added files, and the trash. Every query is keyed on the caller's school.
-// `who` is { school, userId, manage }.
+// `who` is { school, userId, manage, own, reach }: what they may see is access.js's
+// to say.
 
 const db = require('../../config/database');
 const logger = require('../../logger');
@@ -10,30 +11,37 @@ const { PERSON_NAME } = require('../../queries/personName');
 const store = require('./store');
 const settings = require('./settings');
 const { LIVE, readPlace, checkPlace, values, filesIn, foldersIn } = require('./places');
+const { withBadges } = require('./sharing');
 const { MediaError, isUuid, notFound, schoolZone } = require('./common');
 
 const PAGE = 100;
 const PAGE_MAX = 200;
-/** A kept link works for three days and is handed out until one day is left. */
-const LINK_SECONDS = 3 * 24 * 60 * 60;
-const RENEW_WITHIN = "INTERVAL '1 day'";
+/**
+ * A storage link can't be called back, so it is also how long someone whose
+ * access ended can go on using one they already have: an hour at most. It is
+ * handed out again until half of that is left, so browsers use their cache.
+ */
+const LINK_SECONDS = 60 * 60;
+// The upper end: links made before sharing lasted days, and must not be handed out any more.
+const stillGood = (until) => `${until} BETWEEN NOW() + INTERVAL '30 minutes' AND NOW() + INTERVAL '${LINK_SECONDS + 60} seconds'`;
 const ORIGINAL_SECONDS = 10 * 60;
 
 const COLUMNS = (zone) => `
   i.item_id, i.folder_id, i.kind, i.file_name, i.content_type, i.size_bytes, i.width, i.height, i.caption, i.pinned,
-  i.uploaded_by, i.view_path IS NOT NULL AS has_view, i.thumb_path, i.thumb_bytes, i.taken_offset, i.taken_source,
+  i.uploaded_by, i.deleted_by, i.view_path IS NOT NULL AS has_view, i.thumb_path, i.thumb_bytes, i.taken_offset, i.taken_source,
   to_char(i.taken_at, 'YYYY-MM-DD"T"HH24:MI:SS') AS taken_at,
   to_char(i.sorted_at, 'YYYY-MM-DD') AS taken_day,
   to_char(i.created_at AT TIME ZONE ${zone}, 'YYYY-MM-DD') AS added_day,
   i.created_at, i.deleted_at,
-  CASE WHEN i.thumb_link_until > NOW() + ${RENEW_WITHIN} THEN i.thumb_link END AS thumb_link,
+  CASE WHEN ${stillGood('i.thumb_link_until')} THEN i.thumb_link END AS thumb_link,
   ${PERSON_NAME('u')} AS person`;
 
 const extOf = (name) => /\.([a-z0-9]+)$/i.exec(name)?.[1].toLowerCase() ?? '';
 
 const toItem = (r, who) => ({
   itemId: r.item_id,
-  folderId: r.folder_id,
+  // Null too when the folder isn't one they can see.
+  folderId: who.reach.shown(r.folder_id),
   kind: r.kind,
   name: r.file_name,
   mimeType: r.content_type,
@@ -51,6 +59,12 @@ const toItem = (r, who) => ({
   addedDay: r.added_day,
   addedBy: { userId: r.uploaded_by, name: r.person || 'Former staff member' },
   mine: r.uploaded_by === who.userId,
+  // In the trash: may erase it.
+  canEdit: r.deleted_at ? who.manage || r.uploaded_by === who.userId : who.reach.mayChange(r),
+  canShare: !r.deleted_at && who.reach.mayShare(r.uploaded_by),
+  sharedAt: r.shared_at ?? null,
+  sharedBy: r.shared_by_name || null,
+  shared: null,
   hasPreview: r.kind !== 'photo' || Boolean(r.has_view),
   thumbUrl: r.thumb_link ?? null,
   deletedAt: r.deleted_at ?? null,
@@ -76,7 +90,7 @@ async function withThumbs(rows, who) {
   }
   const bytes = rows.reduce((sum, r) => sum + (r.thumb_link && settings.firstTime(who.userId, r.thumb_link) ? Number(r.thumb_bytes) : 0), 0);
   await settings.countDownload(who.school, bytes);
-  return rows.map((r) => toItem(r, who));
+  return withBadges(who, rows, rows.map((r) => toItem(r, who)));
 }
 
 const SORTS = {
@@ -84,6 +98,7 @@ const SORTS = {
   added: { column: 'i.created_at', type: 'timestamptz' },
   name: { column: 'lower(i.file_name)', type: 'text' },
   size: { column: 'i.size_bytes', type: 'bigint' },
+  shared: { column: 'sh.shared_at', type: 'timestamptz' },
   person: { column: `lower(${PERSON_NAME('u')})`, type: 'text' },
 };
 
@@ -107,9 +122,10 @@ async function list(who, query) {
   const place = readPlace(query);
   if (place.view === 'trash') throw new MediaError(400, 'BAD_INPUT', 'The trash has its own list.');
   await checkPlace(who, place);
-  const sortName = place.view === 'recent' ? 'added' : Object.hasOwn(SORTS, query.sort ?? '') ? query.sort : 'taken';
+  const newestFirst = place.view === 'recent' || place.view === 'shared';
+  const sortName = place.view === 'recent' ? 'added' : place.view === 'shared' ? 'shared' : query.sort !== 'shared' && Object.hasOwn(SORTS, query.sort ?? '') ? query.sort : 'taken';
   const sort = SORTS[sortName];
-  const down = place.view === 'recent' || query.dir !== 'asc';
+  const down = newestFirst || query.dir !== 'asc';
   const limit = Math.min(PAGE_MAX, Math.max(1, Number(query.limit) || PAGE));
   const cursor = readCursor(query.cursor);
   const zone = await schoolZone(who.school);
@@ -122,9 +138,13 @@ async function list(who, query) {
     const conditions = filesIn(who, place, add);
     if (pinned !== null) conditions.push(`i.pinned = ${add(pinned)}`);
     if (from) conditions.push(`(${sort.column}, i.item_id) ${down ? '<' : '>'} (${add(from.value)}::${sort.type}, ${add(from.id)}::uuid)`);
+    // Who shared it with them last, and when.
+    const shared = place.view !== 'shared' ? '' : `CROSS JOIN LATERAL (
+        SELECT s.shared_at, ${PERSON_NAME('b')} AS shared_by_name FROM media_library_shares s LEFT JOIN users b ON b.user_id = s.shared_by
+         WHERE s.item_id = i.item_id AND (s.user_id = ${add(who.userId)} OR s.user_id IS NULL) ORDER BY s.shared_at DESC LIMIT 1) sh`;
     const { rows } = await db.query(
-      `SELECT ${COLUMNS(add(zone))}, ${sort.column}::text AS sort_value, ${add(Boolean(pinned))}::boolean AS pinned_run
-         FROM media_library_items i LEFT JOIN users u ON u.user_id = i.uploaded_by
+      `SELECT ${COLUMNS(add(zone))}, ${shared ? 'sh.shared_at, sh.shared_by_name,' : ''} ${sort.column}::text AS sort_value, ${add(Boolean(pinned))}::boolean AS pinned_run
+         FROM media_library_items i LEFT JOIN users u ON u.user_id = i.uploaded_by ${shared}
         WHERE ${conditions.join(' AND ')}
         ORDER BY ${sort.column} ${order}, i.item_id ${order}
         LIMIT ${add(count)}`, args);
@@ -177,22 +197,23 @@ async function byIds(who, ids) {
   return withThumbs(rows, who);
 }
 
-/** Everyone who has a file in the library, for the "Added by" filter. */
+/** Everyone who added a file they can see, for the "Added by" filter. */
 async function people(who) {
+  const { list: args, add } = values(who.school);
   const { rows } = await db.query(
     `SELECT u.user_id, ${PERSON_NAME('u')} AS name FROM users u
-      WHERE u.school = $1 AND EXISTS (SELECT 1 FROM media_library_items i WHERE i.uploaded_by = u.user_id AND i.school = $1 AND ${LIVE})
-      ORDER BY lower(u.last_name), lower(u.first_name)`, [who.school]);
+      WHERE u.school = $1 AND EXISTS (SELECT 1 FROM media_library_items i WHERE i.uploaded_by = u.user_id AND i.school = $1 AND ${LIVE} AND ${who.reach.sees(add)})
+      ORDER BY lower(u.last_name), lower(u.first_name)`, args);
   return rows.map((r) => ({ userId: r.user_id, name: r.name }));
 }
 
 const findRow = async (who, itemId) => {
   if (!isUuid(itemId)) throw notFound();
   const { rows: [row] } = await db.query(
-    `SELECT item_id, kind, file_name, original_path, size_bytes, view_path, view_bytes,
-            CASE WHEN view_link_until > NOW() + ${RENEW_WITHIN} THEN view_link END AS view_link
+    `SELECT item_id, folder_id, uploaded_by, kind, file_name, original_path, size_bytes, view_path, view_bytes,
+            CASE WHEN ${stillGood('view_link_until')} THEN view_link END AS view_link
        FROM media_library_items i WHERE i.item_id = $1 AND i.school = $2 AND ${LIVE}`, [itemId, who.school]);
-  if (!row) throw notFound();
+  if (!row || !who.reach.seesItem(row)) throw notFound();
   return row;
 };
 
@@ -228,9 +249,10 @@ async function originals(who, rows) {
 /** Short links to several originals, to download them one after another. */
 async function links(who, ids) {
   if (ids.length === 0) return [];
+  const { list: args, add } = values(who.school, ids);
   const { rows } = await db.query(
     `SELECT item_id, file_name, original_path, size_bytes FROM media_library_items i
-      WHERE i.school = $1 AND i.item_id = ANY($2::uuid[]) AND ${LIVE}`, [who.school, ids]);
+      WHERE i.school = $1 AND i.item_id = ANY($2::uuid[]) AND ${LIVE} AND ${who.reach.sees(add)}`, args);
   return rows.length ? originals(who, rows) : [];
 }
 

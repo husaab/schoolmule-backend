@@ -69,11 +69,11 @@ const PERMISSIONS = [
   },
   {
     key: 'media', group: 'communication', label: 'Media Library',
-    description: "Open the school's shared photo and file library, add files and folders, and edit or delete what they added. Everyone with this sees every folder.",
+    description: "Have their own folders in the Media Library, add photos and files, and share what they add. They see only that and what is shared with them. Anyone something is shared with can open it without this.",
   },
   {
     key: 'media.manage', group: 'communication', label: 'Manage the Media Library',
-    description: "Edit, move, pin and delete anyone's files and folders in the Media Library, and empty its trash. Needs Media Library too.",
+    description: "See, share, change and delete everything in the Media Library, whoever added it, and empty its trash.",
   },
   {
     key: 'forms', group: 'operations', label: 'Forms',
@@ -110,7 +110,7 @@ const KEY_SET = new Set(KEYS);
 
 const ADMIN_DEFAULT = Object.freeze([...KEYS]);
 // Today's teacher access, made explicit. Their own classes come on top.
-const TEACHER_DEFAULT = Object.freeze(['analytics', 'report_cards', 'students', 'attendance.daily', 'media']); // catalog order
+const TEACHER_DEFAULT = Object.freeze(['analytics', 'report_cards', 'students', 'attendance.daily']); // catalog order
 // "Start from" template in the roles editor; not seeded. `shop.handout` is
 // for someone who only hands orders out (`shop` already covers it), so no
 // default holds it: only full admins, who hold every key.
@@ -145,7 +145,7 @@ const catalogForApi = () => ({
     },
     {
       id: 'teacher', name: 'Teacher', builtIn: true, permissions: [...TEACHER_DEFAULT],
-      description: 'Their own classes, plus students, analytics, report cards, general attendance and the Media Library.',
+      description: 'Their own classes, plus students, analytics, report cards and general attendance.',
     },
   ],
 });

@@ -11,11 +11,27 @@ const { requireStaffAccess, requirePermission } = require('../middleware/access'
 const router = express.Router();
 router.use(requireStaffAccess);
 
-// The menu asks this for every staff member; it only says "off" without `media`.
+// The menu asks this for every staff member; it says "off" when there is nothing for them.
 router.get('/status', c.getStatus);
 
-router.use(requirePermission('media'));
 router.use(c.requireLibrary);
+// What each person may see and change (services/media/access), read for every request.
+router.use(c.requireReach);
+
+// A copied link: open to staff who have no library yet. Looking changes nothing,
+// so it works in "View as"; entering keeps the access a link gives.
+router.get('/open', c.seeLink);
+router.post('/open', c.enterLink);
+
+router.use(c.requireSomething);
+
+router.get('/staff', c.listStaff);
+router.post('/sharing/look', c.lookAtSharing);
+router.post('/sharing/add', c.share);
+router.post('/sharing/change', c.changeAccess);
+router.post('/sharing/link', c.setLink);
+router.post('/shared/hide', c.hideShared);
+router.post('/shared/unhide', c.unhideShared);
 
 router.get('/folders', c.listFolders);
 router.post('/folders', c.createFolder);

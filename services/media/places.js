@@ -7,6 +7,8 @@
 // A selection is either ids, or `all` of a place as it was at a moment (`asOf`)
 // without the ones taken out again. A file that arrived after that moment is
 // never part of it.
+//
+// What of a place the person may see is access.js's to say: `who.reach`.
 
 const db = require('../../config/database');
 const { MediaError, isUuid, notFound, readIds } = require('./common');
@@ -15,7 +17,7 @@ const { KINDS } = require('./fileRules');
 const LIVE = "i.status = 'ready' AND i.deleted_at IS NULL";
 const RECENT_DAYS = 30;
 const IDS_MAX = 10_000;
-const VIEWS = ['recent', 'pinned', 'trash'];
+const VIEWS = ['recent', 'pinned', 'shared', 'trash'];
 
 const likeOf = (q) => `%${q.replace(/[\\%_]/g, '\\$&')}%`;
 
@@ -35,6 +37,7 @@ function readPlace(raw) {
 
 async function checkPlace(who, place) {
   if (!place.folder || place.q) return;
+  if (!who.reach.seesFolder(place.folder)) throw notFound('folder');
   const { rowCount } = await db.query('SELECT 1 FROM media_library_folders WHERE folder_id = $1 AND school = $2 AND deleted_at IS NULL', [place.folder, who.school]);
   if (!rowCount) throw notFound('folder');
 }
@@ -45,24 +48,31 @@ const values = (...first) => {
   return { list, add: (value) => `$${list.push(value)}` };
 };
 
+/** The caller's own shares of a thing: by name, to all staff, or through a link; not what they took off their list. */
+const sharedWith = (who, add, column) => {
+  const me = add(who.userId);
+  return `EXISTS (SELECT 1 FROM media_library_shares s WHERE s.${column} = ${column === 'item_id' ? 'i' : 'f'}.${column} AND (s.user_id = ${me} OR s.user_id IS NULL))
+      AND NOT EXISTS (SELECT 1 FROM media_library_hidden h WHERE h.user_id = ${me} AND h.thing_id = ${column === 'item_id' ? 'i' : 'f'}.${column})
+      AND ${column === 'item_id' ? 'i.uploaded_by' : 'f.created_by'} IS DISTINCT FROM ${me}`;
+};
+
 /** The place's files, as conditions on `i`. */
 function filesIn(who, place, add, asOf = null) {
   const where = [`i.school = ${add(who.school)}`];
   if (place.view === 'trash') {
-    where.push("i.status = 'ready' AND i.deleted_at IS NOT NULL AND i.trash_root IS NULL");
-    // Without media.manage: what they added and what they deleted.
-    if (!who.manage) { const me = add(who.userId); where.push(`(i.uploaded_by = ${me} OR i.deleted_by = ${me})`); }
+    where.push("i.status = 'ready' AND i.deleted_at IS NOT NULL", who.reach.trashedFiles(add));
     if (asOf) where.push(`i.deleted_at <= ${add(asOf)}::timestamptz`);
     return where;
   }
-  where.push(LIVE);
+  where.push(LIVE, who.reach.sees(add));
   if (place.view === 'recent') where.push(`i.created_at > NOW() - INTERVAL '${RECENT_DAYS} days'`);
   else if (place.view === 'pinned') where.push('i.pinned');
+  else if (place.view === 'shared') where.push(sharedWith(who, add, 'item_id'));
   else if (place.q) {
     const like = add(likeOf(place.q));
     where.push(`(i.file_name ILIKE ${like} OR i.caption ILIKE ${like} OR i.folder_id IN (
-      SELECT f.folder_id FROM media_library_folders f WHERE f.school = i.school AND f.deleted_at IS NULL AND f.name ILIKE ${like}))`);
-  } else where.push(place.folder ? `i.folder_id = ${add(place.folder)}` : 'i.folder_id IS NULL');
+      SELECT f.folder_id FROM media_library_folders f WHERE f.school = i.school AND f.deleted_at IS NULL AND ${who.reach.seesFolders(add)} AND f.name ILIKE ${like}))`);
+  } else where.push(place.folder ? `i.folder_id = ${add(place.folder)}` : who.reach.atTop(add));
   if (place.type) where.push(`i.kind = ${add(place.type)}`);
   if (place.by) where.push(`i.uploaded_by = ${add(place.by)}`);
   if (asOf) where.push(`i.placed_at <= ${add(asOf)}::timestamptz`);
@@ -74,14 +84,14 @@ function foldersIn(who, place, add, asOf = null) {
   if (place.view === 'recent' || place.view === 'pinned' || place.type || place.by) return null;
   const where = [`f.school = ${add(who.school)}`];
   if (place.view === 'trash') {
-    where.push('f.deleted_at IS NOT NULL AND f.trash_root IS NULL');
-    if (!who.manage) { const me = add(who.userId); where.push(`(f.created_by = ${me} OR f.deleted_by = ${me})`); }
+    where.push('f.deleted_at IS NOT NULL', who.reach.trashedFolders(add));
     if (asOf) where.push(`f.deleted_at <= ${add(asOf)}::timestamptz`);
     return where;
   }
-  where.push('f.deleted_at IS NULL');
-  if (place.q) where.push(`f.name ILIKE ${add(likeOf(place.q))}`);
-  else where.push(place.folder ? `f.parent_id = ${add(place.folder)}` : 'f.parent_id IS NULL');
+  where.push('f.deleted_at IS NULL', who.reach.seesFolders(add));
+  if (place.view === 'shared') where.push(sharedWith(who, add, 'folder_id'));
+  else if (place.q) where.push(`f.name ILIKE ${add(likeOf(place.q))}`);
+  else where.push(place.folder ? `f.parent_id = ${add(place.folder)}` : who.reach.foldersAtTop(add));
   if (asOf) where.push(`f.placed_at <= ${add(asOf)}::timestamptz`);
   return where;
 }
@@ -127,17 +137,18 @@ async function resolve(client, who, selection) {
   return { itemIds: fileRows.rows.map((r) => r.item_id), folderIds: folderRows.rows.map((r) => r.folder_id), from: undefined };
 }
 
-/** Folders and all the folders in them: [{ root, folder_id, name, created_by, path }], `path` from the root down. */
-async function treesOf(client, who, folderIds) {
+/** Folders they can see and all the folders in them: [{ root, folder_id, parent_id, name, created_by, path }], `path` from the root down. */
+async function treesOf(client, who, asked) {
+  const folderIds = asked.filter((id) => who.reach.seesFolder(id));
   if (folderIds.length === 0) return [];
   const { rows } = await client.query(
     `WITH RECURSIVE tree AS (
-       SELECT folder_id AS root, folder_id, created_by, ARRAY[name] AS path FROM media_library_folders
+       SELECT folder_id AS root, folder_id, parent_id, created_by, ARRAY[name] AS path FROM media_library_folders
         WHERE school = $1 AND folder_id = ANY($2::uuid[]) AND deleted_at IS NULL
        UNION ALL
-       SELECT t.root, f.folder_id, f.created_by, t.path || f.name FROM media_library_folders f JOIN tree t ON f.parent_id = t.folder_id
+       SELECT t.root, f.folder_id, f.parent_id, f.created_by, t.path || f.name FROM media_library_folders f JOIN tree t ON f.parent_id = t.folder_id
         WHERE f.deleted_at IS NULL AND cardinality(t.path) < 100)
-     SELECT root, folder_id, created_by, path FROM tree`, [who.school, folderIds]);
+     SELECT root, folder_id, parent_id, created_by, path FROM tree`, [who.school, folderIds]);
   return rows;
 }
 
@@ -151,18 +162,23 @@ async function summary(who, selection) {
   const { itemIds, folderIds } = await resolve(db, who, selection.place ? { ...selection, asOf: now } : selection);
   const inTrash = selection.place?.view === 'trash';
   const tree = inTrash ? [] : await treesOf(db, who, folderIds);
+  const { list: args, add } = values(who.school, itemIds, inTrash ? folderIds : tree.map((f) => f.folder_id), who.userId);
+  const home = inTrash ? 'i.trash_root' : 'i.folder_id';
+  // What they may change; in the trash, what they may erase.
+  const may = who.manage ? 'TRUE' : inTrash ? 'i.uploaded_by IS NOT DISTINCT FROM $4' : who.reach.changes(add);
   const { rows: [r] } = await db.query(
     `SELECT count(*) FILTER (WHERE picked)::int AS files, count(*)::int AS all_files, COALESCE(sum(bytes), 0) AS bytes,
-            count(*) FILTER (WHERE picked AND NOT mine)::int AS others, COALESCE(bool_and(pinned) FILTER (WHERE picked), false) AS all_pinned,
+            count(*) FILTER (WHERE picked AND NOT may)::int AS others, COALESCE(bool_and(pinned) FILTER (WHERE picked), false) AS all_pinned,
             array_agg(DISTINCT home) FILTER (WHERE NOT mine AND home IS NOT NULL) AS others_in
-       FROM (SELECT i.item_id = ANY($2::uuid[]) AS picked, i.size_bytes AS bytes, i.pinned, i.uploaded_by IS NOT DISTINCT FROM $4 AS mine,
-                    ${inTrash ? 'i.trash_root' : 'i.folder_id'} AS home
+       FROM (SELECT i.item_id = ANY($2::uuid[]) AS picked, i.size_bytes AS bytes, i.pinned, i.uploaded_by IS NOT DISTINCT FROM $4 AS mine, COALESCE(${may}, FALSE) AS may,
+                    ${home} AS home
                FROM media_library_items i
               WHERE i.school = $1 AND i.status = 'ready' AND i.deleted_at IS ${inTrash ? 'NOT ' : ''}NULL
-                AND (i.item_id = ANY($2::uuid[]) OR ${inTrash ? 'i.trash_root' : 'i.folder_id'} = ANY($3::uuid[]))) x`,
-    [who.school, itemIds, inTrash ? folderIds : tree.map((f) => f.folder_id), who.userId]);
+                AND ((i.item_id = ANY($2::uuid[])${selection.place ? '' : ` AND ${who.reach.sees(add)}`}) OR ${home} = ANY($3::uuid[]))) x`, args);
   const othersIn = new Set(r.others_in ?? []);
-  const lockedFolders = who.manage || inTrash ? 0 : new Set(tree.filter((f) => f.created_by !== who.userId || othersIn.has(f.folder_id)).map((f) => f.root)).size;
+  const rights = new Map(tree.filter((f) => f.root === f.folder_id).map((f) => [f.root, who.reach.changesFolder(f)]));
+  const withOthers = new Set(tree.filter((f) => f.created_by !== who.userId || othersIn.has(f.folder_id)).map((f) => f.root));
+  const lockedFolders = [...rights].filter(([root, right]) => right === null || (right === 'added' && withOthers.has(root))).length;
   return {
     files: r.files, folders: inTrash ? folderIds.length : new Set(tree.map((f) => f.root)).size,
     allFiles: r.all_files, bytes: Number(r.bytes),
@@ -177,10 +193,11 @@ async function manifest(who, selection) {
   // A folder found inside another picked one goes in once, under the longer path.
   const paths = new Map();
   for (const f of tree) if ((paths.get(f.folder_id)?.length ?? 0) < f.path.length) paths.set(f.folder_id, f.path);
+  const { list: args, add } = values(who.school, itemIds, [...paths.keys()]);
   const { rows } = await db.query(
     `SELECT i.item_id, i.file_name, i.size_bytes, i.folder_id FROM media_library_items i
-      WHERE i.school = $1 AND ${LIVE} AND (i.item_id = ANY($2::uuid[]) OR i.folder_id = ANY($3::uuid[]))
-      ORDER BY i.sorted_at, i.item_id LIMIT ${IDS_MAX + 1}`, [who.school, itemIds, [...paths.keys()]]);
+      WHERE i.school = $1 AND ${LIVE} AND ${who.reach.sees(add)} AND (i.item_id = ANY($2::uuid[]) OR i.folder_id = ANY($3::uuid[]))
+      ORDER BY i.sorted_at, i.item_id LIMIT ${IDS_MAX + 1}`, args);
   if (rows.length === 0) throw notFound();
   if (rows.length > IDS_MAX) throw new MediaError(400, 'TOO_MANY', `Download at most ${IDS_MAX.toLocaleString('en-CA')} files at a time.`);
   return rows.map((r) => ({ itemId: r.item_id, name: r.file_name, sizeBytes: Number(r.size_bytes), path: paths.get(r.folder_id) ?? [] }));

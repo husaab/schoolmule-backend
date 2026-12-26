@@ -6,6 +6,7 @@ const { authenticatedRequest } = require('../setup/integrationApp');
 const { getTestPool } = require('../setup/setupTestDB');
 const store = require('../../../services/media/store');
 const cleanup = require('../../../services/media/cleanup');
+const accessStore = require('../../../services/access/accessStore');
 
 const BASE = '/api/media-library';
 const SCHOOL = 'PLAYGROUND';
@@ -17,7 +18,8 @@ const BEN = person(3);
 const PARENT = person(4, { role: 'PARENT' });
 const STUDENT = person(5, { role: 'STUDENT' });
 const OUTSIDER = person(6, { role: 'ADMIN', school: OTHER });
-const PEOPLE = [ADMIN, ANN, BEN, PARENT, STUDENT, OUTSIDER];
+const CAT = person(7);
+const PEOPLE = [ADMIN, CAT, ANN, BEN, PARENT, STUDENT, OUTSIDER];
 
 const JPEG = (n = 40) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(n - 4, 1)]);
 const db = () => getTestPool();
@@ -27,6 +29,11 @@ const realFetch = global.fetch;
 const call = (who, method, path, body) => {
   const r = authenticatedRequest(method, `${BASE}${path}`, who);
   return body === undefined ? r : r.send(body);
+};
+const share = async (who, selection, to, level = 'view') => {
+  const res = await call(who, 'post', '/sharing/add', { ...selection, userIds: to ? [to.userId] : [], everyone: !to, level });
+  expect(res.body).toMatchObject({ status: 'success' });
+  return res.body.data;
 };
 const settings = (over = {}) => db().query(
   `INSERT INTO media_library_settings (school, enabled, limit_bytes) VALUES ($1, $2, $3)
@@ -56,6 +63,10 @@ beforeEach(async () => {
       `INSERT INTO users (user_id, email, username, password, first_name, last_name, school, role, is_verified, is_verified_school)
        VALUES ($1, $2, $3, 'x', $4, 'Test', $5, $6, true, true) ON CONFLICT DO NOTHING`, [p.userId, p.email, p.username, p.username, p.school, p.role]);
   }
+  // Ann and Ben may keep files of their own; a teacher may not until given `media`.
+  const { rows: [role] } = await db().query("INSERT INTO staff_roles (school, name, permissions) VALUES ($1, 'Photos', '{media}') RETURNING role_id", [SCHOOL]);
+  await db().query('UPDATE users SET staff_role_id = $1 WHERE user_id = ANY($2::uuid[])', [role.role_id, [ANN.userId, BEN.userId]]);
+  accessStore.invalidateAll();
   await settings();
   await settings({ school: OTHER });
 });
@@ -99,12 +110,12 @@ describe('who may open it', () => {
   });
   it('is not there at all when the school’s switch is off or the bucket is missing', async () => {
     await settings({ enabled: false });
-    expect((await call(ADMIN, 'get', '/status')).body.data).toEqual({ enabled: false });
+    expect((await call(ADMIN, 'get', '/status')).body.data).toEqual({ enabled: false, on: false });
     for (const [method, path] of ROUTES) expect([path, (await call(ADMIN, method, path, method === 'get' ? undefined : {})).body.code]).toEqual([path, 'MEDIA_LIBRARY_OFF']);
     await settings();
     supabase.storage.getBucket.mockResolvedValue({ data: null, error: { message: 'Bucket not found' } });
     store.forgetReady();
-    expect((await call(ADMIN, 'get', '/status')).body.data).toEqual({ enabled: false });
+    expect((await call(ADMIN, 'get', '/status')).body.data).toEqual({ enabled: false, on: false });
   });
   it('“View as” may look and not change', async () => {
     const asAnn = { ...ANN, impersonator: { userId: ADMIN.userId, username: 'p1' } };
@@ -132,14 +143,17 @@ describe('who may open it', () => {
   });
   it('a teacher changes what they added and nothing else; a manager changes anything', async () => {
     const item = await add(ANN);
+    await share(ADMIN, { itemIds: [item.itemId] }, BEN);
     expect((await call(BEN, 'patch', `/items/${item.itemId}`, { caption: 'Hi' })).body.code).toBe('NOT_YOURS');
     for (const action of ['move', 'pin', 'trash']) expect((await act(BEN, action, { itemIds: [item.itemId] })).status).toBe(403);
     expect((await call(ANN, 'patch', `/items/${item.itemId}`, { caption: ' Hi ' })).body.data.caption).toBe('Hi');
     expect((await call(ADMIN, 'patch', `/items/${item.itemId}`, { name: 'Fair' })).body.data.name).toBe('Fair.jpg');
     const bens = await add(BEN);
+    await share(BEN, { itemIds: [bens.itemId] }, ANN);
     const mixed = await act(ANN, 'trash', { itemIds: [item.itemId, bens.itemId] });
-    expect(mixed.body.data).toMatchObject({ files: 1, left: { files: 1 }, why: 'someone else added them', gone: 0 });
-    expect((await list(ANN)).items.map((i) => i.itemId)).toEqual([bens.itemId]);
+    expect(mixed.body.data).toMatchObject({ files: 1, left: { files: 1 }, why: 'you can view them but not change them', gone: 0 });
+    expect((await list(ANN, '?view=shared')).items.map((i) => i.itemId)).toEqual([bens.itemId]);
+    expect((await list(ANN)).items).toEqual([]);
     expect((await call(ANN, 'delete', '/trash')).status).toBe(403);
   });
 });
@@ -196,6 +210,8 @@ describe('uploading', () => {
     expect(await used()).toBe(40);
     expect((await call(ANN, 'get', `/items/${itemId}/link`)).body.code).toBe('NO_PREVIEW');
 
+    expect((await call(BEN, 'post', `/items/${itemId}/preview`, { copies: { view: 30, thumb: 20 } })).status).toBe(404);
+    await share(ANN, { itemIds: [itemId] }, BEN);
     expect((await call(BEN, 'post', `/items/${itemId}/preview`, { copies: { view: 30, thumb: 20 } })).status).toBe(403);
     const made = (await call(ANN, 'post', `/items/${itemId}/preview`, { copies: { view: 30, thumb: 20 } })).body.data;
     stored.set(made.paths.view, JPEG(30));
@@ -269,6 +285,7 @@ describe('looking', () => {
     await add(ANN, { fields: { fileName: 'a.jpg', folderId: f.folderId } });
     const b = await add(BEN, { fields: { fileName: '100% done.pdf' }, body: Buffer.from('%PDF-1.7 x') });
     await call(BEN, 'patch', `/items/${b.itemId}`, { caption: 'Science poster' });
+    await share(BEN, { itemIds: [b.itemId] }, ANN);
     expect((await names(ANN, '?q=science')).sort()).toEqual(['100% done.pdf', 'a.jpg']);
     expect((await list(ANN, '?q=science')).folderIds).toEqual([f.folderId]);
     expect(await names(ANN, '?q=%25')).toEqual(['100% done.pdf']);
@@ -279,13 +296,13 @@ describe('looking', () => {
   it('keeps one link per picture so browsers use their cache; originals get a short one', async () => {
     const item = await add(ANN);
     const first = (await list(ANN)).items[0].thumbUrl;
-    expect((await list(BEN)).items[0].thumbUrl).toBe(first);
-    expect(first).toContain(`for=${3 * 24 * 3600}`);
+    expect((await list(ADMIN)).items[0].thumbUrl).toBe(first);
+    expect(first).toContain('for=3600');
     const view = async () => (await call(ANN, 'get', `/items/${item.itemId}/link`)).body.data.url;
     const v = await view();
     expect(await view()).toBe(v);
     // Nearly out: a new one, not a link that dies while the page is open.
-    await db().query("UPDATE media_library_items SET thumb_link_until = NOW() + INTERVAL '2 hours', view_link_until = NOW() - INTERVAL '1 minute'");
+    await db().query("UPDATE media_library_items SET thumb_link_until = NOW() + INTERVAL '20 minutes', view_link_until = NOW() - INTERVAL '1 minute'");
     expect((await list(ANN)).items[0].thumbUrl).not.toBe(first);
     expect(await view()).not.toBe(v);
     const original = (await call(ANN, 'get', `/items/${item.itemId}/link?of=original`)).body.data;
@@ -302,16 +319,17 @@ describe('folders', () => {
     const a = await folder(ANN, 'Trips');
     expect((await call(ANN, 'post', '/folders', { name: ' trips ' })).body.code).toBe('NAME_TAKEN');
     const b = await folder(ANN, 'Trips', a.folderId);
-    expect((await call(ANN, 'patch', `/folders/${b.folderId}`, { parentId: null })).body.code).toBe('NAME_TAKEN');
     expect((await act(ANN, 'move', { folderIds: [b.folderId], toFolderId: null })).body.code).toBe('NAME_TAKEN');
-    expect((await call(ANN, 'patch', `/folders/${b.folderId}`, { name: 'Zoo', parentId: null })).body.data).toMatchObject({ name: 'Zoo', parentId: null });
+    expect((await call(ANN, 'patch', `/folders/${b.folderId}`, { name: 'Zoo' })).body.data).toMatchObject({ name: 'Zoo', parentId: a.folderId });
+    // Ben can't see Ann's, so the name is free for Ben, and says nothing.
+    expect((await call(BEN, 'post', '/folders', { name: 'Trips' })).status).toBe(201);
     expect((await call(ANN, 'post', '/folders', { name: '  ' })).status).toBe(400);
   });
   it('never a loop, even with two moves at once', async () => {
     const a = await folder(ANN, 'A');
     const b = await folder(ANN, 'B', a.folderId);
     const c = await folder(ANN, 'C', b.folderId);
-    expect((await call(ANN, 'patch', `/folders/${a.folderId}`, { parentId: a.folderId })).body.code).toBe('FOLDER_LOOP');
+    expect((await act(ANN, 'move', { folderIds: [a.folderId], toFolderId: a.folderId })).body.code).toBe('FOLDER_LOOP');
     expect((await act(ANN, 'move', { folderIds: [a.folderId], toFolderId: c.folderId })).body.code).toBe('FOLDER_LOOP');
     const x = await folder(ANN, 'X');
     const y = await folder(ANN, 'Y');
@@ -319,12 +337,16 @@ describe('folders', () => {
       act(ANN, 'move', { folderIds: [x.folderId], toFolderId: y.folderId }), act(ANN, 'move', { folderIds: [y.folderId], toFolderId: x.folderId })]);
     expect(both.map((r) => r.status).sort()).toEqual([200, 409]);
   });
-  it('its maker changes it only while everything inside is theirs', async () => {
-    const a = await folder(ANN, 'A');
-    const deep = await folder(ANN, 'Deep', a.folderId);
+  it('made by someone who may only add there, it is theirs to change while everything inside is', async () => {
+    const top = await folder(ADMIN, 'Events');
+    await share(ADMIN, { folderIds: [top.folderId] }, CAT, 'add');
+    await share(ADMIN, { folderIds: [top.folderId] }, BEN, 'add');
+    const a = await folder(CAT, 'A', top.folderId);
+    const deep = await folder(CAT, 'Deep', a.folderId);
     expect((await call(BEN, 'patch', `/folders/${a.folderId}`, { name: 'B' })).body.code).toBe('NOT_YOURS');
+    expect((await call(CAT, 'patch', `/folders/${a.folderId}`, { name: 'A2' })).status).toBe(200);
     await add(BEN, { fields: { folderId: deep.folderId } });
-    for (const res of [await call(ANN, 'patch', `/folders/${a.folderId}`, { name: 'B' }), await act(ANN, 'trash', { folderIds: [a.folderId] }), await act(ANN, 'move', { folderIds: [deep.folderId], toFolderId: null })]) {
+    for (const res of [await call(CAT, 'patch', `/folders/${a.folderId}`, { name: 'B' }), await act(CAT, 'trash', { folderIds: [a.folderId] }), await act(CAT, 'move', { folderIds: [deep.folderId], toFolderId: top.folderId })]) {
       expect(res.body.code).toBe('FOLDER_HAS_OTHERS');
     }
     expect((await call(ADMIN, 'patch', `/folders/${a.folderId}`, { name: 'B' })).status).toBe(200);
@@ -363,6 +385,7 @@ describe('the trash', () => {
   });
   it('erasing gives the space back and removes every stored object', async () => {
     const item = await add(ANN);
+    await share(ANN, { itemIds: [item.itemId] }, BEN, 'edit');
     expect((await act(ANN, 'erase', { itemIds: [item.itemId] })).status).toBe(404); // only from the trash
     await act(ADMIN, 'trash', { itemIds: [item.itemId] });
     expect((await act(BEN, 'erase', { itemIds: [item.itemId] })).status).toBe(403);
@@ -447,6 +470,7 @@ describe('Select all', () => {
     const f = await folder(ANN, 'Science fair');
     await add(ANN, { fields: { folderId: f.folderId } });
     const b = await add(BEN, { fields: { fileName: 'science.pdf' }, body: Buffer.from('%PDF-1.7 x') });
+    await share(BEN, { itemIds: [b.itemId] }, ANN);
     await add(ANN);
     expect(await choose(ANN, '&q=science')).toMatchObject({ files: 2, folders: 1, allFiles: 2, lockedFiles: 1 });
     const pdfs = await choose(ADMIN, '&type=pdf');
@@ -480,20 +504,23 @@ describe('Select all', () => {
 
 describe('only some of it is theirs', () => {
   it('does the rest, says how many were left, and undoes just that', async () => {
-    const [a, b] = [await add(ANN), await add(BEN)];
-    const mine = await folder(ANN, 'Mine');
-    const shared = await folder(ANN, 'Shared');
-    await add(BEN, { fields: { folderId: shared.folderId } });
-    const to = await folder(BEN, 'To');
-    const picked = await choose(ANN, '');
+    const top = await folder(ADMIN, 'Events');
+    await share(ADMIN, { folderIds: [top.folderId] }, CAT, 'add');
+    const here = { fields: { folderId: top.folderId } };
+    const [a, b] = [await add(CAT, here), await add(ADMIN, here)];
+    const mine = await folder(CAT, 'Mine', top.folderId);
+    const shared = await folder(CAT, 'Shared', top.folderId);
+    await add(ADMIN, { fields: { folderId: shared.folderId } });
+    const to = await folder(ADMIN, 'To', top.folderId);
+    const picked = await choose(CAT, `&folder=${top.folderId}`);
     expect(picked).toMatchObject({ files: 2, lockedFiles: 1, folders: 3, lockedFolders: 2 });
-    const res = await act(ANN, 'move', { itemIds: [a.itemId, b.itemId], folderIds: [mine.folderId, shared.folderId], from: null, toFolderId: to.folderId });
+    const res = await act(CAT, 'move', { itemIds: [a.itemId, b.itemId], folderIds: [mine.folderId, shared.folderId], from: top.folderId, toFolderId: to.folderId });
     expect(res.body.data).toMatchObject({ files: 1, folders: 1, left: { files: 1, folders: 1 }, gone: 0 });
-    expect((await list(ANN)).items.map((i) => i.itemId)).toEqual([b.itemId]);
-    await undo(ANN, res.body.data.changeId);
-    expect((await list(ANN)).items).toHaveLength(2);
-    const { rows } = await db().query('SELECT parent_id FROM media_library_folders');
-    expect(rows.every((r) => r.parent_id === null)).toBe(true);
+    expect((await list(CAT, `?folder=${top.folderId}`)).items.map((i) => i.itemId)).toEqual([b.itemId]);
+    await undo(CAT, res.body.data.changeId);
+    expect((await list(CAT, `?folder=${top.folderId}`)).items).toHaveLength(2);
+    const { rows } = await db().query('SELECT parent_id FROM media_library_folders WHERE folder_id <> $1', [top.folderId]);
+    expect(rows.every((r) => r.parent_id === top.folderId)).toBe(true);
   });
   it('a folder that can’t go stays, with the reason, and the others still go', async () => {
     const [x, y, to] = [await folder(ANN, 'X'), await folder(ANN, 'Y'), await folder(ANN, 'To')];
@@ -510,7 +537,7 @@ describe('only some of it is theirs', () => {
 describe('two people at once', () => {
   it('the second hears that files were moved or deleted, and nothing is lost', async () => {
     const [a, b, c] = [await add(ANN), await add(ANN), await add(ANN)];
-    const f = await folder(ADMIN, 'Elsewhere');
+    const f = await folder(ANN, 'Elsewhere');
     await act(ADMIN, 'move', { itemIds: [a.itemId], toFolderId: f.folderId });
     await act(ADMIN, 'trash', { itemIds: [b.itemId] });
     // Ann still sees all three at the top level.
@@ -587,7 +614,7 @@ describe('Undo', () => {
     expect((await call(ANN, 'get', '/folders')).body.data).toEqual([]);
     expect((await list(ANN)).items).toHaveLength(2);
     // Nothing it may move: no empty folder is left behind.
-    expect((await act(BEN, 'move', { itemIds: [a.itemId], newFolder: { name: 'Mine now', parentId: null } })).status).toBe(403);
+    expect((await act(BEN, 'move', { itemIds: [a.itemId], newFolder: { name: 'Mine now', parentId: null } })).status).toBe(404);
     expect((await call(ANN, 'get', '/folders')).body.data).toEqual([]);
   });
   it('is forgotten after two days', async () => {
@@ -601,7 +628,8 @@ describe('Undo', () => {
 
 describe('uploading a folder', () => {
   it('makes the folders inside it once, joins ones already there, and answers in order', async () => {
-    const top = await folder(BEN, 'Trips');
+    const top = await folder(ANN, 'Trips');
+    await folder(BEN, 'Trips'); // Ben's own, never joined
     const paths = [['trips'], ['trips', 'Day 1'], ['trips', 'Day 1', 'Bus'], ['trips', 'Day 2']];
     const first = (await call(ANN, 'post', '/folders/ensure', { parentId: null, paths })).body.data.folderIds;
     expect(first[0]).toBe(top.folderId);
@@ -619,6 +647,7 @@ describe('places', () => {
   it('Recent and Pinned look across folders; the outline counts what isn’t loaded', async () => {
     const f = await folder(ANN, 'F');
     const [a, b] = [await add(ANN, { fields: { folderId: f.folderId, takenAt: '2026-05-01T09:30:00' } }), await add(BEN, { fields: { takenAt: '2026-05-02T09:30:00' } })];
+    await share(BEN, { itemIds: [b.itemId] }, ANN);
     await act(ANN, 'pin', { itemIds: [a.itemId] });
     expect((await list(ANN, '?view=recent')).items.map((i) => i.itemId)).toEqual([b.itemId, a.itemId]);
     expect((await list(ANN, '?view=pinned')).items.map((i) => i.itemId)).toEqual([a.itemId]);
@@ -632,15 +661,16 @@ describe('places', () => {
   });
   it('sorts by who added a file', async () => {
     const [b, a] = [await add(BEN), await add(ANN)];
-    expect((await list(ANN, '?sort=person&dir=asc')).items.map((i) => i.itemId)).toEqual([a.itemId, b.itemId]);
-    const first = await list(ANN, '?sort=person&dir=desc&limit=1');
+    expect((await list(ADMIN, '?sort=person&dir=asc')).items.map((i) => i.itemId)).toEqual([a.itemId, b.itemId]);
+    const first = await list(ADMIN, '?sort=person&dir=desc&limit=1');
     expect(first.items[0].itemId).toBe(b.itemId);
-    expect((await list(ANN, `?sort=person&dir=desc&limit=1&cursor=${first.next}`)).items[0].itemId).toBe(a.itemId);
+    expect((await list(ADMIN, `?sort=person&dir=desc&limit=1&cursor=${first.next}`)).items[0].itemId).toBe(a.itemId);
   });
   it('a download lists every file with the folders it sits in', async () => {
     const f = await folder(ANN, 'Trip');
     const sub = await folder(ANN, 'Day 1', f.folderId);
     const [a, b] = [await add(ANN, { fields: { folderId: sub.folderId, fileName: 'in.jpg' } }), await add(ANN, { fields: { fileName: 'out.jpg' } })];
+    await share(ANN, { itemIds: [b.itemId], folderIds: [f.folderId] }, BEN);
     const res = await call(BEN, 'post', '/manifest', { itemIds: [b.itemId], folderIds: [f.folderId] });
     expect(res.body.data.map((x) => [x.itemId, x.path])).toEqual(expect.arrayContaining([[a.itemId, ['Trip', 'Day 1']], [b.itemId, []]]));
     expect((await call(OUTSIDER, 'post', '/manifest', { itemIds: [b.itemId], folderIds: [f.folderId] })).status).toBe(404);

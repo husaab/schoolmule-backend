@@ -11,8 +11,10 @@ const db = require('../../config/database');
 const { inTransaction } = require('../../utils/transaction');
 const store = require('./store');
 const items = require('./items');
+const { fresh } = require('./access');
 const { drainSoon } = require('./cleanup');
 const { COPY_LIMITS, maxFileBytes, readFile, looksRight, photoFormat } = require('./fileRules');
+const { values } = require('./places');
 const { MediaError, isUuid, notFound, notYours, schoolZone } = require('./common');
 
 const UNIQUE_VIOLATION = '23505';
@@ -90,8 +92,9 @@ async function start(who, body) {
     }
     if (folderId) {
       const { rowCount } = await client.query('SELECT 1 FROM media_library_folders WHERE folder_id = $1 AND school = $2 AND deleted_at IS NULL', [folderId, who.school]);
-      if (!rowCount) throw notFound('folder');
+      if (!rowCount || !who.reach.seesFolder(folderId)) throw notFound('folder');
     }
+    if (!who.reach.mayAdd(folderId)) throw notYours(folderId ? 'You can view this folder but not add to it.' : 'Open a folder you can add to first.');
     await takeSpace(client, who.school, size + (copies.view ?? 0) + (copies.thumb ?? 0));
     const itemId = randomUUID();
     const { rows: [made] } = await client.query(
@@ -131,7 +134,8 @@ const ownRow = async (who, itemId) => {
   return row;
 };
 
-const oneItem = async (who, itemId) => {
+const oneItem = async (asker, itemId) => {
+  const who = await fresh(db, asker);
   const [item] = await items.byIds(who, [itemId]);
   if (!item) throw notFound();
   return item;
@@ -155,16 +159,29 @@ async function finish(who, itemId) {
   }
   // Both copies or neither: a photo without them keeps its original and can have them made later.
   const copied = goodCopy('view', view, Number(row.view_bytes)) && goodCopy('thumb', thumb, Number(row.thumb_bytes));
-  await inTransaction(async (client) => {
+  const refused = await inTransaction(async (client) => {
+    // Their access to the folder may have ended while the file was on its way.
+    const { reach } = await fresh(client, who);
+    const { rows: [place] } = await client.query('SELECT folder_id FROM media_library_folders WHERE folder_id = $1 AND deleted_at IS NULL', [row.folder_id]);
+    const to = place && reach.mayAdd(place.folder_id) ? place.folder_id : null;
+    if (to === null && !reach.mayAdd(null)) {
+      await client.query("DELETE FROM media_library_items WHERE item_id = $1 AND status = 'pending'", [itemId]);
+      return true;
+    }
     const { rowCount } = await client.query(
       `UPDATE media_library_items i SET status = 'ready', placed_at = clock_timestamp(), updated_at = NOW(),
               view_path = CASE WHEN $2 THEN view_path END, view_bytes = CASE WHEN $2 THEN view_bytes ELSE 0 END,
               thumb_path = CASE WHEN $2 THEN thumb_path END, thumb_bytes = CASE WHEN $2 THEN thumb_bytes ELSE 0 END,
-              -- Its folder went to the trash meanwhile: the file goes to the top level.
-              folder_id = (SELECT f.folder_id FROM media_library_folders f WHERE f.folder_id = i.folder_id AND f.deleted_at IS NULL)
-        WHERE item_id = $1 AND status = 'pending'`, [itemId, copied]);
+              -- Its folder went to the trash meanwhile, or isn't theirs to add to any more: the top level.
+              folder_id = $3
+        WHERE item_id = $1 AND status = 'pending'`, [itemId, copied, to]);
     if (rowCount && !copied) await queue(client, [row.view_path, row.thumb_path], row.last_ticket_at);
+    return false;
   });
+  if (refused) {
+    void drainSoon();
+    throw notYours('You can’t add to that folder any more, so the file wasn’t added.');
+  }
   return oneItem(who, itemId);
 }
 
@@ -209,8 +226,8 @@ async function previewRow(who, itemId) {
   if (!isUuid(itemId)) throw notFound();
   const { rows: [row] } = await db.query(
     "SELECT * FROM media_library_items WHERE item_id = $1 AND school = $2 AND status = 'ready' AND deleted_at IS NULL AND kind = 'photo'", [itemId, who.school]);
-  if (!row) throw notFound();
-  if (row.uploaded_by !== who.userId && !who.manage) throw notYours('Only the person who added this photo, or someone who manages the library, can make its preview.');
+  if (!row || !who.reach.seesItem(row)) throw notFound();
+  if (!who.reach.mayChange(row)) throw notYours('You can view this photo but not change it.');
   return row;
 }
 
@@ -236,21 +253,23 @@ async function finishPreview(who, itemId, body) {
   return oneItem(who, itemId);
 }
 
-/** Which of the picked files are already in the folder: same name, size and date taken. */
+/** Which of the picked files are already in the folder: same name, size and date taken. Never says what someone can't see. */
 async function duplicates(who, body) {
   const files = Array.isArray(body?.files) ? body.files.slice(0, 1000) : [];
   const folderId = body?.folderId ?? null;
   if (folderId !== null && !isUuid(folderId)) throw notFound('folder');
+  if (!who.reach.mayAdd(folderId)) return [];
   const asked = files.filter((f) => typeof f?.key === 'string' && typeof f.name === 'string' && Number.isInteger(f.sizeBytes));
   if (asked.length === 0) return [];
   // Compared under the name it would be kept by.
+  const { list: args, add } = values(who.school, folderId, asked.map((f) => f.key), asked.map((f) => readFile(f.name, f.mimeType).name ?? f.name), asked.map((f) => f.sizeBytes), asked.map((f) => readTaken(f.takenAt)));
+  const here = folderId ? 'i.folder_id = $2::uuid' : `$2::uuid IS NULL AND ${who.reach.atTop(add)}`;
   const { rows } = await db.query(
     `SELECT DISTINCT want.key FROM unnest($3::text[], $4::text[], $5::bigint[], $6::timestamp[]) AS want(key, name, size, taken)
-       JOIN media_library_items i ON i.school = $1 AND i.folder_id IS NOT DISTINCT FROM $2::uuid AND i.status = 'ready' AND i.deleted_at IS NULL
+       JOIN media_library_items i ON i.school = $1 AND ${here} AND i.status = 'ready' AND i.deleted_at IS NULL
         AND lower(i.file_name) = lower(want.name) AND i.size_bytes = want.size
         -- A date corrected since still counts as the same photo.
-        AND (i.taken_at IS NOT DISTINCT FROM want.taken OR i.taken_source = 'manual')`,
-    [who.school, folderId, asked.map((f) => f.key), asked.map((f) => readFile(f.name, f.mimeType).name ?? f.name), asked.map((f) => f.sizeBytes), asked.map((f) => readTaken(f.takenAt))]);
+        AND (i.taken_at IS NOT DISTINCT FROM want.taken OR i.taken_source = 'manual')`, args);
   return rows.map((r) => r.key);
 }
 
