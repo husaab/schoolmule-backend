@@ -11,16 +11,17 @@ const db = require('../../config/database');
 const { inTransaction } = require('../../utils/transaction');
 const store = require('./store');
 const items = require('./items');
+const jobs = require('./jobs');
 const { fresh } = require('./access');
 const { drainSoon } = require('./cleanup');
-const { COPY_LIMITS, maxFileBytes, readFile, looksRight, photoFormat } = require('./fileRules');
+const { COPY_LIMITS, maxBytes, readFile, looksRight, photoFormat } = require('./fileRules');
 const { values } = require('./places');
 const { MediaError, isUuid, notFound, notYours, schoolZone } = require('./common');
 
 const UNIQUE_VIOLATION = '23505';
 const PARTS = ['original', 'view', 'thumb'];
 const TAKEN_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})$/;
-const mb = (bytes) => `${Math.round(bytes / 1024 / 1024)} MB`;
+const mb = (bytes) => (bytes >= 1000 * 1024 * 1024 ? `${Math.round(bytes / 1024 / 1024 / 102.4) / 10} GB` : `${Math.round(bytes / 1024 / 1024)} MB`);
 
 /** A photo's clock time ("2026-12-05T09:30:00"), or null when it isn't a real one. */
 function readTaken(raw) {
@@ -77,9 +78,11 @@ async function start(who, body) {
   if (file.error) throw new MediaError(400, 'FILE_TYPE', file.error);
   const size = body.sizeBytes;
   if (!Number.isInteger(size) || size <= 0) throw new MediaError(400, 'FILE_EMPTY', 'This file is empty.');
-  if (size > maxFileBytes()) throw new MediaError(413, 'FILE_TOO_LARGE', `This file is ${mb(size)}. The largest is ${mb(maxFileBytes())}.`);
+  const most = maxBytes(file.kind, await store.largest());
+  if (size > most) throw new MediaError(413, 'FILE_TOO_LARGE', `This file is ${mb(size)}. The largest is ${mb(most)}.`);
   const copies = file.kind === 'photo' ? readCopies(body.copies) : {};
-  const taken = readTaken(body.takenAt);
+  // A video's date is read by the worker, from the file itself.
+  const taken = file.kind === 'video' ? null : readTaken(body.takenAt);
   const zone = await schoolZone(who.school);
 
   const reserve = () => inTransaction(async (client) => {
@@ -175,6 +178,7 @@ async function finish(who, itemId) {
               -- Its folder went to the trash meanwhile, or isn't theirs to add to any more: the top level.
               folder_id = $3
         WHERE item_id = $1 AND status = 'pending'`, [itemId, copied, to]);
+    if (rowCount && row.kind === 'video') await jobs.want(client, 'video', [itemId]);
     if (rowCount && !copied) await queue(client, [row.view_path, row.thumb_path], row.last_ticket_at);
     return false;
   });
@@ -253,6 +257,17 @@ async function finishPreview(who, itemId, body) {
   return oneItem(who, itemId);
 }
 
+/** "Try again" on a video whose playing copy couldn't be made. */
+async function retryVideo(who, itemId) {
+  if (!isUuid(itemId)) throw notFound();
+  const { rows: [row] } = await db.query(
+    "SELECT * FROM media_library_items WHERE item_id = $1 AND school = $2 AND status = 'ready' AND deleted_at IS NULL AND kind = 'video'", [itemId, who.school]);
+  if (!row || !who.reach.seesItem(row)) throw notFound();
+  if (!who.reach.mayChange(row)) throw notYours('You can view this video but not change it.');
+  await jobs.again(db, 'video', [itemId]);
+  return oneItem(who, itemId);
+}
+
 /** Which of the picked files are already in the folder: same name, size and date taken. Never says what someone can't see. */
 async function duplicates(who, body) {
   const files = Array.isArray(body?.files) ? body.files.slice(0, 1000) : [];
@@ -269,8 +284,8 @@ async function duplicates(who, body) {
        JOIN media_library_items i ON i.school = $1 AND ${here} AND i.status = 'ready' AND i.deleted_at IS NULL
         AND lower(i.file_name) = lower(want.name) AND i.size_bytes = want.size
         -- A date corrected since still counts as the same photo.
-        AND (i.taken_at IS NOT DISTINCT FROM want.taken OR i.taken_source = 'manual')`, args);
+        AND (i.taken_at IS NOT DISTINCT FROM want.taken OR i.taken_source = 'manual' OR i.kind = 'video')`, args);
   return rows.map((r) => r.key);
 }
 
-module.exports = { start, finish, cancel, startPreview, finishPreview, duplicates, readTaken, readOffset };
+module.exports = { start, finish, cancel, startPreview, finishPreview, retryVideo, duplicates, readTaken, readOffset };

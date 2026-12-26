@@ -1,13 +1,13 @@
-const { readFile, renameFile, looksRight, maxFileBytes } = require('../../../services/media/fileRules');
+const { readFile, renameFile, looksRight, maxBytes } = require('../../../services/media/fileRules');
 const { readTaken } = require('../../../services/media/uploads');
 
 const heif = (brand) => Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from(`ftyp${brand}`), Buffer.alloc(12)]);
 
 describe('what the library takes', () => {
-  it.each([['a.JPG', 'photo'], ['a.heic', 'photo'], ['a.webp', 'photo'], ['a.pdf', 'pdf'], ['a.docx', 'document'], ['a.key', 'document']])('%s is a %s', (name, kind) => {
+  it.each([['a.JPG', 'photo'], ['a.heic', 'photo'], ['a.webp', 'photo'], ['a.MOV', 'video'], ['a.webm', 'video'], ['a.pdf', 'pdf'], ['a.docx', 'document'], ['a.key', 'document']])('%s is a %s', (name, kind) => {
     expect(readFile(name).kind).toBe(kind);
   });
-  it.each(['a.svg', 'a.html', 'a.exe', 'a.js', 'a.mp4', 'a.mov', 'a.zip', 'a.pdf.exe', 'noending', ''])('refuses %s', (name) => {
+  it.each(['a.svg', 'a.html', 'a.exe', 'a.js', 'a.avi', 'a.mp4.exe', 'a.zip', 'a.pdf.exe', 'noending', ''])('refuses %s', (name) => {
     expect(readFile(name).error).toMatch(/photos/);
   });
   it('reads a photo by its first bytes, and a video called .heic is not one', () => {
@@ -18,13 +18,24 @@ describe('what the library takes', () => {
     expect(looksRight('pdf', Buffer.from('MZ program'))).toBe(false);
     expect(looksRight('jpg', Buffer.alloc(0))).toBe(false);
   });
-  it('allows 50 MB until the setting says more, and never over the bucket’s 100', () => {
-    const before = process.env.MEDIA_LIBRARY_MAX_MB;
-    delete process.env.MEDIA_LIBRARY_MAX_MB;
-    expect(maxFileBytes()).toBe(50 * 1024 * 1024);
-    process.env.MEDIA_LIBRARY_MAX_MB = '400';
-    expect(maxFileBytes()).toBe(100 * 1024 * 1024);
-    if (before === undefined) delete process.env.MEDIA_LIBRARY_MAX_MB; else process.env.MEDIA_LIBRARY_MAX_MB = before;
+  it('reads a video by its first bytes, and a picture or a playlist called .mp4 is not one', () => {
+    expect(looksRight('mov', heif('qt  '))).toBe(true);
+    expect(looksRight('mov', Buffer.concat([Buffer.alloc(4), Buffer.from('moov'), Buffer.alloc(8)]))).toBe(true);
+    expect(looksRight('mp4', heif('heic'))).toBe(false);
+    expect(looksRight('mp4', Buffer.from('ffconcat version 1.0'))).toBe(false);
+    expect(looksRight('webm', heif('isom'))).toBe(false);
+  });
+  it('cleans a video’s name like any other', () => {
+    expect(readFile('C:\\fakepath\\<Sports  day>.MOV')).toMatchObject({ name: 'Sports day.mov', mime: 'video/quicktime' });
+    expect(readFile('', 'video/mp4')).toMatchObject({ name: 'video.mp4' });
+  });
+  it('allows 100 MB, 2 GB for a video, and never more than storage takes', () => {
+    const MB = 1024 * 1024;
+    expect([maxBytes('photo'), maxBytes('video')]).toEqual([100 * MB, 2048 * MB]);
+    expect([maxBytes('photo', 50 * MB), maxBytes('video', 50 * MB)]).toEqual([50 * MB, 50 * MB]);
+    process.env.MEDIA_LIBRARY_MAX_VIDEO_MB = '500';
+    expect(maxBytes('video')).toBe(500 * MB);
+    delete process.env.MEDIA_LIBRARY_MAX_VIDEO_MB;
   });
 });
 

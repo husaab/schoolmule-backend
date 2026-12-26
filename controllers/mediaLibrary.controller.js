@@ -11,9 +11,10 @@ const { can } = require('../services/access/access');
 const settings = require('../services/media/settings');
 const items = require('../services/media/items');
 const uploads = require('../services/media/uploads');
+const store = require('../services/media/store');
 const changes = require('../services/media/changes');
 const { TRASH_DAYS } = require('../services/media/cleanup');
-const { ACCEPT, maxFileBytes } = require('../services/media/fileRules');
+const { ACCEPT, maxBytes } = require('../services/media/fileRules');
 const places = require('../services/media/places');
 const sharing = require('../services/media/sharing');
 const { reachOf } = require('../services/media/access');
@@ -21,6 +22,7 @@ const outbox = require('../services/email/outbox');
 const { MediaError, readIds } = require('../services/media/common');
 
 const LINKS_MAX = 100;
+const LOOK_MAX = 50;
 
 /** Who is asking. `media.manage` alone opens the library too. */
 const whoOf = async (req) => {
@@ -72,9 +74,10 @@ const getStatus = handle('read the Media Library', async (req) => {
   const who = await whoOf(req);
   // `on`: the school has one, so something may yet be shared with them.
   if (!who.reach.any) return { enabled: false, on: true };
+  const stored = await store.largest();
   return {
     enabled: true, on: true, canManage: who.manage, canOwn: who.own, stamp: who.reach.stamp,
-    usedBytes: open.usedBytes, limitBytes: open.limitBytes, maxFileBytes: maxFileBytes(), accept: ACCEPT, trashDays: TRASH_DAYS,
+    usedBytes: open.usedBytes, limitBytes: open.limitBytes, maxFileBytes: maxBytes('photo', stored), maxVideoBytes: maxBytes('video', stored), accept: ACCEPT, trashDays: TRASH_DAYS,
   };
 });
 
@@ -84,6 +87,7 @@ const ensureFolders = handle('make the folders', (req, who) => changes.ensureFol
 const updateFolder = handle('change the folder', (req, who) => changes.updateFolder(who, req.params.folderId, req.body ?? {}));
 
 const listItems = handle('load the files', (req, who) => items.list(who, req.query));
+const lookAtItems = handle('load the files', (req, who) => items.look(who, readIds(String(req.query.ids ?? '').split(',').filter(Boolean), LOOK_MAX)));
 const listPeople = handle('load the people', (req, who) => items.people(who));
 const updateItem = handle('change the file', (req, who) => changes.updateItem(who, req.params.itemId, req.body ?? {}));
 const getLink = handle('open the file', (req, who) => items.link(who, req.params.itemId, req.query.of === 'original' ? 'original' : 'view'));
@@ -94,6 +98,7 @@ const finishUpload = handle('add the file', (req, who) => uploads.finish(who, re
 const cancelUpload = handle('cancel the upload', (req, who) => uploads.cancel(who, req.params.itemId));
 const startPreview = handle('make the preview', (req, who) => uploads.startPreview(who, req.params.itemId, req.body), 201);
 const finishPreview = handle('make the preview', (req, who) => uploads.finishPreview(who, req.params.itemId, req.body));
+const retryVideo = handle('try that video again', (req, who) => uploads.retryVideo(who, req.params.itemId));
 const findDuplicates = handle('check the files', (req, who) => uploads.duplicates(who, req.body));
 
 /** What a selection comes to: "Select all" of a place, or some folders with what is in them. */
@@ -166,6 +171,6 @@ const unhideShared = handle('undo that', (req, who) => sharing.unhide(who, req.b
 
 module.exports = {
   requireReach, requireSomething, listStaff, lookAtSharing, share, changeAccess, setLink, seeLink, enterLink, hideShared, unhideShared,
-  requireLibrary, getStatus, listFolders, createFolder, ensureFolders, updateFolder, listItems, listPeople, updateItem, getLink, getLinks,
-  startUpload, finishUpload, cancelUpload, startPreview, finishPreview, findDuplicates, getSelection, getManifest, act, undo, getTrash, emptyTrash,
+  requireLibrary, getStatus, listFolders, createFolder, ensureFolders, updateFolder, listItems, lookAtItems, listPeople, updateItem, getLink, getLinks,
+  startUpload, finishUpload, cancelUpload, startPreview, finishPreview, retryVideo, findDuplicates, getSelection, getManifest, act, undo, getTrash, emptyTrash,
 };

@@ -16,7 +16,8 @@
     "docker:test:up": "docker compose -f docker-compose.test.yml up -d --wait",
     "docker:test:down": "docker compose -f docker-compose.test.yml down -v",
     "dev": "nodemon server.js",
-    "start": "node server.js"
+    "start": "node server.js",
+    "worker:media": "node workers/media.js"
   },
   "repository": {
     "type": "git",

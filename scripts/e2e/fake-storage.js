@@ -12,7 +12,7 @@
  *   GET      /storage/v1/bucket/<bucket>                is the bucket there (every one is, unless FAKE_STORAGE_NO_BUCKET names it)
  * As the real one: an upload link can't overwrite an object, and an upload's
  * cache time (metadata.cacheControl or the Cache-Control header) comes back on reads.
- * Set FAKE_STORAGE_FAIL_EVERY=n to drop every nth resumable chunk (tests retry).
+ * Set FAKE_STORAGE_MAX_MB for the project's file size limit (2048), and=n to drop every nth resumable chunk (tests retry).
  * Usage: node fake-storage.js <port> <root>
  */
 const http = require('http');
@@ -37,6 +37,7 @@ const read = (req) =>
 const mime = (f) => ({
   '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.mp3': 'audio/mpeg', '.wav': 'audio/wav',
   '.webp': 'image/webp', '.gif': 'image/gif', '.heic': 'image/heic', '.heif': 'image/heif',
+  '.mp4': 'video/mp4', '.m4v': 'video/x-m4v', '.mov': 'video/quicktime', '.webm': 'video/webm',
 })[path.extname(f).toLowerCase()] || 'application/octet-stream';
 
 const isStored = (file) => fs.existsSync(file) && !fs.existsSync(`${file}.tus`);
@@ -51,6 +52,8 @@ const tusHeaders = {
   'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, HEAD, DELETE, OPTIONS',
   'Access-Control-Expose-Headers': 'Location, Upload-Offset, Upload-Length, Tus-Resumable',
 };
+// The project's own file size limit.
+const maxBytes = Number(process.env.FAKE_STORAGE_MAX_MB || 2048) * 1024 * 1024;
 const failEvery = Number(process.env.FAKE_STORAGE_FAIL_EVERY || 0);
 let chunks = 0;
 
@@ -63,6 +66,7 @@ async function tus(req, res, url) {
     const key = `${meta.bucketName}/${meta.objectName}`;
     const file = safe(key);
     if (isStored(file)) return done(409);
+    if (Number(req.headers['upload-length']) > maxBytes) return done(413);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, await read(req));
     if (fs.statSync(file).size < Number(req.headers['upload-length'])) fs.writeFileSync(`${file}.tus`, req.headers['upload-length']);
@@ -73,6 +77,7 @@ async function tus(req, res, url) {
   const file = safe(Buffer.from(url.pathname.slice(TUS.length + 1), 'base64url').toString());
   if (!fs.existsSync(`${file}.tus`)) return done(404);
   const length = fs.readFileSync(`${file}.tus`, 'utf8');
+  if (req.method === 'DELETE') { for (const end of ['', '.tus', '.cache']) fs.rmSync(`${file}${end}`, { force: true }); return done(204); }
   if (req.method === 'HEAD') return done(200, { 'Upload-Offset': fs.statSync(file).size, 'Upload-Length': length });
   const body = await read(req);
   chunks += 1;

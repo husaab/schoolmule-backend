@@ -100,9 +100,9 @@ const act = (who, action, body) => call(who, 'post', '/actions', { action, ...bo
 
 describe('who may open it', () => {
   const ROUTES = [
-    ['get', '/folders'], ['post', '/folders'], ['patch', `/folders/${randomUUID()}`], ['get', '/items'], ['get', '/people'], ['post', '/items'],
+    ['get', '/folders'], ['post', '/folders'], ['patch', `/folders/${randomUUID()}`], ['get', '/items'], ['get', '/items/look?ids='], ['get', '/people'], ['post', '/items'],
     ['post', `/items/${randomUUID()}/finish`], ['delete', `/items/${randomUUID()}/upload`], ['post', `/items/${randomUUID()}/preview`],
-    ['post', `/items/${randomUUID()}/preview/finish`], ['patch', `/items/${randomUUID()}`], ['get', `/items/${randomUUID()}/link`],
+    ['post', `/items/${randomUUID()}/preview/finish`], ['post', `/items/${randomUUID()}/retry-video`], ['patch', `/items/${randomUUID()}`], ['get', `/items/${randomUUID()}/link`],
     ['post', '/links'], ['post', '/duplicates'], ['post', '/actions'], ['post', '/folders/ensure'], ['get', '/selection?all=1'], ['post', '/manifest'], ['post', `/changes/${randomUUID()}/undo`], ['get', '/trash'], ['delete', '/trash'],
   ];
   it.each([['a parent', PARENT], ['a student', STUDENT]])('%s is refused everywhere', async (_, who) => {
@@ -186,7 +186,7 @@ describe('uploading', () => {
   it('refuses the wrong kinds and sizes before and after', async () => {
     const refuse = async (fields) => (await begin(ANN, { fields })).res.status;
     expect(await refuse({ fileName: 'a.svg' })).toBe(400);
-    expect(await refuse({ fileName: 'a.mp4' })).toBe(400);
+    expect(await refuse({ fileName: 'a.avi' })).toBe(400);
     expect(await refuse({ sizeBytes: 0 })).toBe(400);
     expect(await refuse({ sizeBytes: 101 * 1024 * 1024 })).toBe(413);
     for (const [body, code] of [[JPEG(41), 'FILE_SIZE'], [Buffer.alloc(40, 65), 'FILE_CONTENTS']]) {

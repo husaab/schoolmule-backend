@@ -25,6 +25,11 @@ const LINK_SECONDS = 60 * 60;
 // The upper end: links made before sharing lasted days, and must not be handed out any more.
 const stillGood = (until) => `${until} BETWEEN NOW() + INTERVAL '30 minutes' AND NOW() + INTERVAL '${LINK_SECONDS + 60} seconds'`;
 const ORIGINAL_SECONDS = 10 * 60;
+/**
+ * A video's link must outlast watching it, with stops and going back: one is
+ * handed out only while it has this long left, and is made for twice that.
+ */
+const watchSeconds = (durationMs) => Math.max(30 * 60, Math.ceil((1.5 * (durationMs ?? 0)) / 1000));
 
 const COLUMNS = (zone) => `
   i.item_id, i.folder_id, i.kind, i.file_name, i.content_type, i.size_bytes, i.width, i.height, i.caption, i.pinned,
@@ -32,7 +37,8 @@ const COLUMNS = (zone) => `
   to_char(i.taken_at, 'YYYY-MM-DD"T"HH24:MI:SS') AS taken_at,
   to_char(i.sorted_at, 'YYYY-MM-DD') AS taken_day,
   to_char(i.created_at AT TIME ZONE ${zone}, 'YYYY-MM-DD') AS added_day,
-  i.created_at, i.deleted_at,
+  i.created_at, i.deleted_at, i.duration_ms, i.play_path IS NOT NULL AS has_play,
+  CASE WHEN i.kind = 'video' THEN (SELECT j.state FROM media_library_jobs j WHERE j.item_id = i.item_id AND j.job = 'video') END AS video_state,
   CASE WHEN ${stillGood('i.thumb_link_until')} THEN i.thumb_link END AS thumb_link,
   ${PERSON_NAME('u')} AS person`;
 
@@ -65,7 +71,9 @@ const toItem = (r, who) => ({
   sharedAt: r.shared_at ?? null,
   sharedBy: r.shared_by_name || null,
   shared: null,
-  hasPreview: r.kind !== 'photo' || Boolean(r.has_view),
+  hasPreview: r.kind === 'photo' ? Boolean(r.has_view) : r.kind !== 'video' || Boolean(r.thumb_path),
+  // 'preparing' until there is a copy every browser plays; the original can be downloaded all along.
+  video: r.kind !== 'video' ? null : { state: r.has_play ? 'ready' : r.video_state === 'failed' ? 'failed' : 'preparing', durationMs: r.duration_ms },
   thumbUrl: r.thumb_link ?? null,
   deletedAt: r.deleted_at ?? null,
 });
@@ -197,6 +205,15 @@ async function byIds(who, ids) {
   return withThumbs(rows, who);
 }
 
+/** Some files as they are now: how a page finds out that a video became ready. Leaves out what they can't see. */
+async function look(who, ids) {
+  const { list: args, add } = values(who.school, await schoolZone(who.school), ids);
+  const { rows } = await db.query(
+    `SELECT ${COLUMNS('$2')} FROM media_library_items i LEFT JOIN users u ON u.user_id = i.uploaded_by
+      WHERE i.school = $1 AND i.item_id = ANY($3::uuid[]) AND ${LIVE} AND ${who.reach.sees(add)}`, args);
+  return withThumbs(rows, who);
+}
+
 /** Everyone who added a file they can see, for the "Added by" filter. */
 async function people(who) {
   const { list: args, add } = values(who.school);
@@ -210,8 +227,8 @@ async function people(who) {
 const findRow = async (who, itemId) => {
   if (!isUuid(itemId)) throw notFound();
   const { rows: [row] } = await db.query(
-    `SELECT item_id, folder_id, uploaded_by, kind, file_name, original_path, size_bytes, view_path, view_bytes,
-            CASE WHEN ${stillGood('view_link_until')} THEN view_link END AS view_link
+    `SELECT item_id, folder_id, uploaded_by, kind, file_name, original_path, size_bytes, view_path, view_bytes, play_path, play_bytes, duration_ms,
+            CASE WHEN ${stillGood('view_link_until')} OR kind = 'video' THEN view_link END AS view_link, EXTRACT(EPOCH FROM view_link_until - NOW())::int AS link_left
        FROM media_library_items i WHERE i.item_id = $1 AND i.school = $2 AND ${LIVE}`, [itemId, who.school]);
   if (!row || !who.reach.seesItem(row)) throw notFound();
   return row;
@@ -225,6 +242,7 @@ const findRow = async (who, itemId) => {
 async function link(who, itemId, of) {
   const row = await findRow(who, itemId);
   if (of === 'original') return (await originals(who, [row]))[0];
+  if (row.kind === 'video') return playLink(who, row);
   if (row.kind === 'photo' && !row.view_path) throw new MediaError(409, 'NO_PREVIEW', 'This photo has no preview yet. You can still download it.');
   if (row.kind === 'document') throw new MediaError(409, 'NO_PREVIEW', 'This kind of file opens after you download it.');
   const path = row.view_path ?? row.original_path;
@@ -236,6 +254,27 @@ async function link(who, itemId, of) {
   }
   if (settings.firstTime(who.userId, url)) await settings.countDownload(who.school, Number(row.view_path ? row.view_bytes : row.size_bytes));
   return { itemId: row.item_id, url, name: row.file_name, sizeBytes: Number(row.view_path ? row.view_bytes : row.size_bytes) };
+}
+
+/** Where a video plays from: its playing copy, never the original. */
+async function playLink(who, row) {
+  if (!row.play_path) {
+    const { rows: [job] } = await db.query("SELECT state FROM media_library_jobs WHERE item_id = $1 AND job = 'video'", [row.item_id]);
+    throw new MediaError(409, 'NOT_READY', job?.state === 'failed'
+      ? 'This video couldn’t be made ready to play. The original is safe, and you can download it.'
+      : 'Getting this video ready. You can download the original meanwhile.');
+  }
+  const watch = watchSeconds(row.duration_ms);
+  let url = row.link_left >= watch && row.link_left <= 2 * watch + 60 ? row.view_link : null;
+  if (!url) {
+    url = (await store.readLinks([row.play_path], 2 * watch)).get(row.play_path);
+    if (!url) throw notFound();
+    await db.query('UPDATE media_library_items SET view_link = $2, view_link_until = NOW() + make_interval(secs => $3) WHERE item_id = $1', [row.item_id, url, 2 * watch]);
+  }
+  if (settings.firstTime(who.userId, url)) await settings.countDownload(who.school, Number(row.play_bytes));
+  // The large still, for before it plays. The video opens without it too.
+  const poster = row.view_path ? (await store.readLinks([row.view_path], LINK_SECONDS).catch(() => new Map())).get(row.view_path) ?? null : null;
+  return { itemId: row.item_id, url, name: row.file_name, sizeBytes: Number(row.play_bytes), poster };
 }
 
 async function originals(who, rows) {
@@ -286,4 +325,4 @@ async function trash(who, before) {
   };
 }
 
-module.exports = { list, byIds, people, link, links, trash, extOf, LINK_SECONDS };
+module.exports = { list, byIds, look, people, link, links, trash, extOf, LINK_SECONDS };

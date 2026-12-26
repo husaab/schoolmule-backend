@@ -40,12 +40,15 @@ router.post('/folders/ensure', c.ensureFolders);
 router.patch('/folders/:folderId', c.updateFolder);
 
 router.get('/items', c.listItems);
+// Files as they are now, by id: a page asks while a video is being made ready.
+router.get('/items/look', c.lookAtItems);
 router.get('/people', c.listPeople);
 router.post('/items', c.startUpload);
 router.post('/items/:itemId/finish', c.finishUpload);
 router.delete('/items/:itemId/upload', c.cancelUpload);
 router.post('/items/:itemId/preview', c.startPreview);
 router.post('/items/:itemId/preview/finish', c.finishPreview);
+router.post('/items/:itemId/retry-video', c.retryVideo);
 router.patch('/items/:itemId', c.updateItem);
 router.get('/items/:itemId/link', c.getLink);
 

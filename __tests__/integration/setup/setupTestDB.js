@@ -10,6 +10,7 @@ const ALL_TABLES = [
   'media_library_shares',
   'media_library_hidden',
   'media_library_changes',
+  'media_library_jobs',
   'media_library_items',
   'media_library_folders',
   'media_library_deletions',
