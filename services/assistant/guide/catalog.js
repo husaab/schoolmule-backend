@@ -60,7 +60,7 @@ const ENTRIES = [
   { id: 'school-schedule', title: 'School Schedule', words: ['timetable', 'periods', 'whole school schedule'], path: '/school-schedule', needs: STAFF,
     steps: ['In the sidebar, choose School Schedule.'] },
   { id: 'my-schedule', title: 'My Schedule', words: ['my timetable', 'my periods'], path: '/my-schedule', needs: STAFF, own: true,
-    steps: ['Open My Schedule from the schedule menu at the top of the page.'] },
+    steps: ['On the web, choose Today\'s schedule in the sidebar, then View full schedule.', 'In the phone app, press Full schedule on your home screen.'] },
   { id: 'absences', title: 'Absences', words: ['absence reasons', 'excused absences', 'unexcused absences', 'why was a student absent', 'list of absences', 'export absences', 'absence notes', 'late list', 'attendance export'], path: '/attendance/absences', needs: ['attendance.daily'],
     steps: ['In the sidebar, open Attendance and choose Absences.', 'Pick the dates, then narrow by reason, excused or unexcused, grade or name.', 'Export CSV saves the list you see.'] },
   { id: 'my-attendance', title: 'My Attendance', words: ['check in', 'check out', 'clock out', 'my hours', 'sign in for work', 'clock in', 'my pay', 'pay day', 'next pay day', 'when do i get paid', 'paid', 'pay history', 'previous pay days', 'hours this pay period', 'paycheque', 'payday'], path: '/my-attendance', needs: STAFF, own: true,
@@ -176,7 +176,7 @@ const ENTRIES = [
   { id: 'parent-staff', title: 'Staff Directory', words: ['teachers', 'who is my child\'s teacher', 'staff', 'principal', 'contact list'], path: '/parent/staff', needs: PARENT,
     steps: ['In the menu, choose Staff Directory.'] },
   { id: 'parent-notifications', title: 'Notification settings', words: ['emails', 'notifications', 'stop emails', 'email settings', 'alerts'], path: '/parent/notifications', needs: PARENT,
-    steps: ['Open your account menu at the top right and choose Notifications.'] },
+    steps: ['On the web, press your name at the bottom of the menu and choose Notifications.', 'In the phone app, open More and choose Email preferences.'] },
   { id: 'parent-settings', title: 'Settings', words: ['my account', 'account settings', 'password', 'change password', 'reset password', 'forgot password', 'username', 'change username', 'phone number', 'profile photo', 'avatar', 'delete my account'], path: '/settings', needs: PARENT, own: true,
     steps: ['In the menu, choose Settings.', 'Your photo and avatar are at the top; Change Username, Phone number and Change Password each have their own card.'] },
 ];
