@@ -57,6 +57,9 @@ beforeEach(async () => {
   }
   const { rows: [role] } = await db().query("INSERT INTO staff_roles (school, name, permissions) VALUES ($1, 'Photos', '{media}') RETURNING role_id", [SCHOOL]);
   await db().query('UPDATE users SET staff_role_id = $1 WHERE user_id = ANY($2::uuid[])', [role.role_id, [OWNER.userId, OWNER2.userId]]);
+  // Without `media`: only a role that leaves it out (a teacher has it by default).
+  const { rows: [without] } = await db().query("INSERT INTO staff_roles (school, name, permissions) VALUES ($1, 'Without photos', '{students}') RETURNING role_id", [SCHOOL]);
+  await db().query('UPDATE users SET staff_role_id = $1 WHERE user_id = ANY($2::uuid[])', [without.role_id, [TEACHER.userId, TEACHER2.userId]]);
   accessStore.invalidateAll();
   for (const s of [SCHOOL, OTHER]) await db().query('INSERT INTO media_library_settings (school, enabled, limit_bytes) VALUES ($1, TRUE, 1000000)', [s]);
 });
@@ -96,6 +99,30 @@ describe('every kind of person, every endpoint, by guessed ids', () => {
     item = await file(ADMIN, deep);
   });
   const ways = () => EVERY_WAY(item, deep);
+
+  it('a teacher has a library of their own by default, and an admin sees and manages it', async () => {
+    const PLAIN = person(9); // as every teacher is: no role of their own
+    await db().query(
+      `INSERT INTO users (user_id, email, username, password, first_name, last_name, school, role, is_verified, is_verified_school)
+       VALUES ($1, $2, $3, 'x', 'Plain', 'Test', $4, 'TEACHER', true, true)`, [PLAIN.userId, PLAIN.email, PLAIN.username, PLAIN.school]);
+    expect(await status(PLAIN)).toMatchObject({ enabled: true, canOwn: true, canManage: false, families: false });
+    expect(await folders(PLAIN)).toEqual([]); // nothing of anyone else's
+    const mine = await folder(PLAIN, 'Grade 4 trip');
+    const photo = await file(PLAIN, mine);
+    expect(await list(PLAIN, `?folder=${mine}`)).toEqual([photo]);
+    // Another teacher and someone else with a library see none of it.
+    expect((await call(OWNER, 'get', `/items?folder=${mine}`)).status).toBe(404);
+    expect((await call(TEACHER, 'get', `/items?folder=${mine}`)).status).toBe(403);
+    // An admin sees it without being given it, and may change it.
+    expect((await folders(ADMIN)).map((f) => f.folderId)).toContain(mine);
+    expect(await list(ADMIN, `?folder=${mine}`)).toEqual([photo]);
+    expect((await call(ADMIN, 'patch', `/items/${photo}`, { caption: 'x' })).status).toBe(200);
+    // They share it with staff themselves, never with families, and can't empty the school's trash.
+    await share(PLAIN, F(mine), TEACHER, 'add');
+    expect(await list(TEACHER, `?folder=${mine}`)).toEqual([photo]);
+    expect((await call(PLAIN, 'get', `/albums/${mine}`)).status).toBe(403);
+    expect((await call(PLAIN, 'delete', '/trash')).status).toBe(403);
+  });
 
   it('nothing shared: no library, and nothing found by id', async () => {
     expect(await status(TEACHER)).toEqual({ enabled: false, on: true });
@@ -297,7 +324,8 @@ describe('the Share window', () => {
     await db().query("INSERT INTO users (user_id, email, username, password, first_name, last_name, school, role, is_verified, is_verified_school) VALUES ($1, $2, 'late', 'x', 'Late', 'Test', $3, 'TEACHER', true, true)", [late.userId, late.email, SCHOOL]);
     expect(await list(late, '?view=shared')).toEqual([i]);
     await unshare(OWNER, { ...F(f), ...I(i) }, null);
-    expect(await status(late)).toEqual({ enabled: false, on: true });
+    expect(await list(late, '?view=shared')).toEqual([]); // their own library stays
+    expect(await folders(late)).toEqual([]);
     expect(await mediaShareHandler.build(job)).toEqual({ skip: 'Not shared any more' });
     const { rows: logged } = await db().query("SELECT action, summary, changes FROM audit_log WHERE action LIKE 'media.%' ORDER BY ts");
     expect(logged.map((l) => l.action)).toEqual(['media.share', 'media.unshare']);

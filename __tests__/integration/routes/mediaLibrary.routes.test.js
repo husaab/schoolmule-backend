@@ -63,9 +63,12 @@ beforeEach(async () => {
       `INSERT INTO users (user_id, email, username, password, first_name, last_name, school, role, is_verified, is_verified_school)
        VALUES ($1, $2, $3, 'x', $4, 'Test', $5, $6, true, true) ON CONFLICT DO NOTHING`, [p.userId, p.email, p.username, p.username, p.school, p.role]);
   }
-  // Ann and Ben may keep files of their own; a teacher may not until given `media`.
+  // Ann and Ben may keep files of their own; Cat may not until given `media`.
   const { rows: [role] } = await db().query("INSERT INTO staff_roles (school, name, permissions) VALUES ($1, 'Photos', '{media}') RETURNING role_id", [SCHOOL]);
   await db().query('UPDATE users SET staff_role_id = $1 WHERE user_id = ANY($2::uuid[])', [role.role_id, [ANN.userId, BEN.userId]]);
+  // Without `media`: only a role that leaves it out (a teacher has it by default).
+  const { rows: [without] } = await db().query("INSERT INTO staff_roles (school, name, permissions) VALUES ($1, 'Without photos', '{students}') RETURNING role_id", [SCHOOL]);
+  await db().query('UPDATE users SET staff_role_id = $1 WHERE user_id = ANY($2::uuid[])', [without.role_id, [CAT.userId]]);
   accessStore.invalidateAll();
   await settings();
   await settings({ school: OTHER });

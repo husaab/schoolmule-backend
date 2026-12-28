@@ -17,7 +17,8 @@ describe('config/permissions', () => {
   });
 
   it("keeps today's teacher access: students, analytics, report cards and general attendance", () => {
-    expect([...perms.TEACHER_DEFAULT].sort()).toEqual(['analytics', 'attendance.daily', 'report_cards', 'students']);
+    expect([...perms.TEACHER_DEFAULT].sort()).toEqual(['analytics', 'attendance.daily', 'media', 'report_cards', 'students']);
+    expect(perms.TEACHER_DEFAULT).not.toContain('media.manage');
     expect(perms.TEACHER_DEFAULT).not.toContain('shop');
     expect(perms.TEACHER_DEFAULT).not.toContain('shop.handout');
     perms.TEACHER_DEFAULT.forEach((k) => expect(perms.isKnownPermission(k)).toBe(true));

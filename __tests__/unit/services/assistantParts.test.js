@@ -102,7 +102,7 @@ describe('argument checks', () => {
 });
 
 describe('the site guide', () => {
-  const teacher = { isStaffView: true, isFullAdmin: false, permissions: new Set(['analytics', 'report_cards', 'students', 'attendance.daily']) };
+  const teacher = { isStaffView: true, isFullAdmin: false, permissions: new Set(['analytics', 'report_cards', 'students', 'attendance.daily', 'media']) };
   const admin = { isStaffView: true, isFullAdmin: true, permissions: new Set(KEYS) };
   const top = (query) => guide.find(query)[0]?.entry.id;
 
