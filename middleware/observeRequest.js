@@ -1,10 +1,11 @@
 // Records every authenticated request into request_events once the
-// response has finished, and keeps users.last_seen_at warm. Mounted right
-// after verifyUser so req.user is populated. Must never throw.
+// response has finished, and keeps users.last_seen_at and app_usage warm.
+// Mounted right after verifyUser so req.user is populated. Must never throw.
 const db = require('../config/database');
 const logger = require('../logger');
 const buffer = require('../services/observe/eventBuffer');
 const requestContext = require('../services/observe/requestContext');
+const appUsage = require('../services/observe/appUsage');
 const { routeFor } = require('../services/observe/routeTemplate');
 
 const LAST_SEEN_MS = 5 * 60 * 1000;
@@ -71,7 +72,10 @@ function observeRequest(req, res, next) {
     }
   });
 
-  if (ctx.userId && !user.impersonator) touchLastSeen(ctx.userId);
+  if (ctx.userId && !user.impersonator) {
+    touchLastSeen(ctx.userId);
+    appUsage.touch(ctx.userId, req.headers);
+  }
 
   requestContext.run(ctx, next);
 }

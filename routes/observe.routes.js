@@ -8,6 +8,7 @@ router.get('/overview', c.getOverview);
 router.get('/activity', c.getActivity);
 router.get('/users', c.getUsers);
 router.get('/users/:id', c.getUser);
+router.get('/app-users', c.getAppUsers);
 router.get('/features', c.getFeatures);
 router.get('/errors', c.getErrors);
 router.get('/errors/range', c.getErrorsRange); // before :fingerprint

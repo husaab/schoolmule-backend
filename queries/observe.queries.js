@@ -187,6 +187,45 @@ const observeQueries = {
     WHERE NOT u.is_archived
     ORDER BY u.last_seen_at DESC NULLS LAST, u.last_name, u.first_name`,
 
+  // $1 user_id, $2 platform, $3 app_version (null = it didn't say), $4 iPhone build
+  // A version on file is dropped when the build moves on without naming one.
+  upsertAppUsage: `
+    INSERT INTO app_usage (user_id, platform, app_version, build)
+    VALUES ($1, $2, $3, $4)
+    ON CONFLICT (user_id, platform) DO UPDATE
+      SET app_version = COALESCE(EXCLUDED.app_version,
+            CASE WHEN EXCLUDED.build IS NULL OR EXCLUDED.build IS NOT DISTINCT FROM app_usage.build THEN app_usage.app_version END),
+          build = COALESCE(EXCLUDED.build, app_usage.build),
+          last_seen_at = NOW()`,
+
+  // One row per person and platform. A push token is only on file while the
+  // phone allows notifications.
+  appUsers: `
+    SELECT a.user_id, a.platform, a.app_version, a.build, a.first_seen_at, a.last_seen_at,
+           u.first_name, u.last_name, u.email, u.school, u.role,
+           (d.token IS NOT NULL) AS notifications, d.app_version AS push_version
+    FROM app_usage a
+    JOIN users u ON u.user_id = a.user_id
+    LEFT JOIN LATERAL (
+      SELECT token, app_version FROM push_devices
+      WHERE user_id = a.user_id AND platform = a.platform
+      ORDER BY last_seen_at DESC LIMIT 1) d ON TRUE
+    WHERE NOT u.is_archived
+    ORDER BY a.last_seen_at DESC`,
+
+  // $1 days. Everyone who used SchoolMule anywhere in that time, and how many
+  // of them used the app.
+  appReach: `
+    SELECT u.school::text AS school, MAX(s.name) AS school_name, u.role::text AS role,
+           COUNT(DISTINCT u.user_id)::int AS active,
+           COUNT(DISTINCT u.user_id) FILTER (WHERE a.user_id IS NOT NULL)::int AS on_app
+    FROM users u
+    LEFT JOIN app_usage a ON a.user_id = u.user_id AND a.last_seen_at >= NOW() - make_interval(days => $1::int)
+    LEFT JOIN schools s ON s.school_code::text = u.school::text
+    WHERE NOT u.is_archived
+      AND (u.last_seen_at >= NOW() - make_interval(days => $1::int) OR a.user_id IS NOT NULL)
+    GROUP BY 1, 3 ORDER BY 1, 3`,
+
   userProfile: `
     SELECT user_id, first_name, last_name, email, school, role, last_seen_at, last_login_at, created_at, is_archived
     FROM users WHERE user_id = $1`,

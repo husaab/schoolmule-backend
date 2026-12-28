@@ -2364,6 +2364,17 @@ CREATE TABLE IF NOT EXISTS push_tickets (
 );
 CREATE INDEX IF NOT EXISTS push_tickets_created_idx ON push_tickets (created_at);
 
+-- Who uses the app (database/migrations/app_usage_migration.sql)
+CREATE TABLE IF NOT EXISTS app_usage (
+  user_id       UUID NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+  platform      TEXT NOT NULL CHECK (platform IN ('ios', 'android')),
+  app_version   TEXT,
+  build         TEXT,
+  first_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  last_seen_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (user_id, platform)
+);
+
 
 
 -- Saved student views (prod table; mirrored for account deletion, which removes a person's own views)

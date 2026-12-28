@@ -3,6 +3,7 @@ const db = require('../../__mocks__/config/database');
 
 jest.mock('../../../services/observe/eventBuffer', () => ({ push: jest.fn(() => true) }));
 const buffer = require('../../../services/observe/eventBuffer');
+const appUsage = require('../../../services/observe/appUsage');
 const requestContext = require('../../../services/observe/requestContext');
 const observeRequest = require('../../../middleware/observeRequest');
 
@@ -28,6 +29,7 @@ function makeRes() {
 beforeEach(() => {
   delete process.env.OBSERVE_DISABLED;
   observeRequest._resetLastSeen();
+  appUsage._reset();
   buffer.push.mockClear();
 });
 
@@ -105,6 +107,21 @@ describe('observeRequest', () => {
   it('does not touch last_seen for an impersonation token', () => {
     observeRequest(makeReq({ user: { userId: USER, impersonator: { userId: 'a' } } }), makeRes(), () => {});
     expect(db.query.mock.calls.filter(([sql]) => sql.includes('last_seen_at'))).toHaveLength(0);
+  });
+
+  const appWrites = () => db.query.mock.calls.filter(([sql]) => sql.includes('INSERT INTO app_usage'));
+  const fromApp = (over = {}) => makeReq({ headers: { 'user-agent': 'SchoolMule/24 CFNetwork/3896.200.61 Darwin/27.2.0', 'x-app-client': 'ios/1.0.5' }, ...over });
+
+  it('notes someone using the app, and nobody on the website', () => {
+    observeRequest(makeReq(), makeRes(), () => {});
+    expect(appWrites()).toHaveLength(0);
+    observeRequest(fromApp(), makeRes(), () => {});
+    expect(appWrites().map(([, params]) => params)).toEqual([[USER, 'ios', '1.0.5', '24']]);
+  });
+
+  it('does not count an admin previewing as someone as that person using the app', () => {
+    observeRequest(fromApp({ user: { userId: USER, impersonator: { userId: 'a' } } }), makeRes(), () => {});
+    expect(appWrites()).toHaveLength(0);
   });
 
   it('runs next() inside a request context', () => {

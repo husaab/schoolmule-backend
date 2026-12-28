@@ -2,12 +2,14 @@ const logger = require('../logger');
 const q = require('../queries/observe.queries');
 const { withTimedClient } = require('../services/observe/timedQuery');
 const { parseWindow } = require('../services/observe/window');
+const { versionOf } = require('../services/observe/appUsage');
 const railway = require('../services/observe/railwayMetrics');
 const { cadenceOf, isPollingSuspect, THRESHOLDS } = require('../services/observe/cadence');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FEED_LIMIT = 50;
 const TOP_FEATURE_SERIES = 8;
+const REACH_DAYS = 30;
 // The scanner's timeline is finer than the window's own bucket so a 30 s
 // poller is visible; 30d keeps its hourly bucket to stay at 720 points.
 const SCANNER_BUCKET = { '1h': '1 minute', '24h': '5 minutes', '7d': '5 minutes', '30d': '1 hour' };
@@ -181,6 +183,49 @@ const getUsers = async (req, res) => {
     return res.json({ status: 'success', data });
   } catch (err) {
     return fail(res, err, 'users');
+  }
+};
+
+// Everyone who has used the iPhone or Android app, one row a person with the
+// phones they use it on, latest first.
+const getAppUsers = async (req, res) => {
+  const w = parseWindow(req.query.window);
+  try {
+    const data = await withTimedClient(async (run) => {
+      const { rows } = await run(q.appUsers, []);
+      const reach = await run(q.appReach, [REACH_DAYS]);
+      const people = new Map();
+      for (const r of rows) {
+        const seen = people.get(r.user_id) || {
+          id: r.user_id,
+          name: [r.first_name, r.last_name].filter(Boolean).join(' ').trim() || r.email,
+          email: r.email,
+          school: r.school,
+          role: r.role,
+          firstUsedAt: iso(r.first_seen_at),
+          lastUsedAt: iso(r.last_seen_at),
+          devices: [],
+        };
+        if (iso(r.first_seen_at) < seen.firstUsedAt) seen.firstUsedAt = iso(r.first_seen_at);
+        seen.devices.push({
+          platform: r.platform,
+          version: versionOf({ appVersion: r.app_version, build: r.build, pushVersion: r.push_version }),
+          build: r.build || null,
+          lastUsedAt: iso(r.last_seen_at),
+          notifications: Boolean(r.notifications),
+        });
+        people.set(r.user_id, seen);
+      }
+      return {
+        window: windowOut(w),
+        people: [...people.values()],
+        reachDays: REACH_DAYS,
+        reach: reach.rows.map((r) => ({ school: r.school, schoolName: r.school_name || r.school, role: r.role, active: num(r.active), onApp: num(r.on_app) })),
+      };
+    });
+    return res.json({ status: 'success', data });
+  } catch (err) {
+    return fail(res, err, 'app users');
   }
 };
 
@@ -453,4 +498,4 @@ const getInfra = async (req, res) => {
   }
 };
 
-module.exports = { getOverview, getActivity, getUsers, getUser, getFeatures, getErrors, getErrorsRange, getErrorGroup, getLogins, getInfra, getScanner, getScannerSeries };
+module.exports = { getOverview, getActivity, getUsers, getAppUsers, getUser, getFeatures, getErrors, getErrorsRange, getErrorGroup, getLogins, getInfra, getScanner, getScannerSeries };

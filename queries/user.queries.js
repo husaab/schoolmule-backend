@@ -129,6 +129,7 @@ const userQueries = {
     eraseSteps: [
       'DELETE FROM push_devices WHERE user_id = $1',
       'DELETE FROM push_preferences WHERE user_id = $1',
+      'DELETE FROM app_usage WHERE user_id = $1',
       "DELETE FROM push_jobs WHERE recipient_id = $1 AND status = 'pending'",
       'DELETE FROM notification_prefs WHERE user_id = $1',
       'DELETE FROM password_reset_tokens WHERE user_id = $1',

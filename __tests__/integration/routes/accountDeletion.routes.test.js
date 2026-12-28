@@ -47,6 +47,7 @@ describe('Integration: deleting your own account', () => {
       `INSERT INTO conversations (school, student_id, class_id, title, created_by)
        VALUES ('ALHAADIACADEMY', $1, $2, 'About the quiz', $3)`, [studentId, classId, MOM_ID]);
     await pool.query("INSERT INTO push_devices (token, user_id, platform) VALUES ('ExponentPushToken[mom-0001]', $1, 'ios')", [MOM_ID]);
+    await pool.query("INSERT INTO app_usage (user_id, platform) VALUES ($1, 'ios')", [MOM_ID]);
     await pool.query('INSERT INTO student_account_links (user_id, student_id, school_year_id) VALUES ($1, $2, $3)', [STUDENT_USER_ID, studentId, yearId]);
     await pool.query("INSERT INTO student_accounts (user_id, school, consent_at) VALUES ($1, 'ALHAADIACADEMY', NOW())", [STUDENT_USER_ID]);
   });
@@ -74,7 +75,7 @@ describe('Integration: deleting your own account', () => {
     expect(threads).toEqual([{ created_by: MOM_ID }]);
     const { rows: links } = await pool.query('SELECT parent_id, parent_email FROM parent_students WHERE student_id = $1', [studentId]);
     expect(links).toEqual([{ parent_id: null, parent_email: 'mom@example.test' }]);
-    const { rows: devices } = await pool.query('SELECT 1 FROM push_devices WHERE user_id = $1', [MOM_ID]);
+    const { rows: devices } = await pool.query('SELECT 1 FROM push_devices WHERE user_id = $1 UNION ALL SELECT 1 FROM app_usage WHERE user_id = $1', [MOM_ID]);
     expect(devices).toHaveLength(0);
   });
 
