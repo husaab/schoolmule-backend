@@ -8,7 +8,7 @@
 --                   field, and its rows. The rows hold families' details, so
 --                   they are cleared after 30 days (services/listImport/
 --                   retentionWorker.js); what the import created stays.
---   import_records  what applying a batch created or filled in, for undo.
+--   import_records  what applying a batch created, for undo.
 --                   entity_id has no foreign key: it points at three tables, and
 --                   the line stays when the record is deleted by hand.
 --
@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS import_batches (
   school_year_id UUID NOT NULL REFERENCES school_years(school_year_id) ON DELETE CASCADE,
   created_by     UUID REFERENCES users(user_id) ON DELETE SET NULL,
   status         TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'applied', 'undone', 'failed')),
-  -- { files, rows, created, filled, fills, fillsTotal, leftOut: { rows, problems }, undone: { removed, kept } }
+  -- { files, rows, created, leftOut: { rows, problems }, undone: { removed, kept } }
   summary        JSONB NOT NULL DEFAULT '{}',
   created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   -- What the last check showed (its checkToken). Only that may be brought in; a
@@ -55,8 +55,8 @@ CREATE TABLE IF NOT EXISTS import_sheets (
   mapping     JSONB NOT NULL DEFAULT '{}',
   -- { "grade": { "Gr. 4": "4", "Gr. 9": null } }: text -> value, null for one nobody could read
   value_maps  JSONB NOT NULL DEFAULT '{}',
-  -- How a list with the whole name in one column writes it: used to read the
-  -- first and the last name out of it.
+  -- How a list with the whole name in one column writes those without a comma,
+  -- by its heading or the admin's word.
   name_order  TEXT CHECK (name_order IN ('first_last', 'last_first')),
   -- rows[i] is row i + 1 of the file, as text. Cleared 30 days on.
   rows        JSONB,
@@ -70,11 +70,9 @@ CREATE TABLE IF NOT EXISTS import_records (
   batch_id  UUID NOT NULL REFERENCES import_batches(batch_id) ON DELETE CASCADE,
   entity    TEXT NOT NULL CHECK (entity IN ('student', 'user', 'class')),
   entity_id UUID NOT NULL,
-  action    TEXT NOT NULL CHECK (action IN ('created', 'filled')),
-  -- For 'filled': { field: { was, now } }, cleared once the import can't be
-  -- undone. For a student it made { classes: [ids] }, for a class { students:
-  -- [ids] }: who was in what, to tell whether a person has changed that since.
-  before    JSONB,
+  -- For a student the ids of the classes they were put in, for a class those of
+  -- its students: to tell whether a person has changed that since.
+  enrolled  JSONB,
   -- For a staff account: when its invitation was sent from the import.
   invited_at TIMESTAMPTZ,
   PRIMARY KEY (batch_id, entity, entity_id)

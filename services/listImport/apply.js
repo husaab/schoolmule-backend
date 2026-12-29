@@ -2,22 +2,22 @@
 //
 // Brings a checked batch in, all of it or none of it: staff, then students,
 // then classes, each made the way the product makes them by hand, and a line in
-// import_records for everything made or filled in, in one transaction. Staff
-// get no email here; invites.js sends those when the admin asks. Parents'
+// import_records for everything made, in one transaction. A student who is here
+// already is never written on: only a new class takes them, with their grade.
+// Staff get no email here; invites.js sends those when the admin asks. Parents'
 // contact details go on the student's file and nowhere else, as from the
 // student form: guardian rows made here would freeze who gets the emails.
 
 const { inTransaction } = require('../../utils/transaction');
 const adminUserQueries = require('../../queries/adminUser.queries');
 const bulkQueries = require('../../queries/bulk.queries');
-const { diffFillable, applyUpdate, fieldByTarget } = require('../import/studentImportTarget');
 const { insertStudent } = require('../students/insertStudent');
 const { insertClass } = require('../classes/insertClass');
 const { addressTaken } = require('../account/addressTaken');
 const { ImportError } = require('./readFiles');
 const { clip } = require('./profile');
 const { loadBatch, lockImports, uninvitedStaff } = require('./batches');
-const { planBatch, tokenOf, assertOpen, MAX_PROBLEMS, MAX_FILLS } = require('./check');
+const { planBatch, tokenOf, assertOpen, MAX_PROBLEMS } = require('./check');
 const { enrolmentsOf } = require('./enrolment');
 
 const MAX_STAFF_TITLE = 60; // as the Users page
@@ -52,30 +52,6 @@ async function makeStudents(client, students, { school, schoolYearId }) {
   return made;
 }
 
-/**
- * Fills in the blanks the plan named, never over what a student has.
- * @returns {Promise<Array<{ studentId, before, shown: { sheetId, row, name, rowName?, fields } }>>}
- */
-async function fillStudents(client, already) {
-  const toFill = new Map(already.filter((r) => r.studentId && Object.keys(r.fill).length).map((r) => [r.studentId, r]));
-  if (!toFill.size) return [];
-  // Not FOR UPDATE: a mark or an attendance entered meanwhile holds the student's key and mustn't wait for us.
-  const { rows } = await client.query('SELECT * FROM students WHERE student_id = ANY($1::uuid[]) ORDER BY student_id FOR NO KEY UPDATE', [[...toFill.keys()]]);
-  const filled = [];
-  for (const student of rows) {
-    const { sheetId, row, rowName, fill } = toFill.get(student.student_id);
-    const diff = diffFillable(student, fill);
-    if (!diff.length) continue;
-    await applyUpdate(client, student.student_id, diff);
-    filled.push({
-      studentId: student.student_id,
-      before: Object.fromEntries(diff.map((d) => [d.targetField, { was: student[fieldByTarget.get(d.targetField).column] ?? null, now: d.to }])),
-      shown: { sheetId, row, name: student.name, ...(rowName ? { rowName } : {}), fields: diff.map((d) => d.targetField) },
-    });
-  }
-  return filled;
-}
-
 /** Makes the classes and puts the plan's students in them, the new ones in the classes there were already too. -> the new classes' ids */
 async function makeClasses(client, plan, newStudents, { school, schoolYearId }) {
   const enrol = (classId, students) => (students.length ? client.query(bulkQueries.enrollSpecificStudents, [classId, students]) : null);
@@ -93,17 +69,17 @@ async function makeClasses(client, plan, newStudents, { school, schoolYearId }) 
 }
 
 const insertRecords = `
-  INSERT INTO import_records (batch_id, entity, entity_id, action, before)
-  SELECT $1, r.entity, r.id, r.action, r.before FROM jsonb_to_recordset($2::jsonb) AS r(entity TEXT, id UUID, action TEXT, before JSONB)`;
+  INSERT INTO import_records (batch_id, entity, entity_id, enrolled)
+  SELECT $1, r.entity, r.id, r.enrolled FROM jsonb_to_recordset($2::jsonb) AS r(entity TEXT, id UUID, enrolled JSONB)`;
 const markApplied = "UPDATE import_batches SET status = 'applied', applied_at = NOW(), summary = summary || $2 WHERE batch_id = $1 AND status = 'draft'";
 
 /**
  * POST /batches/:id/apply
- * @param {{ school: string, batchId: string, checkToken: string, fillBlanks?: boolean }} p  into the batch's own school year
- * @returns {Promise<{ counts: { students: { created, filled }, staff: { created }, classes: { created } }, invitesPending: number, fills, fillsTotal }>}
+ * @param {{ school: string, batchId: string, checkToken: string }} p  into the batch's own school year
+ * @returns {Promise<{ counts: { students: { created }, staff: { created }, classes: { created } }, invitesPending: number }>}
  * @throws {ImportError} NOT_A_DRAFT (a second press as well), CHECK_AGAIN, NOT_READY, EXPIRED; nothing is written then
  */
-async function applyBatch({ school, batchId, checkToken, fillBlanks = false }) {
+async function applyBatch({ school, batchId, checkToken }) {
   try {
     return await inTransaction(async (client) => {
       await lockImports(client, school); // two batches of the same people can't both find them missing
@@ -117,31 +93,23 @@ async function applyBatch({ school, batchId, checkToken, fillBlanks = false }) {
 
       await makeStaff(client, plan.staff.create, school);
       const students = await makeStudents(client, plan.students.create, where);
-      const filled = fillBlanks ? await fillStudents(client, plan.students.already) : [];
       const classIds = await makeClasses(client, plan, students, where);
 
       const studentIds = students.map((s) => s.student_id);
       const [inClasses, ofClasses] = [await enrolmentsOf(client, 'student', studentIds), await enrolmentsOf(client, 'class', classIds)];
-      const created = (entity, id, before = null) => ({ entity, id, action: 'created', before });
+      const made = (entity, id, enrolled = null) => ({ entity, id, enrolled });
       await client.query(insertRecords, [batchId, JSON.stringify([
-        ...plan.staff.create.map((p) => created('user', p.userId)),
-        ...studentIds.map((id) => created('student', id, { classes: inClasses.get(id) })),
-        ...filled.map((f) => ({ entity: 'student', id: f.studentId, action: 'filled', before: f.before })),
-        ...classIds.map((id) => created('class', id, { students: ofClasses.get(id) })),
+        ...plan.staff.create.map((p) => made('user', p.userId)),
+        ...studentIds.map((id) => made('student', id, inClasses.get(id))),
+        ...classIds.map((id) => made('class', id, ofClasses.get(id))),
       ])]);
 
-      const fills = { fills: filled.slice(0, MAX_FILLS).map((f) => f.shown), fillsTotal: filled.length };
-      const { rowCount } = await client.query(markApplied, [batchId, JSON.stringify({
-        created: { students: students.length, staff: plan.staff.create.length, classes: classIds.length },
-        filled: filled.length,
-        ...fills,
-        leftOut: { rows: plan.leftOut, problems: plan.problems.slice(0, MAX_PROBLEMS) },
-      })]);
+      const created = { students: students.length, staff: plan.staff.create.length, classes: classIds.length };
+      const { rowCount } = await client.query(markApplied, [batchId, JSON.stringify({ created, leftOut: { rows: plan.leftOut, problems: plan.problems.slice(0, MAX_PROBLEMS) } })]);
       if (rowCount !== 1) throw checkAgain();
       return {
-        counts: { students: { created: students.length, filled: filled.length }, staff: { created: plan.staff.create.length }, classes: { created: classIds.length } },
+        counts: Object.fromEntries(Object.entries(created).map(([kind, n]) => [kind, { created: n }])),
         invitesPending: (await uninvitedStaff(school, batchId, client)).length,
-        ...fills,
       };
     });
   } catch (err) {

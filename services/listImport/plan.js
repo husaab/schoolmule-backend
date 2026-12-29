@@ -7,17 +7,16 @@
 // email that can't be used) or only the one value (true: a phone, a birth date
 // or a homeroom teacher we can't read, on a student who still comes in).
 //
-// Nothing of one child may land on another. Blanks are filled in for a student
-// who is here only when the match is certain (matchStudents): the name agrees
-// in the order written, and neither the OEN nor the birth date says otherwise.
+// A student who is here is never written on. A row is passed over without a word
+// only when it is certainly them (matchStudents); whatever else isn't brought in
+// is said, and no OEN is given to two children.
 
-const { diffFillable } = require('../import/studentImportTarget');
-const { FIELDS, missingFields, fieldOf } = require('./fields');
+const { missingFields, fieldOf } = require('./fields');
 const { flat, clip } = require('./profile');
 const { valueOf } = require('./mapper');
 const { plain, nameKey, readGrade, readRole, readPersonName } = require('./values');
 const { dateReader } = require('./dates');
-const { staffIndex, splitHonorific } = require('./people');
+const { staffIndex, splitHonorific, couldBeOnePerson } = require('./people');
 
 const KINDS = ['students', 'staff', 'classes'];
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/; // as the invite and student forms check it
@@ -33,6 +32,7 @@ const SENTENCES = Object.freeze({
   GRADE_OUTSIDE_RANGE: (_f, v) => `${v ? `${quoted(v)}: ` : ''}SchoolMule covers JK to Grade 8 today.`,
   MISSING_EMAIL: () => 'There is no email in this row. Staff sign in with theirs.',
   BAD_EMAIL: (_f, v) => `${quoted(v) || 'This'} isn't a whole email address.`,
+  EMAIL_HELD_BY_OTHER: (_f, v) => `${quoted(v) || 'This email'} is on the account of someone with another name. Everyone needs their own email.`,
   EMAIL_OTHER_SCHOOL: (_f, v) => `${quoted(v) || 'This email'} belongs to another school.`,
   ALREADY_AS_OTHER_ROLE: (_f, v) => `${quoted(v) || 'This email'} is at your school already as a parent, or as an account that is waiting or archived. Change it on the Users page.`,
   EMAIL_NOT_ALLOWED: (_f, v) => `${quoted(v) || 'This email'} can't be used for a staff account.`,
@@ -40,8 +40,10 @@ const SENTENCES = Object.freeze({
   BAD_DATE: (_f, v) => `We couldn't read ${quoted(v) || 'this'} as a birth date.`,
   GENDER_NOT_READ: (_f, v) => `We couldn't read ${quoted(v) || 'this'} as a gender, so it is left blank.`,
   POSSIBLE_DUPLICATE: (_f, v) => `Your school has ${quoted(v) || 'a student with this name'} in this grade with another OEN or birth date. This one comes in as a new student.`,
+  ALREADY_HERE_UNSURE: () => 'A student with a similar name is already here, so this row was not brought in. If this is a different child, add them by hand.',
   OEN_OF_ANOTHER: () => 'This OEN is already on another student, so it was left off this one. Check both.',
-  OEN_SHARED: () => 'More than one student at your school has this OEN, so we went by the name and birth date.',
+  OEN_SHARED: () => 'Two students in your lists have this OEN, so neither was given it. Check whose it is.',
+  OEN_UNUSUAL: () => "This doesn't look like an OEN. It was kept as written.",
   STUDENT_EMAIL_NOT_ALLOWED: () => "This address can't be used for the student, so it is left out.",
   HOMEROOM_NOT_FOUND: (_f, v) => `${quoted(v) || 'The homeroom teacher'} isn't in your staff list or at your school yet.`,
   ROLE_NOT_READ: (f, v) => `We couldn't tell if ${quoted(v) || 'this person'} is a teacher or an administrator.${f === 'role' ? '' : ' Choose Role for this column to say which.'}`,
@@ -56,12 +58,12 @@ const SENTENCES = Object.freeze({
 // What else those can mean.
 const OTHER_ORDER = 'Your school has a student in this grade with the same words in another order. This one comes in as a new student.';
 const OTHER_ORDER_IN_LISTS = 'Your lists have the same words in another order, in the same grade. Both come in as students.';
-const OEN_TWICE_IN_LISTS = 'Another student in your lists has this OEN. Both come in, so check whose it is.';
-const OEN_OTHER_ORDER = 'This OEN is on a student whose name has the same words in another order. Nothing was changed.';
-const OEN_OTHER_BIRTH_DATE = 'This OEN is on a student with another birth date. Nothing was changed.';
-const SHARED_LEFT_OFF = 'This OEN is already on more than one student, so it was left off this one. Check them all.';
+const OEN_ARCHIVED = 'This OEN is already on an archived student, so it was left off this one. Check both.';
+const OEN_SHARED_HERE = 'This OEN is already on more than one student, so it was left off this one. Check them all.';
+const EMAIL_TWICE = 'This email is on someone else in your lists. Everyone needs their own email.';
 const PARENTS_ADDRESS = "This is a parent's address. A student needs their own.";
-const ADDRESS_TWICE_IN_LISTS = 'This address is in your lists for another student too.';
+const ADDRESS_TWICE = 'This address is in your lists for another student too, so neither was given it.';
+const STUDENTS_ADDRESS = 'Another student at your school has this address.';
 
 /** A sheet's rows as { row, get(field) }: `row` as the spreadsheet numbers it. Rows with nothing in a mapped column aren't there. */
 function readRows(sheet) {
@@ -96,10 +98,9 @@ const staffEmails = (sheets) => [...new Set(sheets.filter((s) => s.kind === 'sta
 
 // ── Students ───
 
-const FILL_ORDER = FIELDS.students.map((f) => f.field);
-
-/** An OEN as nine digits, however it is spaced; null for anything else. */
-const oenOf = (text) => { const digits = String(text ?? '').replace(/\D/g, ''); return digits.length === 9 && Number(digits) > 0 ? digits : null; };
+/** An OEN as it is compared, whatever a school writes in that column: "S-1001" and "s 1001" are one, "0012" is "12". null for a blank. */
+const oenKey = (text) => plain(String(text ?? '').normalize('NFKC')).replace(/[^\p{L}\p{N}]+/gu, '').replace(/^0+(?=.)/, '') || plain(text) || null;
+const looksLikeOen = (text) => /^(?!0+$)\d{9}$/.test(String(text).replace(/[\s.-]/g, ''));
 /**
  * Whose name this is: the words in the order they are written, a "Last, First"
  * turned round first. A name kept at the school is read the same way, or
@@ -116,16 +117,19 @@ const agrees = (a, b) => !contradicts(a, b) && Boolean((a.oen && b.oen) || (a.bo
 /** What two rows about one child know together. */
 const together = (a, b) => ({ ...a, oen: a.oen || b.oen, born: a.born || b.born });
 
+const TWO_NAMES = /[;/]/; // "Omar / Ali": a cell that may be about two children
+/** What tells one child from another. `unread`: there is a birth date, and we can't read it. */
+const childOf = ({ name, grade, oen, born, written = name, unread = false }) => ({ name: whose(name), grade, oen: oenKey(oen), born: born || null, odd: TWO_NAMES.test(flat(written)), unread });
+
 const listsBy = (items, keyOf) => { const map = new Map(); for (const item of items) { const key = keyOf(item); if (key) { if (map.has(key)) map.get(key).push(item); else map.set(key, [item]); } } return map; };
 
 /**
- * One row of a student list -> { values, wrong, alike, reasons, section, room, rowName, child }.
- * `reasons`: why no student can be made of it. `rowName`: the name as it is written. `child`: what tells one from another.
+ * One row of a student list -> { values, wrong, reasons, section, room, child }.
+ * `reasons`: why no student can be made of it. `wrong`: what of it is left out of a new student.
  */
 function studentFrom(get, sheet, birthDate) {
-  const rowName = flat(get('name') || `${get('firstName')} ${get('lastName')}`);
-  const whole = get('name') ? readPersonName(rowName, sheet.nameOrder) : { name: rowName, turned: false };
-  const name = clip(whole.name, MAX_NAME);
+  const written = flat(get('name') || `${get('firstName')} ${get('lastName')}`);
+  const name = clip(get('name') ? readPersonName(written, sheet.nameOrder).name : written, MAX_NAME);
   const read = gradeOf(get('grade'), sheet);
   const reasons = [];
   if (!name) reasons.push(['name', 'MISSING_NAME']);
@@ -158,73 +162,62 @@ function studentFrom(get, sheet, birthDate) {
     else if (email) wrong.push([field, 'BAD_EMAIL', get(field)]);
   }
   return {
-    values, wrong, alike: [], reasons, section: read.section ?? null, room: said(flat(get('homeroomTeacher'))), rowName: clip(rowName, MAX_NAME),
-    child: { name: whose(name), grade: read.grade, oen: oenOf(values.oen), born: values.dateOfBirth || null, turned: whole.turned },
+    values, wrong, reasons, section: read.section ?? null, room: said(flat(get('homeroomTeacher'))),
+    child: childOf({ name, written, grade: read.grade, oen: values.oen, born: values.dateOfBirth, unread: Boolean(born) && !values.dateOfBirth }),
   };
 }
 
+/** Is this certainly the student? The name agrees in the order written, and nothing says otherwise or can't be read. */
+const isCertain = (student, child) => student.name === child.name && !contradicts(student, child) && !student.odd && !child.odd && !(child.unread && student.born);
+
 /**
  * Says of each row whether its child is at the school already:
- *   here     { student, certain }. Only a certain one is filled in. `student` is null when it could be more than one
- *   alike    [field, value, message]: a new student who may be one we know (POSSIBLE_DUPLICATE)
- *   repeats  another row is the same child, and stands closer to the student who is here
- *
- * Certain: the name agrees in the order written, and neither the OEN nor the
- * birth date says otherwise. When it was only the order of the list that made
- * the name agree, one of the two has to say it is them.
- *
- * A student's OEN on a row with other words for a name is a mistake, and no
- * reason to lose the child: it is taken off the row, and said.
+ *   here      { studentId }: certainly this student, or null for "somebody like them": not brought in, and said
+ *   repeats   true: another row stands for that student, and this is the same child again
+ *   alike     why it may be one we know (POSSIBLE_DUPLICATE), of a row that is a new student
+ *   heldBy    the students whose OEN it carries, when it is none of theirs
  */
 function matchStudents(rows, students) {
-  const here = students.map((student) => ({ student, name: whose(student.name), grade: student.grade, oen: oenOf(student.oen), born: student.date_of_birth || null }));
+  const here = students.map((s) => ({ ...childOf({ name: s.name, grade: s.grade, oen: s.oen, born: s.date_of_birth }), id: s.student_id, archived: Boolean(s.archived) }));
   const byOen = listsBy(here, (s) => s.oen);
-  const byWords = listsBy(here, (s) => sameWords(s.name, s.grade));
+  const byWords = listsBy(here.filter((s) => !s.archived), (s) => sameWords(s.name, s.grade));
 
-  const claims = new Map(); // a student who is here -> the rows of their name
+  const claims = new Map(); // a student who is here -> the rows that are certainly them
   for (const r of rows) {
-    const { oen: written } = r.child;
-    const holders = byOen.get(written) || [];
-    let holder = holders.length === 1 ? holders[0] : null;
-    if (holders.length > 1 || (holder && inOrder(holder.name) !== inOrder(r.child.name))) {
-      // Somebody else's, mistyped or pasted, or a placeholder (111 111 111). It is left off, and who this is goes by the rest.
-      r.wrong.push(['oen', holder ? 'OEN_OF_ANOTHER' : 'OEN_SHARED', r.values.oen]);
-      delete r.values.oen;
-      r.child = { ...r.child, oen: null };
-      holder = null;
-    } else if (holder && (holder.name !== r.child.name || contradicts(holder, r.child))) {
-      r.here = { student: null, certain: false };
-      r.wrong.push(['oen', 'OEN_OF_ANOTHER', r.values.oen, holder.name === r.child.name ? OEN_OTHER_BIRTH_DATE : OEN_OTHER_ORDER]);
-      continue;
-    }
-    const words = byWords.get(sameWords(r.child.name, r.child.grade)) || [];
-    const named = words.filter((s) => s.name === r.child.name);
-    const possible = holder ? [holder] : named.filter((s) => !contradicts(s, r.child));
+    r.alike = [];
+    const holders = byOen.get(r.child.oen) || [];
+    let possible = holders.filter((s) => !s.archived && inOrder(s.name) === inOrder(r.child.name)); // their OEN, their words
     if (!possible.length) {
-      if (words.length) r.alike.push(['name', r.values.name, named.length ? undefined : OTHER_ORDER]);
-      continue;
+      if (holders.length) r.heldBy = holders;
+      const words = byWords.get(sameWords(r.child.name, r.child.grade)) || [];
+      const named = words.filter((s) => s.name === r.child.name);
+      // An OEN that is somebody else's is a mistake on the row, and doesn't say this is another child.
+      const child = r.heldBy ? { ...r.child, oen: null } : r.child;
+      possible = named.filter((s) => !contradicts(s, child));
+      if (!possible.length) {
+        if (words.length) r.alike.push(named.length ? undefined : OTHER_ORDER);
+        continue;
+      }
     }
-    const close = possible.filter((s) => agrees(s, r.child));
-    const found = possible.length === 1 ? possible[0] : close.length === 1 ? close[0] : null;
-    // An OEN that was left off still says it isn't the student who has another one of their own.
-    const certain = Boolean(found) && !contradicts(found, { ...r.child, oen: written }) && (!r.child.turned || agrees(found, r.child));
-    r.here = { student: found?.student ?? null, certain };
+    const certain = possible.filter((s) => isCertain(s, r.child));
+    const told = certain.filter((s) => agrees(s, r.child));
+    const found = certain.length === 1 ? certain[0] : told.length === 1 ? told[0] : null;
+    r.here = { studentId: found?.id ?? null };
     if (found) claims.set(found, [...(claims.get(found) || []), r]);
   }
 
+  // One row stands for a student: the one whose OEN or birth date says so, wherever it is in the file.
   for (const [student, claimed] of claims) {
-    // A certain row is theirs before any other, and among those the one that says so, wherever it is in the file.
-    const rank = (r) => (r.here.certain ? 2 : 0) + (agrees(student, r.child) ? 1 : 0);
-    const first = claimed.reduce((best, r) => (rank(r) > rank(best) ? r : best));
+    const first = claimed.find((r) => agrees(student, r.child)) || claimed[0];
     let known = together(first.child, student);
     for (const r of claimed) {
       if (r === first) continue;
-      const theirs = r.child.oen && r.child.oen === student.oen; // the same name and OEN: them again, whatever the birth date
+      const theirs = r.child.oen && r.child.oen === student.oen;
       if (!theirs && contradicts(known, r.child)) {
-        // Two children of one name. Unless something says which of them is here, nobody can tell.
+        // Two children of one name. When nothing says which of them is here, nobody can tell.
         r.here = null;
-        r.alike.push(['name', r.values.name]);
-        if (!agrees(student, first.child)) first.here.certain = false;
+        r.alike.push(undefined);
+        if (!agrees(student, first.child)) first.here.studentId = null;
       } else {
         r.repeats = true;
         known = together(known, r.child);
@@ -233,26 +226,23 @@ function matchStudents(rows, students) {
   }
 }
 
-/** The blanks a row would fill in on a student who is here: { field: value }. */
-const fillOf = ({ here, values }) => (here?.certain ? Object.fromEntries(diffFillable(here.student, values).map(({ targetField }) => [targetField, values[targetField]])) : {});
-
-/**
- * The students' own addresses that can't be used, with why: those the student
- * form would refuse for somebody who would be filled in (`blocked`, and a
- * parent's), and those two children have. What is refused for one row is
- * refused for every row that has it.
- */
-function refusedEmails(rows, blocked) {
-  const refused = new Map(blocked);
-  const carriers = listsBy(rows, (r) => r.values.studentEmail);
-  for (const r of rows) {
-    const email = r.fill?.studentEmail;
-    if (!email || refused.has(email)) continue;
-    const parents = [r.values.motherEmail, r.values.fatherEmail, r.here.student.mother_email, r.here.student.father_email];
-    if (parents.some((address) => String(address || '').trim().toLowerCase() === email)) refused.set(email, PARENTS_ADDRESS);
-    else if (carriers.get(email).length > 1) refused.set(email, ADDRESS_TWICE_IN_LISTS);
+/** The OENs that two different children of the lists carry: by the name in the order written, or the birth date. */
+function contestedOens(rows) {
+  const out = new Set();
+  for (const [oen, carriers] of listsBy(rows, (r) => r.child.oen)) {
+    const different = (of) => new Set(carriers.map((r) => r.child[of]).filter(Boolean)).size > 1;
+    if (different('name') || different('born')) out.add(oen);
   }
-  return refused;
+  return out;
+}
+
+/** Why a new student can't have this address as their own, or null. `fresh`: the new students' rows. */
+function addressRule(rows, fresh, students) {
+  const address = (text) => String(text ?? '').trim().toLowerCase();
+  const parents = new Set([...rows.flatMap((r) => [r.values.motherEmail, r.values.fatherEmail]), ...students.flatMap((s) => [address(s.mother_email), address(s.father_email)])].filter(Boolean));
+  const theirs = new Set(students.map((s) => address(s.student_email)).filter(Boolean));
+  const carriers = listsBy(fresh, (r) => r.values.studentEmail);
+  return (email) => (parents.has(email) ? PARENTS_ADDRESS : theirs.has(email) ? STUDENTS_ADDRESS : carriers.get(email)?.length > 1 ? ADDRESS_TWICE : null);
 }
 
 // ── Classes to join ───
@@ -277,8 +267,8 @@ function sectionIn(subject, grade, known) {
  * where the lists say who is in its section, of them it takes only those.
  */
 function planEnrolment({ created, already, students, existing, made }) {
-  const own = ({ values, section }) => ({ grade: values.grade, section: section ? plain(section) : null });
-  const theNew = created.map(own);
+  const own = ({ grade, section }) => ({ grade, section: section ? plain(section) : null });
+  const theNew = created.map(({ values, section }) => own({ grade: values.grade, section }));
   const listed = new Map(already.filter((r) => r.studentId).map((r) => [r.studentId, own(r).section]));
   const theOld = students.map((s) => ({ id: s.student_id, grade: s.grade, section: listed.get(s.student_id) ?? null }));
 
@@ -318,19 +308,19 @@ function summaryOf(joins, term) {
 /**
  * @param {object} p
  * @param {Array} p.sheets    batches.loadBatch's sheets
- * @param {Array} p.students  the year's students, whole rows, date_of_birth as 'YYYY-MM-DD'
+ * @param {Array} p.students  the year's students, archived ones too: { student_id, name, grade, oen, date_of_birth: 'YYYY-MM-DD'|null,
+ *                            student_email, mother_email, father_email, archived }
  * @param {Array} p.people    the school's teaching staff: { id, first, last, email }
  * @param {Array} p.classes   the current term's classes: { class_id, subject, grade, teacher_id }
- * @param {Map}   p.holders   who holds each of staffEmails(): { owner: true } the platform owner's, { userId } a staff
+ * @param {Map}   p.holders   who holds each of staffEmails(): { owner: true } the platform owner's, { userId, name } a staff
  *                            account of this school, { otherRole: true } another account of it (a parent, one waiting for
  *                            approval, an archived one), {} another school's. Not in it: free.
- * @param {Map}   p.blockedEmails  a student's address -> why the student form would refuse it for the one it would be filled in for
  * @param {object|null} p.term  the year's current term
- * @returns {{ counts, problems, leftOut, ready, admins, fills, enrolSummary, staff: { create }, students: { create, already }, classes: { create }, enrol: { existing } }}
- *   `problems` is all of them, in the order to show; `admins` who would get an administrator account; `fills` which blanks
- *   of students who are here already the file can fill; new students are named by their place in students.create
+ * @returns {{ counts, problems, leftOut, ready, admins, enrolSummary, staff: { create }, students: { create, already }, classes: { create }, enrol: { existing } }}
+ *   `problems` is all of them, in the order to show; `admins` who would get an administrator account; new students are
+ *   named by their place in students.create; `already` has a studentId only where the match is certain
  */
-function planImport({ sheets, students, people, classes, holders, blockedEmails, term, now = new Date() }) {
+function planImport({ sheets, students, people, classes, holders, term, now = new Date() }) {
   const counts = Object.fromEntries(KINDS.map((kind) => [kind, { create: 0, already: 0, problems: 0 }]));
   const problems = [];
   const order = new Map(sheets.map((s, i) => [s.sheetId, i]));
@@ -342,7 +332,7 @@ function planImport({ sheets, students, people, classes, holders, blockedEmails,
   };
   const leaveOut = (sheet, row, reasons) => {
     counts[sheet.kind].problems += 1;
-    for (const [field, code, value] of reasons) report(sheet, row, field, code, value, 1);
+    for (const [field, code, value, message] of reasons) report(sheet, row, field, code, value, 1, message);
   };
 
   // What holds everything up.
@@ -359,25 +349,30 @@ function planImport({ sheets, students, people, classes, holders, blockedEmails,
   // Staff first: a class or a homeroom may name someone from the same drop.
   const staff = { create: [] };
   const aliases = [];
-  const seenEmails = new Set();
+  const nobody = []; // the names of people we have no account for: no class or homeroom of theirs may go to somebody else
+  const seenEmails = new Map(); // -> the name it came with
   for (const sheet of of('staff')) {
     for (const { row, get } of readRows(sheet)) {
       const email = emailOf(get('email'));
       const whole = splitHonorific(get('fullName') || get('firstName'));
       const split = readPersonName(whole.rest, sheet.nameOrder);
       const [first, last] = get('fullName') ? [split.firstName, split.lastName] : [whole.rest, flat(get('lastName'))];
+      const name = `${first} ${last}`.trim();
       const holder = holders.get(email);
-      if (holder?.userId) {
-        counts.staff.already += 1;
-        aliases.push([`${first} ${last}`, holder.userId]);
-        continue;
-      }
       const reasons = [];
+      if (holder?.userId) {
+        if (!name || couldBeOnePerson(name, holder.name)) {
+          counts.staff.already += 1;
+          if (name) aliases.push([name, holder.userId]);
+          continue;
+        }
+        reasons.push(['email', 'EMAIL_HELD_BY_OTHER', email]);
+      }
       if (!email) reasons.push(['email', 'MISSING_EMAIL']);
       else if (!EMAIL_RE.test(email)) reasons.push(['email', 'BAD_EMAIL', get('email')]);
       else if (holder?.otherRole) reasons.push(['email', 'ALREADY_AS_OTHER_ROLE', email]);
-      else if (holder) reasons.push(['email', holder.owner ? 'EMAIL_NOT_ALLOWED' : 'EMAIL_OTHER_SCHOOL', email]);
-      else if (seenEmails.has(email)) reasons.push(['email', 'DUPLICATE_IN_FILE', email]);
+      else if (holder && !holder.userId) reasons.push(['email', holder.owner ? 'EMAIL_NOT_ALLOWED' : 'EMAIL_OTHER_SCHOOL', email]);
+      else if (seenEmails.has(email)) reasons.push(couldBeOnePerson(name, seenEmails.get(email)) ? ['email', 'DUPLICATE_IN_FILE', email] : ['email', 'EMAIL_HELD_BY_OTHER', email, EMAIL_TWICE]);
       if (!first || !last) {
         const inHalves = !get('fullName') && Object.values(sheet.mapping).includes('lastName');
         reasons.push([inHalves ? (first ? 'lastName' : 'firstName') : 'fullName', 'MISSING_NAME']);
@@ -386,9 +381,13 @@ function planImport({ sheets, students, people, classes, holders, blockedEmails,
       const [saidIn, role] = get('role') ? ['role', valueOf('role', get('role'), sheet.valueMaps)] : ['title', get('title') ? readRole(get('title')) : 'TEACHER'];
       if (!role) reasons.push([saidIn, 'ROLE_NOT_READ', get(saidIn)]);
       const title = flat(get('title')) || (role === 'ADMIN' && !/^admin/i.test(flat(get('role'))) ? flat(get('role')) : '') || null;
-      if (reasons.length) { leaveOut(sheet, row, reasons); continue; }
+      if (reasons.length) {
+        leaveOut(sheet, row, reasons);
+        if (name) nobody.push(name);
+        continue;
+      }
 
-      seenEmails.add(email);
+      seenEmails.set(email, name);
       staff.create.push({
         row, sheetId: sheet.sheetId, first: clip(first, MAX_NAME), last: clip(last, MAX_NAME), email, role,
         title, honorific: whole.honorific, teaches: false,
@@ -398,9 +397,10 @@ function planImport({ sheets, students, people, classes, holders, blockedEmails,
   counts.staff.create = staff.create.length;
   const teachers = staffIndex([...people, ...staff.create.map((person) => ({ planned: person, first: person.first, last: person.last, email: person.email }))]);
   for (const [name, userId] of aliases) { const here = people.find((p) => p.id === userId); if (here) teachers.alias(name, here); }
+  for (const name of nobody) teachers.without(name);
   /** Someone who can lead a class or a homeroom, or null. An administrator the lists give one to teaches. */
   const teacherOf = (raw) => {
-    const found = raw ? teachers.find(raw) : null;
+    const found = raw ? teachers.find(raw) : null; // null as well for somebody we have no account for
     if (found?.planned) found.planned.teaches = true;
     return found;
   };
@@ -418,55 +418,60 @@ function planImport({ sheets, students, people, classes, holders, blockedEmails,
   }
   matchStudents(studentRows, students);
 
-  for (const r of studentRows) r.fill = fillOf(r);
-  const refused = refusedEmails(studentRows.filter((r) => !r.repeats), blockedEmails);
-  /** Leaves a refused address out of what is written. */
-  const withoutRefused = (written, r) => {
-    if (!refused.has(written.studentEmail)) return;
-    r.wrong.push(['studentEmail', 'STUDENT_EMAIL_NOT_ALLOWED', written.studentEmail, refused.get(written.studentEmail)]);
-    delete written.studentEmail;
-  };
+  const contested = contestedOens(studentRows.filter((r) => !r.heldBy));
 
   const studentPlan = { create: [], already: [] };
-  const fills = [];
-  const [newOens, newNames] = [new Map(), new Map()]; // the children of the lists so far
+  const [fresh, byOen, byWords] = [[], new Map(), new Map()]; // new students, and the children of the lists so far
+  const owners = new Map(); // an OEN -> the child of the lists who has it: no two get one
   const remember = (map, key, child) => { if (key && !map.get(key)?.includes(child)) map.set(key, [...(map.get(key) || []), child]); };
   for (const r of studentRows) {
-    const { sheet, row, values, wrong, child, rowName } = r;
+    const { sheet, row, values } = r;
     if (r.repeats) { leaveOut(sheet, row, [['name', 'DUPLICATE_IN_FILE', values.name]]); continue; }
     if (r.here) {
-      const { student, certain } = r.here;
-      withoutRefused(r.fill, r);
-      const fields = FILL_ORDER.filter((field) => field in r.fill);
-      const name = student?.name;
-      const shown = { sheetId: sheet.sheetId, row, name, ...(rowName === name ? {} : { rowName }) };
-      if (fields.length) fills.push({ ...shown, fields });
-      for (const [field, code, value, message] of wrong) report(sheet, row, field, code, value, 2, message);
-      if (certain) remember(newOens, child.oen, child);
-      studentPlan.already.push({ ...shown, values, section: r.section, studentId: certain ? student.student_id : null, fill: r.fill });
+      const { studentId } = r.here;
+      if (!studentId) report(sheet, row, 'name', 'ALREADY_HERE_UNSURE', values.name, 1);
+      else if (contested.has(r.child.oen)) report(sheet, row, 'oen', 'OEN_SHARED', values.oen, 2);
+      else if (r.child.oen) owners.set(r.child.oen, r.child);
+      studentPlan.already.push({ sheetId: sheet.sheetId, row, grade: values.grade, section: r.section, studentId });
       continue;
     }
 
-    const group = sameWords(child.name, child.grade);
-    const [withOen, withWords] = [newOens.get(child.oen) || [], newNames.get(group) || []];
-    const known = [...withOen, ...withWords].find((other) => other.name === child.name && !contradicts(other, child));
+    const shared = contested.has(r.child.oen);
+    const child = r.heldBy || shared ? { ...r.child, oen: null } : r.child;
+    const words = sameWords(child.name, child.grade);
+    const alike = byWords.get(words) || [];
+    // Nobody of another name or birth date carries this OEN, or it would be contested: whoever has it is this child.
+    const known = owners.get(child.oen) ?? [...(byOen.get(child.oen) || []), ...alike].find((other) => other.name === child.name && !contradicts(other, child));
     if (known) {
       leaveOut(sheet, row, [['name', 'DUPLICATE_IN_FILE', values.name]]);
       Object.assign(known, together(known, child));
-      remember(newOens, known.oen, known);
+      remember(byOen, known.oen, known);
       continue;
     }
-    if (withOen.length) r.alike.push(['oen', values.oen, OEN_TWICE_IN_LISTS]);
-    if (withWords.some((other) => other.name !== child.name)) r.alike.push(['name', values.name, OTHER_ORDER_IN_LISTS]);
-    remember(newOens, child.oen, child);
-    remember(newNames, group, child);
+    if (alike.some((other) => other.name !== child.name)) r.alike.push(OTHER_ORDER_IN_LISTS);
+    if (child.oen) owners.set(child.oen, child);
+    remember(byWords, words, child);
+    fresh.push(r);
 
-    for (const [field, value, message] of r.alike) report(sheet, row, field, 'POSSIBLE_DUPLICATE', value, 2, message);
-    withoutRefused(values, r);
-    const homeroom = teacherOf(r.room);
-    if (r.room && !homeroom) wrong.push(['homeroomTeacher', 'HOMEROOM_NOT_FOUND', r.room]);
-    for (const [field, code, value, message] of wrong) report(sheet, row, field, code, value, 2, code === 'OEN_SHARED' ? SHARED_LEFT_OFF : message);
-    studentPlan.create.push({ sheetId: sheet.sheetId, row, values, section: r.section, homeroom });
+    for (const message of r.alike) report(sheet, row, 'name', 'POSSIBLE_DUPLICATE', values.name, 2, message);
+    if (r.heldBy) {
+      const [first, second] = r.heldBy;
+      if (second) report(sheet, row, 'oen', 'OEN_SHARED', values.oen, 2, OEN_SHARED_HERE);
+      else report(sheet, row, 'oen', 'OEN_OF_ANOTHER', values.oen, 2, first.archived ? OEN_ARCHIVED : undefined);
+    } else if (shared) report(sheet, row, 'oen', 'OEN_SHARED', values.oen, 2);
+    else if (values.oen && !looksLikeOen(values.oen)) report(sheet, row, 'oen', 'OEN_UNUSUAL', values.oen, 2);
+    if (!child.oen) delete values.oen;
+  }
+
+  const refusalOf = addressRule(studentRows, fresh, students);
+  for (const { sheet, row, values, wrong, section, room } of fresh) {
+    const refusal = values.studentEmail && refusalOf(values.studentEmail);
+    if (refusal) { wrong.push(['studentEmail', 'STUDENT_EMAIL_NOT_ALLOWED', values.studentEmail, refusal]); }
+    const homeroom = teacherOf(room);
+    if (room && !homeroom) wrong.push(['homeroomTeacher', 'HOMEROOM_NOT_FOUND', room]);
+    for (const [field, code, value, message] of wrong) report(sheet, row, field, code, value, 2, message);
+    const { studentEmail, ...others } = values;
+    studentPlan.create.push({ sheetId: sheet.sheetId, row, values: refusal ? others : values, section, homeroom });
   }
   counts.students.create = studentPlan.create.length;
   counts.students.already = studentPlan.already.length;
@@ -509,7 +514,6 @@ function planImport({ sheets, students, people, classes, holders, blockedEmails,
     problems: problems.map(({ tier, ...problem }) => problem),
     leftOut: KINDS.reduce((sum, kind) => sum + counts[kind].problems, 0),
     admins: staff.create.filter((p) => p.role === 'ADMIN').map((p) => ({ sheetId: p.sheetId, row: p.row, name: `${p.first} ${p.last}`, email: p.email })),
-    fills,
     enrolSummary: summaryOf(enrol.joins, term),
     staff, students: studentPlan, classes: classPlan, enrol: { existing: enrol.existing },
   };

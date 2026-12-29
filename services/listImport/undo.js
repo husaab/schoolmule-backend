@@ -1,10 +1,9 @@
 // services/listImport/undo.js
 //
-// Takes an import back: what it made, where nobody has built on it since, and
-// the blanks it filled, where the value is still the one it wrote. Anything a
-// person has touched stays and is reported with the reason. Once, within 30
-// days, all in one transaction. When there is nothing to take back the import
-// stays as it is, and can be undone later.
+// Takes an import back: what it made, where nobody has built on it since.
+// Anything a person has touched stays and is reported with the reason. Once,
+// within 30 days, all in one transaction. When there is nothing to take back
+// the import stays as it is, and can be undone later.
 //
 // Classes go first, then students, then staff: an account leads the classes and
 // homerooms the import gave it until those are gone. A class that stays keeps
@@ -14,7 +13,6 @@
 const { inTransaction } = require('../../utils/transaction');
 const classQueries = require('../../queries/class.queries');
 const studentQueries = require('../../queries/student.queries');
-const { fieldByTarget } = require('../import/studentImportTarget');
 const { invalidateUser } = require('../access/accessStore');
 const { gradeLabel } = require('../staffDirectory');
 const { ImportError } = require('./readFiles');
@@ -91,21 +89,6 @@ async function judgeStaff(client, batch, ids, invited) {
   });
 }
 
-/** Puts the blanks back that still hold what the import wrote. -> how many */
-async function clearFilled(client, records, school) {
-  let cleared = 0;
-  for (const { entity_id: id, before } of records) {
-    const fields = Object.entries(before || {}).filter(([field]) => fieldByTarget.has(field));
-    for (const [field, { was, now }] of fields) {
-      const { column } = fieldByTarget.get(field); // one of ours, never the file's
-      const { rowCount } = await client.query(
-        `UPDATE students SET ${column} = $3, last_modified_at = NOW() WHERE student_id = $1 AND school::text = $4 AND ${column}::text = $2`, [id, now, was, school]);
-      cleared += rowCount;
-    }
-  }
-  return cleared;
-}
-
 const refusal = (code, message) => new ImportError(409, code, message);
 
 /**
@@ -123,15 +106,14 @@ async function undoBatch({ school, batchId, userId }) {
     if (Date.now() - new Date(batch.appliedAt).getTime() > UNDO_DAYS * DAY_MS) throw refusal('TOO_LATE', `An import can be undone for ${UNDO_DAYS} days.`);
 
     // Locked, so an invitation on its way out is finished first or doesn't start.
-    const { rows: records } = await client.query('SELECT entity, entity_id, action, before, invited_at FROM import_records WHERE batch_id = $1 ORDER BY entity, entity_id FOR UPDATE', [batchId]);
-    const made = (entity, side) => new Map(records.filter((r) => r.entity === entity && r.action === 'created').map((r) => [r.entity_id, r.before?.[side] || []]));
+    const { rows: records } = await client.query('SELECT entity, entity_id, enrolled, invited_at FROM import_records WHERE batch_id = $1 ORDER BY entity, entity_id FOR UPDATE', [batchId]);
+    const made = (entity) => new Map(records.filter((r) => r.entity === entity).map((r) => [r.entity_id, r.enrolled || []]));
 
     // Judged before anything goes: taking a class away changes who is in what.
-    const classes = await judgeClasses(client, batch, made('class', 'students'));
-    const students = await judgeStudents(client, batch, made('student', 'classes'), classes.studentsKept);
+    const classes = await judgeClasses(client, batch, made('class'));
+    const students = await judgeStudents(client, batch, made('student'), classes.studentsKept);
     for (const id of idsOf(classes.go)) await client.query(classQueries.deleteClassById, [id]);
     if (students.go.length) await client.query(studentQueries.softDeleteStudents, [idsOf(students.go), school, userId]);
-    const cleared = await clearFilled(client, records.filter((r) => r.action === 'filled'), school);
 
     const staff = await judgeStaff(client, batch, [...made('user').keys()], new Set(records.filter((r) => r.invited_at).map((r) => r.entity_id)));
     accounts = idsOf(staff.go);
@@ -146,7 +128,7 @@ async function undoBatch({ school, batchId, userId }) {
       removed: { students: students.go.length, staff: staff.go.length, classes: classes.go.length },
       kept: [...kept('student', students.stay, (s) => s.name), ...kept('user', staff.stay, (u) => u.name), ...kept('class', classes.stay, (c) => `${gradeLabel(c.grade)} ${c.subject}`)],
     };
-    const undone = cleared > 0 || Object.values(outcome.removed).some((n) => n > 0);
+    const undone = Object.values(outcome.removed).some((n) => n > 0);
     if (undone) await client.query("UPDATE import_batches SET status = 'undone', undone_at = NOW(), summary = summary || $2 WHERE batch_id = $1", [batchId, JSON.stringify({ undone: outcome })]);
     return { ...outcome, status: undone ? 'undone' : 'applied' };
   });

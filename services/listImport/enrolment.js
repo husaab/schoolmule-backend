@@ -19,10 +19,10 @@ async function enrolmentsOf(client, entity, ids) {
 
 // What the school's other imports made, with who they put where. $1 school, $2 this batch, $3 'student' | 'class', $4 ids
 const selectOthers = `
-  SELECT r.entity_id::text AS id, r.before FROM import_records r JOIN import_batches b ON b.batch_id = r.batch_id
-   WHERE b.school::text = $1 AND b.batch_id <> $2 AND r.entity = $3 AND r.action = 'created' AND r.entity_id = ANY($4::uuid[])`;
+  SELECT r.entity_id::text AS id, r.enrolled FROM import_records r JOIN import_batches b ON b.batch_id = r.batch_id
+   WHERE b.school::text = $1 AND b.batch_id <> $2 AND r.entity = $3 AND r.entity_id = ANY($4::uuid[])`;
 const madeByOthers = async (client, { school, batchId }, entity, ids) => (ids.length
-  ? new Map((await client.query(selectOthers, [school, batchId, entity, ids])).rows.map((r) => [r.id, r.before || {}])) : new Map());
+  ? new Map((await client.query(selectOthers, [school, batchId, entity, ids])).rows.map((r) => [r.id, r.enrolled || []])) : new Map());
 
 /** For each record: { joined, left }, what is on the other side now and wasn't, and the reverse. */
 function changes(before, now) {
@@ -47,7 +47,7 @@ async function studentsMoved(client, batch, before) {
   const theirs = await madeByOthers(client, batch, 'class', touched);
   const { rows: still } = touched.length ? await client.query('SELECT class_id::text AS id FROM classes WHERE class_id = ANY($1::uuid[])', [touched]) : { rows: [] };
   const exists = new Set(still.map((r) => r.id));
-  const byAPerson = (student) => ({ joined, left }) => joined.some((c) => !theirs.get(c)?.students?.includes(student)) || left.some((c) => !(theirs.has(c) && !exists.has(c)));
+  const byAPerson = (student) => ({ joined, left }) => joined.some((c) => !theirs.get(c)?.includes(student)) || left.some((c) => !(theirs.has(c) && !exists.has(c)));
   return new Set([...changed].filter(([id, c]) => byAPerson(id)(c)).map(([id]) => id));
 }
 
@@ -63,7 +63,7 @@ async function classesMoved(client, batch, before) {
   const theirs = await madeByOthers(client, batch, 'student', touched);
   const { rows: living } = touched.length ? await client.query('SELECT student_id::text AS id FROM students WHERE student_id = ANY($1::uuid[])', [touched]) : { rows: [] };
   const alive = new Set(living.map((r) => r.id));
-  const byAPerson = (cls) => ({ joined, left }) => joined.some((s) => alive.has(s) && !theirs.get(s)?.classes?.includes(cls)) || left.some((s) => alive.has(s));
+  const byAPerson = (cls) => ({ joined, left }) => joined.some((s) => alive.has(s) && !theirs.get(s)?.includes(cls)) || left.some((s) => alive.has(s));
   return { moved: new Set([...changed].filter(([id, c]) => byAPerson(id)(c)).map(([id]) => id)), now };
 }
 

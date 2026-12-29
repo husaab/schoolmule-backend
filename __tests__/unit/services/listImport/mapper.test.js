@@ -12,7 +12,7 @@ Zayd Test|Gr. 9|u@example.test|n/a`) };
 const good = {
   kind: 'students', headerRow: 1,
   columns: [{ index: 0, field: 'name', confidence: 0.95 }, { index: 1, field: 'grade', confidence: 0.8 }, { index: 2, field: 'motherEmail', confidence: 0.7 }, { index: 3, field: 'gender', confidence: 1 }],
-  valueMaps: { grade: [{ from: 'Gr. 4', to: '4' }, { from: 'Senior', to: 'SK' }], gender: [{ from: 'Girl', to: 'female' }], role: [] }, nameOrder: 'first_last',
+  valueMaps: { grade: [{ from: 'Gr. 4', to: '4' }, { from: 'Senior', to: 'SK' }], gender: [{ from: 'Girl', to: 'female' }], role: [] },
 };
 const used = { model: 'a-model', inputTokens: 900, cachedInputTokens: 0, outputTokens: 200, ms: 1200 };
 const says = (answer) => jest.fn().mockResolvedValue({ ok: true, answer, ...used });
@@ -31,7 +31,7 @@ describe('the question', () => {
     });
     expect(system).toMatch(/motherEmail/);
     expect(system).toMatch(/first rows exactly as the school typed them/);
-    expect(Object.keys(schema.properties)).toEqual(['kind', 'headerRow', 'columns', 'valueMaps', 'nameOrder']);
+    expect(Object.keys(schema.properties)).toEqual(['kind', 'headerRow', 'columns', 'valueMaps']);
   });
 
   it('is 25 rows at most, blank ones not counted, and leaves out empty columns', () => {
@@ -134,10 +134,9 @@ describe('an answer that is only partly right', () => {
     expect(readAnswer(changed({ columns: [{ index: 0, field: 'name', confidence: 1 }, { index: 1, field: 'grade', confidence: 1 }, { index: 3, field: null, confidence: 0.9 }] }), describeSheet(rows)).mapping).toEqual({ 0: 'name', 1: 'grade' });
   });
 
-  it('rubbish among the values and the order of the names is dropped', () => {
+  it('rubbish among the values is dropped', () => {
     const valueMaps = { grade: [null, 7, { from: 4, to: '4' }, { from: 'Gr. 9', to: '9' }, { from: ' Owls  A ', to: '5' }], gender: 'x', role: [{ from: 'Head', to: 'ADMIN' }, { from: 'Helper', to: 'TEACHER' }] };
     expect(read({ valueMaps }).suggested).toEqual({ grade: { 'Owls A': '5' }, gender: {}, role: { Helper: 'TEACHER' } });
-    for (const nameOrder of ['sideways', 7, undefined, null]) expect(read({ nameOrder }).nameOrder).toBe(null);
   });
 
   it('several columns may make up an address', () => {
@@ -188,25 +187,23 @@ it('valueOf reads a cell by the maps, then by our own readers', () => {
 });
 
 describe('the order names are written in', () => {
-  const sheet = (names, heading = 'Student') => ({ fileName: 'a.csv', sheetName: null, rows: rowsOf([`${heading}|Grade`, ...names.map((n) => `${n}|4`)].join('\n')) });
-  const told = async (names, nameOrder) => (await mapSheet(sheet(names), { ask: says(changed({ columns: good.columns.slice(0, 2), nameOrder })) })).nameOrder;
-  it("is the model's word, or by the commas, or the usual one", async () => {
-    expect(await told(['Test Amina', 'Sample Yusuf'], 'last_first')).toBe('last_first');
-    expect(await told(['Test, Amina', 'Sample, Yusuf'], null)).toBe('last_first');
-    expect(await told(['Amina Test', 'Yusuf Sample'], null)).toBe('first_last');
-    expect((await mapSheet(sheet(['Test, Amina', 'Sample, Yusuf']), { refused: 'NO_KEY' })).nameOrder).toBe('last_first');
+  const sheet = (heading, names = ['Test, Amina', 'Sample, Yusuf', 'Omar Ali']) => ({ fileName: 'a.csv', sheetName: null, rows: rowsOf([`${heading}|Grade`, ...names.map((n) => `${n}|4`)].join('\n')) });
+  const byRules = async (...args) => (await mapSheet(sheet(...args), { refused: 'NO_KEY' })).nameOrder;
+  it('is what the heading says, with the model or without', async () => {
+    const byModel = async (heading) => (await mapSheet(sheet(heading), { ask: says(changed({ columns: good.columns.slice(0, 2), nameOrder: 'last_first' })) })).nameOrder;
+    for (const [heading, order] of [['Student (Last First)', 'last_first'], ['Student name: Surname, Given', 'last_first'], ['Name (Last, First)', 'last_first'], ['Name', 'first_last'], ['Student Name', 'first_last'], ['Name (First Last)', 'first_last']]) {
+      expect([heading, await byRules(heading), await byModel(heading)]).toEqual([heading, order, order]);
+    }
   });
-  it('is told of a staff list the same way', async () => {
-    const staff = (name) => ({ fileName: 'staff.csv', sheetName: null, rows: rowsOf(`Name|Email|Role\n${name}|a@example.test|Teacher`) });
-    expect((await mapSheet(staff('Test, Amina'), { refused: 'NO_KEY' })).nameOrder).toBe('last_first');
-    const answer = { kind: 'staff', headerRow: 1, columns: [{ index: 0, field: 'fullName', confidence: 1 }, { index: 1, field: 'email', confidence: 1 }], valueMaps: {}, nameOrder: 'last_first' };
-    expect((await mapSheet(staff('Khan Amina'), { ask: says(answer) })).nameOrder).toBe('last_first');
+  it('is not taken from commas, nor from the names', async () => {
+    expect(await byRules('Student')).toBe('first_last'); // two of three have one, and Omar Ali stays Omar Ali
+    expect(await byRules('Student', ['Haddad Sara', 'Khan Amina'])).toBe('first_last');
   });
-
-  it('is nothing where no column holds whole names, or on another kind of list', async () => {
-    const halves = { fileName: 'a.csv', sheetName: null, rows: rowsOf('First Name|Last Name|Grade\nAmina|Test|4') };
-    expect((await mapSheet(halves, { refused: 'NO_KEY' })).nameOrder).toBe(null);
-    const classes = { fileName: 'classes.csv', sheetName: null, rows: rowsOf('Subject|Grade|Teacher\nMath|4|Test, Amina') };
-    expect((await mapSheet(classes, { refused: 'NO_KEY' })).nameOrder).toBe(null);
+  it('is said of a staff list the same way, and of nothing else', async () => {
+    const read = async (text) => (await mapSheet({ fileName: 'a.csv', sheetName: null, rows: rowsOf(text) }, { refused: 'NO_KEY' })).nameOrder;
+    expect(await read('Staff name (last, first)|Email|Role\nTest, Amina|a@example.test|Teacher')).toBe('last_first');
+    expect(await read('Name|Email|Role\nTest, Amina|a@example.test|Teacher')).toBe('first_last');
+    expect(await read('First Name|Last Name|Grade\nAmina|Test|4')).toBe(null);
+    expect(await read('Subject|Grade|Teacher\nMath|4|Test, Amina')).toBe(null);
   });
 });

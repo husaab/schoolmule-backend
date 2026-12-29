@@ -36,11 +36,11 @@ it('readRole gives a full admin account only for a title that says so', () => {
 });
 
 it('readPersonName', () => {
-  expect(readPersonName('Test, Amina')).toEqual({ firstName: 'Amina', lastName: 'Test', name: 'Amina Test', turned: false });
+  for (const comma of [',', '،', '，', '、']) expect(readPersonName(`Test${comma} Amina`)).toEqual({ firstName: 'Amina', lastName: 'Test', name: 'Amina Test' });
   // On a list written last name first, only what has no comma is turned round.
-  const read = (raw) => { const { firstName, lastName, turned } = readPersonName(raw, 'last_first'); return [firstName, lastName, turned]; };
+  const read = (raw) => { const { firstName, lastName } = readPersonName(raw, 'last_first'); return [firstName, lastName]; };
   expect(['Khan Amina', 'Test, Amina', 'Al Haddad Sara Lina', 'van der Test Jan', 'Abu Sara', 'Madonna', 'A, B, C'].map(read)).toEqual([
-    ['Amina', 'Khan', true], ['Amina', 'Test', false], ['Sara Lina', 'Al Haddad', true], ['Jan', 'van der Test', true], ['Sara', 'Abu', true], ['Madonna', '', false], ['A, B,', 'C', false],
+    ['Amina', 'Khan'], ['Amina', 'Test'], ['Sara Lina', 'Al Haddad'], ['Jan', 'van der Test'], ['Sara', 'Abu'], ['Madonna', ''], ['A, B,', 'C'],
   ]);
   expect(readPersonName('  Amina  Layla Test ')).toMatchObject({ firstName: 'Amina Layla', lastName: 'Test', name: 'Amina Layla Test' });
   expect(readPersonName('Amina')).toMatchObject({ firstName: 'Amina', lastName: '', name: 'Amina' });

@@ -24,7 +24,7 @@ describe('nothing of a list is logged', () => {
   afterEach(() => { jest.restoreAllMocks(); global.fetch = fetch; });
   afterAll(() => { if (key === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = key; });
 
-  const good = { kind: 'students', headerRow: 1, columns: [{ index: 0, field: 'name', confidence: 1 }, { index: 1, field: 'grade', confidence: 1 }], valueMaps: { grade: [], gender: [], role: [] }, nameOrder: 'first_last', notes: echo };
+  const good = { kind: 'students', headerRow: 1, columns: [{ index: 0, field: 'name', confidence: 1 }, { index: 1, field: 'grade', confidence: 1 }], valueMaps: { grade: [], gender: [], role: [] }, notes: echo };
   it.each([
     ['a good answer', reply(output(JSON.stringify(good))), 'ai'],
     ['an answer that is not JSON', reply(output(`${echo} {`)), 'rules'],

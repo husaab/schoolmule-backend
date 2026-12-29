@@ -105,20 +105,21 @@ const ALLOWED = Object.freeze({ grade: GRADE_VALUES, gender: GENDER_VALUES, role
 // "Al Haddad", "van Dijk": the words that begin a last name.
 const LAST_NAME_FIRST = /^((?:(?:al|el|abu|abou|bin|ben|ibn|bint|de|del|della|da|dos|di|la|le|van|von|der|den|st)\.? )*\S+) (\S.*)$/i;
 
+const COMMAS = /[\u060C\uFF0C\uFE50\u3001]/g; // Arabic and full-width ones
+
 /**
- * A whole name in one cell -> { firstName, lastName, name, turned }.
- * "Test, Amina" is Amina Test. Without a comma it is split at its last space,
- * or, on a list written last name first (`order`), after its last name; `turned`
- * says that only the order of the list made it so.
+ * A whole name in one cell -> { firstName, lastName, name }. "Test, Amina" is
+ * Amina Test. Without a comma it is split at its last space or, on a list
+ * written last name first (`order`), after its last name.
  * @param {'first_last'|'last_first'|null} [order]  the sheet's nameOrder
  */
 function readPersonName(raw, order) {
-  const text = String(raw ?? '').replace(/\s+/g, ' ').trim();
-  const named = (firstName, lastName, turned = false) => ({ firstName, lastName, name: `${firstName} ${lastName}`.trim(), turned });
+  const text = String(raw ?? '').replace(COMMAS, ',').replace(/\s+/g, ' ').trim();
+  const named = (firstName, lastName) => ({ firstName, lastName, name: `${firstName} ${lastName}`.trim() });
   const comma = /^([^,]+),\s*([^,]+)$/.exec(text);
   if (comma) return named(comma[2].trim(), comma[1].trim());
   const parts = order === 'last_first' && !text.includes(',') ? LAST_NAME_FIRST.exec(text) : null;
-  if (parts) return named(parts[2], parts[1], true);
+  if (parts) return named(parts[2], parts[1]);
   const at = text.lastIndexOf(' ');
   return at < 0 ? named(text, '') : named(text.slice(0, at), text.slice(at + 1));
 }

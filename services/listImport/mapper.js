@@ -10,7 +10,7 @@
 // file as it is.
 
 const { FIELDS, fieldOf } = require('./fields');
-const { describeSheet, describeGently, otherHeadingRows, dataRows } = require('./headings');
+const { describeSheet, describeGently, otherHeadingRows, headingWords } = require('./headings');
 const { flat, clip } = require('./profile');
 const { suggestFields, suggestKind, fits } = require('./suggest');
 const { READERS, ALLOWED, readGrade } = require('./values');
@@ -60,7 +60,6 @@ Rules for columns:
 
 headerRow: headingRow is the row we took for the headings (0 means none was found). Repeat it, unless one of the rows is plainly the headings: then give that row's number.
 valueMaps: what each different value means in the columns you mapped to grade, gender or role, exactly as it is typed. grade is JK, SK or 1 to 8; leave out a value that means another grade or that you can't tell. With only one kindergarten year in the list, Kindergarten is SK.
-nameOrder: for a list of students or staff with the whole name in one column, the order its names are written in: first_last for "Amina Test", last_first for "Test, Amina" or "Test Amina". null when there is no such column or you can't tell.
 confidence: 0 to 1, how sure you are of that column.`;
 
 const object = (properties) => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
@@ -73,7 +72,6 @@ const SCHEMA = object({
   headerRow: { type: 'integer' },
   columns: list(object({ index: { type: 'integer' }, field: { type: ['string', 'null'], enum: [...ALL_FIELDS, null] }, confidence: { type: 'number' } })),
   valueMaps: object({ grade: valueMap('grade'), gender: valueMap('gender'), role: valueMap('role') }),
-  nameOrder: { type: ['string', 'null'], enum: [...NAME_ORDERS, null] },
 });
 
 const cut = (text) => clip(text, SENT_CELL_CHARS);
@@ -107,12 +105,12 @@ const between = (n) => (Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 0.5);
 /**
  * What of the model's answer can be used, or null when nothing can.
  * @param {object} sheet the sheet as described, with the heading row that holds
- * -> the sheet and { kind, mapping, confidence: { index: 0..1 }, suggested, nameOrder }
+ * -> the sheet and { kind, mapping, confidence: { index: 0..1 }, suggested }
  */
 function readAnswer(answer, sheet) {
   if (!answer || typeof answer !== 'object' || !ANSWER_KINDS.includes(answer.kind)) return null;
   const { kind } = answer;
-  if (kind === 'unknown') return { ...sheet, kind, mapping: {}, confidence: {}, suggested: {}, nameOrder: null };
+  if (kind === 'unknown') return { ...sheet, kind, mapping: {}, confidence: {}, suggested: {} };
 
   const byIndex = new Map(sheet.columns.map((c) => [c.index, c]));
   const picks = (Array.isArray(answer.columns) ? answer.columns : [])
@@ -138,7 +136,7 @@ function readAnswer(answer, sheet) {
       .filter((v) => v && typeof v.from === 'string' && ALLOWED[name].includes(v.to) && v.to !== 'ADMIN');
     suggested[name] = Object.fromEntries(entries.map((v) => [flat(v.from), v.to]));
   }
-  return { ...sheet, kind, mapping, confidence, suggested, nameOrder: NAME_ORDERS.includes(answer.nameOrder) ? answer.nameOrder : null };
+  return { ...sheet, kind, mapping, confidence, suggested };
 }
 
 // ── The values of a grade, gender or role column ───
@@ -181,18 +179,18 @@ function valueOf(name, raw, valueMaps) {
 
 const WHOLE_NAME = { students: 'name', staff: 'fullName' };
 /** The one column that holds whole names, or -1. */
-const nameColumn = (kind, mapping) => Number(Object.keys(mapping).find((i) => mapping[i] === WHOLE_NAME[kind]) ?? -1);
+const nameColumn = ({ kind, mapping }) => Number(Object.keys(mapping).find((i) => mapping[i] === WHOLE_NAME[kind]) ?? -1);
+const LAST_THEN_FIRST = /\b(?:last|family|surname|nom)\b.*\b(?:first|given|forename|prenoms?)\b/;
 /**
- * The order the names of a list are written in, for values.js readPersonName,
- * or null when no column holds whole names: what is known already (the model's word, or the admin's),
- * else by the commas.
+ * The order names without a comma are written in, or null when no column holds
+ * whole names: as the heading says it ("Last First", "Surname, Given"),
+ * otherwise the usual one. Neither the model nor the other rows may turn a
+ * name round; the admin can. A name with a comma needs no order.
  */
-function nameOrderOf({ kind, mapping, rows, headerRow }, known) {
-  const at = nameColumn(kind, mapping);
+function nameOrderOf(sheet, columns) {
+  const at = nameColumn(sheet);
   if (at < 0) return null;
-  if (known) return known;
-  const names = dataRows(rows, headerRow).map((row) => row[at]).filter(Boolean);
-  return names.length && names.filter((name) => /^[^,]+,[^,]+$/.test(name)).length * 2 > names.length ? 'last_first' : 'first_last';
+  return LAST_THEN_FIRST.test(headingWords(columns.find((c) => c.index === at)?.heading)) ? 'last_first' : 'first_last';
 }
 
 // ── A sheet ───
@@ -229,11 +227,11 @@ async function mapSheet({ fileName, sheetName, rows, described = describeSheet(r
     const moved = ok && answer && others.includes(answer.headerRow);
     const read = ok ? readAnswer(answer, moved ? await describeGently(rows, answer.headerRow) : described) : null;
     if (read) {
-      const { kind, columns, rowCount, skippedAbove, mapping, confidence, suggested, nameOrder } = read;
+      const { kind, columns, rowCount, skippedAbove, mapping, confidence, suggested } = read;
       return {
         kind, kindSource: 'ai', headerRow: read.headerRow, columns: withConfidence(columns, confidence), rowCount, skippedAbove, mapping,
         valueMaps: valueMapsFor({ mapping, rows, headerRow: read.headerRow, suggested }),
-        nameOrder: nameOrderOf({ kind, mapping, rows, headerRow: read.headerRow }, nameOrder),
+        nameOrder: nameOrderOf({ kind, mapping }, columns),
         ai: { used: true, ...reply },
       };
     }
@@ -243,7 +241,7 @@ async function mapSheet({ fileName, sheetName, rows, described = describeSheet(r
   const kind = suggestKind(described.columns, `${fileName.replace(/\.[^.]*$/, '')} ${sheetName || ''}`);
   const { headerRow, rowCount, skippedAbove } = described;
   const mapped = remapSheet({ kind, rows, headerRow }, described.columns);
-  return { kind, kindSource: 'rules', headerRow, rowCount, skippedAbove, ...mapped, nameOrder: nameOrderOf({ kind, mapping: mapped.mapping, rows, headerRow }), ai };
+  return { kind, kindSource: 'rules', headerRow, rowCount, skippedAbove, ...mapped, nameOrder: nameOrderOf({ kind, mapping: mapped.mapping }, described.columns), ai };
 }
 
-module.exports = { IMPORTED_KINDS, NAME_ORDERS, buildQuestion, readAnswer, remapSheet, nameOrderOf, mapSheet, valueOf };
+module.exports = { IMPORTED_KINDS, NAME_ORDERS, buildQuestion, readAnswer, remapSheet, nameColumn, nameOrderOf, mapSheet, valueOf };

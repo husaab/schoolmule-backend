@@ -10,11 +10,11 @@
 
 const db = require('../../config/database');
 const { inTransaction } = require('../../utils/transaction');
-const { MAX_OPEN_DRAFTS, KINDS, BATCHES_LISTED, KEEP_ROWS_DAYS, UNDO_DAYS } = require('./rules');
+const { MAX_OPEN_DRAFTS, KINDS, BATCHES_LISTED, KEEP_ROWS_DAYS } = require('./rules');
 const { ImportError, readUploads } = require('./readFiles');
 const { describeGently } = require('./headings');
 const { FIELDS, fieldOf } = require('./fields');
-const { remapSheet, nameOrderOf, IMPORTED_KINDS, NAME_ORDERS } = require('./mapper');
+const { remapSheet, nameColumn, nameOrderOf, IMPORTED_KINDS, NAME_ORDERS } = require('./mapper');
 const { flat } = require('./profile');
 const { ALLOWED } = require('./values');
 const { understand } = require('./understand');
@@ -88,7 +88,7 @@ const sheetView = (sheet, sample) => ({
 const selectUninvited = `
   SELECT u.user_id, u.email, u.first_name, u.last_name, u.school, u.role
     FROM import_records r JOIN users u ON u.user_id = r.entity_id
-   WHERE r.batch_id = $1 AND r.entity = 'user' AND r.action = 'created' AND r.invited_at IS NULL
+   WHERE r.batch_id = $1 AND r.entity = 'user' AND r.invited_at IS NULL
      AND u.school::text = $2 AND u.password = '!' AND u.last_login_at IS NULL AND NOT u.is_archived
      AND NOT EXISTS (SELECT 1 FROM password_reset_tokens t WHERE t.user_id = u.user_id)
    ORDER BY u.last_name, u.first_name, u.user_id`;
@@ -115,7 +115,7 @@ async function getBatch(school, batchId) {
 /** GET /: the latest imports of the school, without the lists of rows and people each keeps. */
 async function listBatches(school) {
   const { rows } = await db.query(
-    `SELECT b.batch_id, b.status, b.created_at, b.applied_at, b.undone_at, (b.summary - 'fills') #- '{leftOut,problems}' #- '{undone,kept}' AS summary
+    `SELECT b.batch_id, b.status, b.created_at, b.applied_at, b.undone_at, b.summary #- '{leftOut,problems}' #- '{undone,kept}' AS summary
        FROM import_batches b WHERE b.school::text = $1 ORDER BY b.created_at DESC, b.batch_id LIMIT ${BATCHES_LISTED}`, [school]);
   return rows.map(toBatch).map(({ batchId, status, createdAt, appliedAt, undoneAt, summary }) => ({ batchId, status, createdAt, appliedAt, undoneAt, summary }));
 }
@@ -235,7 +235,8 @@ async function changeSheet(sheet, { kind, headerRow, mapping, valueMaps, nameOrd
   if (next.kind !== 'skip') next.valueMaps = remapSheet({ rows: next.rows, headerRow: next.headerRow, mapping: next.mapping, previous: next.valueMaps }, next.columns).valueMaps;
   if (valueMaps !== undefined) next.valueMaps = withValues(next.valueMaps, valueMaps);
 
-  if (next.kind !== 'skip') next.nameOrder = nameOrderOf(next, next.nameOrder);
+  // What was said about one column of names says nothing about another.
+  if (next.kind !== 'skip' && (next.headerRow !== sheet.headerRow || nameColumn(next) !== nameColumn(sheet) || !next.nameOrder)) next.nameOrder = nameOrderOf(next, next.columns);
   if (nameOrder !== undefined) {
     if (!NAME_ORDERS.includes(nameOrder) || !next.nameOrder) throw bad('BAD_NAME_ORDER', 'Say how the names are written, on a list of students or staff with the whole name in one column.');
     next.nameOrder = nameOrder;
@@ -305,12 +306,9 @@ async function clearOldRows() {
   await db.query(
     `UPDATE import_batches b SET summary = jsonb_set(b.summary, '{files}', COALESCE((SELECT jsonb_agg(DISTINCT s.file_name) FROM import_sheets s WHERE s.batch_id = b.batch_id), '[]'))
       WHERE ${old} AND b.summary ? 'files' AND NOT b.summary->'files' <@ '["list.csv", "list.xlsx"]'`);
-  // What it left out and what an undo kept name people as well; the texts it filled in are only for the undo.
-  await db.query(`UPDATE import_batches SET summary = (summary - 'fills') #- '{leftOut,problems}' WHERE ${old} AND (summary ? 'fills' OR summary #> '{leftOut,problems}' IS NOT NULL)`);
+  // What it left out and what an undo kept name people as well.
+  await db.query(`UPDATE import_batches SET summary = summary #- '{leftOut,problems}' WHERE ${old} AND summary #> '{leftOut,problems}' IS NOT NULL`);
   await db.query(`UPDATE import_batches SET summary = summary #- '{undone,kept}' WHERE undone_at < NOW() - make_interval(days => ${KEEP_ROWS_DAYS}) AND summary #> '{undone,kept}' IS NOT NULL`);
-  await db.query(
-    `UPDATE import_records r SET before = NULL FROM import_batches b
-      WHERE b.batch_id = r.batch_id AND r.action = 'filled' AND r.before IS NOT NULL AND b.applied_at < NOW() - make_interval(days => ${UNDO_DAYS})`);
   return { drafts: drafts || 0, sheets };
 }
 

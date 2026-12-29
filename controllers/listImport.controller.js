@@ -94,11 +94,11 @@ const say = ({ students, staff, classes }) => `${students} students, ${staff} st
 // POST /batches/:id/check
 const check = answer('check these lists', (req) => checkBatch(req.user.school, req.params.id));
 
-// POST /batches/:id/apply { checkToken, fillBlanks? }
+// POST /batches/:id/apply { checkToken }
 const apply = answer('bring these lists in', async (req) => {
-  const out = await applyBatch({ school: req.user.school, batchId: req.params.id, checkToken: req.body?.checkToken, fillBlanks: req.body?.fillBlanks === true });
+  const out = await applyBatch({ school: req.user.school, batchId: req.params.id, checkToken: req.body?.checkToken });
   const { students, staff, classes } = out.counts;
-  await record(req, 'list_import.apply', `Lists brought in: ${say({ students: students.created, staff: staff.created, classes: classes.created })}; blanks filled in on ${students.filled}`);
+  await record(req, 'list_import.apply', `Lists brought in: ${say({ students: students.created, staff: staff.created, classes: classes.created })}`);
   return out;
 });
 
