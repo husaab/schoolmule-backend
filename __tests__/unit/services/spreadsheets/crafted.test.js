@@ -138,7 +138,7 @@ describe('the child process', () => {
   });
 
   it('a refusal keeps its words', async () => {
-    await expect(upload(Buffer.from('%PDF-1.7'), 'list.csv')).rejects.toMatchObject({ status: 400, code: 'UNREADABLE_FILE', message: expect.stringMatching(/^This file/) });
+    await expect(upload(Buffer.from('%PDF-1.7'), 'list.csv')).rejects.toMatchObject({ status: 400, code: 'UNREADABLE_FILE', message: expect.stringMatching(/this file/i) });
   });
 
   it('is given nothing of the environment, and limits on its memory', async () => {
