@@ -1,80 +1,87 @@
 // services/listImport/profile.js
 //
-// The privacy boundary of the list import. The AI model may see a sheet's
-// headings and, for each column, a profile made here; it never sees a row, and
-// nothing in a profile may identify anyone:
+// The privacy boundary of the list import. The AI model never sees a row; it
+// sees, for each column, a profile made here, and every string in it is one of
+// two things:
+//
+//   a word of ours   vocabulary.js, word for word: "Grade 4", "Teacher", "Math"
+//   a shape          every letter as a or A, every digit as 9: "Aaaaa Aaaaaa"
 //
 //   type      what most of the column looks like: email | phone | date |
 //             number | postal_code | text
 //   filled    how many cells hold something; distinct: how many different ones
-//   values    the different values as typed. Only for a column of categories
-//             (grades, genders, subjects, roles): 12 different ones or fewer,
-//             in the order of how common they are and never of the rows.
-//   shapes    for any other text, up to three examples with every letter
-//             turned into a or A and every digit into 9 ("Aaaaa Aaaaaa")
+//   values    the different values that are ours, for a column that is mostly
+//             made of them (12 different ones or fewer), the commonest first and
+//             never in the order of the rows
+//   shapes    for any other text, up to three examples
 //
-// Anything that looks like an email, a phone number, a date, a postal code, a
-// health card or any number of six digits or more is never sent, not even its
-// shape, wherever it stands: alone, in a sentence, in a heading, in a file name.
-//
-// "12 different values or fewer" would also be true of the names in a small
-// school's list, or a handful of medical notes. So a column whose heading says
-// it is about people, health, addresses or remarks is only ever masked (but for
-// a grade under "Homeroom", which can't be a person), and
-// under a heading that says nothing a value goes as typed only when it is a
-// word lists are made of, or repeats down the column and isn't shaped like a name.
+// What looks like an email, a phone number, a date, a postal code, a health
+// card or any number of six digits or more isn't even sent as a shape. The
+// heading has no say in any of this: "Class" may well hold children's names.
 
-const { plain, isKnownValue, isGradeCode, hasListWord } = require('./values');
+const { inVocabulary, alsoAName, HEADING_WORDS, fold } = require('./vocabulary');
 
 const MAX_CATEGORIES = 12;
+const MOSTLY = 0.7; // of a column's different values, before any of them goes as typed
 const MAX_SHAPES = 3;
 const MAX_SHAPE_CHARS = 40;
-const MAX_TYPED_CHARS = 40; // a longer value is a sentence, not a category
 const MAX_READ_CHARS = 200; // anything longer is never looked into, and never sent
-const MAX_TEXT_CHARS = 120; // a heading, sheet or file name
-const HIDDEN = '[hidden]';
+const MAX_LABEL_CHARS = 120;
 
-/** One line of ordinary characters: full-width digits and invisible marks are how a number slips past a pattern. */
-const flat = (text) => String(text ?? '').normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/[\s\p{Cc}]+/gu, ' ').trim();
+/** One line of ordinary characters: full-width digits, invisible marks and odd dashes are how a number slips past a pattern. */
+const flat = (text) => String(text ?? '').normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/[\p{Pd}\u2212]/gu, '-').replace(/[\s\p{Cc}]+/gu, ' ').trim();
 
-// ── What is private ───
+// ── What isn't sent even as a shape ───
 
 const MONTH = '(?:jan(?:uary|v|vier)?|f[eé]b(?:ruary)?|f[eé]v(?:r|rier)?|mar(?:ch|s)?|apr(?:il)?|avr(?:il)?|may|mai|june?|juin|july?|juil(?:let)?|aug(?:ust)?|ao[uû]t|sept?(?:ember|embre)?|oct(?:ober|obre)?|nov(?:ember|embre)?|d[eé]c(?:ember|embre)?)';
 const NTH = '(?:st|nd|rd|th|er)?';
-const JOIN = '[\\s.,\\-–/_]{0,3}';
-
-// Each finds the private part of a longer text; scrub() takes it out.
-const PRIVATE_PARTS = [
-  // An email address, or the pieces around a stray @; then one with the @ or the dots spelled out; then any web address.
-  /[^\s,;<>()[\]]{0,80}@[^\s,;<>()[\]]{0,80}/gu,
-  /[\p{L}\p{N}._+-]{1,64}\s?(?:[([{]\s?at\s?[)\]}]|\sat\s)\s?[\p{L}\p{N}._-]{1,64}(?:\s?(?:[([{]\s?dot\s?[)\]}]|\sdot\s)\s?[\p{L}\p{N}-]{1,20}){0,3}/giu,
-  /[\p{L}\p{N}_-]{1,64}(?:\.[\p{L}\p{N}_-]{1,64}){0,4}\.(?:com|ca|org|net|edu|gov|test|example|fr|uk)(?![\p{L}\p{N}])/giu,
-  // A date with its month in words, then one in figures.
-  new RegExp(`(?<!\\p{L})(?:\\p{N}{1,4}${NTH}${JOIN}(?:of\\s|de\\s)?${MONTH}(?:${JOIN}\\p{N}{1,4}${NTH}){0,2}|${MONTH}(?:${JOIN}\\p{N}{1,4}${NTH}){1,2})(?!\\p{L})`, 'giu'),
-  /\p{N}{1,4}\s?[/.\-–]\s?\p{N}{1,2}\s?[/.\-–]\s?\p{N}{1,4}/gu,
-  // A postal code.
-  /[A-Z]\p{N}[A-Z][\s-]{0,2}\p{N}[A-Z]\p{N}/giu,
-  // Six digits or more, however they are spaced: phones with their extension, health cards, OENs, any long number.
-  /[+(]{0,2}\p{N}(?:[\s().,\-–—−/+:·•*#_|]{0,4}\p{N}){5,}(?:\s?(?:x|ext\.?)\s?\p{N}{1,6})?/giu,
+const JOIN = '[\\s.,\\-/_]{0,3}';
+// Six digits or more with anything but letters between them: phones, health cards, OENs, birth dates.
+const LONG_NUMBER = /\p{N}(?:[^\p{L}\p{N}]{0,4}\p{N}){5,}/gu;
+const PRIVATE = [
+  /@/,
+  new RegExp(LONG_NUMBER.source, 'u'),
+  new RegExp(`(?<!\\p{L})(?:\\p{N}{1,4}${NTH}${JOIN}(?:of\\s|de\\s)?${MONTH}|${MONTH}${JOIN}\\p{N}{1,4})(?!\\p{L})`, 'iu'),
+  /\p{N}{1,4}\s?[/.-]\s?\p{N}{1,2}\s?[/.-]\s?\p{N}{1,4}/u,
+  /[A-Z]\p{N}[A-Z][\s-]{0,2}\p{N}[A-Z]\p{N}/iu,
 ];
 
-/** Does this hold a contact detail, a date, a postal code or a long number anywhere in it? */
-function isPrivate(raw) {
-  const text = flat(raw);
-  return text.length > MAX_READ_CHARS || PRIVATE_PARTS.some((part) => { part.lastIndex = 0; return part.test(text); });
+/** Does this hold an email, a date, a postal code or a long number anywhere in it? `text` is already flat(). */
+const isPrivate = (text) => text.length > MAX_READ_CHARS || PRIVATE.some((part) => part.test(text));
+
+// ── Shapes ───
+
+const maskChar = (ch) => {
+  if (/\p{M}/u.test(ch)) return '';
+  if (/\p{Lu}|\p{Lt}/u.test(ch)) return 'A';
+  if (/\p{L}/u.test(ch)) return 'a';
+  if (/\p{N}/u.test(ch)) return '9';
+  return /[ .,'"()&/#+:;_*!-]/.test(ch) ? ch : '?';
+};
+
+/** "Amina Test-4b" -> "Aaaaa Aaaa-9a". */
+function shapeOf(raw) {
+  const chars = [...flat(raw).normalize('NFC')];
+  return chars.slice(0, MAX_SHAPE_CHARS).map(maskChar).join('') + (chars.length > MAX_SHAPE_CHARS ? '…' : '');
 }
 
-// "2026-2027" and "26/27" on a list name the school year, and nobody.
-const SCHOOL_YEAR = /(?<![\d/.\-–]\s?)(?:20)?(\d\d)\s?[-–/]\s?(?:20)?(\d\d)(?!\s?[\d/.\-–]\s?\d|\d)/g;
-const withoutSchoolYear = (text) => text.replace(SCHOOL_YEAR, (all, from, to) => (Number(to) === Number(from) + 1 ? ' ' : all));
+// "D.O.B.", "E-mail" and "M/F" are one word each.
+const PIECES = /d\.o\.b\.?|e-mails?|(?<!\p{L})[mfbg]\/[mfbg](?!\p{L})|\p{L}+|\p{N}+|[^\p{L}\p{N}]+/giu;
+const mask = (text) => [...text].map(maskChar).join('');
+const maskWord = (word) => (HEADING_WORDS.has(fold(word)) ? word : mask(word));
 
-/** A heading, sheet name or file name as it may be sent: as typed, with any private part taken out. */
-function scrub(raw) {
-  const text = flat(raw);
-  const short = text.length > MAX_TEXT_CHARS ? `${text.slice(0, MAX_TEXT_CHARS)}…` : text;
-  if (!isPrivate(withoutSchoolYear(short))) return short;
-  const cleaned = PRIVATE_PARTS.reduce((left, part) => left.replace(part, HIDDEN), short).slice(0, MAX_TEXT_CHARS);
-  return isPrivate(cleaned) ? HIDDEN : cleaned;
+/**
+ * A heading or a tab's name as it may be sent: our own words as typed, and 1 or
+ * 2 ("Parent 1"); every other word as its shape; a long number as "#".
+ */
+function maskLabel(raw) {
+  const text = flat(raw).slice(0, MAX_LABEL_CHARS).replace(LONG_NUMBER, '#');
+  return (text.match(PIECES) || []).map((piece) => {
+    if (/^(?:d\.o\.b\.?|e-mails?|[mfbg]\/[mfbg])$/i.test(piece) || /^[12]$/.test(piece)) return piece;
+    if (!/^\p{L}+$/u.test(piece)) return mask(piece);
+    // "studentFirstName", as an export writes it, is three words.
+    return HEADING_WORDS.has(fold(piece)) ? piece : piece.split(/(?<=\p{Ll})(?=\p{Lu})/u).map(maskWord).join('');
+  }).join('');
 }
 
 // ── What a value is ───
@@ -82,8 +89,8 @@ function scrub(raw) {
 const EMAIL = /^[^\s@,;<>]{1,80}@[^\s@,;<>]{1,80}\.[^\s@,;<>]{1,30}$/;
 const POSTAL = /^[A-Z]\d[A-Z][\s-]{0,2}\d[A-Z]\d$/i;
 const DATE = new RegExp(`^(?:\\d{4}\\s?[-/.]\\s?\\d{1,2}\\s?[-/.]\\s?\\d{1,2}(?:[T ][\\d:.Z+ -]{4,20})?|\\d{1,2}\\s?[-/.]\\s?\\d{1,2}\\s?[-/.]\\s?(?:\\d{4}|\\d{2})|(?:19|20)\\d\\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])|\\d{1,4}${NTH}${JOIN}${MONTH}${JOIN}(?:\\d{2,4})?|${MONTH}${JOIN}\\d{1,2}${NTH}(?:${JOIN}\\d{2,4})?)$`, 'iu');
-const NUMBER = /^#?\s?\d[\d\s.,-]*(?:[\s-]?[A-Z]{2})?$/;
-const PHONE = /^(?:\+?1[\s.-]{0,3})?(?:\(?[2-9]\d\d\)?[\s./–-]{0,3}[2-9]\d\d[\s.–-]{0,3}\d{4}|[2-9]\d\d[\s.–-]\d{4})(?:\s?(?:x|ext\.?|#)\s?\d{1,6})?$|^\+\d[\d\s().-]{7,20}$/i;
+const NUMBER = /^#?\s?\d[\d\s.,-]*(?:[A-Z]{2})?$/;
+const PHONE = /^(?:\+?1[\s.-]{0,3})?(?:\(?[2-9]\d\d\)?[\s./-]{0,3}[2-9]\d\d[\s.-]{0,3}\d{4}|[2-9]\d\d[\s.-]\d{4})(?:\s?(?:x|ext\.?|#)\s?\d{1,6})?$|^\+\d[\d\s().-]{7,20}$/i;
 
 const every = (text, pattern) => text.split(/\s*[;,|]\s*|\s+[/&]\s+|\s+(?:or|and)\s+/i).filter(Boolean).every((part) => pattern.test(part));
 
@@ -98,55 +105,14 @@ function typeOf(raw) {
   return NUMBER.test(text) ? 'number' : 'text';
 }
 
-/** "Amina Test-4b" -> "Aaaaa Aaaa-9a". */
-function shapeOf(raw) {
-  let shape = '';
-  let length = 0;
-  for (const ch of flat(raw).normalize('NFC')) {
-    if (/\p{M}/u.test(ch)) continue;
-    if (length === MAX_SHAPE_CHARS) return `${shape}…`;
-    if (/\p{Lu}|\p{Lt}/u.test(ch)) shape += 'A';
-    else if (/\p{L}/u.test(ch)) shape += 'a';
-    else if (/\p{N}/u.test(ch)) shape += '9';
-    else shape += /[ .,'’‘"()&/#+:;_*!\-–—]/.test(ch) ? ch : '?';
-    length += 1;
-  }
-  return shape;
-}
+const byCount = (a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1);
 
-// ── What a heading says about its column ───
-
-const words = (list) => new Set(list.split(' '));
-const PERSONAL = /\b(?:medical|medications?|medicines?|allerg\w*|health|conditions?|diagnos\w*|iep|custody|concerns?|needs|accommodations?|notes?|comments?|remarks?|details?|descriptions?|reasons?|emergency|address\w*|adresse|street|rue|city|ville|town|postal|dob|born|birth\w*|naissance|age|passwords?|sin|oen|cards?|phones?|telephone|tel|cell|mobile|emails?|mail|courriel)\b/;
-const PEOPLE = words('name names nom prenom surname student students child children pupil learner parent parents guardian guardians mother father mom dad mum mere pere family famille teacher teachers instructor educator enseignant enseignante staff employee faculty contact contacts principal homeroom advisor adviser coach supervisor sibling siblings brother sister relative by username login person people');
-const CATEGORY = words('grade grades gr level niveau annee class classe gender sex sexe role position job title subject subjects matiere course courses division department program programme section status term semester type group room block stream language');
-const NAMES_A_THING = words('name names nom title code'); // "Course name" is the course, "Student name" the student
-
-/** 'personal' (health, birth, address, phone, email, remarks) | 'people' | 'category' | 'unknown' */
-function headingSays(heading) {
-  if (!heading) return 'unknown';
-  const text = plain(heading).replace(/['’]s\b/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-  if (PERSONAL.test(text)) return 'personal';
-  const said = text.replace(/ (?:of|de|du) .*$/, '').split(' ').filter((w) => PEOPLE.has(w) || CATEGORY.has(w));
-  const all = text.split(' ');
-  const last = said[said.length - 1];
-  if (last && NAMES_A_THING.has(last)) return all.some((w) => CATEGORY.has(w) && !NAMES_A_THING.has(w)) || all.join(' ') === 'title' || /\bjob title\b/.test(text) ? 'category' : 'people';
-  if (last) return CATEGORY.has(last) ? 'category' : 'people';
-  return all.some((w) => PEOPLE.has(w)) ? 'people' : 'unknown';
-}
-
-const HONORIFIC = /(?:^|[^\p{L}])(?:mr|mrs|ms|miss|mme|mlle|m\.|dr|prof|sr|br|sister|brother|imam|sheikh|shaykh|ustadh\w*|ustaz\w*|father|rev)\.?\s+\p{L}/iu;
-const STREET = /^\d{1,5}(?:\s?-\s?\d{1,5})?[a-z]?,?\s.*\b(?:street|st|road|rd|avenue|ave|drive|dr|lane|ln|court|crt|ct|crescent|cres|boulevard|blvd|way|place|pl|terrace|trail|circle|parkway|highway|hwy)\b|^\d{1,5}[a-z]?,?\s(?:rue|chemin|avenue|boulevard)\b/i;
-const NAME_SHAPED = /^\p{Lu}[\p{L}'’.-]*,?(?:\s+\p{Lu}[\p{L}'’.-]*){1,3}$/u;
-
-/** "Amina Test", "Test, Amina", "Ms. Test": what a person's name looks like. */
-const looksLikeName = (text) => NAME_SHAPED.test(text) || HONORIFIC.test(text);
-
-/** The profile of one column, safe to send. `values` are its cells under the heading, blank ones included. */
-function profileColumn(heading, cells) {
+/** The profile of one column, safe to send. `cells` are what stands under its heading, blank ones included. */
+function profileColumn(cells) {
   const counts = new Map(); // value -> how often
   let filled = 0;
   for (const cell of cells) {
+    if (!cell) continue;
     const text = flat(cell);
     if (!text) continue;
     filled += 1;
@@ -161,27 +127,15 @@ function profileColumn(heading, cells) {
   const profile = { type, filled, distinct };
   if (type !== 'text' && type !== 'number') return profile;
 
-  const byCount = [...counts].filter(([text]) => !isPrivate(text))
-    .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
-  const says = headingSays(heading);
-  const repeats = filled >= distinct * 3;
-  const asTyped = ([text, n]) => {
-    if (distinct > MAX_CATEGORIES || says === 'personal' || text.length > MAX_TYPED_CHARS) return false;
-    if (isGradeCode(text)) return true; // also under "Homeroom", which may hold 4A as well as a teacher
-    if (says === 'people' || HONORIFIC.test(text) || STREET.test(text)) return false;
-    if (isKnownValue(text)) return true;
-    // "Class" may hold a teacher's full name; "Social Skills" has a word of ours in it.
-    if (NAME_SHAPED.test(text) && !hasListWord(text)) return false;
-    return says === 'category' || (Boolean(heading) && repeats && n > 1 && text.split(' ').length <= 4);
-  };
-
-  const values = byCount.filter(asTyped).map(([text]) => text);
-  if (values.length) return { ...profile, values };
+  if (distinct <= MAX_CATEGORIES) {
+    const ours = [...counts].filter(([text]) => inVocabulary(text)).sort(byCount).map(([text]) => text);
+    if (ours.length >= distinct * MOSTLY && ours.some((text) => !alsoAName(text))) return { ...profile, values: ours };
+  }
 
   const shapes = new Map();
-  for (const [text, n] of byCount) { const s = shapeOf(text); shapes.set(s, (shapes.get(s) || 0) + n); }
-  const examples = [...shapes].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, MAX_SHAPES).map(([s]) => s);
+  for (const [text, n] of counts) if (!isPrivate(text)) { const s = shapeOf(text); shapes.set(s, (shapes.get(s) || 0) + n); }
+  const examples = [...shapes].sort(byCount).slice(0, MAX_SHAPES).map(([s]) => s);
   return examples.length ? { ...profile, shapes: examples } : profile;
 }
 
-module.exports = { MAX_CATEGORIES, flat, isPrivate, scrub, withoutSchoolYear, typeOf, shapeOf, looksLikeName, profileColumn };
+module.exports = { MAX_CATEGORIES, flat, isPrivate, typeOf, shapeOf, maskLabel, profileColumn };

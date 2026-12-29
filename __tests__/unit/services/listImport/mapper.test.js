@@ -22,10 +22,10 @@ describe('the question', () => {
   it('is the names, the heading row and the column profiles, and nothing else', () => {
     const { system, user, schema } = buildQuestion(STUDENTS, describeSheet(STUDENTS.rows, 1));
     expect(JSON.parse(user)).toEqual({
-      fileName: 'our kids.csv', sheetName: null, headingRow: 1, rowCount: 4,
+      fileType: 'csv', sheetName: null, headingRow: 1, rowCount: 4,
       columns: [
         { index: 0, heading: 'Learner', type: 'text', filled: 4, distinct: 4, shapes: expect.any(Array) },
-        { index: 1, heading: 'Stage', type: 'text', filled: 4, distinct: 4, values: ['Gr. 4', 'Gr. 5', 'Gr. 9'] },
+        { index: 1, heading: 'Aaaaa', type: 'text', filled: 4, distinct: 4, values: ['Gr. 4', 'Gr. 5', 'Gr. 9'] },
         { index: 2, heading: 'Contact A', type: 'email', filled: 4, distinct: 4 },
         { index: 3, heading: 'Sex', type: 'text', filled: 4, distinct: 3, values: ['Girl', 'Boy', 'n/a'] },
       ],
@@ -42,22 +42,6 @@ describe('the question', () => {
       Object.values(node).forEach(walk);
     };
     walk(buildQuestion(STUDENTS, describeSheet(STUDENTS.rows)).schema);
-  });
-
-  it('scrubs what stands in the names and headings', () => {
-    const rows = rowsOf('Student Name|Grade|Phone (or email amina@example.test)\nAmina Test|4|416-555-0100');
-    const { user } = buildQuestion({ fileName: 'list 416-555-0100.csv', sheetName: 'a@example.test', rows }, describeSheet(rows, 1));
-    expect(user).not.toMatch(/amina@|example\.test|555/);
-    expect(JSON.parse(user)).toMatchObject({ fileName: 'list [hidden].csv', sheetName: '[hidden]' });
-  });
-
-  it('a person used as a heading, a tab or a file name is masked; an ordinary label is not', () => {
-    const rows = rowsOf('Subject|Grade|Amina Test|Yusuf Al-Sample|Ms. Example|Legal Guardian|Bus Route\nMath|4|A|B|C|x|y\nArt|4|B|B|C|x|y');
-    const asked = (fileName, sheetName) => JSON.parse(buildQuestion({ fileName, sheetName, rows }, describeSheet(rows, 1)).user);
-    expect(asked('a.xlsx', null).columns.map((c) => c.heading)).toEqual(['Subject', 'Grade', 'Aaaaa Aaaa', 'Aaaaa Aa-Aaaaaa', 'Aa. Aaaaaaa', 'Legal Guardian', 'Aaa Aaaaa']);
-    expect(asked('Amina Test.xlsx', 'Yusuf Sample')).toMatchObject({ fileName: 'Aaaaa Aaaa.xlsx', sheetName: 'Aaaaa Aaaaaa' });
-    expect(asked('Class List 2026-2027.xlsx', 'Student Information')).toMatchObject({ fileName: 'Class List 2026-2027.xlsx', sheetName: 'Student Information' });
-    expect(asked('our kids.csv', 'Sheet1')).toMatchObject({ fileName: 'our kids.csv', sheetName: 'Sheet1' });
   });
 
   it('is bounded: an empty column is left out and only the first 60 are asked about', () => {
@@ -80,10 +64,10 @@ describe('a good answer', () => {
     expect(sheet.valueMaps).toEqual({ grade: { 'Gr. 4': '4', 'Gr. 5': '5', 'Gr. 9': null, Senior: null }, gender: { Girl: 'female', Boy: 'male', 'n/a': null } });
   });
 
-  it('fills in a value we sent and could not read ourselves', async () => {
-    const rows = rowsOf('Student|Grade\nAmina Test|Kindergarten\nYusuf Test|Owls');
-    const answer = changed({ columns: good.columns.slice(0, 2), valueMaps: { grade: [{ from: 'Kindergarten', to: 'SK' }, { from: 'Owls', to: '12' }, { from: 'Bears', to: '4' }], gender: [], role: [] } });
-    expect((await mapSheet({ fileName: 'a.csv', sheetName: null, rows }, { ask: says(answer) })).valueMaps).toEqual({ grade: { Kindergarten: 'SK', Owls: null } });
+  it('fills in a value we sent and could not read ourselves, and nothing else', async () => {
+    const rows = rowsOf('Student|Grade\nAmina Test|Kindergarten\nYusuf Test|K\nSara Test|4\nZayd Test|Owls');
+    const answer = changed({ columns: good.columns.slice(0, 2), valueMaps: { grade: [{ from: 'Kindergarten', to: 'SK' }, { from: 'K', to: '12' }, { from: 'Owls', to: '4' }, { from: 'Bears', to: '4' }], gender: [], role: [] } });
+    expect((await mapSheet({ fileName: 'a.csv', sheetName: null, rows }, { ask: says(answer) })).valueMaps).toEqual({ grade: { 4: '4', K: null, Kindergarten: 'SK', Owls: null } });
   });
 
   it('never makes an administrator on the word of the model', async () => {

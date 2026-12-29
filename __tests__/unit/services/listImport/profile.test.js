@@ -1,7 +1,8 @@
 // The privacy boundary of the list import: what a column becomes before a
 // model may see it. Property-style: many generated addresses, numbers, dates
 // and names, and none of them may come out the other side. Made-up people only.
-const { profileColumn, scrub, shapeOf, typeOf, isPrivate } = require('../../../../services/listImport/profile');
+const { profileColumn, maskLabel, shapeOf, typeOf, flat, isPrivate } = require('../../../../services/listImport/profile');
+const { HEADING_WORDS } = require('../../../../services/listImport/vocabulary');
 
 // A small seeded generator, so a failure can be run again.
 const random = (seed) => () => {
@@ -55,7 +56,6 @@ const oen = () => { const n = digits(9); return pick([n, `${n.slice(0, 3)}-${n.s
 const longNumber = () => digits(int(6, 16));
 
 const KINDS = { email, phone, date, postal, healthCard, oen, longNumber };
-const HEADINGS = ['Grade', 'Subject', 'Role', 'Class', 'Notes', 'Parent 1', 'Name', 'Mystery', 'ID', 'Gender', null];
 const many = (n, make) => Array.from({ length: n }, make);
 const repeated = (n, list) => Array.from({ length: n }, (_, i) => list[i % list.length]);
 
@@ -72,15 +72,16 @@ function expectNothingPrivate(sent, values) {
   }
 }
 
+// What each heading and tab may not do is in leaks.test.js; this is about one column.
 describe('nothing private leaves in a column', () => {
   describe.each(Object.entries(KINDS))('%s', (_kind, make) => {
-    it.each(HEADINGS)('under the heading %s: many distinct, few distinct, and a handful', (heading) => {
-      for (let run = 0; run < 6; run += 1) {
+    it('many distinct, few distinct, and a handful', () => {
+      for (let run = 0; run < 40; run += 1) {
         const all = many(120, make);
-        expectNothingPrivate(profileColumn(heading, all), all);
+        expectNothingPrivate(profileColumn(all), all);
         const few = many(int(1, 12), make);
-        expectNothingPrivate(profileColumn(heading, repeated(60, few)), few);
-        expectNothingPrivate(profileColumn(heading, few), few);
+        expectNothingPrivate(profileColumn(repeated(60, few)), few);
+        expectNothingPrivate(profileColumn(few), few);
       }
     });
 
@@ -89,139 +90,83 @@ describe('nothing private leaves in a column', () => {
       const sentences = values.map((v, i) => pick([
         `Please call ${v} after school`, `${v} (pick up)`, `Mom: ${v}`, `see ${v}, or ask the office`, `${v} / ${values[(i + 1) % values.length]}`,
       ]));
-      for (const heading of ['Notes', 'Subject', 'Grade', 'Mystery', null]) {
-        expectNothingPrivate(profileColumn(heading, sentences), values);
-        expectNothingPrivate(profileColumn(heading, repeated(40, sentences.slice(0, 5))), values);
-        expectNothingPrivate(profileColumn(heading, [...repeated(40, ['4', '5', 'JK']), ...sentences.slice(0, 4)]), values);
-      }
+      expectNothingPrivate(profileColumn(sentences), values);
+      expectNothingPrivate(profileColumn(repeated(40, sentences.slice(0, 5))), values);
+      expectNothingPrivate(profileColumn([...repeated(40, ['4', '5', 'JK', 'SK', '6', '7', '8', '1', '2']), ...sentences.slice(0, 3)]), values);
     });
 
-    it('in a heading, a sheet name or a file name', () => {
+    it('in a heading or a tab', () => {
       const values = many(200, make);
-      for (const v of values) expectNothingPrivate([scrub(v), scrub(`Contact ${v}`), scrub(`list ${v}.csv`), scrub(`${v}_${v}`)], [v]);
+      for (const v of values) for (const label of [v, `Contact ${v}`, `list ${v}`, `${v}_${v}`]) {
+        const masked = maskLabel(label);
+        expect(masked).not.toMatch(/[0345678]/); // a digit is 9, or the 1 and 2 of "Parent 1"
+        for (const part of v.toLowerCase().split(/[^a-z0-9]+/)) if (part.length >= 4 && !/^9+$/.test(part) && !HEADING_WORDS.has(part)) expect(masked.toLowerCase()).not.toContain(part);
+      }
     });
   });
 
-  it('also in other digits and wide letters', () => {
-    const values = ['٤١٦٥٥٥٠١٠٠', '４１６-５５５-０１００', 'amina＠example.test', '416\u200b555\u200b0100'];
-    for (const v of values) {
-      expect(isPrivate(v)).toBe(true);
-      for (const heading of HEADINGS) {
-        const json = JSON.stringify(profileColumn(heading, repeated(20, [v])));
-        expect(json).not.toContain(v);
-        expect(json.normalize('NFKC')).not.toMatch(/@|\d{6}/);
-      }
-      expect(scrub(`x ${v}`)).not.toContain(v);
-    }
-  });
-
-  it('an address with its @ missing or spelled out is never sent as typed', () => {
-    for (const v of ['amina.haddad.example.com', 'amina at example dot com', 'amina(at)example.ca']) {
-      for (const heading of HEADINGS) expect(JSON.stringify(profileColumn(heading, repeated(20, [v])))).not.toMatch(/amina|example/);
+  it('also in other digits, wide letters, and with any dash between', () => {
+    for (const v of ['٤١٦٥٥٥٠١٠٠', '４１６-５５５-０１００', 'amina＠example.test', '416\u200b555\u200b0100', '416\u2011555\u20110100', '416\u2015555\u20150100', '416~555~0100', "416'555'0100", '416=555=0100', '4.1.6.5.5.5']) {
+      expect(isPrivate(flat(v))).toBe(true);
+      const { values, shapes } = profileColumn(repeated(20, [v]));
+      expect([values, shapes]).toEqual([undefined, undefined]);
+      expect(maskLabel(`x ${v}`).normalize('NFKC')).not.toMatch(/@|\d/);
     }
   });
 });
 
-describe('names', () => {
+describe('people', () => {
   it('a column of 300 distinct names is only ever shape-masked', () => {
     const names = [...new Set(many(400, () => `${proper()} ${proper()}`))].slice(0, 300);
-    for (const heading of ['Student', 'Name', 'Mystery', 'Class', null]) {
-      const sent = profileColumn(heading, names);
-      expect(sent).toMatchObject({ type: 'text', filled: 300, distinct: 300 });
-      expect(sent.values).toBeUndefined();
-      expect(sent.shapes.length).toBeGreaterThan(0);
-      for (const shape of sent.shapes) expect(shape).toMatch(/^[aA9 .'’,-]+$/);
-      const json = JSON.stringify(sent).toLowerCase();
-      for (const name of names) for (const part of name.toLowerCase().split(' ')) expect(json.includes(`"${part}`) || json.includes(` ${part}`)).toBe(false);
-    }
-  });
-
-  // Twelve or fewer names is what a small school's list looks like. They are
-  // people, not categories, so the "12 or fewer are sent as typed" rule must not reach them.
-  it.each([
-    ['Name', ['Amina Test', 'Yusuf Test', 'Sara Sample']],
-    ['Student', ['Test, Amina', 'Test, Yusuf']],
-    ['First Name', ['Amina', 'Yusuf', 'French']],
-    ['Last name', ['Haddad', 'Art', 'Khalil']],
-    ['Parent 1', ['Amina Test', 'Yusuf Test']],
-    ["Mother's Name", ['Amina Test']],
-    ['Homeroom Teacher', ['Ms. Test', 'Mr. Sample']],
-    ['Grade/Teacher', ['Haddad', 'Khalil']],
-    ['Emergency contact', ['Grandma Layla', 'Uncle Sami']],
-    ['Siblings', ['Zayd', 'Musa']],
-    ['Mystery', ['Amina Test', 'Yusuf Test', 'Sara Sample']],
-    ['Mystery', ['Amina', 'Yusuf', 'Sara']],
-    [null, ['Amina Test', 'Yusuf Test', 'Sara Sample']],
-    ['Class', ['4A - Ms. Haddad', '5B - Mr. Khalil']],
-    ['Led by', ['Amina Haddad', 'Yusuf Khalil']],
-    ['Class', ['Amina Haddad', 'Yusuf Khalil']],
-    ['Group', ['Haddad, Amina', 'Khalil, Yusuf']],
-    ['Role', ['Amina Haddad']],
-    ['Phone', ['Haddad', 'Khalil']],
-    ['Email', ['Amina', 'Yusuf']],
-  ])('a short list of people under "%s" is masked, once or repeated', (heading, people) => {
-    for (const values of [people, repeated(60, people)]) {
-      const json = JSON.stringify(profileColumn(heading, values));
-      if (heading === 'Mystery' && values.length > people.length && !people[0].includes(' ')) continue; // one repeated word under a heading that names nobody: a category
-      for (const part of people.join(' ').split(/[^A-Za-z]+/)) if (part.length > 3) expect(json).not.toContain(part);
-    }
-  });
-});
-
-describe('what is sensitive without being a contact detail', () => {
-  it.each([
-    ['Medical Notes', ['Peanut allergy', 'Asthma']], ['Allergies', ['Peanuts', 'None']], ['Custody', ['Mother only']],
-    ['Address', ['12 Test St', '9 Sample Ave']], ['Comments', ['Good', 'Late']], ['Health Condition', ['Diabetes']], ['IEP', ['Yes', 'No']],
-  ])('%s is only ever shape-masked', (heading, list) => {
-    const sent = profileColumn(heading, repeated(30, list));
+    const sent = profileColumn(names);
+    expect(sent).toMatchObject({ type: 'text', filled: 300, distinct: 300 });
     expect(sent.values).toBeUndefined();
-    for (const v of list) expect(JSON.stringify(sent)).not.toContain(v);
+    expect(sent.shapes).toHaveLength(3);
+    for (const shape of sent.shapes) expect(shape).toMatch(/^[aA ]+$/);
+  });
+
+  // Twelve names or fewer is what a small school's list looks like, and a house or a class may be called anything.
+  it.each([
+    [['Amina Test', 'Yusuf Test', 'Sara Sample']], [['Test, Amina', 'Test, Yusuf']], [['Amina', 'Yusuf', 'French']], [['Haddad', 'Art', 'Khalil']], [['Amina']], [['Ms. Test', 'Mr. Sample']],
+    [['4A - Ms. Haddad', '5B - Mr. Khalil']], [['Owls', 'Bears']], [['Peanut allergy', 'Asthma']], [['Mother only']], [['12 Test Street', '9 Sample Ave']], [['Grade 4 Haddad', 'Grade 5 Khalil']], [['Special needs']],
+  ])('%s is masked, once or all the way down', (list) => {
+    for (const cells of [list, repeated(60, list)]) {
+      const sent = profileColumn(cells);
+      expect(sent.values).toBeUndefined();
+      for (const shape of sent.shapes || []) expect(shape).toMatch(/^[aA9 .,-]+$/);
+    }
   });
 });
 
-it('a street address is never sent as typed, whatever its column is called', () => {
-  for (const heading of ['Room', 'Group', 'Pickup', 'Misc', null]) {
-    for (const v of ['12 Testman Street', '4-120 Sampleton Rd.', '9 rue Testman', '77 Fixture Cres']) {
-      expect(JSON.stringify(profileColumn(heading, repeated(30, [v])))).not.toMatch(/Testman|Sampleton|Fixture/);
-    }
-  }
-});
-
-describe('categories are sent as typed', () => {
+describe('our own words are sent as typed', () => {
   it('a column of 8 distinct subjects', () => {
     const subjects = ['Math', 'Science', 'English', 'French', 'Arabic', 'Art', 'Music', 'Physical Education'];
-    for (const heading of ['Subject', 'Course name', 'Mystery', null]) {
-      for (const values of [subjects, repeated(64, subjects)]) {
-        const sent = profileColumn(heading, values);
-        expect(sent.type).toBe('text');
-        expect(sent.distinct).toBe(8);
-        expect([...sent.values].sort()).toEqual([...subjects].sort());
-      }
+    for (const cells of [subjects, repeated(64, subjects)]) {
+      const sent = profileColumn(cells);
+      expect(sent).toMatchObject({ type: 'text', distinct: 8 });
+      expect([...sent.values].sort()).toEqual([...subjects].sort());
     }
   });
 
   it.each([
-    ['Grade', ['Gr. 4', 'Grade Four', '4A', 'JK', 'Sr. K', '10']], ['Homeroom', ['4A', 'SK']], ['Student Grade', ['1', '2', '3']], ['Gender', ['M', 'F']], ['Sex', ['Boy', 'Girl']],
-    ['Role', ['Teacher', 'Vice Principal', 'Admin']], ['Position', ['Homeroom Teacher', 'Office']], ['Grade', ['Senior Kinder', 'Junior Class']], ['Subject', ['Social Skills', 'Language Support']], ['Class', ['Owls', 'Bears']], ['Subject', ['Robotics', 'Qur’an']],
-  ])('%s', (heading, list) => {
-    expect([...profileColumn(heading, repeated(30, list)).values].sort()).toEqual([...list].sort());
+    [['Gr. 4', 'Grade Four', '4A', 'JK', 'Sr. K', '10', '3e année', 'JK/SK', 'Gr. 6-B', 'Kindergarten']], [['M', 'F']], [['Garçon', 'Fille']], [['Boy', 'Girl']], [['Yes', 'No']], [['Term 1', 'Full year']], [['Monday', 'Tuesday']],
+    [['Teacher', 'Vice Principal', 'Admin', 'Grade 4 Teacher', 'French Teacher', 'Special Education Teacher', 'Principal / Teacher', 'Office Administrator']], [['Qur’an', 'Islamic Studies', 'Health & Physical Education', 'Math 4A', 'Grade 4 Science', 'Core French']],
+  ])('%s', (list) => expect([...profileColumn(repeated(60, list)).values].sort()).toEqual([...list.map(flat)].sort()));
+
+  it('only when they are most of the column', () => {
+    expect(profileColumn(repeated(60, ['4', '5', '6', 'Owls'])).values).toHaveLength(3); // 3 of 4: the one that isn't ours stays behind
+    expect(profileColumn(repeated(60, ['4', '5', 'Owls'])).values).toBeUndefined(); // 2 of 3
+    expect(profileColumn([...repeated(30, ['4', '5', '6', '7']), 'ask amina@example.test'])).toEqual({ type: 'number', filled: 31, distinct: 5, values: ['4', '5', '6', '7'] });
   });
 
-  it('is off past 12 distinct values', () => {
-    const thirteen = Array.from({ length: 13 }, (_, i) => `club ${String.fromCharCode(97 + i)}`);
-    expect(profileColumn('Subject', repeated(39, thirteen)).values).toBeUndefined();
-    expect(profileColumn('Subject', repeated(36, thirteen.slice(0, 12))).values).toHaveLength(12);
+  it('not past 12 different ones', () => {
+    const codes = Array.from({ length: 13 }, (_, i) => `${1 + (i % 7)}${i < 7 ? 'A' : 'B'}`);
+    expect(profileColumn(repeated(39, codes)).values).toBeUndefined();
+    expect(profileColumn(repeated(36, codes.slice(0, 12))).values).toHaveLength(12);
   });
 
-  it('leaves out only the private values of a category column', () => {
-    const sent = profileColumn('Grade', [...repeated(30, ['4', '5']), '416-555-0100', 'ask amina@example.test']);
-    expect([...sent.values].sort()).toEqual(['4', '5']);
-    expect(sent.distinct).toBe(4);
-  });
-
-  it("isn't in the order of the rows, so two columns can't be lined up", () => {
-    const order = (list) => profileColumn('Grade', list).values;
-    expect(order(['5', '4', 'JK'])).toEqual(order(['JK', '5', '4']));
+  it("not in the order of the rows, so two columns can't be lined up", () => {
+    expect(profileColumn(['5', '4', 'JK']).values).toEqual(profileColumn(['JK', '5', '4']).values);
   });
 });
 
@@ -234,8 +179,8 @@ describe('typeOf', () => {
   ])('%s is %s', (value, type) => expect(typeOf(value)).toBe(type));
 
   it('a column is what most of it is, and only the type is said for a private kind', () => {
-    expect(profileColumn('Cell', ['416-555-0100', '416-555-0101', 'none', ''])).toEqual({ type: 'phone', filled: 3, distinct: 3 });
-    expect(profileColumn('Email', [])).toEqual({ type: 'text', filled: 0, distinct: 0 });
+    expect(profileColumn(['416-555-0100', '416-555-0101', 'none', ''])).toEqual({ type: 'phone', filled: 3, distinct: 3 });
+    expect(profileColumn([])).toEqual({ type: 'text', filled: 0, distinct: 0 });
   });
 });
 
@@ -249,19 +194,14 @@ describe('shapes', () => {
     expect(shapeOf('ok 🙂')).toBe('aa ?');
   });
   it('are at most three, the commonest first', () => {
-    expect(profileColumn('Name', ['Aa Bb', 'Cc Dd', 'Abc', 'Abcd', 'Abcde Fg']).shapes).toHaveLength(3);
-    expect(profileColumn('Name', ['Aa Bb', 'Cc Dd', 'Abc']).shapes[0]).toBe('Aa Aa');
+    expect(profileColumn(['Aa Bb', 'Cc Dd', 'Abc', 'Abcd', 'Abcde Fg']).shapes).toHaveLength(3);
+    expect(profileColumn(['Aa Bb', 'Cc Dd', 'Abc']).shapes[0]).toBe('Aa Aa');
   });
 });
 
-describe('scrub', () => {
-  it('leaves an ordinary heading as typed, a school year too', () => {
-    for (const h of ['Student Name', 'Parent 1 – Phone #', 'Grade (2026-2027)', 'Grade 26/27', 'D.O.B. (yyyy-mm-dd)', 'Prénom', 'Phone 2']) expect(scrub(h)).toBe(h);
-  });
-  it('takes out only the private part when it can', () => {
-    expect(scrub('Contact amina@example.test')).toBe('Contact [hidden]');
-    expect(scrub('Ring 416-555-0100 first')).toBe('Ring [hidden] first');
-    expect(scrub('export_20261229.csv')).toBe('export_[hidden].csv');
-  });
-  it('is short', () => expect(scrub('a '.repeat(400)).length).toBeLessThanOrEqual(121));
+it('a label keeps our words, 1 and 2, and is short', () => {
+  expect(maskLabel('Parent 2 Name (required)')).toBe('Parent 2 Name (aaaaaaaa)');
+  expect(maskLabel('Contact 3')).toBe('Contact 9');
+  expect(maskLabel('DOB (yyyy-mm-dd)')).toBe('DOB (aaaa-aa-aa)');
+  expect(maskLabel('a '.repeat(400)).length).toBeLessThanOrEqual(120);
 });

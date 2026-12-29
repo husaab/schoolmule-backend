@@ -39,7 +39,33 @@ describe('findHeadingRow', () => {
 it('a row the model points at has to read like headings too', () => {
   const sheet = rows('Maple Grove\nStudent|Grade|Phone\nAmina Test|4|416-555-0100\nYusuf Test|5|416-555-0101');
   expect(couldBeHeadingRow(sheet, 2)).toBe(true);
-  for (const row of [0, 1, 3, 4, 99, -1]) expect(couldBeHeadingRow(sheet, row)).toBe(false);
+  for (const row of [0, 1, 3, 4, 99, -1, '2', null]) expect(couldBeHeadingRow(sheet, row)).toBe(false);
+});
+
+describe('rows are never skipped without a word', () => {
+  // Records under one set of headings, then a fuller set of headings further down.
+  const two = rows('Name|Grade|Email\nSara Test|4|a@example.test\nOmar Test|3|b@example.test\nStudent name|Class|Contact|Phone\nLina Test|2|c@example.test|416-555-0100');
+  it('neither we nor the model take a lower row past records', () => {
+    expect(findHeadingRow(two)).toBe(1);
+    expect(couldBeHeadingRow(two, 4, 1)).toBe(false);
+    expect(couldBeHeadingRow(rows('Student list|Class\nLearner|Grade|Email\nSara Test|4|a@example.test'), 2, 1)).toBe(true);
+  });
+  it('and how many stand above the headings is told', () => {
+    expect(describeSheet(rows('Maple Grove\n\nTeacher|Ms. Test\nName|Grade|Email\nSara Test|4|a@example.test'))).toMatchObject({ headerRow: 4, rowCount: 1, skippedAbove: 2 });
+    expect(describeSheet(two, 4)).toMatchObject({ rowCount: 1, skippedAbove: 3 });
+    expect(describeSheet(two, 0)).toMatchObject({ rowCount: 5, skippedAbove: 0 });
+  });
+});
+
+it('20 rows of 100 headings over 20,000 rows are read at once', () => {
+  const word = (n) => `name q${n.toString(36).replace(/\d/g, (d) => 'ghijklmnop'[d])}`;
+  const wide = [...Array.from({ length: 20 }, (_, r) => Array.from({ length: 100 }, (_c, c) => word(r * 100 + c))), ...Array.from({ length: 19900 }, () => []), Array(100).fill('x')];
+  const full = [Array.from({ length: 100 }, (_, c) => word(c)), ...Array.from({ length: 1000 }, (_, r) => Array.from({ length: 100 }, (_c, c) => `${'a'.repeat(30)}${r}x${c}`))];
+  for (const sheet of [wide, full]) {
+    const started = Date.now();
+    findHeadingRow(sheet);
+    expect(Date.now() - started).toBeLessThan(1000);
+  }
 });
 
 it('a group over the headings tells two sets of the same ones apart', () => {

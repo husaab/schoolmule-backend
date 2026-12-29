@@ -108,29 +108,4 @@ function readPersonName(raw) {
   return at < 0 ? { firstName: text, lastName: '', name: text } : { firstName: text.slice(0, at), lastName: text.slice(at + 1), name: text };
 }
 
-const SUBJECT_WORDS = new Set(('math maths mathematics numeracy science sciences english french arabic spanish quran qur koran hifz islamic islam studies study religion religious '
-  + 'bible social history geography language languages arts art visual music drama dance physical education ed phys pe gym health computer computers coding technology tech ict '
-  + 'stem robotics reading writing literacy spelling grammar library homeroom core kindergarten civics francais mathematiques musique sciences').split(' '));
-const SMALL_WORDS = new Set(['and', 'the', 'of', 'a', 'an', 'et', 'grade', 'gr', 'junior', 'senior', 'intermediate', 'primary', 'class']);
-const PLAIN_ANSWERS = /^(?:g|y|n|yes|no|oui|non|true|false|active|inactive|full[ -]?time|part[ -]?time|office|secretary|registrar|custodian|kindergarten|k|kg)$/;
-
-function isSubject(text) {
-  const words = plain(text).replace(/['’.]/g, '').split(/[^a-z0-9]+/).filter(Boolean);
-  return words.some((w) => SUBJECT_WORDS.has(w)) && words.every((w) => SUBJECT_WORDS.has(w) || SMALL_WORDS.has(w) || /^\d{1,2}[a-z]?$|^[a-f]$/.test(w));
-}
-
-/** Is any word of this one that grades, subjects and jobs are written with? */
-const hasListWord = (raw) => plain(raw).split(/[^a-z]+/).some((w) => SUBJECT_WORDS.has(w) || SMALL_WORDS.has(w)) || TEACHER_TITLE.test(plain(raw)) || /admin|office|principal|director|secretar/.test(plain(raw));
-
-/** "4A", "Grade 5", "JK Girls": a grade or a class code and nothing more ("Grade 4 Haddad" isn't). */
-function isGradeCode(raw) {
-  const { grade, section, outside } = readGrade(raw);
-  return Boolean(grade || outside) && (!section || section.length === 1 || /^(?:boys|girls)$/i.test(section));
-}
-
-/** Is this one of the words lists are made of (a grade, gender, role, subject, yes or no) and so never a person? */
-function isKnownValue(raw) {
-  return isGradeCode(raw) || Boolean(readGender(raw) || readRole(raw)) || PLAIN_ANSWERS.test(plain(raw)) || isSubject(raw);
-}
-
-module.exports = { ROLE_VALUES, READERS, ALLOWED, plain, readGrade, readGender, readRole, readPersonName, isGradeCode, hasListWord, isKnownValue };
+module.exports = { ROLE_VALUES, READERS, ALLOWED, plain, readGrade, readGender, readRole, readPersonName };

@@ -1,5 +1,5 @@
 // Reading grades, genders, roles and names as schools write them. Made-up people only.
-const { readGrade, readGender, readRole, readPersonName, isKnownValue } = require('../../../../services/listImport/values');
+const { readGrade, readGender, readRole, readPersonName } = require('../../../../services/listImport/values');
 
 describe('readGrade', () => {
   it.each([
@@ -40,9 +40,4 @@ it('readPersonName', () => {
   expect(readPersonName('  Amina  Layla Test ')).toEqual({ firstName: 'Amina Layla', lastName: 'Test', name: 'Amina Layla Test' });
   expect(readPersonName('Amina')).toEqual({ firstName: 'Amina', lastName: '', name: 'Amina' });
   expect(readPersonName(null)).toEqual({ firstName: '', lastName: '', name: '' });
-});
-
-it('isKnownValue knows the words lists are made of, and no name', () => {
-  for (const v of ['4A', 'JK', 'Grade 10', 'F', 'Teacher', 'Math', 'Islamic Studies', 'Math 4A', 'Phys. Ed.', 'Yes', 'Part time', 'Kindergarten']) expect(isKnownValue(v)).toBe(true);
-  for (const v of ['Amina Test', 'Haddad', 'Owls', 'Peanut allergy', 'Art Haddad', '1042', '4 Khalil', 'Grade 4 Haddad']) expect(isKnownValue(v)).toBe(false);
 });

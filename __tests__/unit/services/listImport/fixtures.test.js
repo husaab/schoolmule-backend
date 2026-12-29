@@ -53,7 +53,7 @@ describe('the made-up lists', () => {
   it('the list with private things in odd places sends only what kind of thing they are', () => {
     const { sheet } = fixtures.find((f) => f.name === 'private-in-odd-places.csv');
     expect(JSON.parse(buildQuestion(sheet, describeSheet(sheet.rows)).user)).toEqual({
-      fileName: 'private-in-odd-places.csv', sheetName: null, headingRow: 1, rowCount: 10,
+      fileType: 'csv', sheetName: null, headingRow: 1, rowCount: 10,
       columns: [
         { index: 0, heading: 'Name', type: 'text', filled: 10, distinct: 10, shapes: [expect.stringMatching(/^[Aa ]+$/), expect.stringMatching(/^[Aa ]+$/), expect.stringMatching(/^[Aa ]+$/)] },
         { index: 1, heading: 'Grade', type: 'number', filled: 10, distinct: 10 }, // health card numbers under "Grade"

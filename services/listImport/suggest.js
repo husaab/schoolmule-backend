@@ -9,7 +9,8 @@
 
 const { FIELDS, fieldOf } = require('./fields');
 const { headingWords } = require('./headings');
-const { READERS, isGradeCode } = require('./values');
+const { READERS } = require('./values');
+const { isGradeForm } = require('./vocabulary');
 
 const SURE = 0.9; // the heading says so
 const LIKELY = 0.6; // its place in the list says so
@@ -99,7 +100,7 @@ function studentFields(columns) {
   // No heading says "grade", but one column holds nothing else ("Going into": Gr 1, Gr 2).
   if (!taken.has('grade') && taken.size) {
     const free = columns.filter((c) => c.type === 'text' && c.values?.length > 1 && !out.some((o) => o.index === c.index));
-    const grades = free.filter((c) => c.values.every(isGradeCode));
+    const grades = free.filter((c) => c.values.every(isGradeForm));
     if (grades.length === 1) give(grades[0], 'grade', LIKELY);
   }
   return out;
