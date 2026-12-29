@@ -120,6 +120,12 @@ describe('ensureAccess', () => {
       expect((await ensureAccess(reqFor({ email: 'Owner@Example.test' }))).isFullAdmin).toBe(true);
     });
 
+    it("stops a second account holding the owner's address in other capitals", async () => {
+      setRow('u9', { school_status: 'suspended' });
+      require('../../../__mocks__/config/database').query.mockOwnerAccountResponseOnce({ rows: [{ holds: false }] });
+      await expect(ensureAccess(reqFor({ userId: 'u9', email: 'OWNER@example.test' }))).rejects.toMatchObject({ code: 'SCHOOL_SUSPENDED' });
+    });
+
     it("stops someone previewing the site as the owner", async () => {
       setRow('u1', { school_status: 'suspended' });
       await expect(ensureAccess(reqFor({ email: 'owner@example.test', impersonator: { userId: 'u2' } }))).rejects.toMatchObject({ code: 'SCHOOL_SUSPENDED' });

@@ -18,6 +18,7 @@
 const crypto = require('crypto');
 const db = require('../../config/database');
 const userQueries = require('../../queries/user.queries');
+const { isPlatformOwner } = require('../../middleware/requirePlatformOwner');
 const { keyFor, readTicket } = require('./ticket');
 const { queue } = require('./queue');
 const rules = require('./rules');
@@ -109,8 +110,13 @@ async function assertNetworkHasRoom(client, network) {
   if (n >= rules.MAX_SIGNUPS_PER_IP_PER_DAY) throw networkFull();
 }
 
-/** Whether an account has this address, in any spelling, or this Google account. */
+/**
+ * Whether an account has this address, in any spelling, or this Google account.
+ * A platform owner's address always counts as taken, even while no account has
+ * it: whoever holds it runs SchoolMule, so it never gets an account here.
+ */
 async function hasAccount(client, { email, googleSub = null }) {
+  if (isPlatformOwner(email)) return true;
   const { rows } = await client.query(userQueries.selectForGoogleSignIn, [googleSub, email]);
   return rows.length > 0;
 }

@@ -244,6 +244,10 @@ describe('Integration: Admin Users Routes', () => {
     it('a request that is refused for another reason uses none up', async () => {
       const bad = await authenticatedRequest('post', '/api/admin/users', TRIAL_ADMIN).send({ firstName: 'Test', lastName: 'Teacher', email: 'nope', role: 'TEACHER' });
       expect(bad.status).toBe(400);
+      // An address another account has, in other capitals.
+      await pool.query("UPDATE users SET email = 'Parent@Test.com' WHERE user_id = $1", [PARENT_ID]);
+      const taken = await authenticatedRequest('post', '/api/admin/users', TRIAL_ADMIN).send({ firstName: 'Test', lastName: 'Teacher', email: 'parent@test.com', role: 'TEACHER' });
+      expect(taken.status).toBe(409);
       expect((await invite(1, TRIAL_ADMIN)).status).toBe(201);
     });
 

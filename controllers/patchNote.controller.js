@@ -9,7 +9,7 @@ const logger = require("../logger");
 const { isFullAdmin } = require("../services/access/access");
 const standing = require("../services/schools/standing");
 const mayPublish = async (req) => isFullAdmin(req)
-  && (standing.isExempt(req.user) || (await standing.standingOf(req.user.school)).origin !== "self_serve");
+  && ((await standing.isExempt(req.user)) || (await standing.standingOf(req.user.school)).origin !== "self_serve");
 
 // A guided tour the note can start ("Take the tour"): a tour id from the
 // client's catalog, or nothing.

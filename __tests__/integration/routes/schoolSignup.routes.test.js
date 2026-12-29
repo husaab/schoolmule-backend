@@ -496,6 +496,33 @@ describe('Integration: starting a school from the website', () => {
     });
   });
 
+  // Whoever holds that address runs SchoolMule, so it never becomes a school's
+  // admin here, even while no account has it. It looks like any taken address.
+  describe("a platform owner's address that no account has yet", () => {
+    it('is answered, and emailed, as an address with an account', async () => {
+      const listed = await post('/code', { fullName: 'Test Person', email: 'Owner@Example.TEST' });
+      const fresh = await post('/code', { fullName: 'Test Person', email: FOUNDER });
+      const shape = (res) => ({ status: res.status, body: { ...res.body, data: { ...res.body.data, signupId: res.body.data.signupId.length } } });
+      expect(shape(listed)).toEqual(shape(fresh));
+      expect(emailsTo(OWNER).map((e) => e.subject)).toEqual(['You already have a SchoolMule account']);
+      expect(emailsTo(OWNER)[0].html).not.toMatch(/>\s*\d{6}\s*</);
+      expect(await signupRow(listed.body.data.signupId)).toMatchObject({ email: OWNER, has_account: true });
+
+      verifySignInCode.mockResolvedValue({ sub: 'google-owner', email: 'Owner@Example.test', emailVerified: true, name: 'Test Owner' });
+      expect(refusal(await post('/google', { code: 'popup-code' }))).toEqual({ status: 409, code: 'ACCOUNT_EXISTS' });
+      expect(await accountsOf(OWNER)).toBe(0);
+    });
+
+    it('makes no school even when it was proved before it went on the list', async () => {
+      const ticket = await prove();
+      process.env.PLATFORM_OWNER_EMAILS = `${OWNER}, Founder@Example.test`;
+      const res = await post('/school', { ...SCHOOL, ticket });
+      expect(refusal(res)).toEqual({ status: 409, code: 'ACCOUNT_EXISTS' });
+      expect(await accountsOf(FOUNDER)).toBe(0);
+      expect(await schoolsCalled('MAPLEGROVE')).toBe(0);
+    });
+  });
+
   it('no code can prove an address that already has an account, whatever is stored for it', async () => {
     await addAccount('teacher@example.test');
     const { signupId } = (await post('/code', { fullName: 'Test Person', email: 'teacher@example.test' })).body.data;

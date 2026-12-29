@@ -39,8 +39,8 @@ const MESSAGES = {
 };
 
 /** A suspended school's sessions stop, except the platform owner's own. */
-const refuseSuspended = (row, user) => {
-  if (row?.school_status === 'suspended' && !isExempt(user)) throw new AccessRevokedError(SCHOOL_SUSPENDED.code);
+const refuseSuspended = async (row, user) => {
+  if (row?.school_status === 'suspended' && !(await isExempt(user))) throw new AccessRevokedError(SCHOOL_SUSPENDED.code);
 };
 
 const make = (fields) => Object.freeze({
@@ -87,13 +87,13 @@ async function ensureAccess(req) {
     // and erased) account's session still ends here, as a staff one does.
     const row = await store.fetchAccessRow(req.user);
     if (row?.is_archived) throw new AccessRevokedError();
-    refuseSuspended(row, req.user);
+    await refuseSuspended(row, req.user);
     req.access = buildAccess(null, req.user.role);
     return req.access;
   }
   const row = await store.fetchAccessRow(req.user);
   if (!row || row.is_archived || row.school !== req.user.school) throw new AccessRevokedError();
-  refuseSuspended(row, req.user);
+  await refuseSuspended(row, req.user);
   if (row.base_role !== 'ADMIN' && !row.is_verified_school) throw new AccessRevokedError('ACCOUNT_NOT_VERIFIED');
   req.access = buildAccess(row, req.user.role);
   return req.access;

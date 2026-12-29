@@ -41,6 +41,14 @@ describe('Patch Note Controller', () => {
       expect(res.status).toBe(200);
     });
 
+    it("is refused when their account only holds the owner's address in other capitals", async () => {
+      process.env.PLATFORM_OWNER_EMAILS = 'owner@example.test';
+      require('../../__mocks__/config/database').query.mockOwnerAccountResponseOnce({ rows: [{ holds: false }] });
+      const token = mockAdminUser({ userId: '550e8400-e29b-41d4-a716-446655440097', email: 'OWNER@example.test' });
+      const res = await request(app).post(`${url}/create`).set('Authorization', `Bearer ${token}`).send(note);
+      expect(res.status).toBe(403);
+    });
+
     it('may when they are the platform owner', async () => {
       const token = mockAdminUser();
       process.env.PLATFORM_OWNER_EMAILS = require('jsonwebtoken').decode(token).email;

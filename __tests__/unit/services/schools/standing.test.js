@@ -7,7 +7,8 @@ const standing = require('../../../../services/schools/standing');
 
 const ORDINARY = { status: 'active', origin: 'founder', onTrial: false };
 const asked = () => db.query.mock.calls.filter(([sql]) => sql.includes('school:standing'));
-const answer = (row) => db.query.mockImplementation(async () => ({ rows: row ? [row] : [] }));
+const answer = (row, { holds = true } = {}) => db.query.mockImplementation(async (sql) => (
+  sql.includes('/* access:owner */') ? { rows: [{ holds }] } : { rows: row ? [row] : [] }));
 
 describe('standing', () => {
   const owners = process.env.PLATFORM_OWNER_EMAILS;
@@ -68,12 +69,21 @@ describe('standing', () => {
     expect((await standing.standingOf('MAPLEGROVE')).onTrial).toBe(true);
   });
 
+  it("shuts out a second account holding the owner's address in other capitals", async () => {
+    process.env.PLATFORM_OWNER_EMAILS = 'owner@example.test';
+    answer({ status: 'suspended', origin: 'founder', on_trial: false }, { holds: false });
+    expect(await standing.isShutOut({ userId: 'u9', school: 'BIRCHHILL', email: 'OWNER@example.test' })).toBe(true);
+    expect(await standing.isExempt({ userId: 'u9', email: 'OWNER@example.test' })).toBe(false);
+  });
+
   it('shuts out everyone at a suspended school but the platform owner', async () => {
     process.env.PLATFORM_OWNER_EMAILS = 'owner@example.test';
     answer({ status: 'suspended', origin: 'founder', on_trial: false });
     expect(await standing.isShutOut({ school: 'BIRCHHILL', email: 'staff@example.test' })).toBe(true);
-    expect(await standing.isShutOut({ school: 'BIRCHHILL', email: 'Owner@Example.test' })).toBe(false);
-    expect(await standing.isShutOut({ school: 'BIRCHHILL', email: 'owner@example.test', impersonator: { userId: 'u2' } })).toBe(true);
+    // A session's token names the account userId; a users row, user_id.
+    expect(await standing.isShutOut({ userId: 'u1', school: 'BIRCHHILL', email: 'Owner@Example.test' })).toBe(false);
+    expect(await standing.isShutOut({ user_id: 'u1', school: 'BIRCHHILL', email: 'Owner@Example.test' })).toBe(false);
+    expect(await standing.isShutOut({ userId: 'u1', school: 'BIRCHHILL', email: 'owner@example.test', impersonator: { userId: 'u2' } })).toBe(true);
     standing.refresh();
     answer({ status: 'active', origin: 'founder', on_trial: false });
     expect(await standing.isShutOut({ school: 'BIRCHHILL', email: 'staff@example.test' })).toBe(false);

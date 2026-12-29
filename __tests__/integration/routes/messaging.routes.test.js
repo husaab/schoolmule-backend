@@ -823,6 +823,21 @@ describe('Integration: Messaging routes', () => {
           expect(await accounts()).toBe(1);
         });
 
+        it("a guardian who can't have an account here uses none up", async () => {
+          process.env.SELF_SERVE_DAILY_INVITES = '0';
+          await onTrial();
+          await writeFirst();
+          await pool.query(
+            `INSERT INTO users (email, username, password, first_name, last_name, school, role, is_verified, is_verified_school)
+             VALUES ('Elsewhere@example.com', 'Else Where', 'hashed', 'Else', 'Where', 'PLAYGROUND', 'PARENT', true, true)`);
+          const setAddress = (email) => pool.query('UPDATE parent_students SET parent_email = $2 WHERE student_id = $1', [bilal, email]);
+          await setAddress('elsewhere@example.com');
+          process.env.SELF_SERVE_DAILY_INVITES = '1';
+          expect((await write()).body.data.invites).toEqual([expect.objectContaining({ status: 'skipped' })]);
+          await setAddress('hana@example.com');
+          expect((await write()).body.data.invites).toEqual([expect.objectContaining({ status: 'invited' })]);
+        });
+
         it('sending one again counts too: 429, and the link they have still works', async () => {
           process.env.SELF_SERVE_DAILY_INVITES = '1';
           await onTrial();

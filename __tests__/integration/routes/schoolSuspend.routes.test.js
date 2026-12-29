@@ -91,6 +91,20 @@ describe('Integration: suspending a school', () => {
     expect(is).toEqual(was);
   });
 
+  it("stops an account there that holds the owner's address in other capitals", async () => {
+    // Saved before the address was guarded; the owner's own account is older.
+    const twin = await addUser('Owner@Example.test', SUSPENDED);
+    await pool.query("UPDATE users SET created_at = NOW() + interval '1 minute' WHERE user_id = $1", [twin]);
+    const token = (await signIn('Owner@Example.test')).body.data.token;
+    await suspend(await tokenFor(OWNER));
+    expect(answerOf(await signIn('Owner@Example.test'))).toEqual({ status: 403, ...PAUSED });
+    expect(answerOf(await call('get', '/api/profile', token))).toEqual({ status: 403, ...PAUSED });
+    expect(answerOf(await call('get', '/api/auth/me', token))).toEqual({ status: 403, ...PAUSED });
+    // The owner's own account, at a school of its own that is suspended, still gets in.
+    await suspend(await tokenFor(OWNER), OTHER);
+    expect((await signIn(OWNER)).status).toBe(200);
+  });
+
   it('stops sessions that were already open, on their next request', async () => {
     const owner = await tokenFor(OWNER);
     const [admin, teacher, parent, other] = await Promise.all(

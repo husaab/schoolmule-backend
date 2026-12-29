@@ -11,7 +11,7 @@
 
 const db = require('../../config/database');
 const logger = require('../../logger');
-const { isPlatformOwner } = require('../../middleware/requirePlatformOwner');
+const { isPlatformOwnerAccount } = require('../../middleware/requirePlatformOwner');
 
 const TTL_MS = 30_000;
 const ORDINARY = Object.freeze({ status: 'active', origin: 'founder', onTrial: false });
@@ -60,10 +60,15 @@ const SCHOOL_SUSPENDED = Object.freeze({
 /** @param {string} code */
 const isSuspended = async (code) => (await standingOf(code)).status === 'suspended';
 
-/** The platform owner is never kept out of a suspended school. Someone previewing the site as them ("View as") is. */
-const isExempt = ({ email, impersonator }) => !impersonator && isPlatformOwner(email);
+/**
+ * The platform owner is never kept out of a suspended school. Someone previewing
+ * the site as them ("View as") is, and so is another account that holds their
+ * address in other capitals. `user` is a session's token or a users row.
+ */
+const isExempt = async ({ userId, user_id: rowId, email, impersonator }) =>
+  !impersonator && isPlatformOwnerAccount({ userId: userId ?? rowId, email });
 
-/** Is this person (a session's user) kept out because their school is suspended? */
-const isShutOut = async (user) => (await isSuspended(user.school)) && !isExempt(user);
+/** Is this person (a session's token or a users row) kept out because their school is suspended? */
+const isShutOut = async (user) => (await isSuspended(user.school)) && !(await isExempt(user));
 
 module.exports = { standingOf, refresh, isSuspended, isExempt, isShutOut, SCHOOL_SUSPENDED, ON_TRIAL, TTL_MS };
