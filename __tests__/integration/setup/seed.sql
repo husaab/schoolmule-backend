@@ -34,9 +34,53 @@ CREATE TABLE schools (
   signup_position        INTEGER,
   logo_path              TEXT,
   logo_email_path        TEXT,
+  origin                 TEXT NOT NULL DEFAULT 'founder' CONSTRAINT schools_origin_check CHECK (origin IN ('founder', 'self_serve')),  -- self_serve_signup_migration.sql
+  status                 TEXT NOT NULL DEFAULT 'active' CONSTRAINT schools_status_check CHECK (status IN ('active', 'suspended')),
+  suspended_at           TIMESTAMPTZ,
+  suspended_reason       TEXT,
+  trial_ends_at          TIMESTAMPTZ,
+  created_by_user_id     UUID,
+  size_band              TEXT CONSTRAINT schools_size_band_check CHECK (size_band IS NULL OR size_band IN ('under_50', '50_150', '150_300', 'over_300')),
+  grades_offered         TEXT[],
+  setup_dismissed_at     TIMESTAMPTZ,
+  signup_link_shared_at  TIMESTAMPTZ,
   created_at             TIMESTAMPTZ DEFAULT NOW(),
   last_updated_at        TIMESTAMPTZ DEFAULT NOW()
 );
+
+-- self_serve_signup_migration.sql
+CREATE TABLE school_signups (
+  signup_id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  email             TEXT NOT NULL,
+  full_name         TEXT NOT NULL,
+  method            TEXT NOT NULL CHECK (method IN ('code', 'google')),
+  google_sub        TEXT,
+  code_hash         TEXT,
+  code_expires_at   TIMESTAMPTZ,
+  code_attempts     INT NOT NULL DEFAULT 0,
+  code_sends        INT NOT NULL DEFAULT 0,
+  last_sent_at      TIMESTAMPTZ,
+  has_account       BOOLEAN NOT NULL DEFAULT FALSE,
+  verified_at       TIMESTAMPTZ,
+  completed_at      TIMESTAMPTZ,
+  school_code       TEXT,
+  ip                TEXT,
+  user_agent        TEXT,
+  terms_accepted_at TIMESTAMPTZ,
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX school_signups_email_idx ON school_signups (email, created_at);
+CREATE INDEX school_signups_ip_idx ON school_signups (ip, created_at);
+CREATE INDEX school_signups_created_idx ON school_signups (created_at);
+ALTER TABLE school_signups ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE school_email_daily (
+  school TEXT NOT NULL,
+  day    DATE NOT NULL,
+  sent   INT NOT NULL DEFAULT 0,
+  PRIMARY KEY (school, day)
+);
+ALTER TABLE school_email_daily ENABLE ROW LEVEL SECURITY;
 
 CREATE TABLE users (
   user_id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
