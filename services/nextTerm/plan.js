@@ -21,7 +21,8 @@ function byClass(rows) {
  * Pairs each class with its counterpart in the next term, one to one:
  * first the class it was copied into, then the same grade and subject. Two
  * sections share both, so the most students in common wins, then the same
- * lead teacher, then the same spelling.
+ * lead teacher, then the same spelling. A copy with another subject (renamed,
+ * or used as a template) is its counterpart only if nothing else is.
  * @returns {Map<string, object>} from class_id -> to class
  */
 function matchClasses(fromClasses, toClasses, studentsOf) {
@@ -33,10 +34,14 @@ function matchClasses(fromClasses, toClasses, studentsOf) {
   };
 
   const fromById = new Map(fromClasses.map((c) => [c.class_id, c]));
-  for (const to of toClasses) {
-    const from = fromById.get(to.copied_from_class_id);
-    if (from && from.grade === to.grade && !pairs.has(from.class_id)) pair(from, to);
-  }
+  const liveFirst = [...toClasses].sort((a, b) => Number(a.archived) - Number(b.archived));
+  const pairCopies = (fits) => {
+    for (const to of liveFirst) {
+      const from = fromById.get(to.copied_from_class_id);
+      if (from && fits(from, to) && !pairs.has(from.class_id) && !taken.has(to.class_id)) pair(from, to);
+    }
+  };
+  pairCopies((from, to) => groupKey(from) === groupKey(to));
 
   const candidates = [];
   const openTo = new Map();
@@ -64,11 +69,29 @@ function matchClasses(fromClasses, toClasses, studentsOf) {
   for (const { from, to } of candidates) {
     if (!pairs.has(from.class_id) && !taken.has(to.class_id)) pair(from, to);
   }
+  pairCopies((from, to) => from.grade === to.grade);
   return pairs;
 }
 
 const teacherOf = (c) => ({ teacherId: c.teacher_id ?? null, name: (c.teacher_name ?? '').trim() || 'No teacher' });
-const labelOf = (c) => ({ classId: c.class_id, grade: c.grade, subject: c.subject.trim() });
+
+/**
+ * How to name a class: its grade and subject, and for one of several sections
+ * of the same subject, what tells it apart (its teacher; how many students
+ * too, when the sections share the teacher).
+ */
+function labeller(classes, studentsOf) {
+  const sections = new Map();
+  for (const c of classes) if (!c.archived) sections.set(groupKey(c), [...(sections.get(groupKey(c)) ?? []), c]);
+  return (c) => {
+    const twins = (sections.get(groupKey(c)) ?? []).filter((t) => t.class_id !== c.class_id);
+    const { name } = teacherOf(c);
+    const size = studentsOf(c.class_id).size;
+    const section = !twins.length ? null
+      : twins.some((t) => teacherOf(t).name === name) ? `${name}, ${size} student${size === 1 ? '' : 's'}` : name;
+    return { classId: c.class_id, grade: c.grade, subject: c.subject.trim(), section };
+  };
+}
 
 /**
  * @param rows.classes          selectClasses rows (in_from says which term)
@@ -91,11 +114,13 @@ function buildPlan({ classes, rosters, coTeachers, assessmentCounts, marked }) {
   const hasMarks = new Set(marked.map((r) => `${r.class_id}|${r.student_id}`));
 
   const pairs = matchClasses(fromClasses, toClasses, studentsOf);
+  const fromLabel = labeller(fromClasses, studentsOf);
+  const toLabel = labeller(toClasses, studentsOf);
   const plan = {
     fromCount: fromClasses.filter((c) => !c.archived).length,
     toCount: toClasses.filter((c) => !c.archived).length,
     grades: [...new Set(fromClasses.filter((c) => !c.archived).map((c) => c.grade))],
-    newClasses: [], studentsToAdd: [], coTeachersToAdd: [], teacherChanges: [], extraStudents: [], onlyInNext: [],
+    newClasses: [], studentsToAdd: [], coTeachersToAdd: [], teacherChanges: [], extraStudents: [], movedStudents: [], onlyInNext: [],
     // Classes already there whose gradebook is empty while the earlier one isn't.
     emptyGradebooks: [],
   };
@@ -107,7 +132,7 @@ function buildPlan({ classes, rosters, coTeachers, assessmentCounts, marked }) {
     const helpers = coTeachersOf.get(from.class_id) ?? [];
     if (!to) {
       plan.newClasses.push({
-        ...labelOf(from), teacherName: teacherOf(from).name, studentCount: students.length,
+        ...fromLabel(from), teacherName: teacherOf(from).name, studentCount: students.length,
         hasAssessments: (assessments.get(from.class_id) ?? 0) > 0,
       });
       continue;
@@ -115,7 +140,7 @@ function buildPlan({ classes, rosters, coTeachers, assessmentCounts, marked }) {
     // Archived on purpose: it counts as there, and stays as it is.
     if (to.archived) continue;
 
-    const target = { ...labelOf(to), fromClassId: from.class_id };
+    const target = { ...toLabel(to), fromClassId: from.class_id };
     const inTo = studentsOf(to.class_id);
     for (const s of students) {
       if (!inTo.has(s.student_id)) plan.studentsToAdd.push({ ...target, studentId: s.student_id, studentName: s.name });
@@ -143,6 +168,15 @@ function buildPlan({ classes, rosters, coTeachers, assessmentCounts, marked }) {
     if ((assessments.get(from.class_id) ?? 0) > 0 && !assessments.get(to.class_id)) plan.emptyGradebooks.push(target);
   }
 
+  // In another section of the same subject next term: moved on purpose, so
+  // neither missing from the old section nor extra in the new one.
+  const placeKey = (s) => `${groupKey(s)}|${s.studentId}`;
+  const missing = new Set(plan.studentsToAdd.map(placeKey));
+  plan.movedStudents = plan.extraStudents.filter((s) => missing.has(placeKey(s)));
+  const moved = new Set(plan.movedStudents.map(placeKey));
+  plan.studentsToAdd = plan.studentsToAdd.filter((s) => !moved.has(placeKey(s)));
+  plan.extraStudents = plan.extraStudents.filter((s) => !moved.has(placeKey(s)));
+
   const paired = new Map([...pairs].map(([fromId, to]) => [to.class_id, fromId]));
   const archivedFrom = new Set(fromClasses.filter((c) => c.archived).map((c) => c.class_id));
   for (const to of toClasses) {
@@ -150,7 +184,7 @@ function buildPlan({ classes, rosters, coTeachers, assessmentCounts, marked }) {
     const fromId = paired.get(to.class_id);
     if (fromId && !archivedFrom.has(fromId)) continue;
     plan.onlyInNext.push({
-      ...labelOf(to), teacherName: teacherOf(to).name, studentCount: studentsOf(to.class_id).size, archivedBefore: Boolean(fromId),
+      ...toLabel(to), teacherName: teacherOf(to).name, studentCount: studentsOf(to.class_id).size, archivedBefore: Boolean(fromId),
     });
   }
   return plan;

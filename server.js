@@ -142,6 +142,8 @@ app.use("/api/payments/stripe/webhook", express.raw({ type: "application/json", 
 app.use("/api/registration/public", express.json({ limit: "1mb" }));
 // One action on the Media Library may name thousands of files by id.
 app.use("/api/media-library", express.json({ limit: "1mb" }));
+// Prepare next term names every student and class it was asked to add.
+app.use("/api/terms/next-term/apply", express.json({ limit: "2mb" }));
 const defaultJson = express.json();
 const jsonBodies = (req, res, next) => (req.path.startsWith("/api/report-templates") ? next() : defaultJson(req, res, next));
 app.use(jsonBodies);

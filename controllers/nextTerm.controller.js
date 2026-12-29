@@ -9,7 +9,7 @@ const nextTerm = require('../services/nextTerm');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isUuid = (v) => typeof v === 'string' && UUID_RE.test(v);
-const MAX_PICKS = 20000;
+const MAX_PICKS = 15000; // fits the 2 MB body server.js allows this route
 const failed = (res, code, message) => res.status(code).json({ status: 'failed', message });
 
 const preview = async (req, res) => {
@@ -18,7 +18,7 @@ const preview = async (req, res) => {
   if (!req.schoolYear?.schoolYearId) return failed(res, 400, 'No school year context for this request');
   try {
     const data = await nextTerm.preview({ school: req.user.school, schoolYearId: req.schoolYear.schoolYearId, toTermId });
-    if (data.reason === 'not_found') return failed(res, 404, 'Term not found');
+    if (data.reason === 'not_found') return failed(res, 404, "That term isn't in the school year you have selected.");
     return res.status(200).json({ status: 'success', data });
   } catch (error) {
     logger.error('Error previewing the next term:', error);

@@ -127,6 +127,32 @@ describe('prepare next term', () => {
     expect(await names(from)).toEqual(['Amal']);
   });
 
+  it('keeps a student whose work is only drafted or handed in, and leaves their statistics alone', async () => {
+    const from = await addClass(term1, '1', 'Math', T_A, ['Amal']);
+    const french = await addClass(term1, '1', 'French', T_A, ['Amal', 'Basim']);
+    const to = await addClass(term2, '1', 'Math', T_A, ['Amal', 'Basim', 'Celine', 'Dawud']);
+    const frenchNext = await addClass(term2, '1', 'French', T_A, ['Amal']);
+    const item = async (kind) => (await one(`INSERT INTO classwork_items (class_id, kind, title) VALUES ($1, $2, 'Work') RETURNING item_id`, [to, kind])).item_id;
+    await pool.query(`INSERT INTO classwork_submissions (item_id, student_id, draft_score) VALUES ($1, $2, 7)`, [await item('assignment'), kids.Basim]);
+    await pool.query(`INSERT INTO quiz_attempts (item_id, student_id) VALUES ($1, $2)`, [await item('quiz'), kids.Celine]);
+    // Amal's exclusion was lifted in Term 2; adding Basim must not bring it back.
+    for (const c of [french, from]) await pool.query(`INSERT INTO class_stats_exclusions (class_id, student_id) VALUES ($1, $2)`, [c, kids.Amal]);
+    const { plan } = (await preview()).body.data;
+    expect(Object.fromEntries(plan.extraStudents.map((s) => [s.studentName, s.hasMarks]))).toEqual({ Basim: true, Celine: true, Dawud: false });
+    const res = await apply({ students: [place(frenchNext, 'Basim')], removals: ['Basim', 'Celine', 'Dawud'].map((k) => place(to, k)) });
+    expect(res.body.data).toMatchObject({ studentsAdded: 1, studentsRemoved: 1 });
+    expect(await names(to)).toEqual(['Amal', 'Basim', 'Celine']);
+    expect((await one(`SELECT COUNT(*)::int AS n FROM class_stats_exclusions WHERE class_id = ANY($1)`, [[to, frenchNext]])).n).toBe(0);
+  });
+
+  it('reads a whole school of picks in one request', async () => {
+    const source = await addClass(term1, '1', 'Arabic', T_A, ['Amal']);
+    const students = Array.from({ length: 5000 }, () => place(source, 'Basim'));
+    const res = await apply({ newClassIds: [source], students });
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({ classesCreated: 1, studentsAdded: 0 });
+  });
+
   it('copies assessments without marks or dates into new classes and empty gradebooks only', async () => {
     const art = await addClass(term1, '1', 'Art', T_A, ['Amal']);
     const math = await addClass(term1, '1', 'Math', T_A, ['Amal']);

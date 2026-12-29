@@ -117,7 +117,7 @@ async function apply({ school, schoolYearId, userId, fromTermId, toTermId, choic
       await client.query(q.copyCommentBanks, [ids, userId]);
       await client.query(q.copyRosters, [ids]);
       await client.query(q.copyCoTeachers, [ids]);
-      await client.query(q.copyStatsExclusions, [ids, created.map((c) => c.copied_from_class_id), null]);
+      await client.query(q.copyStatsExclusions, [ids, created.map((c) => c.copied_from_class_id), ids.map(() => null)]);
     }
 
     const wantStudents = picked(choice.students, 'studentId');
@@ -125,7 +125,7 @@ async function apply({ school, schoolYearId, userId, fromTermId, toTermId, choic
     if (adds.length) {
       await client.query(q.addStudents, [adds.map((s) => s.classId), adds.map((s) => s.studentId)]);
       await client.query(q.copyStatsExclusions, [
-        adds.map((s) => s.classId), adds.map((s) => s.fromClassId), [...new Set(adds.map((s) => s.studentId))],
+        adds.map((s) => s.classId), adds.map((s) => s.fromClassId), adds.map((s) => s.studentId),
       ]);
     }
 

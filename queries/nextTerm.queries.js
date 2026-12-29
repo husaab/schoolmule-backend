@@ -55,12 +55,25 @@ const nextTermQueries = {
     SELECT class_id, COUNT(*)::int AS n FROM assessments WHERE class_id = ANY($1::uuid[]) GROUP BY class_id
   `,
 
-  // Students with a mark in a class. $1 class_ids
+  // Students with marks or work in a class: a mark, a drafted one, work handed
+  // in or a quiz begun. $1 class_ids
   selectMarked: `
-    SELECT DISTINCT a.class_id, sa.student_id
+    SELECT a.class_id, sa.student_id
       FROM assessments a
       JOIN student_assessments sa ON sa.assessment_id = a.assessment_id
      WHERE a.class_id = ANY($1::uuid[])
+    UNION
+    SELECT i.class_id, w.student_id
+      FROM classwork_items i
+      JOIN classwork_submissions w ON w.item_id = i.item_id
+     WHERE i.class_id = ANY($1::uuid[])
+       AND (w.draft_score IS NOT NULL OR w.draft_status IS NOT NULL OR w.feedback IS NOT NULL
+            OR w.first_turned_in_at IS NOT NULL OR w.turned_in_at IS NOT NULL OR w.text_answer IS NOT NULL)
+    UNION
+    SELECT i.class_id, qa.student_id
+      FROM classwork_items i
+      JOIN quiz_attempts qa ON qa.item_id = i.item_id
+     WHERE i.class_id = ANY($1::uuid[])
   `,
 
   // ── New classes ──
@@ -120,14 +133,14 @@ const nextTermQueries = {
   `,
 
   // Left out of the whole class's statistics before, left out now.
-  // $1 to class_ids, $2 from class_ids, in step; $3 student_ids (null: everyone in the class)
+  // $1 to class_ids, $2 from class_ids, $3 student_ids, in step (a null student: everyone in the class)
   copyStatsExclusions: `
     INSERT INTO class_stats_exclusions (class_id, student_id, assessment_id, note, created_by)
     SELECT p.to_id, e.student_id, NULL, e.note, e.created_by
-      FROM (SELECT DISTINCT * FROM unnest($1::uuid[], $2::uuid[]) AS x(to_id, from_id)) p
+      FROM unnest($1::uuid[], $2::uuid[], $3::uuid[]) AS p(to_id, from_id, student_id)
       JOIN class_stats_exclusions e ON e.class_id = p.from_id AND e.assessment_id IS NULL
+                                   AND (p.student_id IS NULL OR e.student_id = p.student_id)
       JOIN class_students cs ON cs.class_id = p.to_id AND cs.student_id = e.student_id
-     WHERE $3::uuid[] IS NULL OR e.student_id = ANY($3::uuid[])
     ON CONFLICT DO NOTHING
   `,
 

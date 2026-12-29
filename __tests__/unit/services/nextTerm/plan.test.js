@@ -29,6 +29,19 @@ describe('matchClasses', () => {
     expect(pairsOf([cls('a')], [later('b', { subject: 'Arabic Language', copied_from_class_id: 'a' })])).toEqual({ a: 'b' });
   });
 
+  it('a copy with another subject never takes the place of the real one', () => {
+    // Math was used as a template for Science; both terms have a Science, only one has Math.
+    const from = [cls('m', { subject: 'Math' }), cls('s', { subject: 'Science' })];
+    expect(pairsOf(from, [later('x', { subject: 'Science', copied_from_class_id: 'm' })])).toEqual({ s: 'x' });
+    const both = [later('x', { subject: 'Science', copied_from_class_id: 'm' }), later('y', { subject: 'Math' })];
+    expect(pairsOf(from, both)).toEqual({ s: 'x', m: 'y' });
+  });
+
+  it('a live copy wins over an archived one', () => {
+    const to = [later('old', { copied_from_class_id: 'a', archived: true }), later('new', { copied_from_class_id: 'a' })];
+    expect(pairsOf([cls('a')], to)).toEqual({ a: 'new' });
+  });
+
   it('without a link, two sections go by the students they share, then the teacher', () => {
     const from = [cls('5a'), cls('5b')];
     const to = [later('x'), later('y')];
@@ -54,8 +67,8 @@ describe('buildPlan', () => {
       assessmentCounts: [{ class_id: 'f1', n: 4 }, { class_id: 'f3', n: 2 }],
       marked: [{ class_id: 'n1', student_id: 9 }],
     });
-    expect(p.newClasses).toEqual([{ classId: 'f3', grade: '1', subject: 'Math', teacherName: 'Ms A', studentCount: 2, hasAssessments: true }]);
-    expect(p.studentsToAdd).toEqual([{ classId: 'n1', fromClassId: 'f1', grade: '1', subject: 'Arabic', studentId: 2, studentName: 'Student 2' }]);
+    expect(p.newClasses).toEqual([{ classId: 'f3', grade: '1', subject: 'Math', section: null, teacherName: 'Ms A', studentCount: 2, hasAssessments: true }]);
+    expect(p.studentsToAdd).toEqual([{ classId: 'n1', fromClassId: 'f1', grade: '1', subject: 'Arabic', section: null, studentId: 2, studentName: 'Student 2' }]);
     expect(p.extraStudents).toEqual([expect.objectContaining({ classId: 'n1', studentId: 9, hasMarks: true })]);
     expect(p.coTeachersToAdd).toEqual([expect.objectContaining({ classId: 'n1', teacherId: 't-h', teacherName: 'Mr Helper' })]);
     expect(p.teacherChanges).toEqual([expect.objectContaining({
@@ -87,6 +100,22 @@ describe('buildPlan', () => {
     const p = plan({ classes: [cls('f', { teacher_id: 't-gone', lead_teaches: false }), later('n'), later('x', { subject: 'Drama' })] });
     expect(p.teacherChanges).toEqual([]);
     expect(p.onlyInNext).toEqual([expect.objectContaining({ classId: 'x', archivedBefore: false })]);
+  });
+
+  it('leaves a student who changed sections where they are', () => {
+    const p = plan({
+      classes: [cls('a'), cls('b', { teacher_id: 't-b', teacher_name: 'Mr B' }),
+        later('a2', { copied_from_class_id: 'a' }), later('b2', { copied_from_class_id: 'b', teacher_id: 't-b', teacher_name: 'Mr B' })],
+      rosters: [...roster('a', 1, 2, 3), ...roster('b', 4), ...roster('a2', 1), ...roster('b2', 4, 2)],
+    });
+    expect(p.movedStudents).toEqual([expect.objectContaining({ classId: 'b2', studentId: 2, section: 'Mr B' })]);
+    expect(p.studentsToAdd).toEqual([expect.objectContaining({ classId: 'a2', studentId: 3, section: 'Ms A' })]);
+    expect(p.extraStudents).toEqual([]);
+  });
+
+  it('tells sections with one teacher apart by their size', () => {
+    const p = plan({ classes: [cls('a'), cls('b')], rosters: [...roster('a', 1, 2), ...roster('b', 3)] });
+    expect(p.newClasses.map((c) => c.section)).toEqual(['Ms A, 2 students', 'Ms A, 1 student']);
   });
 
   it('does not list the current lead as a missing co-teacher', () => {
