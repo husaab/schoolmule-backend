@@ -229,11 +229,12 @@ function inviteLink(token, conversationId) {
  * One reminder per invited guardian, three days after the invite, while the
  * account is still pending, carrying the messages waiting for them as they
  * read now. If every one has been taken back, nothing is left to remind them
- * of. Runs once per Toronto day from the worker tick.
+ * of. A held school's (services/email/sendingGate.js) are left for a later day.
+ * Runs once per Toronto day from the worker tick.
  * @returns the number of reminders sent
  */
 async function sendInviteReminders() {
-  const { rows } = await db.query(q.selectInviteReminderCandidates, []);
+  const { rows } = await db.query(q.selectInviteReminderCandidates, [await heldSchools(db)]);
   let sent = 0;
   for (const link of rows) {
     try {

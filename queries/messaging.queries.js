@@ -921,6 +921,7 @@ const messagingQueries = {
     UPDATE parent_students SET invited_at = NOW() WHERE parent_student_link_id = $1
   `,
   // One reminder, three days after the invite, while still pending.
+  // $1 schools whose email waits (services/email/sendingGate.js)
   selectInviteReminderCandidates: `
     SELECT ps.parent_student_link_id, ps.parent_id, ps.parent_name, ps.school, ps.invite_conversation_id,
            s.name AS student_name, u.email, u.first_name, c.title AS conversation_title,
@@ -933,6 +934,7 @@ const messagingQueries = {
     LEFT JOIN users t ON t.user_id = ps.invited_by
     LEFT JOIN conversations c ON c.conversation_id = ps.invite_conversation_id
     WHERE ps.invited_at IS NOT NULL AND ps.invited_at < NOW() - interval '3 days' AND ps.invite_reminded_at IS NULL
+      AND ps.school::text <> ALL($1::text[])
     LIMIT 50
   `,
   // $1 link_id

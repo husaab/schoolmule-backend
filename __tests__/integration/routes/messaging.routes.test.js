@@ -772,6 +772,81 @@ describe('Integration: Messaging routes', () => {
         expect(await notifier.sendInviteReminders()).toBe(0);
       });
 
+      it("isn't reminded while the school is suspended, and is once it's resumed", async () => {
+        const { setSchoolStatus } = require('../../../services/schools/schools');
+        const marked = async () => (await pool.query('SELECT invite_reminded_at IS NOT NULL AS marked FROM parent_students WHERE student_id = $1', [bilal])).rows[0].marked;
+        await writeFirst();
+        await fourDaysLater();
+        getResend().emails.send.mockClear();
+        await setSchoolStatus('ALHAADIACADEMY', { status: 'suspended' });
+        expect(await notifier.sendInviteReminders()).toBe(0);
+        expect(hanaMail()).toHaveLength(0);
+        expect(await marked()).toBe(false);
+
+        await setSchoolStatus('ALHAADIACADEMY', { status: 'active' });
+        expect(await notifier.sendInviteReminders()).toBe(1);
+        expect(hanaMail()).toHaveLength(1);
+        expect(await marked()).toBe(true);
+      });
+
+      describe('the daily limit on invites', () => {
+        const standing = require('../../../services/schools/standing');
+        const cap = process.env.SELF_SERVE_DAILY_INVITES;
+        const FULL = { status: 'failed', code: 'INVITES_FULL', message: "You've reached today's limit for invites. You can invite more people tomorrow." };
+        const onTrial = async () => {
+          await pool.query("UPDATE schools SET origin = 'self_serve', trial_ends_at = NOW() + interval '20 days' WHERE school_code = 'ALHAADIACADEMY'");
+          standing.refresh();
+        };
+        const accounts = async () => (await pool.query("SELECT count(*)::int AS n FROM users WHERE email = 'hana@example.com'")).rows[0].n;
+        const write = () => authenticatedRequest('post', `/api/messaging/conversations/${id}/messages`, asTeacher).field('body', 'One more thing.');
+        const resend = async () => {
+          const { rows: [link] } = await pool.query('SELECT parent_student_link_id FROM parent_students WHERE student_id = $1', [bilal]);
+          await pool.query("UPDATE parent_students SET invited_at = invited_at - interval '2 hours' WHERE student_id = $1", [bilal]);
+          return authenticatedRequest('post', `/api/messaging/conversations/invites/${link.parent_student_link_id}/resend`, asTeacher);
+        };
+        afterEach(() => { if (cap === undefined) delete process.env.SELF_SERVE_DAILY_INVITES; else process.env.SELF_SERVE_DAILY_INVITES = cap; });
+
+        it('past it, a self-made trial school\'s message still goes in the thread, but nobody new is invited; tomorrow they are', async () => {
+          process.env.SELF_SERVE_DAILY_INVITES = '0';
+          await onTrial();
+          await writeFirst();
+          expect(hanaMail()).toHaveLength(0);
+          expect(await accounts()).toBe(0);
+          const again = await write();
+          expect(again.status).toBe(201);
+          const { status, ...full } = FULL;
+          expect(again.body.data.invites).toEqual([{ linkId: expect.any(String), name: 'Hana Test', status, ...full }]);
+          expect((await pool.query('SELECT count(*)::int AS n FROM messages WHERE conversation_id = $1', [id])).rows[0].n).toBe(2);
+
+          process.env.SELF_SERVE_DAILY_INVITES = '1';
+          expect((await write()).body.data.invites).toEqual([expect.objectContaining({ name: 'Hana Test', status: 'invited' })]);
+          expect(await accounts()).toBe(1);
+        });
+
+        it('sending one again counts too: 429, and the link they have still works', async () => {
+          process.env.SELF_SERVE_DAILY_INVITES = '1';
+          await onTrial();
+          await writeFirst();
+          expect(hanaMail()).toHaveLength(1);
+          const tokens = async () => (await pool.query('SELECT token FROM password_reset_tokens')).rows;
+          const before = await tokens();
+          const res = await resend();
+          expect({ status: res.status, body: res.body }).toEqual({ status: 429, body: FULL });
+          expect(hanaMail()).toHaveLength(1);
+          expect(await tokens()).toEqual(before);
+          await pool.query('UPDATE school_email_daily SET day = day - 1');
+          expect((await resend()).status).toBe(200);
+        });
+
+        it('is not there for a founder school', async () => {
+          process.env.SELF_SERVE_DAILY_INVITES = '0';
+          await writeFirst();
+          expect(hanaMail()).toHaveLength(1);
+          expect((await resend()).status).toBe(200);
+          expect((await pool.query('SELECT 1 FROM school_email_daily')).rows).toHaveLength(0);
+        });
+      });
+
       it('gets no reminder when the teacher left their words out of the invite', async () => {
         await writeFirst('false');
         await fourDaysLater();

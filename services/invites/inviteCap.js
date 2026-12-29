@@ -2,7 +2,8 @@
 //
 // How many people a self-made school on a trial may invite in a Toronto day
 // (SELF_SERVE_DAILY_INVITES): an invitation is an email to any address someone
-// types, in the school's name. Every other school is neither limited nor counted.
+// types, in the school's name. The Users page and the guardians a message
+// invites count together. Every other school is neither limited nor counted.
 
 const db = require('../../config/database');
 const { standingOf } = require('../schools/standing');
