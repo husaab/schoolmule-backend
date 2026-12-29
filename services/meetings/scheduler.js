@@ -23,6 +23,7 @@ const logger = require('../../logger');
 const q = require('../../queries/meetings.queries');
 const mq = require('../../queries/messaging.queries');
 const adminUserQueries = require('../../queries/adminUser.queries');
+const { addressTaken } = require('../account/addressTaken');
 const outbox = require('../email/outbox');
 const S = require('./state');
 const T = require('./time');
@@ -64,7 +65,9 @@ async function ensureGuardianAccounts(client, state, people) {
           if (!existing.is_archived && String(existing.role) !== 'STUDENT') {
             await client.query(mq.linkGuardianToUser, [g.linkId, existing.user_id, null, null, false, g.email]);
           }
-        } else {
+        } else if (!(await addressTaken(g.email, {}, client))) {
+          // Not an address another school's account or a platform owner has:
+          // that contact stays on file, with no account and no invitation.
           const name = g.name || g.email.split('@')[0];
           const [firstName, ...rest] = name.split(/\s+/);
           const { rows: [created] } = await client.query(adminUserQueries.insertInvitedUser, [

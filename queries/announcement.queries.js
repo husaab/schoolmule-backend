@@ -403,6 +403,8 @@ const announcementQueries = {
         WHERE sal.user_id = j.recipient_id AND ${IN_AUDIENCE('s')} LIMIT 1) AS student_first_name,
       COALESCE(u.first_name, split_part(pl.name, ' ', 1)) AS recipient_first_name,
       u.is_archived AS recipient_archived,
+      -- An invite's button sets the account's password: it may only go to the address the account has now.
+      (j.kind = 'invite' AND LOWER(TRIM(u.email)) IS DISTINCT FROM LOWER(TRIM(j.recipient_email))) AS address_changed,
       (SELECT COUNT(*) FROM announcement_attachments x WHERE x.announcement_id = a.announcement_id)::int AS attachment_count,
       (SELECT ARRAY_AGG(DISTINCT s.name ORDER BY s.name) FROM students s
          CROSS JOIN LATERAL (${GUARDIAN_EMAILS('s')}) ge

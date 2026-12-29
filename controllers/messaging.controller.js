@@ -36,6 +36,7 @@ const { getSchoolName } = require('../utils/schoolUtils');
 const { getGuardianInviteEmailHTML } = require('../templates/emailTemplate');
 const { accessRowToConversation } = require('../middleware/requireConversationAccess');
 const { photoUrlsFor } = require('../services/profile/photos');
+const { addressTaken } = require('../services/account/addressTaken');
 const replyReminders = require('../services/replyReminders');
 const { isEffectivelyModified } = require('../utils/modifiedMark');
 
@@ -265,6 +266,12 @@ async function inviteUnlinkedGuardians(conv, user, { invite, includePreview, bod
         }
         // The tick box is about people with no account; those with one were linked above.
         if (invite === false) continue;
+        // An account at another school has this address (in any spelling), or
+        // it is a platform owner's: the contact stays on file, with no account.
+        if (await addressTaken(email)) {
+          skip();
+          continue;
+        }
         const [firstName, ...rest] = name.split(/\s+/);
         const lastName = rest.join(' ') || '';
         const { rows: created } = await db.query(adminUserQueries.insertInvitedUser, [email, name, firstName, lastName, conv.school, 'PARENT', null, null]);
@@ -963,7 +970,9 @@ const resendInvite = async (req, res) => {
     const { rows: tok } = await db.query(adminUserQueries.createInviteToken, [link.parent_id]);
     await sendGuardianInvite({
       school: user.school,
-      to: link.parent_email,
+      // The account's own address, never the one typed on the guardian row:
+      // whoever gets this link sets the account's password.
+      to: link.account_email,
       recipientFirstName: link.first_name || link.parent_name,
       teacherName: user.username,
       studentName: link.student_name,

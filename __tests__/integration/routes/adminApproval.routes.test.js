@@ -214,6 +214,14 @@ describe('Integration: Admin Approvals Routes', () => {
       expect(mockSend).not.toHaveBeenCalled();
     });
 
+    it('never turns a student login into staff, whatever state its row is in', async () => {
+      await pool.query("UPDATE users SET role = 'STUDENT' WHERE user_id = $1", [PENDING_TEACHER_ID]);
+      const res = await authenticatedRequest('post', `/api/admin/approvals/${PENDING_TEACHER_ID}/approve`).send({ role: 'TEACHER', sendEmail: false });
+      expect(res.status).toBe(404);
+      const row = await userRow(pool, PENDING_TEACHER_ID);
+      expect(row).toMatchObject({ role: 'STUDENT', is_verified_school: false });
+    });
+
     it('refuses children for a teacher and refuses ADMIN', async () => {
       const kid = await insertStudent(pool, { name: 'Kid', yearId });
       const withKids = await authenticatedRequest('post', `/api/admin/approvals/${PENDING_TEACHER_ID}/approve`).send({

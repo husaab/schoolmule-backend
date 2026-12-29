@@ -329,7 +329,8 @@ async function processAnnouncementJob(job) {
     : ctx.deleted_at ? 'announcement removed'
       : ctx.recipient_archived ? 'recipient archived'
         : !ctx.recipient_email ? 'no recipient'
-          : outOfAudience;
+          : ctx.address_changed ? 'address changed'
+            : outOfAudience;
   if (skip) {
     await db.query(aq.finishAnnouncementJob, [job.job_id, 'skipped', skip]);
     return 'skipped';
