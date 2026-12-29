@@ -11,6 +11,9 @@ const ROLE_VALUES = Object.freeze(['TEACHER', 'ADMIN']);
 /** Lower case, no accents, no odd spaces: "  Prénom " -> "prenom". */
 const plain = (text) => String(text ?? '').normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '').toLowerCase().replace(/\s+/g, ' ').trim();
 
+/** A name as it is compared: no capitals, accents or punctuation, in any script. "O'Test-Sample, José" -> "o test sample jose" */
+const nameKey = (name) => plain(name).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
 const NUMBER_WORDS = Object.freeze({
   one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12,
   first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: 6, seventh: 7, eighth: 8, ninth: 9, tenth: 10, eleventh: 11, twelfth: 12,
@@ -108,4 +111,4 @@ function readPersonName(raw) {
   return at < 0 ? { firstName: text, lastName: '', name: text } : { firstName: text.slice(0, at), lastName: text.slice(at + 1), name: text };
 }
 
-module.exports = { ROLE_VALUES, READERS, ALLOWED, plain, readGrade, readGender, readRole, readPersonName };
+module.exports = { ROLE_VALUES, READERS, ALLOWED, plain, nameKey, readGrade, readGender, readRole, readPersonName };

@@ -4,9 +4,8 @@
 // school wrote beside a class or a student. Pure. It answers only when exactly
 // one person fits; two Khalils and no first name is nobody.
 
-const { normalizeName } = require('../import/matching');
 const { flat } = require('./profile');
-const { readPersonName } = require('./values');
+const { readPersonName, nameKey } = require('./values');
 
 const HONORIFIC = /^(?:mr|mrs|ms|miss|mme|mlle|mx|dr|prof|sr|br|sister|brother|imam|sheikh|shaykh|ustadh\w*|ustaz\w*)\.?\s+|^m\.\s*/i;
 // What an account may carry (users.honorific).
@@ -24,7 +23,7 @@ function splitHonorific(raw) {
  * @returns {{ find(raw: string): object|null, alias(name: string, person: object): void }}
  */
 function staffIndex(people) {
-  const entries = people.map((person) => ({ person, first: normalizeName(person.first), last: normalizeName(person.last), full: normalizeName(`${person.first} ${person.last}`) }));
+  const entries = people.map((person) => ({ person, first: nameKey(person.first), last: nameKey(person.last), full: nameKey(`${person.first} ${person.last}`) }));
   const only = (fits) => {
     const found = new Set(entries.filter(fits).map((e) => e.person));
     return found.size === 1 ? [...found][0] : null;
@@ -33,7 +32,7 @@ function staffIndex(people) {
   const find = (raw) => {
     const typed = flat(raw);
     if (typed.includes('@')) return only((e) => e.person.email?.toLowerCase() === typed.toLowerCase());
-    const name = normalizeName(readPersonName(splitHonorific(typed).rest).name);
+    const name = nameKey(readPersonName(splitHonorific(typed).rest).name);
     if (!name) return null;
     const words = name.split(' ');
     const sorted = [...words].sort().join(' ');
@@ -47,7 +46,7 @@ function staffIndex(people) {
       ?? (words.length > 1 && firstWord.length > 1 ? only((e) => e.full.split(' ')[0] === firstWord && e.full.split(' ').pop() === lastWord) : null);
   };
   /** The same person under the name another list used. */
-  const alias = (name, person) => { entries.push({ person, first: '', last: '', full: normalizeName(name) }); };
+  const alias = (name, person) => { entries.push({ person, first: '', last: '', full: nameKey(name) }); };
   return { find, alias };
 }
 

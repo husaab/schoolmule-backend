@@ -52,7 +52,7 @@ const sheet = (kind, text, valueMaps) => {
   return { sheetId: `s${n}`, kind, rows, headerRow, rowCount, columns: mapped.columns, mapping: mapped.mapping, valueMaps: valueMaps || mapped.valueMaps };
 };
 const TERM = { term_id: 't1', name: 'Term 1' };
-const plan = (sheets, more = {}) => planImport({ sheets, students: [], people: [], classes: [], holders: new Map(), term: TERM, now: new Date('2026-12-29T12:00:00Z'), ...more });
+const plan = (sheets, more = {}) => planImport({ sheets, students: [], people: [], classes: [], holders: new Map(), blockedEmails: new Map(), term: TERM, now: new Date('2026-12-29T12:00:00Z'), ...more });
 const codes = (p) => p.problems.map((x) => [x.row, x.code, x.field, x.rowComesIn]);
 
 describe('students', () => {
@@ -93,28 +93,104 @@ Quiet, Sara|5|n/a|none|-|n/a||TBD||`)], { people: [{ id: 'a', first: 'Amina', la
   it('already here: the same name and grade, however it is written, in any script', () => {
     const here = [
       { student_id: '1', name: 'Amina  TEST', grade: '4' }, { student_id: '2', name: 'José Test', grade: '5' }, { student_id: '3', name: 'مريم اختبار', grade: '1' }, { student_id: '4', name: 'Sara Test', grade: '2' },
+      { student_id: '5', name: 'Sara مريم', grade: '6' },
     ];
-    const p = plan([sheet('students', 'Student Name|Grade\nAmina Test|4\nJose Test|5\nمريم اختبار|1\nSara Test|3\nعلي اختبار|1')], { students: here });
-    expect(p.students.already.map((s) => s.studentId)).toEqual(['1', '2', '3']);
-    expect(p.students.create.map((s) => s.values.name)).toEqual(['Sara Test', 'علي اختبار']);
-    expect(p.counts.students).toEqual({ create: 2, already: 3, problems: 0 });
+    const p = plan([sheet('students', 'Student Name|Grade\nAmina Test|4\nJose Test|5\nمريم اختبار|1\nSara Test|3\nعلي اختبار|1\nSara علي|6\nSara مريم|6')], { students: here });
+    expect(p.students.already.map((s) => s.studentId)).toEqual(['1', '2', '3', '5']);
+    expect(p.students.create.map((s) => s.values.name)).toEqual(['Sara Test', 'علي اختبار', 'Sara علي']); // the whole name counts, not its Latin half
+    expect(p.counts.students).toEqual({ create: 3, already: 4, problems: 0 });
   });
 
   it('the same child twice in the lists comes in once; two children who share a name both do', () => {
-    const p = plan([sheet('students', 'Student Name|Grade|DOB|OEN\nAmina Test|4|2016-05-01|\nAmina Test|4||\nOmar Test|4|2016-05-01|\nOmar Test|4|2016-09-09|\nZayd Test|4||111\nZayd Test|4||222'), sheet('students', 'Student Name|Grade\nAmina Test|Grade 4')]);
+    const p = plan([sheet('students', 'Student Name|Grade|DOB|OEN\nAmina Test|4|2016-05-01|\nAmina Test|4||\nOmar Test|4|2016-05-01|\nOmar Test|4|2016-09-09|\nZayd Test|4||111 111 118\nZayd Test|4||222222226\nTest, Zayd H.|4||111-111-118'), sheet('students', 'Student Name|Grade\nAmina Test|Grade 4')]);
     expect(p.students.create.map((s) => s.values.name)).toEqual(['Amina Test', 'Omar Test', 'Omar Test', 'Zayd Test', 'Zayd Test']);
-    expect(codes(p)).toEqual([[3, 'DUPLICATE_IN_FILE', 'name', false], [2, 'DUPLICATE_IN_FILE', 'name', false]]);
+    expect(codes(p)).toEqual([[3, 'DUPLICATE_IN_FILE', 'name', false], [8, 'DUPLICATE_IN_FILE', 'name', false], [2, 'DUPLICATE_IN_FILE', 'name', false]]);
   });
 
-  it('a student who is here twice is already here, and which one is meant is settled by OEN or birth date', () => {
-    const here = [{ student_id: '1', name: 'Omar Test', grade: '4', oen: '1' }, { student_id: '2', name: 'Omar Test', grade: '4', oen: '2' }];
-    const p = plan([sheet('students', 'Student Name|Grade|OEN\nOmar Test|4|2\nOmar Test|4|')], { students: here });
-    expect(p.students.already.map((s) => s.studentId)).toEqual(['2', null]);
+  describe('is it the same child?', () => {
+    const one = (more = {}) => [{ student_id: '1', name: 'Child Test', grade: '4', oen: '111111111', date_of_birth: '2016-01-01', ...more }];
+    const list = (...lines) => [sheet('students', ['Student Name|Grade|OEN|DOB|Mother Email|Medical Notes', ...lines].join('\n'))];
+
+    it('not when the OEN or the birth date says otherwise: a new student, said out loud, and nothing filled in', () => {
+      for (const row of ['Child Test|4|222222222|2016-09-09|other@example.test|Peanuts', 'Child Test|4||2016-09-09|other@example.test|Peanuts', 'Child Test|4|222222222|2016-01-01|other@example.test|Peanuts']) {
+        const p = plan(list(row), { students: one() });
+        expect(p.counts.students).toEqual({ create: 1, already: 0, problems: 0 });
+        expect(codes(p)).toEqual([[2, 'POSSIBLE_DUPLICATE', 'name', true]]);
+        expect(p.fills).toEqual([]);
+      }
+    });
+
+    it('yes when the OEN is the same, whatever the name and the grade say', () => {
+      for (const row of ['Test Child|4|111111111|||', 'Somebody Else|7|111-111-111|2010-01-01||']) {
+        const p = plan(list(row), { students: one() });
+        expect([p.counts.students, p.students.already[0].studentId]).toEqual([{ create: 0, already: 1, problems: 0 }, '1']);
+      }
+    });
+
+    it('but an OEN alone fills nothing in: it may be a brother\'s, pasted on the next line', () => {
+      const told = (row, more) => { const p = plan(list(row), { students: one(more) }); return [p.fills.length, codes(p)]; };
+      const said = [0, [[2, 'OEN_OF_ANOTHER', 'oen', true]]];
+      expect(told('Brother Test|4|111111111|2018-01-01|m@example.test|Peanuts')).toEqual(said);
+      expect(told('Child Test|4|111111111|2018-01-01|m@example.test|Peanuts')).toEqual(said);
+      expect(told('Brother Test|4|111111111||m@example.test|Peanuts', { date_of_birth: null })).toEqual(said);
+      expect(told('Test, Child A.|4|111111111||m@example.test|Peanuts')).toEqual([1, []]);
+      expect(told('Kid Test|5|111111111|2016-01-01|m@example.test|Peanuts')).toEqual([1, []]);
+    });
+
+    it('yes when nothing says otherwise', () => {
+      expect(plan(list('Child Test|4||||'), { students: one() }).students.already[0].studentId).toBe('1');
+      expect(plan(list('Child Test|4|n/a|soon||'), { students: one({ oen: null, date_of_birth: null }) }).students.already[0].studentId).toBe('1');
+    });
+
+    it('several rows for one student: the one that agrees is theirs, the others are not', () => {
+      const p = plan(list('Child Test|4|||first@example.test|', 'Child Test|4||2016-01-01|right@example.test|', 'Child Test|4||2016-09-09|third@example.test|'), { students: one() });
+      expect(p.students.already.map((s) => [s.row, s.studentId])).toEqual([[3, '1']]);
+      expect(codes(p)).toEqual([[2, 'DUPLICATE_IN_FILE', 'name', false], [4, 'POSSIBLE_DUPLICATE', 'name', true]]);
+      expect(p.fills).toEqual([{ sheetId: expect.any(String), row: 3, name: 'Child Test', fields: ['motherEmail'] }]);
+      expect(p.students.create.map((s) => s.row)).toEqual([4]);
+    });
+
+    it('two different children in the file and one here we know nothing of: neither fills them in', () => {
+      const p = plan(list('Child Test|4||2016-01-01|a@example.test|', 'Child Test|4||2016-09-09|b@example.test|'), { students: one({ oen: null, date_of_birth: null }) });
+      expect(p.counts.students).toEqual({ create: 1, already: 1, problems: 0 });
+      expect(codes(p)).toEqual([[3, 'POSSIBLE_DUPLICATE', 'name', true]]);
+      expect(p.fills).toEqual([]);
+    });
+
+    it('two here with one name: the OEN or birth date picks one, or nobody is filled in', () => {
+      const here = [...one({ date_of_birth: null }), { student_id: '2', name: 'Child Test', grade: '4', oen: '222222222', date_of_birth: null }];
+      const p = plan(list('Child Test|4|222222222||b@example.test|', 'Child Test|4|||c@example.test|'), { students: here });
+      expect(p.students.already.map((s) => s.studentId)).toEqual(['2', null]);
+      expect(p.fills.map((f) => f.row)).toEqual([2]);
+    });
+  });
+
+  describe('what would be filled in', () => {
+    const here = [{ student_id: '1', name: 'Child Test', grade: '4', mother_name: 'Kept Name', mother_email: '', father_name: null }];
+    const list = sheet('students', 'Student Name|Grade|Mother Name|Mother Email|Mother Phone|Father Name|DOB|Student Email\nChild Test|4|New Name|m@example.test|55|Sami Test|someday|child@example.test');
+    it('is said before it happens, field by field, and what cannot be read is said for these rows too', () => {
+      const p = plan([list], { students: here });
+      expect(p.fills).toEqual([{ sheetId: list.sheetId, row: 2, name: 'Child Test', fields: ['studentEmail', 'motherEmail', 'fatherName'] }]);
+      expect(codes(p)).toEqual([[2, 'BAD_DATE', 'dateOfBirth', true], [2, 'BAD_PHONE', 'motherPhone', true]]);
+    });
+    it("leaves out a student's address the student form would refuse", () => {
+      const p = plan([list], { students: here, blockedEmails: new Map([['1', 'Already used by another SchoolMule account.']]) });
+      expect(p.fills[0].fields).toEqual(['motherEmail', 'fatherName']);
+      expect(p.problems.find((x) => x.code === 'STUDENT_EMAIL_NOT_ALLOWED')).toMatchObject({ row: 2, field: 'studentEmail', rowComesIn: true, message: 'Already used by another SchoolMule account.' });
+      const parents = sheet('students', 'Student Name|Grade|Mother Email|Student Email\nChild Test|4|m@example.test|M@example.test');
+      expect(plan([parents], { students: here }).fills[0].fields).toEqual(['motherEmail']);
+    });
+  });
+
+  it('a gender we cannot read is said, and left blank', () => {
+    const p = plan([sheet('students', 'Student Name|Grade|Gender\nAmina Test|4|Fe male\nYusuf Test|4|M\nSara Test|4|n/a')]);
+    expect(codes(p)).toEqual([[2, 'GENDER_NOT_READ', 'gender', true]]);
+    expect(p.students.create.map((s) => s.values.gender)).toEqual([undefined, 'male', undefined]);
   });
 });
 
 describe('staff', () => {
-  const holders = new Map([['here@example.test', { school: 'MINE', userId: 'u1' }], ['away@example.test', { school: null }], ['owner@example.test', { owner: true }]]);
+  const holders = new Map([['here@example.test', { userId: 'u1' }], ['away@example.test', {}], ['owner@example.test', { owner: true }]]);
   const list = sheet('staff', `Name|Email|Position|Job Title
 Ms. Amina Test|Amina@Example.test|Homeroom Teacher|Grade 4
 Yusuf Test|yusuf@example.test|Principal|Principal
@@ -144,6 +220,22 @@ Amina Again|amina@example.test|Teacher|`);
 
   it('names everyone who would become an administrator', () => {
     expect(plan([list], { holders }).admins).toEqual([{ sheetId: list.sheetId, row: 3, name: 'Yusuf Test', email: 'yusuf@example.test' }]);
+  });
+
+  it('someone here as a parent, or waiting, or archived, is said and left out', () => {
+    const p = plan([sheet('staff', 'Name|Email|Role\nHana Test|h@example.test|Teacher')], { holders: new Map([['h@example.test', { otherRole: true }]]) });
+    expect(codes(p)).toEqual([[2, 'ALREADY_AS_OTHER_ROLE', 'email', false]]);
+    expect(p.counts.staff).toEqual({ create: 0, already: 0, problems: 1 });
+  });
+
+  it('a job title with no role beside it is read for the role, and kept', () => {
+    const titled = sheet('staff', 'Name|Email|Job Title\nYusuf Test|y@example.test|Principal\nSara Test|s@example.test|Grade 4 Teacher\nDina Test|d@example.test|Bookkeeper\nOmar Test|o@example.test|');
+    for (const mapping of [{ 0: 'fullName', 1: 'email', 2: 'title' }, { 0: 'fullName', 1: 'email', 2: 'role' }]) {
+      const p = plan([{ ...titled, mapping }]);
+      expect(p.staff.create.map((x) => [x.first, x.role, x.title])).toEqual([['Yusuf', 'ADMIN', 'Principal'], ['Sara', 'TEACHER', mapping[2] === 'title' ? 'Grade 4 Teacher' : null], ['Omar', 'TEACHER', null]]);
+      expect(p.admins.map((x) => x.name)).toEqual(['Yusuf Test']);
+      expect(p.problems.map((x) => [x.row, x.code, x.field, x.value, x.rowComesIn])).toEqual([[4, 'ROLE_NOT_READ', mapping[2], 'Bookkeeper', false]]);
+    }
   });
 
   it('an unread role is settled by the admin, never by us', () => {
@@ -184,8 +276,49 @@ math|Gr. 4||Amina Haddad`), staff], { people });
 
   it('a staff row for someone who is here already still names them for the classes', () => {
     const staff = sheet('staff', 'Name|Email|Role\nMina H. Test|a@example.test|Teacher');
-    const p = plan([sheet('classes', 'Subject|Grade|Teacher\nMath|4|Mina H. Test'), staff], { people, holders: new Map([['a@example.test', { school: 'MINE', userId: 'a' }]]) });
+    const p = plan([sheet('classes', 'Subject|Grade|Teacher\nMath|4|Mina H. Test'), staff], { people, holders: new Map([['a@example.test', { userId: 'a' }]]) });
     expect(p.classes.create.map((c) => c.teacher.id)).toEqual(['a']);
+  });
+});
+
+describe('which classes the new students join', () => {
+  const people = [{ id: 'a', first: 'Amina', last: 'Haddad', email: 'a@example.test' }];
+  const classes = [
+    { class_id: 'c1', subject: 'Math 4A', grade: '4', teacher_id: 'z' }, { class_id: 'c2', subject: 'Math B', grade: '4', teacher_id: 'z' }, { class_id: 'c3', subject: 'Visual Arts', grade: '4', teacher_id: 'z' }, { class_id: 'c4', subject: 'Math', grade: '5', teacher_id: 'z' },
+  ];
+  const kids = sheet('students', 'Student Name|Grade\nAmina Test|4A\nYusuf Test|4B\nSara Test|4\nZayd Test|5A\nHana Test|6');
+  const joined = (p) => Object.fromEntries(p.enrol.existing.map((e) => [e.classId, e.newStudents.map((i) => p.students.create[i].values.name.split(' ')[0])]));
+
+  it('those of their grade in the current term, and of their own section where classes have one', () => {
+    const p = plan([kids], { classes });
+    expect(joined(p)).toEqual({ c1: ['Amina', 'Sara'], c2: ['Yusuf', 'Sara'], c3: ['Amina', 'Yusuf', 'Sara'], c4: ['Zayd'] });
+    expect(p.enrolSummary).toBe('New students join up to 3 classes each in Term 1; 1 of 5 has none to join yet.');
+  });
+
+  it('a class made in the same drop takes them the same way, and those who are here already', () => {
+    const here = [{ student_id: 's1', name: 'Here Listed', grade: '4' }, { student_id: 's2', name: 'Here Unlisted', grade: '4' }];
+    const more = sheet('students', 'Student Name|Grade\nHere Listed|4A\nAmina Test|4A\nYusuf Test|4B');
+    const p = plan([more, sheet('classes', 'Subject|Grade|Teacher\nMath|4A|Ms. Haddad\nMath|4B|Ms. Haddad\nArt|4|Ms. Haddad')], { students: here, people });
+    expect(p.classes.create.map((c) => [c.subject, c.newStudents.map((i) => p.students.create[i].values.name.split(' ')[0]), c.studentIds])).toEqual([
+      ['Math A', ['Amina'], ['s1']], ['Math B', ['Yusuf'], []], ['Art', ['Amina', 'Yusuf'], ['s1', 's2']],
+    ]);
+    expect(p.enrolSummary).toBe('New students join 2 classes each in Term 1.');
+  });
+
+  it("a class's section is read wherever its name says it, and nothing else is", () => {
+    const named = (...subjects) => subjects.map((subject, i) => ({ class_id: `c${i}`, subject, grade: '4', teacher_id: 'z' }));
+    const all = named('4A Math', 'Gr. 4-B Math', 'Quran (4A)', 'Math Blue', 'French Grade 4 B', 'Phys Ed', 'Islamic Studies', 'Room 14A Art');
+    const inThem = (grade) => plan([sheet('students', `Student Name|Grade\nAmina Test|${grade}`)], { classes: all }).enrol.existing.map((e) => Number(e.classId.slice(1)));
+    expect(inThem('4A')).toEqual([0, 2, 3, 5, 6, 7]);
+    expect(inThem('4B')).toEqual([1, 3, 4, 5, 6, 7]);
+    expect(inThem('Grade 4 Blue')).toEqual([3, 5, 6, 7]);
+    expect(inThem('4')).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  it('says so when there is nothing to join, and nothing when nobody is new', () => {
+    expect(plan([kids]).enrolSummary).toBe('There are no classes for the new students to join yet.');
+    expect(plan([kids], { classes, term: null }).enrolSummary).toBe('There are no classes for the new students to join yet.');
+    expect(plan([sheet('students', 'Student Name|Grade\n|')]).enrolSummary).toBe(null);
   });
 });
 
