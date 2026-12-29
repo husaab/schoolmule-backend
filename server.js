@@ -75,6 +75,7 @@ const observeAlertsRoutes = require("./routes/observeAlerts.routes");
 const observeSchoolsRoutes = require("./routes/observeSchools.routes");
 const schoolSignupRoutes = require("./routes/schoolSignup.routes");
 const publicSchoolsRoutes = require("./routes/publicSchools.routes");
+const schoolSetupRoutes = require("./routes/schoolSetup.routes");
 const alertRequestCounter = require("./middleware/alertRequestCounter");
 const observeClientEventsRoutes = require("./routes/observeClientEvents.routes");
 const healthRoutes = require("./routes/health.routes");
@@ -163,7 +164,7 @@ app.use("/api/health", healthRoutes);
 app.use("/api/auth", authRoutes);
 app.use("/api/email", emailRoutes);
 app.use("/api/registration/public", registrationPublicRoutes);
-// The /signup directory: no sign-in, listed schools' names and logos only.
+// The /signup directory and finding one school by link or search: no sign-in, names and logos only.
 app.use("/api/public/schools", publicSchoolsRoutes);
 // Starting a school on /start: no sign-in until the school exists. Open only
 // where SELF_SERVE_SIGNUP=on.
@@ -210,6 +211,9 @@ app.use("/api/school-years", schoolYearRoutes); // year mgmt itself needs no yea
 // and school.controller.js is not school-year-scoped (no req.schoolYear
 // usage) — same rationale as /api/school-years above.
 app.use("/api/schools", schoolRoutes);
+// Setting up a school (Get started, its logo, its sign-up page) is about the
+// school itself, not one of its years.
+app.use("/api/school-setup", schoolSetupRoutes);
 // AI usage is counted per person and school, not per school year, and the
 // web server reports it without a year header: no year context needed.
 app.use("/api/ai-usage", aiUsageRoutes);
