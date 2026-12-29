@@ -81,9 +81,9 @@ const say = ({ students, staff, classes }) => `${students} students, ${staff} st
 // POST /batches/:id/check
 const check = answer('check these lists', (req) => checkBatch(req.user.school, req.params.id));
 
-// POST /batches/:id/apply { fillBlanks? }
+// POST /batches/:id/apply { checkToken, fillBlanks? }
 const apply = answer('bring these lists in', async (req) => {
-  const out = await applyBatch({ school: req.user.school, batchId: req.params.id, fillBlanks: req.body?.fillBlanks === true });
+  const out = await applyBatch({ school: req.user.school, batchId: req.params.id, checkToken: req.body?.checkToken, fillBlanks: req.body?.fillBlanks === true });
   const { students, staff, classes } = out.counts;
   await record(req, 'list_import.apply', `Lists brought in: ${say({ students: students.created, staff: staff.created, classes: classes.created })}; blanks filled in on ${students.filled}`);
   return out;
@@ -95,7 +95,7 @@ const invite = answer('send the invitations', (req) => sendBatchInvites({ school
 // POST /batches/:id/undo
 const undo = answer('undo this import', async (req) => {
   const out = await undoBatch({ school: req.user.school, batchId: req.params.id, userId: req.user.userId });
-  await record(req, 'list_import.undo', `Import undone: ${say(out.removed)} removed, ${out.kept.length} kept`);
+  if (out.status === 'undone') await record(req, 'list_import.undo', `Import undone: ${say(out.removed)} removed, ${out.kept.length} kept`);
   return out;
 });
 

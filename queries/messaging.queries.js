@@ -210,27 +210,6 @@ const MINE_SCOPE = `${TEACHER_SCOPE}
 // An older parent–teacher thread about them never matches.
 const STUDENT_SCOPE = "c.includes_student AND EXISTS (SELECT 1 FROM student_account_links sal WHERE sal.user_id = $1 AND sal.student_id = c.student_id)";
 
-// `which` picks the students (alias `s`).
-const guardianRowsFromFile = (which) => `
-    INSERT INTO parent_students (student_id, parent_name, parent_email, relation, school, source)
-    SELECT s.student_id, NULLIF(TRIM(f.name), ''), TRIM(f.email), f.relation, s.school, 'file'
-    FROM students s
-    CROSS JOIN LATERAL (
-      SELECT DISTINCT ON (LOWER(TRIM(v.email))) v.*
-      FROM (VALUES ('Mother', s.mother_name, s.mother_email), ('Father', s.father_name, s.father_email)) AS v(relation, name, email)
-      WHERE ${IS_EMAIL('v.email')}
-      ORDER BY LOWER(TRIM(v.email)), v.relation DESC
-    ) f
-    WHERE ${which}
-      AND NOT ${OFFICE_REMOVED('s', 'f.email')}
-      AND NOT EXISTS (
-        SELECT 1 FROM parent_students ps LEFT JOIN users u ON u.user_id = ps.parent_id
-        WHERE ps.student_id = s.student_id AND LOWER(TRIM(COALESCE(u.email, ps.parent_email, ''))) = LOWER(TRIM(f.email)))
-      AND NOT EXISTS (
-        SELECT 1 FROM users u
-        WHERE LOWER(u.email) = LOWER(TRIM(f.email)) AND u.school = s.school AND (u.is_archived IS TRUE OR u.role::text = 'STUDENT'))
-  `;
-
 const messagingQueries = {
   selectConversationAccess: `${CONVERSATION_ACCESS_SELECT} WHERE c.conversation_id = $1`,
 
@@ -846,9 +825,25 @@ const messagingQueries = {
   // ── Phase 2: guardian invites ───────────────────────────────
   // The mother and father on the student file become guardian rows, so the
   // invite, the reminder and the grade emails all have one list to read. $1 student_id
-  insertGuardianRowsFromFile: guardianRowsFromFile('s.student_id = $1'),
-  // The same for a whole list just brought in. $1 student_id[]
-  insertGuardianRowsForStudents: `${guardianRowsFromFile('s.student_id = ANY($1::uuid[])')} RETURNING parent_student_link_id`,
+  insertGuardianRowsFromFile: `
+    INSERT INTO parent_students (student_id, parent_name, parent_email, relation, school, source)
+    SELECT s.student_id, NULLIF(TRIM(f.name), ''), TRIM(f.email), f.relation, s.school, 'file'
+    FROM students s
+    CROSS JOIN LATERAL (
+      SELECT DISTINCT ON (LOWER(TRIM(v.email))) v.*
+      FROM (VALUES ('Mother', s.mother_name, s.mother_email), ('Father', s.father_name, s.father_email)) AS v(relation, name, email)
+      WHERE ${IS_EMAIL('v.email')}
+      ORDER BY LOWER(TRIM(v.email)), v.relation DESC
+    ) f
+    WHERE s.student_id = $1
+      AND NOT ${OFFICE_REMOVED('s', 'f.email')}
+      AND NOT EXISTS (
+        SELECT 1 FROM parent_students ps LEFT JOIN users u ON u.user_id = ps.parent_id
+        WHERE ps.student_id = s.student_id AND LOWER(TRIM(COALESCE(u.email, ps.parent_email, ''))) = LOWER(TRIM(f.email)))
+      AND NOT EXISTS (
+        SELECT 1 FROM users u
+        WHERE LOWER(u.email) = LOWER(TRIM(f.email)) AND u.school = s.school AND (u.is_archived IS TRUE OR u.role::text = 'STUDENT'))
+  `,
   // A row made from the file, not yet invited, whose address has since left the
   // file: inviting it would write to an address the school corrected. $1 student_id
   deleteStaleFileGuardians: `

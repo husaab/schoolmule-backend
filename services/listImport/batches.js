@@ -115,7 +115,7 @@ async function getBatch(school, batchId) {
 /** GET /: the latest imports of the school, without the lists of rows and people each keeps. */
 async function listBatches(school) {
   const { rows } = await db.query(
-    `SELECT b.batch_id, b.status, b.created_at, b.applied_at, b.undone_at, b.summary #- '{leftOut,problems}' #- '{undone,kept}' AS summary
+    `SELECT b.batch_id, b.status, b.created_at, b.applied_at, b.undone_at, (b.summary - 'fills') #- '{leftOut,problems}' #- '{undone,kept}' AS summary
        FROM import_batches b WHERE b.school::text = $1 ORDER BY b.created_at DESC, b.batch_id LIMIT ${BATCHES_LISTED}`, [school]);
   return rows.map(toBatch).map(({ batchId, status, createdAt, appliedAt, undoneAt, summary }) => ({ batchId, status, createdAt, appliedAt, undoneAt, summary }));
 }
@@ -309,7 +309,7 @@ async function clearOldRows() {
     `UPDATE import_batches b SET summary = jsonb_set(b.summary, '{files}', COALESCE((SELECT jsonb_agg(DISTINCT s.file_name) FROM import_sheets s WHERE s.batch_id = b.batch_id), '[]'))
       WHERE ${old} AND b.summary ? 'files' AND NOT b.summary->'files' <@ '["list.csv", "list.xlsx"]'`);
   // What it left out and what an undo kept name people as well; the texts it filled in are only for the undo.
-  await db.query(`UPDATE import_batches SET summary = summary #- '{leftOut,problems}' WHERE ${old} AND summary #> '{leftOut,problems}' IS NOT NULL`);
+  await db.query(`UPDATE import_batches SET summary = (summary - 'fills') #- '{leftOut,problems}' WHERE ${old} AND (summary ? 'fills' OR summary #> '{leftOut,problems}' IS NOT NULL)`);
   await db.query(`UPDATE import_batches SET summary = summary #- '{undone,kept}' WHERE undone_at < NOW() - make_interval(days => ${KEEP_ROWS_DAYS}) AND summary #> '{undone,kept}' IS NOT NULL`);
   await db.query(
     `UPDATE import_records r SET before = NULL FROM import_batches b

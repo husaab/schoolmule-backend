@@ -16,14 +16,14 @@ const TARGETS = {
 // The import's own notes, and logs of what happened, which stand by themselves.
 const NOT_BUILT_ON = ['import_records', 'import_batches', 'audit_log', 'family_link_audit'];
 
-// $1 table, $2 its key column, $3 other columns' names, $4 tables to leave out
+// $1 table, $2 its key column, $3 other columns' names, $4 tables, or columns as table.column, to leave out
 const selectColumns = `
   SELECT c.oid::regclass::text AS table_name, c.relname AS plain_name, quote_ident(a.attname) AS column_name, t.typname = '_uuid' AS is_list
     FROM pg_class c
     JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
     JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
     JOIN pg_type t ON t.oid = a.atttypid AND t.typname IN ('uuid', '_uuid')
-   WHERE c.relkind IN ('r', 'p') AND c.relname <> ALL($4::text[])
+   WHERE c.relkind IN ('r', 'p') AND c.relname <> ALL($4::text[]) AND c.relname || '.' || a.attname <> ALL($4::text[])
      AND NOT (c.oid = $1::regclass AND a.attname = $2)
      AND (a.attname = ANY($3::text[]) OR EXISTS (
        SELECT 1 FROM pg_constraint k
@@ -34,7 +34,7 @@ const selectColumns = `
 /**
  * @param {'student'|'class'|'user'} entity
  * @param {string[]} ids
- * @param {string[]} [except] tables the caller judges itself
+ * @param {string[]} [except] tables, or columns as table.column, the caller judges itself
  * @returns {Promise<Map<string, Set<string>>>} id -> the tables with a row that points at it
  */
 async function tablesPointingAt(client, entity, ids, except = []) {
