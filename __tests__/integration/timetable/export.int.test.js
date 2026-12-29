@@ -81,6 +81,11 @@ const seedThisHour = (key, count) => q(
    VALUES ($1, to_timestamp(floor(extract(epoch FROM now()) / 3600) * 3600), $2)`,
   [key, count],
 );
+const seedToday = (key, count) => q(
+  `INSERT INTO timetable_limit_counters (key, window_start, count)
+   VALUES ($1, to_timestamp(floor(extract(epoch FROM now()) / 86400) * 86400), $2)`,
+  [key, count],
+);
 const exportPath = (id, qs = 'format=pdf&view=class') => `/api/timetable/workspace/schedules/${id}/export?${qs}`;
 const shareExportPath = (t, qs = 'format=pdf&view=class') => `/api/timetable/share/${t}/export?${qs}`;
 
@@ -200,6 +205,32 @@ describe('GET /api/timetable/workspace/schedules/:id/export', () => {
     expect(res.status).toBe(429);
     expect(res.body).toMatchObject({ error: 'RATE_LIMITED', message: expect.stringMatching(/try again/i) });
   });
+
+  it('allows 2000 downloads a day for everyone, from workspaces and links alike', async () => {
+    const { token, id } = await makeWorkspace();
+    const scheduleId = await addSchedule(id);
+    const { shareToken } = await shareLink(token, scheduleId);
+    await seedToday('export:global:all', 2000);
+    const own = await call('get', exportPath(scheduleId, 'format=xlsx&view=class'), { token });
+    expect(own.status).toBe(429);
+    expect(own.body).toMatchObject({ error: 'RATE_LIMITED', retryAfterSeconds: expect.any(Number) });
+    const linked = await call('get', shareExportPath(shareToken, 'format=xlsx&view=class'));
+    expect(linked.status).toBe(429);
+    expect(linked.body).toMatchObject({ error: 'RATE_LIMITED' });
+    // A refused download is given back to the workspace's own count.
+    const { rows } = await q('SELECT count FROM timetable_limit_counters WHERE key = $1', [`export:workspace:${id}`]);
+    expect(rows.map((r) => r.count)).toEqual([0]);
+  });
+
+  it('counts a download against the everyone-cap', async () => {
+    const { token, id } = await makeWorkspace();
+    const scheduleId = await addSchedule(id);
+    const { shareToken } = await shareLink(token, scheduleId);
+    expect((await download(exportPath(scheduleId, 'format=xlsx&view=class'), { token })).status).toBe(200);
+    expect((await download(shareExportPath(shareToken, 'format=xlsx&view=class'))).status).toBe(200);
+    const { rows } = await q("SELECT count FROM timetable_limit_counters WHERE key = 'export:global:all'");
+    expect(rows[0].count).toBe(2);
+  });
 });
 
 // ── Share links ─────────────────────────────────────────────────────────────
@@ -301,6 +332,16 @@ describe('share links', () => {
     expect((await call('get', `/api/timetable/share/${b.shareToken}`)).status).toBe(200);
     expect((await call('delete', '/api/timetable/workspace', { token })).status).toBe(200);
     expect((await call('get', `/api/timetable/share/${b.shareToken}`)).status).toBe(404);
+  });
+
+  it('gives a working link when the address has the timetable\'s id in upper case', async () => {
+    const { token, id } = await makeWorkspace();
+    const scheduleId = await addSchedule(id);
+    const upper = await shareLink(token, scheduleId.toUpperCase());
+    const opened = await call('get', `/api/timetable/share/${upper.shareToken}`);
+    expect(opened.status).toBe(200);
+    expect(opened.body.title).toBe('Option 1: Fewest gaps');
+    expect((await shareLink(token, scheduleId)).url).toBe(upper.url);
   });
 
   it('allows 300 views an hour per address', async () => {

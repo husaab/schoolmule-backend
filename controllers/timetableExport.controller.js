@@ -8,7 +8,8 @@
 //   GET    /share/:token                    (no sign-in)        -> { title, schoolName, template, setupNames, sessions, days }
 //   GET    /share/:token/export?format&view (no sign-in)        -> the file
 //
-// A timetable of another workspace, or none, is a 404. A wrong, old or
+// A PDF when every one of the process's PDF slots is taken is a 503 with
+// Retry-After. A timetable of another workspace, or none, is a 404. A wrong, old or
 // turned-off link is a 404 with the same words. None of this checks the free
 // timetables left: what was made stays downloadable and shareable.
 
@@ -22,6 +23,10 @@ const MESSAGES = {
   gone: share.GONE,
   ourSide: 'Something went wrong on our side. Try again in a minute.',
 };
+
+// Every PDF slot taken (services/timetable/pdfSlots.js): a 503 that says to
+// try again in a minute.
+const BUSY_RETRY_SECONDS = 60;
 
 const fail = (res, status, message) => res.status(status).json({ ok: false, message });
 const ours = (res, err, what) => {
@@ -39,7 +44,10 @@ async function download(res, source, { format, view }) {
     res.set('X-Content-Type-Options', 'nosniff');
     return res.send(file.buffer);
   } catch (err) {
-    if (err instanceof ExportError) return fail(res, err.status, err.message);
+    if (err instanceof ExportError) {
+      if (err.status === 503) res.set('Retry-After', String(BUSY_RETRY_SECONDS));
+      return fail(res, err.status, err.message);
+    }
     return ours(res, err, 'A timetable download failed');
   }
 }

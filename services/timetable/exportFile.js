@@ -6,7 +6,9 @@
 //
 // PDF: the in-app planner's renderer (services/scheduleExport.js
 // renderSchedulePdf), one page per class, teacher or room, with the free
-// tool's footer. Excel: services/timetable/exportXlsx.js. Both are drawn
+// tool's footer. It waits for one of the process's few PDF slots
+// (services/timetable/pdfSlots.js); when they're all taken, ExportError 503.
+// Excel: services/timetable/exportXlsx.js. Both are drawn
 // from the timetable's own lessons and the setup it was built from, so they
 // work whether or not any free timetables are left.
 // The file is named from the title and the view, in plain ASCII:
@@ -15,6 +17,7 @@
 const { renderSchedulePdf } = require('../scheduleExport');
 const { timetableXlsx } = require('./exportXlsx');
 const { exportArgs } = require('./share');
+const { publicPdf, SlotsBusy, BUSY } = require('./pdfSlots');
 
 const FOOTER = "Made with SchoolMule's free timetable generator";
 const FORMATS = {
@@ -25,6 +28,7 @@ const VIEWS = ['class', 'teacher', 'room'];
 const MESSAGES = {
   format: 'We make PDF and Excel files. Pick one of those.',
   view: 'Pick a view by class, teacher or room.',
+  busy: BUSY,
 };
 const MAX_NAME = 80;
 
@@ -49,11 +53,21 @@ function fileName(title, view, ext) {
   return `${base || 'timetable'}-${view}.${ext}`;
 }
 
+/** The PDF, once a slot is free; all taken (or too long a wait) -> ExportError 503. */
+async function pdf(args) {
+  try {
+    return await publicPdf.run(() => renderSchedulePdf({ ...exportArgs(args), footer: FOOTER }));
+  } catch (err) {
+    if (err instanceof SlotsBusy) throw new ExportError(MESSAGES.busy, 503);
+    throw err;
+  }
+}
+
 async function exportFile({ format, view, title, schoolName, setup, sessions }) {
   if (typeof format !== 'string' || !Object.prototype.hasOwnProperty.call(FORMATS, format)) throw new ExportError(MESSAGES.format);
   if (typeof view !== 'string' || !VIEWS.includes(view)) throw new ExportError(MESSAGES.view);
   const buffer = format === 'pdf'
-    ? await renderSchedulePdf({ ...exportArgs({ title, schoolName, setup, sessions, view }), footer: FOOTER })
+    ? await pdf({ title, schoolName, setup, sessions, view })
     : await timetableXlsx({ title, schoolName, setup, sessions, view });
   return { buffer: Buffer.from(buffer), contentType: FORMATS[format], filename: fileName(title, view, format) };
 }

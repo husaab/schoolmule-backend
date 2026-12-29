@@ -10,6 +10,7 @@ jest.mock('../../../../services/scheduleExport', () => {
 const ExcelJS = require('exceljs');
 const { renderSchedulePdf } = require('../../../../services/scheduleExport');
 const { exportFile, fileName, ExportError, FOOTER, MESSAGES } = require('../../../../services/timetable/exportFile');
+const { publicPdf } = require('../../../../services/timetable/pdfSlots');
 const { birchSetup, birchWeek, leagueSetup } = require('./setupFixtures');
 
 const base = (o = {}) => ({
@@ -70,6 +71,49 @@ describe('exportFile', () => {
     expect(new ExportError(MESSAGES.view).status).toBe(400);
     expect(MESSAGES.format).not.toMatch(/—/);
     expect(renderSchedulePdf).not.toHaveBeenCalled();
+  });
+});
+
+describe('exportFile and the PDF slots', () => {
+  const settle = () => new Promise((r) => setImmediate(r));
+  const BUSY = 'Lots of people are downloading right now. Try again in a minute.';
+  afterEach(() => {
+    renderSchedulePdf.mockImplementation(async () => Buffer.from('%PDF-1.4 fake'));
+  });
+
+  it('refuses a PDF with a 503 when two are rendering and four are waiting', async () => {
+    const finishers = [];
+    renderSchedulePdf.mockImplementation(() => new Promise((resolve) => finishers.push(resolve)));
+    const downloads = Array.from({ length: 6 }, () => exportFile(base()));
+    await settle();
+    expect(renderSchedulePdf).toHaveBeenCalledTimes(2);
+    expect(publicPdf.stats()).toEqual({ active: 2, waiting: 4 });
+
+    const refused = await exportFile(base()).catch((e) => e);
+    expect(refused).toBeInstanceOf(ExportError);
+    expect(refused).toMatchObject({ status: 503, message: BUSY });
+    expect(MESSAGES.busy).toBe(BUSY);
+    expect(renderSchedulePdf).toHaveBeenCalledTimes(2);
+
+    // An Excel file never waits for a PDF slot.
+    await expect(exportFile(base({ format: 'xlsx' }))).resolves.toMatchObject({ filename: 'option-1-fewest-gaps-class.xlsx' });
+
+    while (finishers.length) {
+      finishers.shift()(Buffer.from('%PDF-1.4 fake'));
+      await settle();
+    }
+    await expect(Promise.all(downloads)).resolves.toHaveLength(6);
+    expect(renderSchedulePdf).toHaveBeenCalledTimes(6);
+    expect(publicPdf.stats()).toEqual({ active: 0, waiting: 0 });
+  });
+
+  it('frees the slot when the renderer throws', async () => {
+    renderSchedulePdf.mockRejectedValueOnce(new Error('Chromium crashed'));
+    renderSchedulePdf.mockRejectedValueOnce(new Error('Chromium crashed'));
+    await expect(exportFile(base())).rejects.toThrow('Chromium crashed');
+    await expect(exportFile(base())).rejects.toThrow('Chromium crashed');
+    expect(publicPdf.stats()).toEqual({ active: 0, waiting: 0 });
+    await expect(exportFile(base())).resolves.toMatchObject({ contentType: 'application/pdf' });
   });
 });
 

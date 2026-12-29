@@ -23,7 +23,16 @@ const {
   scheduleDoc, renderSchedulePdf, renderScheduleExport, ScheduleExportError,
 } = require('../../../services/scheduleExport');
 
+const { getSchedulePdf } = require('../../../controllers/schedulePlanner.controller');
+const { publicPdf } = require('../../../services/timetable/pdfSlots');
+const { mockQueryResponse } = require('../../helpers/mockDb');
+
 const html = () => mockPage.setContent.mock.calls.at(-1)[0];
+/** [{ title, body }] for each printed page. */
+const printedPages = () => html().split('<div class="page">').slice(1).map((body) => ({
+  title: /class="page-title">([^<]*)</.exec(body)[1],
+  body,
+}));
 
 beforeEach(() => {
   steps.length = 0;
@@ -210,6 +219,42 @@ describe('the in-app export path', () => {
     expect(file).toMatchObject({ contentType: 'application/pdf', filename: 'In-app.pdf', inline: true });
     expect(steps.slice(0, 4)).toEqual(['js:false', 'intercept:true', 'on:request', 'setContent']);
     expect(html()).not.toContain('page-footer"');
+  });
+
+  it('puts a combined lesson on each of its classes\' pages, pages sorted by name', async () => {
+    // The planner's reads, in order: the schedule, then teachers, class
+    // groups, rooms, day templates and the school's name.
+    mockQueryResponse([{ schedule_id: 'sch-1', name: 'Fall timetable', sessions: [lesson({ classGroupIds: ['g1', 'g2'] })] }]);
+    mockQueryResponse([{ planner_teacher_id: 't1', display_name: 'Ms. Sample' }]);
+    mockQueryResponse([{ class_group_id: 'g2', name: 'Grade 2' }, { class_group_id: 'g1', name: 'Grade 1' }]);
+    mockQueryResponse([]);
+    mockQueryResponse([]);
+    mockQueryResponse([{ name: 'Maple Grove Academy' }]);
+    const res = { status: jest.fn(() => res), json: jest.fn(() => res), set: jest.fn(() => res), send: jest.fn(() => res) };
+    await getSchedulePdf({ params: { scheduleId: 'sch-1' }, query: {}, user: { school: 'MGA' } }, res);
+
+    expect(res.status).not.toHaveBeenCalled();
+    expect(res.send).toHaveBeenCalledWith(Buffer.from('%PDF-1.4 fake'));
+    const pages = printedPages();
+    expect(pages.map((p) => p.title)).toEqual(['Grade 1', 'Grade 2']);
+    for (const page of pages) expect(page.body).toContain('Math');
+    expect(pages[0].body).toContain('Ms. Sample · with Grade 2');
+    expect(pages[1].body).toContain('Ms. Sample · with Grade 1');
+    expect(html()).not.toContain('page-footer"');
+  });
+
+  it('never waits for the free tool\'s PDF slots', async () => {
+    const finishers = [];
+    const held = Array.from({ length: 6 }, () => publicPdf.run(() => new Promise((r) => finishers.push(r))));
+    await new Promise((r) => setImmediate(r));
+    expect(publicPdf.stats()).toEqual({ active: 2, waiting: 4 });
+    await expect(renderScheduleExport(doc(), 'pdf', 'In-app')).resolves.toMatchObject({ contentType: 'application/pdf' });
+    await expect(renderSchedulePdf({ sessions, names, title: 'In-app' })).resolves.toEqual(Buffer.from('%PDF-1.4 fake'));
+    while (finishers.length) {
+      finishers.shift()();
+      await new Promise((r) => setImmediate(r));
+    }
+    await Promise.all(held);
   });
 
   it('locks every page of a PNG export too', async () => {

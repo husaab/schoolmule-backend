@@ -88,7 +88,7 @@ describe('tokens', () => {
 
 describe('shareSchedule', () => {
   it('stores the hash for the current version, scoped to the workspace', async () => {
-    db.query.mockResolvedValueOnce({ rows: [{ share_version: 4 }] });
+    db.query.mockResolvedValueOnce({ rows: [{ id: ID, share_version: 4 }] });
     db.query.mockResolvedValueOnce({ rows: [{ id: ID }] });
     const token = await share.shareSchedule(WS, ID);
     expect(token).toBe(share.tokenFor(ID, 4));
@@ -100,11 +100,23 @@ describe('shareSchedule', () => {
   });
 
   it('reads the version again when a revoke came in between', async () => {
-    db.query.mockResolvedValueOnce({ rows: [{ share_version: 0 }] });
+    db.query.mockResolvedValueOnce({ rows: [{ id: ID, share_version: 0 }] });
     db.query.mockResolvedValueOnce({ rows: [] });
-    db.query.mockResolvedValueOnce({ rows: [{ share_version: 1 }] });
+    db.query.mockResolvedValueOnce({ rows: [{ id: ID, share_version: 1 }] });
     db.query.mockResolvedValueOnce({ rows: [{ id: ID }] });
     expect(await share.shareSchedule(WS, ID)).toBe(share.tokenFor(ID, 1));
+  });
+
+  it('makes the token from the id as the database has it, so an upper-case id in the address still gives a working link', async () => {
+    // Postgres reads a uuid in any case and gives it back in lower case;
+    // findShared checks a token against that lower-case id.
+    const lower = 'abcdef12-3456-4789-8abc-def012345678';
+    db.query.mockResolvedValueOnce({ rows: [{ id: lower, share_version: 2 }] });
+    db.query.mockResolvedValueOnce({ rows: [{ id: lower }] });
+    const token = await share.shareSchedule(WS, lower.toUpperCase());
+    expect(token).toBe(share.tokenFor(lower, 2));
+    expect(token).not.toBe(share.tokenFor(lower.toUpperCase(), 2));
+    expect(db.query.mock.calls[0][0]).toMatch(/SELECT id, share_version/);
   });
 
   it('is null for a timetable that is not the workspace\'s, or not an id', async () => {

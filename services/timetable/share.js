@@ -77,7 +77,7 @@ const shareUrl = (token) => `${(process.env.FRONTEND_URL || '').replace(/\/+$/, 
 
 // ─── The database ──────────────────────────────────────────────────────────
 
-const VERSION_SQL = 'SELECT share_version FROM timetable_schedules WHERE id = $1 AND workspace_id = $2';
+const VERSION_SQL = 'SELECT id, share_version FROM timetable_schedules WHERE id = $1 AND workspace_id = $2';
 // Only while the version is still the one the token was made from: a link
 // turned off meanwhile must not come back to life.
 const SET_HASH_SQL = `
@@ -103,7 +103,9 @@ async function shareSchedule(workspaceId, scheduleId) {
     const { rows } = await db.query(VERSION_SQL, [scheduleId, workspaceId]);
     if (!rows.length) return null;
     const version = Number(rows[0].share_version) || 0;
-    const token = tokenFor(scheduleId, version);
+    // The id as the database has it (lower case), which is what findShared
+    // checks a token against: an upper-case id in the address still works.
+    const token = tokenFor(rows[0].id, version);
     const set = await db.query(SET_HASH_SQL, [scheduleId, workspaceId, hashToken(token), version]);
     if (set.rows.length) return token;
   }

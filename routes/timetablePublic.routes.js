@@ -50,9 +50,10 @@ const smallJson = jsonBody(fail, { limit: '4kb' });
 // A build with a change in words asks the model, so "Change anything"'s limit applies too.
 const hasInstruction = (req) => Boolean(req.body && typeof req.body.instruction === 'string' && req.body.instruction.trim());
 const onlyWhen = (test, middleware) => (req, res, next) => (test(req) ? middleware(req, res, next) : next());
-// Downloads run Puppeteer or build a workbook: per workspace an hour. A share
-// link: views per address; downloads per address and, once the link is
-// known, against the owning workspace's own download limit.
+// Downloads run Puppeteer or build a workbook: per workspace an hour, and for
+// everyone a day. A share link: views per address; downloads per address and,
+// once the link is known, against the owning workspace's own download limits
+// (the everyone-cap included).
 const limitExport = timetableLimit('export', ownWorkspace);
 const limitShareView = timetableLimit('shareView');
 const limitShareExport = timetableLimit('shareExport');

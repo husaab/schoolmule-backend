@@ -44,8 +44,13 @@ const LIMITS = {
     { scope: 'global', limit: 1500, windowSeconds: DAY },
   ],
   checkSwap: [{ scope: 'workspace', limit: 600, windowSeconds: HOUR }],
-  // Downloads (PDF runs Puppeteer), per workspace; a share link's downloads count here too.
-  export: [{ scope: 'workspace', limit: 60, windowSeconds: HOUR }],
+  // Downloads (PDF runs Puppeteer), per workspace, and a ceiling for everyone
+  // so many workspaces can't add up to a flood; a share link's downloads
+  // count here too. (At most two PDFs render at once: services/timetable/pdfSlots.js.)
+  export: [
+    { scope: 'workspace', limit: 60, windowSeconds: HOUR },
+    { scope: 'global', limit: 2000, windowSeconds: DAY },
+  ],
   // A share link, opened by anyone who has it: per address. A download from
   // it is per address and also the owning workspace's `export` above.
   shareView: [{ scope: 'ip', limit: 300, windowSeconds: HOUR }],
