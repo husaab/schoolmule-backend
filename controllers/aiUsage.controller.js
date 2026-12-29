@@ -7,7 +7,8 @@ const UNKNOWN_FEATURE = { status: 'failed', message: 'Unknown AI feature' };
  * POST /api/ai-usage/start { feature }
  * 200 when the request may go ahead (and is now counted); 429 with a code
  * (AI_LIMIT_USER_DAILY | AI_LIMIT_SCHOOL_MONTHLY) and a message to show when
- * the person or the school has reached a limit.
+ * the person or the school has reached a limit, or AI_LIMIT_UNREADABLE when a
+ * trial school's usage can't be read.
  */
 const startRequest = async (req, res) => {
   const { feature } = req.body || {};
