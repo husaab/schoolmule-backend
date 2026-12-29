@@ -320,6 +320,93 @@ describe('Integration: Assessment Routes', () => {
     });
   });
 
+  // The web and the app ask the teacher before a maximum changes under marks.
+  describe('Asking before a maximum changes under marks already given', () => {
+    const giveScores = async (classId, assessmentId, scores) => {
+      for (const [i, score] of scores.entries()) {
+        const { rows } = await pool.query(
+          `INSERT INTO students_all (name, school, grade) VALUES ($1, 'ALHAADIACADEMY', '5') RETURNING student_id`, [`Student ${i + 1}`]);
+        await pool.query('INSERT INTO class_students (class_id, student_id) VALUES ($1, $2)', [classId, rows[0].student_id]);
+        await pool.query('INSERT INTO student_assessments (student_id, assessment_id, score) VALUES ($1, $2, $3)', [rows[0].student_id, assessmentId, score]);
+      }
+    };
+    const maxOf = async (id) => Number((await pool.query('SELECT max_score FROM assessments WHERE assessment_id = $1', [id])).rows[0].max_score);
+    const patch = (id, body) => authenticatedRequest('patch', `/api/assessments/${id}`).send(body);
+    const logged = async (id) => (await pool.query(`SELECT summary, changes FROM audit_log WHERE action = 'assessment.max_score' AND entity_id::text = $1`, [id])).rows;
+
+    it('asks, with what would change, and saves nothing', async () => {
+      const classId = await seedClass();
+      const project = await seedAssessment(classId, { name: 'Project', maxScore: 20, weightPoints: 20 });
+      await giveScores(classId, project.assessment_id, [19, 8, 17.5, null]);
+
+      const res = await patch(project.assessment_id, { name: 'New name', maxScore: 10, maxChange: 'ask' });
+
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('CONFIRM_MAX_CHANGE');
+      expect(res.body.data.changes).toEqual([
+        { assessmentId: project.assessment_id, name: 'Project', inCategory: false, oldMax: 20, newMax: 10, marks: 3, above: 2, highest: 19 },
+      ]);
+      expect(await maxOf(project.assessment_id)).toBe(20);
+      expect(await logged(project.assessment_id)).toEqual([]);
+    });
+
+    it('asks when every mark still fits too, because each percentage changes', async () => {
+      const classId = await seedClass();
+      const project = await seedAssessment(classId, { maxScore: 20 });
+      await giveScores(classId, project.assessment_id, [19]);
+
+      const res = await patch(project.assessment_id, { maxScore: 25, maxChange: 'ask' });
+
+      expect(res.status).toBe(409);
+      expect(res.body.data.changes[0]).toMatchObject({ oldMax: 20, newMax: 25, marks: 1, above: 0, highest: 19 });
+      // An app from before the question isn't stopped by it.
+      expect((await patch(project.assessment_id, { maxScore: 25 })).status).toBe(200);
+    });
+
+    it('goes ahead once confirmed, and keeps what the maximum was', async () => {
+      const classId = await seedClass();
+      const project = await seedAssessment(classId, { name: 'Project', maxScore: 20 });
+      await giveScores(classId, project.assessment_id, [19, 8]);
+
+      expect((await patch(project.assessment_id, { maxScore: 10, maxChange: 'confirmed' })).status).toBe(200);
+
+      expect(await maxOf(project.assessment_id)).toBe(10);
+      const log = await logged(project.assessment_id);
+      expect(log).toHaveLength(1);
+      expect(log[0].summary).toBe('Maximum score of "Project" changed from 20 to 10 with 2 marks in, 1 above it');
+      expect(log[0].changes).toEqual([{ key: 'max_score', label: 'Maximum score', before: 20, after: 10 }]);
+    });
+
+    it('asks nothing without marks, or when the maximum stays', async () => {
+      const classId = await seedClass();
+      const empty = await seedAssessment(classId, { maxScore: 20 });
+      const marked = await seedAssessment(classId, { maxScore: 20, weightPoints: 20 });
+      await giveScores(classId, marked.assessment_id, [19]);
+
+      expect((await patch(empty.assessment_id, { maxScore: 10, maxChange: 'ask' })).status).toBe(200);
+      expect((await patch(marked.assessment_id, { maxScore: 20, weightPoints: 5, maxChange: 'ask' })).status).toBe(200);
+    });
+
+    it('asks once for every item of a category, and changes them all when confirmed', async () => {
+      const classId = await seedClass();
+      const a = await seedAssessment(classId, { name: 'Quiz A', maxScore: 30 });
+      const b = await seedAssessment(classId, { name: 'Quiz B', maxScore: 10 });
+      const c = await seedAssessment(classId, { name: 'Quiz C', maxScore: 10 });
+      for (const q of [a, b, c]) await giveScores(classId, q.assessment_id, [9]);
+      const body = { updates: [[a, 8], [b, 12], [c, 10]].map(([q, maxScore]) => ({ assessmentId: q.assessment_id, name: q.name, maxScore })) };
+
+      const asked = await authenticatedRequest('patch', '/api/assessments/batch').send({ ...body, maxChange: 'ask' });
+      expect(asked.status).toBe(409);
+      expect(asked.body.data.changes.map((x) => [x.name, x.above])).toEqual([['Quiz A', 1], ['Quiz B', 0]]);
+      expect(await maxOf(b.assessment_id)).toBe(10);
+
+      const done = await authenticatedRequest('patch', '/api/assessments/batch').send({ ...body, maxChange: 'confirmed' });
+      expect(done.status).toBe(200);
+      expect([await maxOf(a.assessment_id), await maxOf(b.assessment_id)]).toEqual([8, 12]);
+      expect(await logged(c.assessment_id)).toEqual([]);
+    });
+  });
+
   describe('Authentication', () => {
     it('returns 401 when no token is provided', async () => {
       const res = await request(app).get('/api/assessments/00000000-0000-0000-0000-000000000000');

@@ -3,7 +3,7 @@
 const db = require('../config/database')
 const assessmentQueries = require('../queries/assessment.queries')
 const logger = require('../logger')
-const { scoresAboveNewMax } = require('../services/assessmentMax')
+const { checkMaxChange, recordMaxChanges } = require('../services/assessmentMax')
 
 //
 // 1) GET /assessments/:id
@@ -351,7 +351,7 @@ const updateAssessment = async (req, res) => {
   ]
 
   try {
-    const blocked = await scoresAboveNewMax(db, [{ assessmentId: id, maxScore }])
+    const { changes, blocked } = await checkMaxChange(db, [{ assessmentId: id, maxScore }], req.body.maxChange)
     if (blocked) return res.status(409).json({ status: 'failed', ...blocked })
 
     const { rows, rowCount } = await db.query(
@@ -368,6 +368,7 @@ const updateAssessment = async (req, res) => {
 
     const a = rows[0]
     logger.info(`Assessment ${id} updated`)
+    await recordMaxChanges(req, changes)
     return res.status(200).json({
       status: 'success',
       data: {
@@ -536,7 +537,7 @@ const batchUpdateAssessments = async (req, res) => {
   try {
     await client.query('BEGIN')
 
-    const blocked = await scoresAboveNewMax(client, updateList)
+    const { changes, blocked } = await checkMaxChange(client, updateList, req.body.maxChange)
     if (blocked) {
       await client.query('ROLLBACK')
       return res.status(409).json({ status: 'failed', ...blocked })
@@ -580,6 +581,7 @@ const batchUpdateAssessments = async (req, res) => {
     }
 
     await client.query('COMMIT')
+    await recordMaxChanges(req, changes)
 
     logger.info(
       `Batch assessment write: ${updatedRows.length} updated, ${createdRows.length} created, ${deleteList.length} deleted`
