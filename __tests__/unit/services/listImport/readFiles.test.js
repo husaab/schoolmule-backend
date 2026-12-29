@@ -2,7 +2,7 @@
 // refusing what isn't a spreadsheet. Made-up people only.
 const ExcelJS = require('exceljs');
 const JSZip = require('jszip');
-const { readFile, cleanFileName } = require('../../../../services/listImport/readFiles');
+const { readFile, readUploads, cleanFileName } = require('../../../../services/listImport/readFiles');
 const { MAX_ROWS } = require('../../../../services/listImport/rules');
 
 const csv = (text, name = 'list.csv') => readFile({ buffer: Buffer.isBuffer(text) ? text : Buffer.from(text, 'utf8'), fileName: name });
@@ -143,3 +143,20 @@ it('a file name is a name: no folders, no control characters, accents as typed',
   expect(cleanFileName(`${'a'.repeat(400)}.csv`)).toHaveLength(150);
   expect(cleanFileName('')).toBe('file');
 });
+
+it('a refusal never says the name of the file, only which one of the drop it was', async () => {
+  const good = { buffer: Buffer.from('Name,Grade\nTest Person,4'), fileName: 'list.csv' };
+  const long = Array.from({ length: MAX_ROWS + 5 }, (_, i) => `Test Person${i},4`).join('\n');
+  const zip = new JSZip();
+  zip.file('xl/workbook.xml', 'x'.repeat(26 * 1024 * 1024));
+  const files = [
+    ['BAD_FILE_TYPE', 'pdf', '%PDF-1.7'], ['UNREADABLE_FILE', 'xlsx', 'nothing'], ['UNREADABLE_FILE', 'csv', '%PDF-1.7'], ['EMPTY_FILE', 'csv', '\n,,\n'], ['TOO_MANY_ROWS', 'csv', `Student Name,Grade\n${long}`],
+    ['FILE_TOO_BIG', 'xlsx', await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })],
+  ];
+  for (const [code, extension, content] of files) {
+    const err = await readUploads([good, { buffer: Buffer.from(content), fileName: `Zelda Quill medical.${extension}` }]).catch((e) => e);
+    expect(err).toMatchObject({ status: 400, code, file: 1 });
+    expect(err.message).toMatch(/^(?:This file|We couldn't read this file)/);
+    expect(err.message).not.toMatch(/zelda|quill|medical/i);
+  }
+}, 30_000);

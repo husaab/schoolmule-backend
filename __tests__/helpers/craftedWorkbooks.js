@@ -40,6 +40,9 @@ const DROPDOWN_ALL = '<dataValidations count="1"><dataValidation type="list" sqr
 const sheet = (change) => changed('xl/worksheets/sheet1.xml', change);
 const book = (change) => changed('xl/workbook.xml', change);
 const BYPASSES = {
+  'a merge after a tag that ends the cells early': () => sheet((x) => x.replace('<sheetData>', `<sheetData><foo></foo>${MERGE_ALL}`)),
+  'a merge among the cells': () => sheet((x) => x.replace('</sheetData>', `${MERGE_ALL}</sheetData>`)),
+  'a merge in what is left out and never closed': () => sheet((x) => x.replace('<sheetData>', `<sheetData><extLst><extLst>${MERGE_ALL}</extLst>`)),
   'a dropdown between two sets of cells': () => sheet((x) => x.replace('<sheetData>', `<sheetData a=">"/>${DROPDOWN_ALL}<sheetData>`)),
   'a merge between two sets of cells': () => sheet((x) => x.replace('<sheetData>', `<sheetData a=">"/>${MERGE_ALL}<sheetData>`)),
   'a named range put together by stripping': () => book((x) => x.replace('</sheets>', '</sheets><defined<definedNames></definedNames>Names><definedName name="all">S!$A$1:$XFD$1048576</definedName></definedNames>')),

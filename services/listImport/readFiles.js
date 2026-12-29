@@ -25,11 +25,13 @@ class ImportError extends Error {
   }
 }
 const refuse = (code, message) => new ImportError(400, code, message);
-const badType = (name) => refuse('BAD_FILE_TYPE', `"${name}" isn't a list we can read. Save it as .xlsx or .csv and try again.`);
-const unreadable = (name) => refuse('UNREADABLE_FILE', `We couldn't read "${name}". Save it as .xlsx or .csv and try again.`);
-const empty = (name) => refuse('EMPTY_FILE', `"${name}" is empty.`);
-const tooBig = (name) => refuse('FILE_TOO_BIG', `"${name}" holds more than we can read. Copy the list on its own into a new file and try again.`);
-const tooManyRows = (name) => refuse('TOO_MANY_ROWS', `"${name}" has more than ${MAX_ROWS.toLocaleString('en-CA')} rows. Split it and bring in each part.`);
+// Never the file's name: it may be a child's, and request history keeps these sentences (middleware/observeRequest.js).
+// Which file it was is on the error, as its place in the drop.
+const badType = () => refuse('BAD_FILE_TYPE', "This file isn't a list we can read. Save it as .xlsx or .csv and try again.");
+const unreadable = () => refuse('UNREADABLE_FILE', "We couldn't read this file. Save it as .xlsx or .csv and try again.");
+const empty = () => refuse('EMPTY_FILE', 'This file is empty.');
+const tooBig = () => refuse('FILE_TOO_BIG', 'This file holds more than we can read. Copy the list on its own into a new file and try again.');
+const tooManyRows = () => refuse('TOO_MANY_ROWS', `This file has more than ${MAX_ROWS.toLocaleString('en-CA')} rows. Split it and bring in each part.`);
 
 /** The last part of a path, without control characters. Multer hands an accented name over as latin1. */
 function cleanFileName(raw) {
@@ -50,20 +52,20 @@ const extensionOf = (name) => (/\.([a-z0-9]+)$/i.exec(name)?.[1] || '').toLowerC
 const tidy = (text) => String(text).toWellFormed().replace(/\r\n?/g, '\n').replace(/[^\P{Cc}\n\t]/gu, '').trim().slice(0, MAX_CELL_CHARS);
 
 /** Rows by their place in the sheet -> rows[] with [] for the blank ones, or null when all are. */
-function finish(placed, name) {
+function finish(placed) {
   const rows = [];
   let chars = 0;
   let filled = 0;
   let held = 0;
   for (const [number, cells] of placed) {
-    if (number > MAX_ROW_NUMBER) throw tooManyRows(name);
+    if (number > MAX_ROW_NUMBER) throw tooManyRows();
     const row = cells.slice(0, MAX_COLUMNS).map(tidy);
     while (row.length && row[row.length - 1] === '') row.pop();
     if (!row.length) continue;
     held += 1;
-    if (held > MAX_ROWS + TITLE_ROWS) throw tooManyRows(name); // before anything looks at them
+    if (held > MAX_ROWS + TITLE_ROWS) throw tooManyRows(); // before anything looks at them
     for (const cell of row) if (cell) { filled += 1; chars += cell.length; }
-    if (chars > MAX_SHEET_CHARS || filled > MAX_FILLED_CELLS) throw tooBig(name);
+    if (chars > MAX_SHEET_CHARS || filled > MAX_FILLED_CELLS) throw tooBig();
     while (rows.length < number - 1) rows.push([]);
     rows.push(row);
   }
@@ -97,14 +99,14 @@ function delimiterOf(text) {
  * line breaks took it 600 MB. This keeps nothing it won't use and stops at the
  * first row too many. A quote only opens a cell at its start, as in Excel.
  */
-function parseCsv(text, delimiter, name) {
+function parseCsv(text, delimiter) {
   const placed = [];
   let row = [];
   let number = 1;
   let at = 0;
   const endRow = () => {
     if (row.some((cell) => cell.trim() !== '')) {
-      if (number > MAX_ROW_NUMBER || placed.length >= MAX_ROW_NUMBER) throw tooManyRows(name);
+      if (number > MAX_ROW_NUMBER || placed.length >= MAX_ROW_NUMBER) throw tooManyRows();
       placed.push([number, row]);
     }
     row = [];
@@ -118,7 +120,7 @@ function parseCsv(text, delimiter, name) {
       at += 1;
       for (;;) {
         const close = text.indexOf('"', at);
-        if (close < 0) throw unreadable(name); // a quote nobody closed: the rest of the file would be one cell
+        if (close < 0) throw unreadable(); // a quote nobody closed: the rest of the file would be one cell
         cell += text.slice(at, close);
         at = close + 1;
         if (text[at] !== '"') break;
@@ -146,8 +148,8 @@ function parseCsv(text, delimiter, name) {
 
 async function readCsv(buffer, name) {
   const text = decode(buffer);
-  if (text === null) throw unreadable(name);
-  const rows = finish(parseCsv(text, delimiterOf(text), name), name);
+  if (text === null) throw unreadable();
+  const rows = finish(parseCsv(text, delimiterOf(text)));
   return rows ? [{ fileName: name, sheetName: null, rows }] : [];
 }
 
@@ -183,7 +185,7 @@ async function readWorkbook(buffer, name) {
   try {
     await workbook.xlsx.load(await cleanWorkbook(buffer, { maxColumns: MAX_COLUMNS }));
   } catch (err) {
-    throw err instanceof WorkbookError && err.reason === 'TOO_BIG' ? tooBig(name) : unreadable(name);
+    throw err instanceof WorkbookError && err.reason === 'TOO_BIG' ? tooBig() : unreadable();
   }
   const sheets = [];
   for (const sheet of workbook.worksheets) {
@@ -195,7 +197,7 @@ async function readWorkbook(buffer, name) {
       for (let c = 1; c <= Math.min(row.cellCount, MAX_COLUMNS); c += 1) cells.push(cellText(row.getCell(c)));
       placed.push([number, cells]);
     });
-    const rows = finish(placed, name);
+    const rows = finish(placed);
     if (rows) sheets.push({ fileName: name, sheetName: tidy(sheet.name), rows });
   }
   return sheets;
@@ -211,10 +213,10 @@ async function readWorkbook(buffer, name) {
 async function readFile({ buffer, fileName }) {
   const name = cleanFileName(fileName);
   const read = { csv: readCsv, xlsx: readWorkbook }[extensionOf(name)];
-  if (!read) throw badType(name);
-  if (!buffer || !buffer.length) throw empty(name);
+  if (!read) throw badType();
+  if (!buffer || !buffer.length) throw empty();
   const sheets = await read(buffer, name);
-  if (!sheets.length) throw empty(name);
+  if (!sheets.length) throw empty();
   return sheets;
 }
 
@@ -225,17 +227,17 @@ async function readFile({ buffer, fileName }) {
 async function readAndDescribe(file) {
   return (await readFile(file)).map((sheet) => {
     const described = describeSheet(sheet.rows);
-    if (described.rowCount > MAX_ROWS) throw tooManyRows(sheet.fileName);
+    if (described.rowCount > MAX_ROWS) throw tooManyRows();
     return { ...sheet, described, others: otherHeadingRows(sheet.rows, described.headerRow) };
   });
 }
 
-/** What went wrong with one file, in words for the person who dropped it. */
-function refusalOf(err, name) {
+/** What went wrong, in words for the person who dropped it. */
+function refusalOf(err) {
   if (!(err instanceof IsolatedError)) return err;
   if (err.refusal) return new ImportError(err.refusal.status, err.refusal.code, err.refusal.message);
   if (err.reason === 'BUSY') return new ImportError(503, 'BUSY', "We're reading other lists right now. Try again in a minute.");
-  return err.reason === 'UNREADABLE' ? unreadable(name) : tooBig(name);
+  return err.reason === 'UNREADABLE' ? unreadable() : tooBig();
 }
 
 /**
@@ -244,20 +246,19 @@ function refusalOf(err, name) {
  * and it is refused as busy before the first one is opened.
  * @param {Array<{ buffer: Buffer, fileName: string }>} files
  * @returns {Promise<Array<{ fileName, sheetName, rows, described, others }>>}
- * @throws {ImportError}
+ * @throws {ImportError}  with `file`, the place in the drop of the one it is about (from 0)
  */
 async function readUploads(files, limits) {
   try {
     return await inTurn('list', async (read) => {
       const sheets = [];
-      for (const { buffer, fileName } of files) {
-        const name = cleanFileName(fileName);
-        try { sheets.push(...await read({ buffer, fileName: name }, limits)); } catch (err) { throw refusalOf(err, name); }
+      for (const [place, { buffer, fileName }] of files.entries()) {
+        try { sheets.push(...await read({ buffer, fileName: cleanFileName(fileName) }, limits)); } catch (err) { throw Object.assign(refusalOf(err), { file: place }); }
       }
       return sheets;
     });
   } catch (err) {
-    throw refusalOf(err, '');
+    throw refusalOf(err);
   }
 }
 

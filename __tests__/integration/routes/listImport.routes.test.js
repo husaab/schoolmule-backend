@@ -47,9 +47,9 @@ describe('Integration: bring in your lists', () => {
     expect({ status: res.status, body: res.body }).toMatchObject({ status, body: { status: 'success' } });
     return res.body.data;
   };
-  const refused = async (sending, status, code) => {
+  const refused = async (sending, status, code, file) => {
     const res = await sending;
-    expect({ status: res.status, body: res.body }).toEqual({ status, body: { status: 'failed', code, message: expect.any(String) } });
+    expect({ status: res.status, body: res.body }).toEqual({ status, body: { status: 'failed', code, message: expect.any(String), ...(file === undefined ? {} : { file }) } });
     return res.body.message;
   };
   const stored = async () => (await pool.query('SELECT s.*, b.school, b.status, b.school_year_id, b.created_by FROM import_sheets s JOIN import_batches b USING (batch_id) ORDER BY b.created_at, s.position')).rows;
@@ -163,12 +163,12 @@ describe('Integration: bring in your lists', () => {
     it('refuses what it cannot read, says which file, and keeps nothing', async () => {
       const good = fixtures(CLEAN)[0];
       await refused(drop([]), 400, 'NO_FILES');
-      expect(await refused(drop([good, text('list.pdf', ['%PDF-1.7'])]), 400, 'BAD_FILE_TYPE')).toContain('list.pdf');
-      expect(await refused(drop([good, text('fake.xlsx', ['Name,Grade'])]), 400, 'UNREADABLE_FILE')).toContain('fake.xlsx');
-      expect(await refused(drop([good, text('pdf.csv', ['%PDF-1.7'])]), 400, 'UNREADABLE_FILE')).toContain('pdf.csv');
-      expect(await refused(drop([good, text('blank.csv', ['', ',,'])]), 400, 'EMPTY_FILE')).toContain('blank.csv');
+      expect(await refused(drop([good, text('list.pdf', ['%PDF-1.7'])]), 400, 'BAD_FILE_TYPE', 1)).not.toContain('list.pdf');
+      expect(await refused(drop([good, text('fake.xlsx', ['Name,Grade'])]), 400, 'UNREADABLE_FILE', 1)).not.toContain('fake.xlsx');
+      expect(await refused(drop([good, text('pdf.csv', ['%PDF-1.7'])]), 400, 'UNREADABLE_FILE', 1)).not.toContain('pdf.csv');
+      expect(await refused(drop([good, text('blank.csv', ['', ',,'])]), 400, 'EMPTY_FILE', 1)).not.toContain('blank.csv');
       expect(await refused(drop([[Buffer.alloc(2 * 1024 * 1024 + 1, 'a'), 'big.csv']]), 400, 'FILE_TOO_BIG')).toContain('2 MB');
-      expect(await refused(drop([text('long.csv', ['Student Name,Grade', ...Array.from({ length: 1001 }, (_, i) => `Test Person${i},4`)])]), 400, 'TOO_MANY_ROWS')).toContain('long.csv');
+      expect(await refused(drop([text('long.csv', ['Student Name,Grade', ...Array.from({ length: 1001 }, (_, i) => `Test Person${i},4`)])]), 400, 'TOO_MANY_ROWS', 0)).not.toContain('long.csv');
       await refused(drop(Array.from({ length: 7 }, (_, i) => text(`f${i}.csv`, ['Name,Grade', 'Test Person,4']))), 400, 'TOO_MANY_FILES');
       expect(await stored()).toEqual([]);
       expect((await pool.query('SELECT count(*)::int AS n FROM import_batches')).rows[0].n).toBe(0);
@@ -324,8 +324,8 @@ describe('Integration: bring in your lists', () => {
     for (const [what, make] of Object.entries(crafted.RANGES)) expect({ what, status: (await drop([[await make(), 'a.xlsx']])).status }).toEqual({ what, status: 201 });
     await refused(drop([[await crafted.bombBehindZip64(60), 'a.xlsx']]), 409, 'TOO_MANY_DRAFTS'); // refused before it is opened
     await pool.query('DELETE FROM import_batches');
-    await refused(drop([[await crafted.bombBehindZip64(60), 'a.xlsx']]), 400, 'UNREADABLE_FILE');
-    await refused(drop([[await crafted.bomb(60), 'a.xlsx']]), 400, 'FILE_TOO_BIG');
+    await refused(drop([[await crafted.bombBehindZip64(60), 'a.xlsx']]), 400, 'UNREADABLE_FILE', 0);
+    await refused(drop([[await crafted.bomb(60), 'a.xlsx']]), 400, 'FILE_TOO_BIG', 0);
     await ok(call('get', ''));
   });
 

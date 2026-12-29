@@ -15,7 +15,8 @@ const { undoBatch } = require('../services/listImport/undo');
 const { ImportError, cleanFileName, extensionOf, badType } = require('../services/listImport/readFiles');
 const { MAX_FILES, MAX_FILE_BYTES, listImportOn } = require('../services/listImport/rules');
 
-const refuse = (res, { status, code, message }) => res.status(status).json({ status: 'failed', code, message });
+// `file`: the place in the drop of the file it is about, from 0. Its name stays out of the message, which request history keeps.
+const refuse = (res, { status, code, message, file }) => res.status(status).json({ status: 'failed', code, message, ...(file === undefined ? {} : { file }) });
 
 /** Where LIST_IMPORT isn't on there is no such tool. */
 const requireListImport = (req, res, next) => (listImportOn() ? next() : refuse(res, { status: 404, code: 'NOT_FOUND', message: 'Not found.' }));
@@ -36,8 +37,9 @@ const upload = multer({
   limits: { fileSize: MAX_FILE_BYTES + 1, files: MAX_FILES, fields: 5, fieldSize: 1024 },
   // By name here; readFiles.js then checks that the content agrees.
   fileFilter: (req, file, cb) => {
-    const name = cleanFileName(file.originalname);
-    return ['csv', 'xlsx'].includes(extensionOf(name)) ? cb(null, true) : cb(badType(name));
+    const place = req.filesSeen ?? 0;
+    req.filesSeen = place + 1;
+    return ['csv', 'xlsx'].includes(extensionOf(cleanFileName(file.originalname))) ? cb(null, true) : cb(Object.assign(badType(), { file: place }));
   },
 }).array('files', MAX_FILES);
 

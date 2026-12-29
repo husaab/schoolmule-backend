@@ -57,6 +57,14 @@ describe('ranges over a million rows', () => {
     expect(xml).not.toMatch(/conditionalFormatting|<!--|CDATA|pageMargins/);
   });
 
+  it('rich text keeps its words and loses its fonts, and what is left out goes with all that is in it', async () => {
+    const rich = '<row r="3"><c r="A3" t="inlineStr"><is><r><rPr><b/><sz val="11"/><rFont val="Arial"/></rPr><t>Test </t></r><r><t>Person</t></r><rPh sb="0" eb="1"><t>reading</t></rPh><phoneticPr fontId="1"/></is></c><c r="B3"><f>1+3</f><v>4</v></c><extLst><ext uri="x"><mergeCells><mergeCell ref="A5:XFD1048576"/></mergeCells></ext></extLst></row></sheetData>';
+    const buffer = await changed('xl/worksheets/sheet1.xml', (x) => x.replace('</sheetData>', rich));
+    expect((await upload(buffer))[0].rows).toEqual([...LIST, ['Test Person', '4']]);
+    const xml = await (await JSZip.loadAsync(await cleanWorkbook(buffer))).file('xl/worksheets/sheet1.xml').async('string');
+    expect(xml).not.toMatch(/rPr|rPh|phonetic|extLst|mergeCell|reading/);
+  });
+
   it('has two seconds for all of it', async () => {
     const long = await changed('xl/worksheets/sheet1.xml', (x) => x.replace('</sheetData>', `${'<row><c/></row>'.repeat(100_000)}</sheetData>`));
     await expect(cleanWorkbook(long, { timeMs: 5 })).rejects.toMatchObject({ reason: 'TOO_BIG' });
@@ -130,7 +138,7 @@ describe('the child process', () => {
   });
 
   it('a refusal keeps its words', async () => {
-    await expect(upload(Buffer.from('%PDF-1.7'), 'list.csv')).rejects.toMatchObject({ status: 400, code: 'UNREADABLE_FILE', message: expect.stringContaining('list.csv') });
+    await expect(upload(Buffer.from('%PDF-1.7'), 'list.csv')).rejects.toMatchObject({ status: 400, code: 'UNREADABLE_FILE', message: expect.stringMatching(/^This file/) });
   });
 
   it('is given nothing of the environment, and limits on its memory', async () => {

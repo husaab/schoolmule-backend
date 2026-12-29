@@ -142,6 +142,11 @@ function cutMerge(ref, { maxColumns, lastRow }) {
   return { ref: `${columnLetters(left)}${top}:${columnLetters(right)}${bottom}`, cells: (right - left + 1) * (bottom - top + 1) };
 }
 
+// What a cell is made of. A tag ExcelJS doesn't know there ends the cells for it, and it would read on: a range, say.
+const OF_CELLS = new Set(['row', 'c', 'v', 'f', 'is', 't', 'r']);
+// Fonts, the reading of Japanese characters and extensions, left out with all that is in them.
+const BESIDE_CELLS = new Set(['rPr', 'rPh', 'phoneticPr', 'extLst']);
+
 /** A sheet written out again with its cells and its merges, and nothing else: no dropdowns, colour rules, links or drawings. */
 function cellsOnly(xml, { maxColumns }, budget) {
   const out = [];
@@ -150,12 +155,22 @@ function cellsOnly(xml, { maxColumns }, budget) {
   let inData = false;
   let dataSeen = false;
   let lastRow = 0;
+  let skipping = null; // { name, depth }, inside a tag of BESIDE_CELLS
   for (const tag of tagsOf(xml, budget)) {
     if (root === null) {
       if (tag.kind === 'close' || tag.plainName !== 'worksheet') throw unreadable();
       root = tag.kind === 'single' ? tag.source.replace(/\/>$/, '>') : tag.source;
+    } else if (skipping) {
+      if (tag.name === skipping.name && tag.kind !== 'single') skipping.depth += tag.kind === 'open' ? 1 : -1;
+      if (!skipping.depth) skipping = null;
     } else if (inData) {
-      out.push(tag.before, tag.source);
+      out.push(tag.before);
+      if (BESIDE_CELLS.has(tag.name) && tag.kind !== 'close') {
+        if (tag.kind === 'open') skipping = { name: tag.name, depth: 1 };
+        continue;
+      }
+      if (!OF_CELLS.has(tag.name) && tag.name !== 'sheetData') throw unreadable();
+      out.push(tag.source);
       if (tag.name === 'row' && tag.kind !== 'close') {
         const row = Number(attribute(tag.source, 'r') ?? lastRow + 1);
         if (!Number.isInteger(row) || row < 1 || row > MAX_ROW) throw unreadable();
@@ -169,7 +184,7 @@ function cellsOnly(xml, { maxColumns }, budget) {
       if (tag.kind === 'single') out.push('</sheetData>'); else inData = true;
     } else if (tag.plainName === 'mergeCell' && tag.kind !== 'close') refs.push(attribute(tag.source, 'ref'));
   }
-  if (root === null || inData) throw unreadable();
+  if (root === null || inData || skipping) throw unreadable();
   const merged = refs.map((ref) => cutMerge(ref, { maxColumns, lastRow })).filter(Boolean);
   if (merged.length > MAX_MERGES || merged.reduce((sum, m) => sum + m.cells, 0) > MAX_MERGED_CELLS) throw tooBig();
   const mergeCells = merged.length ? `<mergeCells>${merged.map((m) => `<mergeCell ref="${m.ref}"/>`).join('')}</mergeCells>` : '';
