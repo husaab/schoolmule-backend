@@ -19,7 +19,7 @@ const schoolYearQueries = require('../../queries/schoolYear.queries');
 const termQueries = require('../../queries/term.queries');
 const statusQueries = require('../../queries/registrationStatus.queries');
 const {
-  codeFromName, slugFromName, cleanSchoolName, isSchoolCode,
+  codeFromName, slugFromName, cleanSchoolName, isSchoolCode, tidyName,
   LINK_NAME_RE, RESERVED_CODES, isReservedCode, selfServeNameProblem, suggestLinkNames,
 } = require('./schoolCode');
 const { defaultYear, defaultTerms } = require('./defaults');
@@ -411,6 +411,43 @@ async function listDirectory() {
   }));
 }
 
+// ── One school at a time, for someone who isn't signed in ───
+// A school that made itself isn't in the directory, but its own link and a
+// search find it. One the owner made and keeps off /signup stays hidden, and a
+// suspended one is never there.
+const selectFindable = `
+  SELECT school_code::text AS code, name, logo_path, logo_email_path, last_updated_at
+  FROM schools
+  WHERE status = 'active' AND (signup_listed OR origin = 'self_serve')`;
+const toFound = (r) => ({ code: r.code, slug: r.code.toLowerCase(), name: r.name, logoUrl: logoUrlsFor(r).logoUrl });
+
+const SEARCH_MIN = 3;
+const SEARCH_MAX = 60;
+const SEARCH_LIMIT = 8;
+
+/** The school a /signup/<slug> link names, in any capitals; null when there is none to show. */
+async function findSchoolBySlug(slug) {
+  const code = String(slug ?? '').toUpperCase();
+  if (!isSchoolCode(code)) return null;
+  const { rows: [row] } = await db.query(`${selectFindable} AND school_code::text = $1`, [code]);
+  return row ? toFound(row) : null;
+}
+
+/** Schools whose name contains `q`, at most 8, the ones that begin with it first. */
+async function findSchools(q) {
+  const text = tidyName(q) ?? '';
+  if (text.length < SEARCH_MIN || text.length > SEARCH_MAX) {
+    throw new SchoolError(400, 'BAD_INPUT', `Type ${SEARCH_MIN} to ${SEARCH_MAX} characters of the school's name.`);
+  }
+  // strpos and not LIKE: a typed % or _ is only a character.
+  const { rows } = await db.query(
+    `${selectFindable} AND strpos(lower(name), lower($1)) > 0
+     ORDER BY strpos(lower(name), lower($1)), name LIMIT ${SEARCH_LIMIT}`,
+    [text],
+  );
+  return rows.map(toFound);
+}
+
 module.exports = {
   SchoolError,
   listSchools,
@@ -421,6 +458,8 @@ module.exports = {
   moveSchool,
   deleteSchool,
   listDirectory,
+  findSchoolBySlug,
+  findSchools,
   ensureSchoolEnumValue,
   checkLinkName,
   setSchoolStatus,
