@@ -41,6 +41,7 @@ const tooMany = (message, more) => new SignupError(429, 'TOO_MANY', message, mor
 const networkFull = () => tooMany('Too many sign-ups from this network today. Try again tomorrow, or book a demo.');
 const codeExpired = () => new SignupError(400, 'CODE_EXPIRED', 'That code no longer works. Send a new one.');
 const ticketExpired = () => new SignupError(400, 'TICKET_EXPIRED', 'Confirm your email again to carry on.');
+const schoolReady = () => new SignupError(409, 'SCHOOL_READY_SIGN_IN', 'Your school is ready. Check your email to sign in.');
 const accountExists = () => new SignupError(409, 'ACCOUNT_EXISTS', 'You already have a SchoolMule account. Sign in instead.');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -204,17 +205,21 @@ async function isUnused(signupId) {
   return rows.length > 0;
 }
 
-/** The proved sign-up a ticket names, still without a school. */
+/**
+ * The proved sign-up a ticket names, still without a school. A ticket that has
+ * made its school says so: the page's answer may have got lost on the way.
+ */
 async function signupFor(ticket) {
   const claims = readTicket(ticket);
-  const { rows: [row] } = claims
-    ? await db.query(
-      `SELECT signup_id, email, full_name, method, google_sub, ip FROM school_signups
-       WHERE ${UNUSED} AND email = $2`,
-      [claims.sid, claims.email])
-    : { rows: [] };
+  if (!claims) throw ticketExpired();
+  const { rows: [row] } = await db.query(
+    `SELECT signup_id, email, full_name, method, google_sub, ip, completed_at IS NOT NULL AS used FROM school_signups
+     WHERE signup_id = $1 AND verified_at IS NOT NULL AND email = $2`,
+    [claims.sid, claims.email]);
   if (!row) throw ticketExpired();
-  return row;
+  const { used, ...signup } = row;
+  if (used) throw schoolReady();
+  return signup;
 }
 
 /** Schools made today: all of them, and by these networks. */
@@ -246,7 +251,7 @@ async function limitsReached() {
 module.exports = {
   SignupError,
   accountExists,
-  ticketExpired,
+  schoolReady,
   hashCode,
   hasAccount,
   startWithCode,

@@ -199,6 +199,22 @@ describe('Integration: schools onboarding', () => {
       expect(nameCache.lookup('ALHAADIACADEMY')).toBeUndefined();
     });
 
+    it("refuses another school's name, however it is written; the platform owner may give two schools one name", async () => {
+      await createSchool({ name: 'Testwood Islamic School' });
+      const before = await stored();
+      for (const name of ['Testwood Islamic School', 'TESTWOOD islamic-school!']) {
+        const res = await rename(name);
+        expect([res.status, res.body]).toEqual([400, { status: 'failed', code: 'BAD_NAME', message: 'A school with this name is already on SchoolMule. Add your city or campus.' }]);
+      }
+      expect(await stored()).toBe(before);
+      expect((await rename('Testwood Islamic School, Ottawa')).status).toBe(200);
+      expect((await rename('TESTWOOD Islamic School Ottawa')).status).toBe(200); // its own name, written differently
+
+      const patched = await as(owner, 'patch', '/api/observe/schools/ALHAADIACADEMY').send({ name: 'Testwood Islamic School' });
+      expect(patched.status).toBe(200);
+      expect((await as(schoolAdmin, 'put', `/api/schools/${schoolId}`).send({ name: 'Testwood Islamic School', phone: '555-0100' })).status).toBe(200);
+    });
+
     it('a school whose name is older than these rules can still save its other details', async () => {
       const old = `The  SchoolMule ${'x'.repeat(120)}`;
       await pool.query('UPDATE schools SET name = $2 WHERE school_id = $1', [schoolId, old]);

@@ -22,7 +22,10 @@ const TICKET_TTL_MINUTES = 60;
 const MAX_SCHOOLS_PER_IP_PER_DAY = 3;
 const TRIAL_DAYS = 30;
 
-// Emails to the owner about sign-ups; the rest are dropped.
+// About how many students a school has (schools.size_band), and how each reads.
+const SIZE_LABELS = { under_50: 'Under 50', '50_150': '50 to 150', '150_300': '150 to 300', over_300: 'Over 300' };
+
+// Notices to the owner (services/email/ownerNotice.js); the rest are dropped.
 const MAX_OWNER_NOTICES_PER_HOUR = 10;
 
 // A count from the environment. Anything that isn't one keeps the default, so
@@ -58,6 +61,7 @@ module.exports = {
   TICKET_TTL_MINUTES,
   MAX_SCHOOLS_PER_IP_PER_DAY,
   TRIAL_DAYS,
+  SIZE_LABELS,
   MAX_OWNER_NOTICES_PER_HOUR,
   trialEnd,
   signupOpen,

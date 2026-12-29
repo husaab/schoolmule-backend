@@ -20,7 +20,7 @@ const termQueries = require('../../queries/term.queries');
 const statusQueries = require('../../queries/registrationStatus.queries');
 const {
   codeFromName, slugFromName, cleanSchoolName, isSchoolCode, tidyName,
-  LINK_NAME_RE, RESERVED_CODES, isReservedCode, selfServeNameProblem, suggestLinkNames,
+  LINK_NAME_RE, RESERVED_CODES, isReservedCode, selfServeNameProblem, suggestLinkNames, nameKey,
 } = require('./schoolCode');
 const { defaultYear, defaultTerms } = require('./defaults');
 const { logoUrlsFor } = require('./brand');
@@ -317,6 +317,22 @@ async function checkLinkName(client, linkName) {
   return { available: false, reason, suggestion: others.find((name) => !taken.has(name)) ?? null };
 }
 
+const NAME_TAKEN = 'A school with this name is already on SchoolMule. Add your city or campus.';
+
+/**
+ * Does another school have this name, whatever its capitals, accents, spaces and
+ * punctuation? The name is who a school's emails are from, so a school that
+ * names itself can't take one. The platform owner names schools freely in Observe.
+ * @param {string} name cleaned
+ * @param {{ except?: string|null, client?: object }} [options] `except`: the code of the school being named
+ */
+async function nameIsTaken(name, { except = null, client = db } = {}) {
+  const key = nameKey(name);
+  if (!key) return false;
+  const { rows } = await client.query('SELECT school_code::text AS code, name FROM schools');
+  return rows.some((r) => r.code !== except && nameKey(r.name) === key);
+}
+
 /**
  * Suspend a school, or make it active again. Suspending one that already is
  * keeps the time it began and takes the new reason (the owner's note). It
@@ -462,5 +478,7 @@ module.exports = {
   findSchools,
   ensureSchoolEnumValue,
   checkLinkName,
+  NAME_TAKEN,
+  nameIsTaken,
   setSchoolStatus,
 };

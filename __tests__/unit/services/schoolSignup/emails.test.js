@@ -61,9 +61,21 @@ describe('sign-up emails', () => {
       expect(subject).toBe('Maple Grove Academy is ready');
       expect(html).toContain('https://schoolmule.test/get-started');
       expect(html).toContain('https://schoolmule.test/reset-password?token=one-time-token"');
-      expect(html).toContain('https://schoolmule.test/signup/maplegrove');
+      expect(html).toContain('href="https://schoolmule.test/signup/maplegrove"');
+      expect(html).toContain('>schoolmule.test/signup/maplegrove</a>');
       for (const step of ['Add your students', 'Invite your staff', 'Share your sign-up page']) expect(html).toContain(step);
       expect(html.toLowerCase()).not.toContain('invited');
+    });
+
+    it('has whole addresses even where FRONTEND_URL is missing or ends in a slash', async () => {
+      for (const [url, start] of [[undefined, 'https://schoolmule.ca/'], ['https://schoolmule.test/', 'https://schoolmule.test/']]) {
+        if (url === undefined) delete process.env.FRONTEND_URL; else process.env.FRONTEND_URL = url;
+        mockSend.mockClear();
+        await sendWelcome({ user: { ...founder, google_sub: 'g-1' }, school });
+        expect(sent().html).toContain(`href="${start}get-started"`);
+        expect(sent().html).toContain(`>${start.slice(8)}signup/maplegrove</a>`);
+        expect(sent().html).not.toMatch(/href="(?!https:)/);
+      }
     });
 
     it('to a founder who used Google: no password link', async () => {

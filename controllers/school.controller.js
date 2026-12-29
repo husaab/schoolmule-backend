@@ -12,6 +12,7 @@ const { cleanEmailArray } = require('../utils/emailUtils');
 const { schoolSender, senderAddress } = require('../services/email/senderIdentity');
 const { cleanSchoolName, selfServeNameProblem } = require('../services/schools/schoolCode');
 const nameCache = require('../services/schools/nameCache');
+const { nameIsTaken, NAME_TAKEN } = require('../services/schools/schools');
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -282,13 +283,14 @@ const updateSchool = async (req, res) => {
     }
     // Checked only when it changes, so a school whose name is older than these
     // rules can still save its other details. The platform owner names a school
-    // freely in Observe → Schools.
+    // freely in Observe → Schools, another school's name included.
     const renamed = name !== found[0].name;
     const newName = renamed ? cleanSchoolName(name) : name;
     if (!newName) {
       return res.status(400).json({ status: 'failed', code: 'BAD_NAME', message: "Enter the school's name (2 to 120 characters)." });
     }
-    const problem = renamed ? selfServeNameProblem(newName) : null;
+    let problem = renamed ? selfServeNameProblem(newName) : null;
+    if (renamed && !problem && (await nameIsTaken(newName, { except: found[0].school_code }))) problem = NAME_TAKEN;
     if (problem) {
       return res.status(400).json({ status: 'failed', code: 'BAD_NAME', message: problem });
     }

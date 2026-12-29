@@ -25,6 +25,7 @@ const { hashCode, signupFor, startWithCode } = require('../../../services/school
 const { signTicket } = require('../../../services/schoolSignup/ticket');
 const db = require('../../../config/database');
 const { createSchoolFromSignup } = require('../../../services/schoolSignup/create');
+const { settled } = require('../../../controllers/schoolSignup.controller');
 
 const BASE = '/api/public/school-signup';
 const FOUNDER = 'founder@example.test';
@@ -33,6 +34,9 @@ const NO_SUCH_ID = '7d9f1c1e-0000-4000-8000-000000000001';
 const SCHOOL = {
   schoolName: 'Maple Grove Academy', linkName: 'maplegrove', grades: ['2', 'JK', '1'], sizeBand: '50_150', acceptTerms: true,
 };
+
+// A second school in one test: every school needs a name of its own.
+const another = (linkName) => ({ ...SCHOOL, linkName, schoolName: `Test ${linkName}` });
 
 describe('Integration: starting a school from the website', () => {
   let app, pool, network;
@@ -68,6 +72,7 @@ describe('Integration: starting a school from the website', () => {
       // A browser may still carry an old session: these routes must not look at it.
       .set('Authorization', 'Bearer an-old-session')
       .send(body);
+    await settled(); // the emails that go out after the answer
     answers.push({ path, status: res.status, body: res.body });
     expect(res.status).not.toBe(401);
     if (res.status >= 400) {
@@ -114,7 +119,7 @@ describe('Integration: starting a school from the website', () => {
   const onTwoServers = async (requests) => {
     const servers = [createSchoolFromSignup, anotherServer().createSchoolFromSignup];
     const both = await Promise.allSettled(requests.map(([ticket, linkName], i) => signupFor(ticket)
-      .then((signup) => servers[i]({ signup, ...SCHOOL, linkName, ip: network }))));
+      .then((signup) => servers[i]({ signup, ...another(linkName), ip: network }))));
     expect(both.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
     expect(await rowsOf("SELECT 1 FROM schools WHERE origin = 'self_serve'")).toHaveLength(1);
     expect(await rowsOf("SELECT 1 FROM users WHERE role = 'ADMIN'")).toHaveLength(1);
@@ -164,7 +169,7 @@ describe('Integration: starting a school from the website', () => {
       expect(await isOpen()).toEqual({ open: false });
       expect(emailsTo(OWNER).map((mail) => mail.subject)).toEqual(['New school: Maple Grove Academy', "Today's limit on new schools is reached"]);
       const before = await labels();
-      const res = await post('/school', { ...SCHOOL, linkName: 'capbirchhill', ticket: second });
+      const res = await post('/school', { ...another('capbirchhill'), ticket: second });
       expect(refusal(res)).toEqual({ status: 429, code: 'SIGNUPS_FULL' });
       expect(res.body.message).toBe("We've reached today's limit for new schools. Try again tomorrow, or book a demo.");
       expect(await labels()).toEqual(before);
@@ -263,6 +268,56 @@ describe('Integration: starting a school from the website', () => {
     }
     expect(await schoolsCalled('MAPLEGROVE')).toBe(1);
     expect(emailsTo(FOUNDER).at(-1)).toMatchObject({ subject: 'Maple Grove Academy is ready', html: expect.stringContaining('/reset-password?token=') });
+  });
+
+  it('the founder is signed in without waiting for the emails, however slow the mail is', async () => {
+    const ticket = await prove();
+    let deliver;
+    const slow = new Promise((resolve) => { deliver = () => resolve({ data: { id: 'sent' }, error: null }); });
+    mockSend.mockReturnValue(slow);
+    const pressed = Date.now();
+    const res = await request(app).post(`${BASE}/school`).set('X-Forwarded-For', network).send({ ...SCHOOL, ticket });
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({ school: 'MAPLEGROVE', token: expect.any(String) });
+    expect(Date.now() - pressed).toBeLessThan(5000);
+    deliver();
+    await settled();
+    expect(emailsTo(FOUNDER).at(-1).subject).toBe('Maple Grove Academy is ready');
+    expect(emailsTo(OWNER).map((mail) => mail.subject)).toEqual(['New school: Maple Grove Academy']);
+  });
+
+  it('nor for emails that fail', async () => {
+    const ticket = await prove();
+    mockSend.mockRejectedValue(new Error('mail is down'));
+    expect((await post('/school', { ...SCHOOL, ticket })).status).toBe(200);
+  });
+
+  describe("a school's name", () => {
+    const TAKEN = { status: 400, body: { status: 'failed', code: 'BAD_NAME', message: 'A school with this name is already on SchoolMule. Add your city or campus.' } };
+    const answered = ({ status, body }) => ({ status, body });
+
+    it("can't be another school's, however it is written, and the page hears it while the name is typed", async () => {
+      const ticket = await prove();
+      const before = await labels();
+      for (const name of ['Al Haadi Academy', 'AL-HAADI  ACADEMY!', 'al haadi academy.', 'Al Ha\u00e1di Academy']) {
+        expect([name, answered(await post('/check', { ticket, name, linkName: 'freelink' }))]).toEqual([name, TAKEN]);
+        expect([name, answered(await post('/school', { ...SCHOOL, schoolName: name, linkName: 'freelink', ticket }))]).toEqual([name, TAKEN]);
+      }
+      expect(await labels()).toEqual(before);
+      expect((await post('/check', { ticket, name: 'Al Haadi Academy Ottawa', linkName: 'freelink' })).body.data.available).toBe(true);
+      expect((await post('/school', { ...SCHOOL, schoolName: 'Al Haadi Academy Ottawa', linkName: 'freelink', ticket })).status).toBe(200);
+    });
+
+    it('two founders with one name at once: one school', async () => {
+      const tickets = [await prove(), await prove('second@example.test')];
+      const servers = [createSchoolFromSignup, anotherServer().createSchoolFromSignup];
+      const both = await Promise.allSettled(tickets.map((ticket, i) => signupFor(ticket)
+        .then((signup) => servers[i]({ signup, ...SCHOOL, linkName: ['twinone', 'twintwo'][i], ip: network }))));
+      expect(both.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+      expect(both.find((r) => r.status === 'rejected').reason).toMatchObject({ status: 400, code: 'BAD_NAME' });
+      expect(await rowsOf("SELECT 1 FROM schools WHERE origin = 'self_serve'")).toHaveLength(1);
+      expect(await rowsOf("SELECT 1 FROM users WHERE role = 'ADMIN'")).toHaveLength(1);
+    });
   });
 
   describe('the code', () => {
@@ -446,6 +501,14 @@ describe('Integration: starting a school from the website', () => {
       expect(last[30]).toEqual(tooMany);
     });
 
+    it('a network whose address cannot be read is one network, not one without limits', async () => {
+      const codes = [];
+      for (let i = 0; i < 11; i += 1) codes.push(refusal(await ask(`person${i}@example.test`, 'no address')));
+      expect(codes[9]).toEqual({ status: 200, code: undefined });
+      expect(codes[10]).toEqual(tooMany);
+      expect(await rowsOf('SELECT DISTINCT ip FROM school_signups')).toEqual([{ ip: 'unknown' }]);
+    });
+
     it('the whole platform: a ceiling each day', async () => {
       process.env.SELF_SERVE_MAX_CODES_PER_DAY = '2';
       await askForCode('person1@example.test');
@@ -611,7 +674,9 @@ describe('Integration: starting a school from the website', () => {
     it('makes one school', async () => {
       const ticket = await prove();
       expect((await post('/school', { ...SCHOOL, ticket })).status).toBe(200);
-      expect(refusal(await post('/school', { ...SCHOOL, linkName: 'ticketsecond', ticket }))).toEqual({ status: 400, code: 'TICKET_EXPIRED' });
+      expect(refusal(await post('/school', { ...another('ticketsecond'), ticket }))).toEqual({ status: 409, code: 'SCHOOL_READY_SIGN_IN' });
+      const res = await post('/check', { ticket, name: 'Another School' });
+      expect({ status: res.status, body: res.body }).toEqual({ status: 409, body: { status: 'failed', code: 'SCHOOL_READY_SIGN_IN', message: 'Your school is ready. Check your email to sign in.' } });
       expect(await schoolsCalled('TICKETSECOND')).toBe(0);
       expect(await accountsOf(FOUNDER)).toBe(1);
     });
@@ -619,30 +684,30 @@ describe('Integration: starting a school from the website', () => {
     it('two presses at once make one school, and one new label', async () => {
       const ticket = await prove();
       const before = await labels();
-      const both = await Promise.all(['presstwicea', 'presstwiceb'].map((linkName) => post('/school', { ...SCHOOL, linkName, ticket })));
-      expect(both.map((r) => r.status).sort()).toEqual([200, 400]);
-      expect(both.find((r) => r.status === 400).body.code).toBe('TICKET_EXPIRED');
+      const both = await Promise.all(['presstwicea', 'presstwiceb'].map((linkName) => post('/school', { ...another(linkName), ticket })));
+      expect(both.map((r) => r.status).sort()).toEqual([200, 409]);
+      expect(both.find((r) => r.status === 409).body.code).toBe('SCHOOL_READY_SIGN_IN');
       expect((await rowsOf("SELECT 1 FROM schools WHERE origin = 'self_serve'"))).toHaveLength(1);
       expect(await accountsOf(FOUNDER)).toBe(1);
       expect((await labels()).length).toBe(before.length + 1);
     });
 
-    it("a late second press is told the ticket is used, not that the founder's own link is taken", async () => {
+    it("a late second press is told their school is ready, not that their own name and link are taken", async () => {
       const ticket = await prove();
       const signup = await signupFor(ticket); // the second press got this far before the first one finished
       expect((await post('/school', { ...SCHOOL, ticket })).status).toBe(200);
       const late = await createSchoolFromSignup({ signup, ...SCHOOL, ip: network }).catch((err) => err);
-      expect(late).toMatchObject({ status: 400, code: 'TICKET_EXPIRED' });
+      expect(late).toMatchObject({ status: 409, code: 'SCHOOL_READY_SIGN_IN' });
     });
 
     it('makes one school even when two servers get it at once', async () => {
       const ticket = await prove();
-      expect(await onTwoServers([[ticket, 'serverone'], [ticket, 'servertwo']])).toEqual({ status: 400, code: 'TICKET_EXPIRED' });
+      expect(await onTwoServers([[ticket, 'serverone'], [ticket, 'servertwo']])).toEqual({ status: 409, code: 'SCHOOL_READY_SIGN_IN' });
     });
 
     it('nor two schools of one name', async () => {
       const ticket = await prove();
-      expect(await onTwoServers([[ticket, 'oneserver'], [ticket, 'oneserver']])).toEqual({ status: 400, code: 'TICKET_EXPIRED' });
+      expect(await onTwoServers([[ticket, 'oneserver'], [ticket, 'oneserver']])).toEqual({ status: 409, code: 'SCHOOL_READY_SIGN_IN' });
     });
   });
 
@@ -731,10 +796,10 @@ describe('Integration: starting a school from the website', () => {
     it('one network makes three schools a day', async () => {
       for (const n of [1, 2, 3, 4]) {
         const ticket = await prove(`founder${n}@example.test`);
-        const res = await post('/school', { ...SCHOOL, linkName: `network${'abcd'[n]}`, ticket }, n === 3 ? '203.0.113.13' : network);
+        const res = await post('/school', { ...another(`network${'abcd'[n]}`), ticket }, n === 3 ? '203.0.113.13' : network);
         expect(refusal(res)).toEqual(n < 4 ? { status: 200, code: undefined } : { status: 429, code: 'SIGNUPS_FULL' });
       }
-      expect((await post('/school', { ...SCHOOL, linkName: 'networke', ticket: await prove('founder5@example.test', '203.0.113.14') }, '203.0.113.14')).status).toBe(200);
+      expect((await post('/school', { ...another('networke'), ticket: await prove('founder5@example.test', '203.0.113.14') }, '203.0.113.14')).status).toBe(200);
     });
   });
 
@@ -746,15 +811,15 @@ describe('Integration: starting a school from the website', () => {
       const check = await post('/check', { ticket, name: 'Maple Grove', linkName: 'maplegrove' });
       expect(check.body.data).toEqual({ linkName: 'maplegrove', available: false, reason: 'taken', suggestion: 'maplegrove2' });
 
-      const res = await post('/school', { ...SCHOOL, ticket });
+      const res = await post('/school', { ...another('maplegrove'), ticket });
       expect(refusal(res)).toEqual({ status: 409, code: 'LINK_TAKEN' });
       expect(res.body.data).toEqual({ suggestion: 'maplegrove2' });
-      expect((await post('/school', { ...SCHOOL, linkName: res.body.data.suggestion, ticket })).status).toBe(200);
+      expect((await post('/school', { ...another(res.body.data.suggestion), ticket })).status).toBe(200);
     });
 
-    it('two founders after one name at once: one gets it, the other is offered another', async () => {
+    it('two founders after one link name at once: one gets it, the other is offered another', async () => {
       const tickets = [await prove(), await prove('second@example.test')];
-      const both = await Promise.all(tickets.map((ticket) => post('/school', { ...SCHOOL, linkName: 'samename', ticket })));
+      const both = await Promise.all(tickets.map((ticket, i) => post('/school', { ...another('samename'), schoolName: `Test School ${'AB'[i]}`, ticket })));
       expect(both.map((r) => r.status).sort()).toEqual([200, 409]);
       expect(both.find((r) => r.status === 409).body).toMatchObject({ code: 'LINK_TAKEN', data: { suggestion: 'samename2' } });
     });

@@ -12,9 +12,8 @@ const logger = require('../logger');
 const audit = require('../services/audit/auditLog');
 const googleSignIn = require('../services/google/googleSignIn');
 const { keyOf } = require('../services/staffCheckIn/network');
-const { withTimeout } = require('../services/observe/alerts/withTimeout');
-const { SchoolError, checkLinkName } = require('../services/schools/schools');
-const { linkNameFromName, tidyName } = require('../services/schools/schoolCode');
+const { SchoolError, checkLinkName, nameIsTaken, NAME_TAKEN } = require('../services/schools/schools');
+const { linkNameFromName, tidyName, cleanSchoolName } = require('../services/schools/schoolCode');
 const rules = require('../services/schoolSignup/rules');
 const signups = require('../services/schoolSignup/signups');
 const emails = require('../services/schoolSignup/emails');
@@ -30,36 +29,45 @@ const EMAIL_MAX = 254;
 // elsewhere on purpose: a quoted name or brackets could send the code to one
 // address and make the account for another.
 const EMAIL_RE = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
-// An answer that is already decided waits this long at most for the emails that go with it.
-const EMAILS_WAIT_MS = 10_000;
 
 const badInput = (message) => new SignupError(400, 'BAD_INPUT', message);
 const closed = () => new SignupError(403, 'SIGNUPS_CLOSED', "We're not taking new schools online right now. Book a demo and we'll set you up.");
 
-/** Who is asking, for the limits: their network (an IPv6 one counts whole) and browser. */
+/**
+ * Who is asking, for the limits: their network (an IPv6 one counts whole) and
+ * browser. Everyone whose address can't be read shares one network's limits.
+ */
 const visitor = (req) => ({
-  network: keyOf(req.ip),
+  network: keyOf(req.ip) ?? 'unknown',
   userAgent: String(req.headers['user-agent'] || '').slice(0, 400) || null,
 });
 
 const send = (res, status, code, message, data) =>
   res.status(status).json({ status: 'failed', code, message, ...(data && { data }) });
 
-/** Wait for emails that must not fail, or hold up for long, what they are about. */
-const waitForEmails = (sending) => withTimeout(sending, EMAILS_WAIT_MS, 'Sending the sign-up emails')
-  .catch((err) => logger.error({ err }, 'School sign-up: the emails failed or are taking too long'));
+// Emails about something already decided go out after the answer: nobody waits
+// for them, and one that fails is only logged.
+const sending = new Set();
+function afterwards(work) {
+  const going = work()
+    .catch((err) => logger.error({ err }, 'School sign-up: sending an email after the answer failed'))
+    .finally(() => sending.delete(going));
+  sending.add(going);
+}
+/** Once everything sent so far has gone out or failed (tests). */
+const settled = () => Promise.all(sending);
 
 /** Tell the owner about each of the day's limits that is reached; they hear of each once a day. */
-const tellAboutLimits = () => waitForEmails((async () => {
+const tellAboutLimits = async () => {
   for (const cap of await signups.limitsReached()) await emails.noticeCap(cap);
-})());
+};
 
 /** Runs `fn(req)` and answers with what it returns, or with why it refused. */
 const answer = (what, fn) => async (req, res) => {
   try {
     return res.json({ status: 'success', data: await fn(req) });
   } catch (err) {
-    if (err.platformLimit) await tellAboutLimits();
+    if (err.platformLimit) afterwards(tellAboutLimits);
     if (err instanceof SignupError || err instanceof SchoolError) return send(res, err.status, err.code, err.message, err.data);
     logger.error({ err }, `School sign-up: could not ${what}`);
     return send(res, 500, 'SERVER_ERROR', 'Something went wrong. Please try again.');
@@ -96,7 +104,7 @@ const requestCode = answer('send a code', async (req) => {
     logger.error({ err, signupId }, 'School sign-up: the email was refused');
     throw new SignupError(500, 'EMAIL_FAILED', "We couldn't send the email. Wait a minute and try again.");
   }
-  await tellAboutLimits();
+  afterwards(tellAboutLimits);
   return { signupId, resendInSeconds: rules.RESEND_WAIT_SECONDS };
 });
 
@@ -133,9 +141,12 @@ const continueWithGoogle = answer('continue with Google', async (req) => {
 });
 
 // POST /check { ticket, name, linkName? }: the link name typed, else the one the school's name suggests.
+// A name another school has is refused here already, before the rest of the form is filled in.
 const checkName = answer('check a link name', async (req) => {
   const { ticket, name, linkName: typed } = req.body ?? {};
   await signups.signupFor(ticket);
+  const schoolName = cleanSchoolName(name);
+  if (schoolName && (await nameIsTaken(schoolName))) throw new SignupError(400, 'BAD_NAME', NAME_TAKEN);
   const wanted = typed ?? (typeof name === 'string' ? linkNameFromName(name) : '');
   const linkName = typeof wanted === 'string' ? wanted.trim() : '';
   return { linkName, ...(await checkLinkName(db, linkName)) };
@@ -159,15 +170,19 @@ const createSchool = answer('create the school', async (req) => {
     actorView: user.role,
     requestId: req.id ? String(req.id) : null,
   });
-  await waitForEmails(Promise.all([emails.sendWelcome({ user, school }), emails.noticeOwner({ user, school })]));
-  await tellAboutLimits();
   try {
     const session = await openSession(req, user, { email: user.email, via: 'school_signup', message: 'School created' });
     return session.data;
   } catch (err) {
     // The school is there and the welcome email has the way in: "try again" would only find the ticket used.
     logger.error({ err, school: school.code }, 'School sign-up: the founder could not be signed in');
-    throw new SignupError(409, 'SCHOOL_READY_SIGN_IN', 'Your school is ready. Check your email to sign in.');
+    throw signups.schoolReady();
+  } finally {
+    // Either way: when the session failed, the welcome email is how they get in.
+    afterwards(async () => {
+      await Promise.all([emails.sendWelcome({ user, school }), emails.noticeOwner({ user, school })]);
+      await tellAboutLimits();
+    });
   }
 });
 
@@ -181,4 +196,4 @@ const badRequest = (err, req, res, next) => {
   return send(res, 500, 'SERVER_ERROR', 'Something went wrong. Please try again.');
 };
 
-module.exports = { status, requestCode, verifyCode, continueWithGoogle, checkName, createSchool, notFound, badRequest };
+module.exports = { status, requestCode, verifyCode, continueWithGoogle, checkName, createSchool, notFound, badRequest, settled };

@@ -15,10 +15,9 @@
 // that lets schools be made one at a time.
 
 const db = require('../../config/database');
-const { createSchool, checkLinkName, SchoolError } = require('../schools/schools');
+const { createSchool, checkLinkName, nameIsTaken, NAME_TAKEN, SchoolError } = require('../schools/schools');
 const { cleanSchoolName, selfServeNameProblem } = require('../schools/schoolCode');
-const { SignupError, accountExists, ticketExpired, hasAccount, schoolsToday, UNUSED, isUnused } = require('./signups');
-const { SIZE_LABELS } = require('./emails');
+const { SignupError, accountExists, schoolReady, hasAccount, schoolsToday, UNUSED, isUnused } = require('./signups');
 const { queue } = require('./queue');
 const rules = require('./rules');
 
@@ -37,13 +36,11 @@ const LINK_PROBLEMS = {
 };
 
 /**
- * Why a link name that was free is gone: another school has it, or this very
- * sign-up made its school a moment ago (a second press of the button).
+ * Why a name or link that was free is gone: another school has it (`refusal`), or
+ * this very sign-up made its school a moment ago (a second press of the button).
  */
-async function linkGone(signup, linkName) {
-  if (!(await isUnused(signup.signup_id))) return ticketExpired();
-  return linkTaken((await checkLinkName(db, linkName)).suggestion);
-}
+const goneBecause = async (signup, refusal) => ((await isUnused(signup.signup_id)) ? refusal : schoolReady());
+const linkGone = async (signup, linkName) => goneBecause(signup, linkTaken((await checkLinkName(db, linkName)).suggestion));
 
 /**
  * What the founder filled in, checked in the order of the page. Every length
@@ -54,11 +51,12 @@ async function readSchool(signup, { schoolName, linkName, grades, sizeBand }) {
   if (!name) throw badName("Enter your school's name (2 to 120 characters).");
   const problem = selfServeNameProblem(name);
   if (problem) throw badName(problem);
+  if (await nameIsTaken(name)) throw await goneBecause(signup, badName(NAME_TAKEN));
   const link = await checkLinkName(db, linkName);
   if (link.reason === 'taken') throw await linkGone(signup, linkName);
   if (link.reason) throw badInput(LINK_PROBLEMS[link.reason]);
   if (!Array.isArray(grades) || !grades.length || !grades.every((g) => GRADES.includes(g))) throw badInput('Pick at least one grade, JK to 8.');
-  if (typeof sizeBand !== 'string' || !Object.hasOwn(SIZE_LABELS, sizeBand)) throw badInput('Pick about how many students you have.');
+  if (typeof sizeBand !== 'string' || !Object.hasOwn(rules.SIZE_LABELS, sizeBand)) throw badInput('Pick about how many students you have.');
   return { name, code: linkName.toUpperCase(), gradesOffered: GRADES.filter((g) => grades.includes(g)), sizeBand };
 }
 
@@ -84,13 +82,15 @@ const insertFounder = `
 `;
 
 /** Inside the school's transaction: use up the sign-up and make the founder's account. */
-async function addFounder(client, { schoolId, code }, signup, networks) {
+async function addFounder(client, { schoolId, code }, { signup, name, networks }) {
   await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`school-signup:${signup.email}`]);
   await assertRoom(client, networks);
   const { rowCount } = await client.query(
     `UPDATE school_signups SET completed_at = NOW(), terms_accepted_at = NOW(), school_code = $2 WHERE ${UNUSED}`,
     [signup.signup_id, code]);
-  if (!rowCount) throw ticketExpired();
+  if (!rowCount) throw schoolReady();
+  // Someone else gave their school this name since the check. One school is made at a time, so this one holds.
+  if (await nameIsTaken(name, { except: code, client })) throw badName(NAME_TAKEN);
   if (await hasAccount(client, { email: signup.email, googleSub: signup.google_sub })) throw accountExists();
   // Someone signed up under this label since the check: their account must not end up in this school.
   const { rows: strangers } = await client.query('SELECT 1 FROM users WHERE school::text = $1 LIMIT 1', [code]);
@@ -107,7 +107,7 @@ const ACCOUNT_KEYS = new Set(['users_duplicate_email_key', 'users_google_sub_key
 
 async function create({ signup, linkName, school, networks }) {
   // Asked again: the attempt this one waited for may have used the ticket.
-  if (!(await isUnused(signup.signup_id))) throw ticketExpired();
+  if (!(await isUnused(signup.signup_id))) throw schoolReady();
   await assertRoom(db, networks);
   if (await hasAccount(db, { email: signup.email, googleSub: signup.google_sub })) throw accountExists();
 
@@ -119,7 +119,7 @@ async function create({ signup, linkName, school, networks }) {
       showOnSignup: false,
       origin: 'self_serve',
       extras: { trialEndsAt: rules.trialEnd(), sizeBand: school.sizeBand, gradesOffered: school.gradesOffered },
-      inTransaction: async (client, ids) => { user = await addFounder(client, ids, signup, networks); },
+      inTransaction: async (client, ids) => { user = await addFounder(client, ids, { signup, name: school.name, networks }); },
     });
     return { user, school: made };
   } catch (error) {

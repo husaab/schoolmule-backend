@@ -54,6 +54,9 @@ function cleanSchoolName(raw) {
   return name.replace(JOINERS, '').length >= NAME_MIN && name.length <= NAME_MAX ? name : null;
 }
 
+/** What is left of a name when its capitals, accents, spaces and punctuation don't count. '' when nothing is. */
+const nameKey = (name) => fold(name).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+
 const isSchoolCode = (code) => typeof code === 'string' && CODE_RE.test(code);
 
 // ── Link names ──────────────────────────────────────────────
@@ -132,6 +135,7 @@ module.exports = {
   slugFromName,
   tidyName,
   cleanSchoolName,
+  nameKey,
   isSchoolCode,
   LINK_NAME_RE,
   RESERVED_CODES,

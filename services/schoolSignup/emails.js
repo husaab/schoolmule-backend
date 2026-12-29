@@ -17,19 +17,18 @@ const db = require('../../config/database');
 const logger = require('../../logger');
 const adminUserQueries = require('../../queries/adminUser.queries');
 const { getResend, sendOrThrow, sendSafely } = require('../../utils/emailUtils');
+const { siteUrl } = require('../../utils/siteQr');
 const { platformSender } = require('../email/senderIdentity');
-const notifier = require('../observe/alerts/notifier');
-const ownerPush = require('../observe/alerts/ownerPush');
+const { tellOwner } = require('../email/ownerNotice');
 const {
   COLORS, SCHOOLMULE_BRAND, renderEmail, paragraph, finePrint, button, buttonRow, bigCode, facts, escapeHtml,
 } = require('../../templates/emailLayout');
-const { CODE_TTL_MINUTES, TRIAL_DAYS, MAX_OWNER_NOTICES_PER_HOUR, maxCodesPerDay, maxSchoolsPerDay } = require('./rules');
+const { CODE_TTL_MINUTES, TRIAL_DAYS, SIZE_LABELS, maxCodesPerDay, maxSchoolsPerDay } = require('./rules');
 
-const appUrl = (path) => `${process.env.FRONTEND_URL || ''}${path}`;
+const appUrl = (path) => `${siteUrl()}${path}`;
+/** An address as people say it: "schoolmule.ca/signup/maplegrove". */
+const spoken = (path) => appUrl(path).replace(/^https?:\/\//, '');
 const link = (label, path) => `<a href="${escapeHtml(appUrl(path))}" target="_blank" style="color:${COLORS.button};">${escapeHtml(label)}</a>`;
-
-/** How each size band reads. */
-const SIZE_LABELS = { under_50: 'Under 50', '50_150': '50 to 150', '150_300': '150 to 300', over_300: 'Over 300' };
 
 /** Throws when the email is refused: without it the person is stuck. */
 const sendCode = ({ to, code }) => sendOrThrow(getResend(), {
@@ -69,7 +68,7 @@ const sendAccountExists = ({ to }) => sendOrThrow(getResend(), {
 const NEXT_STEPS = (linkName) => [
   ['Add your students', 'Their names and grades are enough to begin.'],
   ['Invite your staff', 'Each person gets an email to set up their account.'],
-  ['Share your sign-up page', `Staff and parents ask to join at ${link(`schoolmule.ca/signup/${linkName}`, `/signup/${linkName}`)}, and you approve each one.`],
+  ['Share your sign-up page', `Staff and parents ask to join at ${link(spoken(`/signup/${linkName}`), `/signup/${linkName}`)}, and you approve each one.`],
 ].map(([title, text], i) => paragraph(`<strong>${i + 1}. ${title}</strong><br>${text}`)).join('');
 
 /**
@@ -110,44 +109,10 @@ async function sendWelcome({ user, school }) {
   }
 }
 
-// One statement says whether this news may go out and marks it as sent: once a
-// Toronto day for each kind, and so many of any kind an hour. Two servers with
-// the same news can't both get it. News refused for the hour isn't marked, so
-// it can still go out later that day.
-const claimNotice = `
-  INSERT INTO owner_notices (kind, day)
-  SELECT $1::text, (NOW() AT TIME ZONE 'America/Toronto')::date
-  WHERE (SELECT count(*) FROM owner_notices WHERE sent_at > NOW() - interval '1 hour') < $2::int
-  ON CONFLICT (kind, day) DO NOTHING
-  RETURNING kind
-`;
-
-/** Email and push one piece of news to SchoolMule's owner. Never throws. */
-async function tellOwner({ kind, title, heading, preheader, content, push }) {
-  try {
-    const { rows } = await db.query(claimNotice, [kind, MAX_OWNER_NOTICES_PER_HOUR]);
-    if (!rows.length) return;
-    const to = notifier.recipients();
-    if (to.length) {
-      await sendSafely(getResend(), {
-        ...platformSender('alerts'),
-        to,
-        subject: title,
-        html: renderEmail({
-          brand: SCHOOLMULE_BRAND, heading, preheader, content: content + button('Open in Observe', appUrl('/observe/schools')),
-        }),
-      }, 'Sign-up notice to the owner failed to send', { kind });
-    }
-    await ownerPush.refresh(Date.now(), { force: true });
-    await ownerPush.send({ title, body: push, path: '/observe/schools', kind: 'school_signup' });
-  } catch (err) {
-    logger.error({ err, kind }, 'Sign-up notice to the owner failed');
-  }
-}
-
 /** A school joined. Observe lists the ones past the hour's limit. */
 const noticeOwner = ({ user, school }) => tellOwner({
   kind: `school:${school.code}`,
+  pushKind: 'school_signup',
   title: `New school: ${school.name}`,
   heading: `${school.name} joined`,
   preheader: `Made on the website by ${user.email}.`,
@@ -181,8 +146,8 @@ const noticeCap = (cap) => {
   const { title, now, setting, limit } = CAPS[cap];
   return tellOwner({
     kind: `cap:${cap}`,
+    pushKind: 'school_signup',
     title,
-    heading: title,
     preheader: now,
     content: paragraph(now) + facts([['Limit', `${limit()} a day`], ['Setting', setting]])
       + finePrint('Check in Observe that the sign-ups look real before you raise it.'),
@@ -190,4 +155,4 @@ const noticeCap = (cap) => {
   });
 };
 
-module.exports = { SIZE_LABELS, sendCode, sendAccountExists, sendWelcome, noticeOwner, noticeCap };
+module.exports = { sendCode, sendAccountExists, sendWelcome, noticeOwner, noticeCap };
