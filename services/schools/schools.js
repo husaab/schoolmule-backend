@@ -46,9 +46,9 @@ const selectSchools = `
          (SELECT count(*) FROM users u WHERE u.school = s.school_code AND NOT u.is_archived)::int AS users,
          (SELECT count(*) FROM users u WHERE u.school = s.school_code)::int AS all_users,
          (SELECT count(*) FROM users u WHERE u.school = s.school_code AND u.role = 'ADMIN'
-            AND NOT u.is_archived AND u.password <> '!')::int AS active_admins,
+            AND NOT u.is_archived AND (u.password <> '!' OR u.last_login_at IS NOT NULL))::int AS active_admins,
          (SELECT count(*) FROM users u WHERE u.school = s.school_code AND u.role = 'ADMIN'
-            AND NOT u.is_archived AND u.password = '!')::int AS pending_admins,
+            AND NOT u.is_archived AND u.password = '!' AND u.last_login_at IS NULL)::int AS pending_admins,
          (SELECT count(*) FROM students_all st WHERE st.school::text = s.school_code::text)::int AS students,
          (SELECT count(*) FROM classes c WHERE c.school::text = s.school_code::text)::int AS classes,
          (SELECT y.label FROM school_years y WHERE y.school = s.school_code AND y.is_active LIMIT 1) AS active_year

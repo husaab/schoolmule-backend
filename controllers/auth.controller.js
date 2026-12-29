@@ -25,6 +25,7 @@ const { GoogleSignInError } = googleSignInService;
 const appleSignInService = require('../services/apple/appleSignIn');
 const appleTokens = require('../services/apple/appleTokens');
 const { eraseAccount } = require('../services/account/eraseAccount');
+const { refusedLastAdmin } = require('../services/schools/lastAdmin');
 const { AppleSignInError } = appleSignInService;
 const {
   assertStudentCanSignIn, parseQrToken, secretMatches, qrCardFingerprint, qrCardLive, sessionRevoked, MESSAGES: STUDENT_MESSAGES,
@@ -1098,6 +1099,7 @@ const deleteUserAccount = async (req, res) => {
       message: "User account deleted",
     });
   } catch (error) {
+    if (refusedLastAdmin(res, error)) return undefined;
     logger.error({ err: error }, "Failed to delete user account");
     return res.status(500).json({
       success: false,

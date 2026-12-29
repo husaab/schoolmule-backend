@@ -5,6 +5,7 @@ const logger = require("../logger");
 const { can, isFullAdmin } = require("../services/access/access");
 const { checkTouch } = require("../services/access/escalation");
 const { invalidateUser } = require("../services/access/accessStore");
+const { keepingAnAdmin, refusedLastAdmin } = require("../services/schools/lastAdmin");
 
 // email_token is a secret (it verifies the account) and is never sent out.
 const toUser = (user) => ({
@@ -122,12 +123,13 @@ const deleteUser = async (req, res) => {
       });
     }
 
-    await db.query(userQueries.deleteUser, [id]);
+    await keepingAnAdmin({ school: target.school, userId: id }, (client) => client.query(userQueries.deleteUser, [id]));
     invalidateUser(id);
 
     logger.info({ status: "success", message: "User deleted" });
     return res.status(200).json({ status: "success", message: "User deleted successfully" });
   } catch (error) {
+    if (refusedLastAdmin(res, error)) return undefined;
     // Records still point at them (check-ins are never deleted, for one).
     if (error.code === "23503") {
       return res.status(409).json({
@@ -169,12 +171,14 @@ const updateUser = async (req, res) => {
       return forbidden(res);
     }
 
-    await db.query(userQueries.updateUserById, [email, username, firstName, lastName, school, role, id]);
+    const save = (client) => client.query(userQueries.updateUserById, [email, username, firstName, lastName, school, role, id]);
+    await (role === "ADMIN" ? save(db) : keepingAnAdmin({ school, userId: id }, save));
     invalidateUser(id);
 
     logger.info({ status: "success", message: "User updated" });
     return res.status(200).json({ status: "success", message: "User updated successfully" });
   } catch (error) {
+    if (refusedLastAdmin(res, error)) return undefined;
     logger.error(error);
     return res.status(500).json({ status: "failed", message: "Internal Server Error" });
   }
