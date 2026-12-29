@@ -68,7 +68,7 @@ const UNFENCED_ROUTES = [
 ];
 
 // server.js mounts on an /api path that are not routers.
-const NON_ROUTER_MOUNTS = ['/api/finance/families/import', '/api/registration/public', '/api/media-library', '/api/payments/stripe/webhook']; // larger JSON body limits; Stripe's raw body
+const NON_ROUTER_MOUNTS = ['/api/finance/families/import', '/api/registration/public', '/api/media-library', '/api/terms/next-term/apply', '/api/payments/stripe/webhook']; // larger JSON body limits; Stripe's raw body
 // Path-less app.use(...) calls in server.js (global middleware, not routes).
 const GLOBAL_MIDDLEWARE = [
   'realClientIp', 'cors(corsOptions)', 'jsonBodies', 'globalLimiter', 'httpLogger', 'alertRequestCounter',
