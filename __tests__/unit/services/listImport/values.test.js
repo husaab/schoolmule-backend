@@ -20,9 +20,13 @@ describe('readGrade', () => {
 });
 
 it('readGender', () => {
-  for (const v of ['F', 'female', ' Girl ', 'Fille', 'G']) expect(readGender(v)).toBe('female');
+  for (const v of ['F', 'female', ' Girl ', 'Fille']) expect(readGender(v)).toBe('female');
   for (const v of ['M', 'Male', 'boy', 'Garçon', 'B', 'M.']) expect(readGender(v)).toBe('male');
-  for (const v of ['X', '', null, 'n/a', 'Grade 4', 'Mme']) expect(readGender(v)).toBe(null);
+  for (const v of ['X', '', null, 'n/a', 'Grade 4', 'Mme', 'G']) expect(readGender(v)).toBe(null);
+  // Girl beside B, garçon beside F.
+  expect(['B', 'G'].map((v, _i, all) => readGender(v, all))).toEqual(['male', 'female']);
+  expect(['F', 'G'].map((v, _i, all) => readGender(v, all))).toEqual(['female', 'male']);
+  expect(readGender('G', ['F', 'B', 'G'])).toBe(null);
 });
 
 it('readRole gives a full admin account only for a title that says so', () => {

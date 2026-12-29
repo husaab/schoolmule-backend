@@ -19,11 +19,12 @@
 //
 // "12 different values or fewer" would also be true of the names in a small
 // school's list, or a handful of medical notes. So a column whose heading says
-// it is about people, health, addresses or remarks is only ever masked, and
+// it is about people, health, addresses or remarks is only ever masked (but for
+// a grade under "Homeroom", which can't be a person), and
 // under a heading that says nothing a value goes as typed only when it is a
 // word lists are made of, or repeats down the column and isn't shaped like a name.
 
-const { plain, isKnownValue } = require('./values');
+const { plain, isKnownValue, isGradeCode } = require('./values');
 
 const MAX_CATEGORIES = 12;
 const MAX_SHAPES = 3;
@@ -121,17 +122,17 @@ const PEOPLE = words('name names nom prenom surname student students child child
 const CATEGORY = words('grade grades gr level niveau annee class classe gender sex sexe role position job title subject subjects matiere course courses division department program programme section status term semester type group room block stream language');
 const NAMES_A_THING = words('name names nom title code'); // "Course name" is the course, "Student name" the student
 
-/** 'category' | 'masked' (people, or something personal) | 'unknown' */
+/** 'personal' (health, birth, address, remarks) | 'people' | 'category' | 'unknown' */
 function headingSays(heading) {
   if (!heading) return 'unknown';
   const text = plain(heading).replace(/['’]s\b/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-  if (PERSONAL.test(text)) return 'masked';
+  if (PERSONAL.test(text)) return 'personal';
   const said = text.replace(/ (?:of|de|du) .*$/, '').split(' ').filter((w) => PEOPLE.has(w) || CATEGORY.has(w));
   const all = text.split(' ');
   const last = said[said.length - 1];
-  if (last && NAMES_A_THING.has(last)) return all.some((w) => CATEGORY.has(w) && !NAMES_A_THING.has(w)) || all.join(' ') === 'title' || /\bjob title\b/.test(text) ? 'category' : 'masked';
-  if (last) return CATEGORY.has(last) ? 'category' : 'masked';
-  return all.some((w) => PEOPLE.has(w)) ? 'masked' : 'unknown';
+  if (last && NAMES_A_THING.has(last)) return all.some((w) => CATEGORY.has(w) && !NAMES_A_THING.has(w)) || all.join(' ') === 'title' || /\bjob title\b/.test(text) ? 'category' : 'people';
+  if (last) return CATEGORY.has(last) ? 'category' : 'people';
+  return all.some((w) => PEOPLE.has(w)) ? 'people' : 'unknown';
 }
 
 const HONORIFIC = /(?:^|[^\p{L}])(?:mr|mrs|ms|miss|mme|mlle|m\.|dr|prof|sr|br|sister|brother|imam|sheikh|shaykh|ustadh\w*|ustaz\w*|father|rev)\.?\s+\p{L}/iu;
@@ -161,7 +162,9 @@ function profileColumn(heading, cells) {
   const says = headingSays(heading);
   const repeats = filled >= distinct * 3;
   const asTyped = ([text, n]) => {
-    if (distinct > MAX_CATEGORIES || says === 'masked' || text.length > MAX_TYPED_CHARS || HONORIFIC.test(text)) return false;
+    if (distinct > MAX_CATEGORIES || says === 'personal' || text.length > MAX_TYPED_CHARS) return false;
+    if (isGradeCode(text)) return true; // also under "Homeroom", which may hold 4A as well as a teacher
+    if (says === 'people' || HONORIFIC.test(text)) return false;
     if (says === 'category' || isKnownValue(text)) return true;
     return Boolean(heading) && repeats && n > 1 && !NAME_SHAPED.test(text) && text.split(' ').length <= 4;
   };

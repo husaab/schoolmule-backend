@@ -65,10 +65,19 @@ function readGrade(raw) {
   return n > 8 ? { grade: null, section, outside: true } : { grade: String(n), section, outside: false };
 }
 
-/** "F", "Girl", "Fille" -> 'female'; "M", "Boy", "Garçon" -> 'male'; anything else null. */
-function readGender(raw) {
+/**
+ * "F", "Girl", "Fille" -> 'female'; "M", "Boy", "Garçon" -> 'male'; anything else null.
+ * G is a girl beside B and a garçon beside F, so it is read only with the
+ * column's other values at hand.
+ */
+function readGender(raw, column = []) {
   const text = plain(raw).replace(/[.]/g, '');
-  if (/^(?:f|female|girls?|g|woman|fille|feminin|femme)$/.test(text)) return 'female';
+  if (text === 'g') {
+    const has = (letter) => column.some((other) => plain(other).replace(/[.]/g, '') === letter);
+    if (has('b') === has('f')) return null;
+    return has('b') ? 'female' : 'male';
+  }
+  if (/^(?:f|female|girls?|woman|fille|feminin|femme)$/.test(text)) return 'female';
   if (/^(?:m|male|boys?|b|man|garcon|masculin|homme)$/.test(text)) return 'male';
   return null;
 }
@@ -86,6 +95,7 @@ function readRole(raw) {
   return TEACHER_TITLE.test(text) ? 'TEACHER' : null;
 }
 
+// Each takes the cell and the different values of its column.
 const READERS = Object.freeze({ grade: (raw) => readGrade(raw).grade, gender: readGender, role: readRole });
 const ALLOWED = Object.freeze({ grade: GRADE_VALUES, gender: GENDER_VALUES, role: ROLE_VALUES });
 
@@ -102,18 +112,22 @@ const SUBJECT_WORDS = new Set(('math maths mathematics numeracy science sciences
   + 'bible social history geography language languages arts art visual music drama dance physical education ed phys pe gym health computer computers coding technology tech ict '
   + 'stem robotics reading writing literacy spelling grammar library homeroom core kindergarten civics francais mathematiques musique sciences').split(' '));
 const SMALL_WORDS = new Set(['and', 'the', 'of', 'a', 'an', 'et', 'grade', 'gr', 'junior', 'senior', 'intermediate', 'primary', 'class']);
-const PLAIN_ANSWERS = /^(?:y|n|yes|no|oui|non|true|false|active|inactive|full[ -]?time|part[ -]?time|office|secretary|registrar|custodian|kindergarten|k|kg)$/;
+const PLAIN_ANSWERS = /^(?:g|y|n|yes|no|oui|non|true|false|active|inactive|full[ -]?time|part[ -]?time|office|secretary|registrar|custodian|kindergarten|k|kg)$/;
 
 function isSubject(text) {
   const words = plain(text).replace(/['’.]/g, '').split(/[^a-z0-9]+/).filter(Boolean);
   return words.some((w) => SUBJECT_WORDS.has(w)) && words.every((w) => SUBJECT_WORDS.has(w) || SMALL_WORDS.has(w) || /^\d{1,2}[a-z]?$|^[a-f]$/.test(w));
 }
 
-/** Is this one of the words lists are made of (a grade, gender, role, subject, yes or no) and so never a person? */
-function isKnownValue(raw) {
+/** "4A", "Grade 5", "JK Girls": a grade or a class code and nothing more ("Grade 4 Haddad" isn't). */
+function isGradeCode(raw) {
   const { grade, section, outside } = readGrade(raw);
-  if ((grade || outside) && (!section || section.length === 1 || /^(?:boys|girls)$/i.test(section))) return true;
-  return Boolean(readGender(raw) || readRole(raw)) || PLAIN_ANSWERS.test(plain(raw)) || isSubject(raw);
+  return Boolean(grade || outside) && (!section || section.length === 1 || /^(?:boys|girls)$/i.test(section));
 }
 
-module.exports = { ROLE_VALUES, READERS, ALLOWED, plain, readGrade, readGender, readRole, readPersonName, isKnownValue };
+/** Is this one of the words lists are made of (a grade, gender, role, subject, yes or no) and so never a person? */
+function isKnownValue(raw) {
+  return isGradeCode(raw) || Boolean(readGender(raw) || readRole(raw)) || PLAIN_ANSWERS.test(plain(raw)) || isSubject(raw);
+}
+
+module.exports = { ROLE_VALUES, READERS, ALLOWED, plain, readGrade, readGender, readRole, readPersonName, isGradeCode, isKnownValue };

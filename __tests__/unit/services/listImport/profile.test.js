@@ -188,7 +188,7 @@ describe('categories are sent as typed', () => {
   });
 
   it.each([
-    ['Grade', ['Gr. 4', 'Grade Four', '4A', 'JK', '10']], ['Student Grade', ['1', '2', '3']], ['Gender', ['M', 'F']], ['Sex', ['Boy', 'Girl']],
+    ['Grade', ['Gr. 4', 'Grade Four', '4A', 'JK', 'Sr. K', '10']], ['Homeroom', ['4A', 'SK']], ['Student Grade', ['1', '2', '3']], ['Gender', ['M', 'F']], ['Sex', ['Boy', 'Girl']],
     ['Role', ['Teacher', 'Vice Principal', 'Admin']], ['Position', ['Homeroom Teacher', 'Office']], ['Class', ['Owls', 'Bears']], ['Subject', ['Robotics', 'Qur’an']],
   ])('%s', (heading, list) => {
     expect([...profileColumn(heading, repeated(30, list)).values].sort()).toEqual([...list].sort());
