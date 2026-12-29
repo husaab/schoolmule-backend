@@ -20,6 +20,8 @@ const ADMIN_ID = '550e8400-e29b-41d4-a716-446655440000'; // authenticatedRequest
 const TEACHER_A = { userId: '550e8400-e29b-41d4-a716-446655440061', role: 'TEACHER', email: 'muley-a@test.com', username: 'Teacher A' };
 const TEACHER_B = { userId: '550e8400-e29b-41d4-a716-446655440062', role: 'TEACHER', email: 'muley-b@test.com', username: 'Teacher B' };
 const PARENT = { userId: '550e8400-e29b-41d4-a716-446655440063', role: 'PARENT', email: 'muley-p@test.com' };
+// An account of its own: ownership goes by the account that holds the address.
+const OWNER = { userId: '550e8400-e29b-41d4-a716-446655440065', role: 'ADMIN', email: 'owner@schoolmule.test', username: 'Test Owner' };
 const OEN = '123456789';
 
 // Muley end to end: a real turn through the real routes and database, with a
@@ -158,23 +160,23 @@ describe('Muley: turns, tools and who it answers', () => {
     });
 
     it('lets only the platform owner switch a school on', async () => {
-      process.env.PLATFORM_OWNER_EMAILS = 'owner@schoolmule.test';
+      process.env.PLATFORM_OWNER_EMAILS = OWNER.email;
       const put = (token) => authenticatedRequest('put', '/api/assistant/platform/settings/ALHAADIACADEMY', token).send({ enabled: true, roleTeacher: true });
 
       expect((await put()).status).toBe(403); // a school's full admin is not the owner
-      const saved = await put({ email: 'owner@schoolmule.test' });
+      const saved = await put(OWNER);
       expect(saved.status).toBe(200);
       expect(saved.body.data).toMatchObject({ enabled: true, roleTeacher: true, roleAdmin: false });
       expect((await authenticatedRequest('get', '/api/assistant/settings', TEACHER_A).set(MULEY_CLIENT)).body.data.enabled).toBe(true);
-      expect((await authenticatedRequest('put', '/api/assistant/platform/settings/NOSUCHSCHOOL', { email: 'owner@schoolmule.test' }).send({ enabled: true })).status).toBe(404);
+      expect((await authenticatedRequest('put', '/api/assistant/platform/settings/NOSUCHSCHOOL', OWNER).send({ enabled: true })).status).toBe(404);
     });
 
     it('lists every school with its switches and its last 30 days for the platform owner only', async () => {
-      process.env.PLATFORM_OWNER_EMAILS = 'owner@schoolmule.test';
+      process.env.PLATFORM_OWNER_EMAILS = OWNER.email;
       await switchOn({ allowWrites: true });
       expect((await authenticatedRequest('get', '/api/assistant/platform/settings')).status).toBe(403);
 
-      const res = await authenticatedRequest('get', '/api/assistant/platform/settings', { email: 'owner@schoolmule.test' });
+      const res = await authenticatedRequest('get', '/api/assistant/platform/settings', OWNER);
       expect(res.status).toBe(200);
       expect(res.body.killSwitch).toBe(false);
       const bySchool = Object.fromEntries(res.body.data.map((s) => [s.school, s]));
@@ -188,8 +190,7 @@ describe('Muley: turns, tools and who it answers', () => {
     });
 
     it('shows the platform owner every conversation, newest first, with filters and pages, and no one else', async () => {
-      process.env.PLATFORM_OWNER_EMAILS = 'owner@schoolmule.test';
-      const OWNER = { email: 'owner@schoolmule.test' };
+      process.env.PLATFORM_OWNER_EMAILS = OWNER.email;
       await switchOn();
       script([[text('Math has three students.'), usage(500, 0, 20)]]);
       await turn({ message: 'How many students are in Math?' });
@@ -227,8 +228,7 @@ describe('Muley: turns, tools and who it answers', () => {
     });
 
     it('opens any conversation for the platform owner as the person saw it, and logs each reading', async () => {
-      process.env.PLATFORM_OWNER_EMAILS = 'owner@schoolmule.test';
-      const OWNER = { email: 'owner@schoolmule.test' };
+      process.env.PLATFORM_OWNER_EMAILS = OWNER.email;
       await switchOn();
       script([[text('Math has three students.')]]);
       const { of } = await turn({ message: 'How many students are in Math?' });
@@ -249,7 +249,7 @@ describe('Muley: turns, tools and who it answers', () => {
 
       // Each reading is on the school's audit log, by the owner.
       const { rows } = await pool.query(`SELECT school::text AS school, action, entity_type, actor_user_id FROM audit_log WHERE entity_id = $1`, [id]);
-      expect(rows).toEqual([{ school: 'ALHAADIACADEMY', action: 'assistant_conversation.read', entity_type: 'assistant_conversation', actor_user_id: ADMIN_ID }]);
+      expect(rows).toEqual([{ school: 'ALHAADIACADEMY', action: 'assistant_conversation.read', entity_type: 'assistant_conversation', actor_user_id: OWNER.userId }]);
     });
   });
 
