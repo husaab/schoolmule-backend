@@ -9,7 +9,7 @@ const logger = require("../logger");
 const { sessionAccess } = require('../services/access/access');
 const { recipientEmails } = require('../services/access/recipients');
 const { getVerificationEmailHTML, getConfirmedEmailHTML, getApprovalEmailHTML, getAdminNotifyEmailHTML,
-  getResetEmailHTML } = require('../templates/emailTemplate');
+  getResetEmailHTML, resetSubject } = require('../templates/emailTemplate');
 const approvalActions = require('../services/approvalActions');
 const { SIGNUP_ROLES } = approvalActions;
 
@@ -1154,11 +1154,13 @@ const requestPasswordReset = async (req, res) => {
 };
 
 const sendResetEmail = async (user, url) => {
-  const html = getResetEmailHTML({ name: user.first_name?.trim() || 'there', url });
+  // '!': they never chose a password, so there is none to reset.
+  const first = Boolean(user.invite_pending);
+  const html = getResetEmailHTML({ name: user.first_name?.trim() || 'there', url, first });
   await sendOrThrow(getResend(), {
     ...platformSender('reset'),
     to: user.email,
-    subject: 'Reset your password',
+    subject: resetSubject({ first }),
     html
   });
 };
