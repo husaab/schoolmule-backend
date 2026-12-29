@@ -1,0 +1,56 @@
+{
+  "about": "What each made-up file is. `mapping` is column index to field. `rules` is what the headings alone give without the model, where that falls short of `mapping`; no `rules` means the same. `either` lists other fields that are also right for a column.",
+  "files": {
+    "students-clean.csv": [
+      { "sheet": null, "kind": "students", "headerRow": 1, "rowCount": 24,
+        "mapping": { "0": "firstName", "1": "lastName", "2": "grade", "3": "gender", "4": "dateOfBirth", "5": "oen", "6": "address", "7": "motherName", "8": "motherEmail", "9": "motherPhone", "10": "fatherName", "11": "fatherEmail", "12": "fatherPhone" },
+        "gradeValues": { "JK": "JK", "SK": "SK", "1": "1", "8": "8" }, "genderValues": { "F": "female", "M": "male" } }
+    ],
+    "students-messy.csv": [
+      { "sheet": null, "kind": "students", "headerRow": 4, "rowCount": 25,
+        "mapping": { "1": "name", "2": "grade", "3": "gender", "4": "motherName", "5": "motherPhone", "6": "motherEmail", "7": "fatherName", "8": "fatherPhone", "9": "fatherEmail", "10": "medicalNotes", "11": "homeroomTeacher" },
+        "gradeValues": { "JK": "JK", "Sr. K": "SK", "Gr. 4": "4", "Gr 3": "3", "Grade Five": "5", "Gr. 6A": "6" }, "genderValues": { "B": "male", "G": "female" },
+        "rules": { "kind": "students", "mapping": { "1": "name", "2": "grade", "4": "motherName", "5": "motherPhone", "6": "motherEmail", "7": "fatherName", "8": "fatherPhone", "9": "fatherEmail", "10": "medicalNotes" } } }
+    ],
+    "staff.csv": [
+      { "sheet": null, "kind": "staff", "headerRow": 1, "rowCount": 8,
+        "mapping": { "0": "fullName", "1": "role", "2": "email" },
+        "roleValues": { "Principal": "ADMIN", "Vice Principal": "ADMIN", "French Teacher": "TEACHER", "Office Secretary": null, "Custodian": null } }
+    ],
+    "classes.csv": [
+      { "sheet": null, "kind": "classes", "headerRow": 1, "rowCount": 32,
+        "mapping": { "0": "subject", "1": "grade", "2": "section", "3": "teacher" },
+        "gradeValues": { "Grade 1": "1", "Grade 4": "4" } }
+    ],
+    "library-books.csv": [
+      { "sheet": null, "kind": "unknown", "headerRow": 1, "rowCount": 20, "mapping": {} }
+    ],
+    "students-no-headings.csv": [
+      { "sheet": null, "kind": "students", "headerRow": 0, "rowCount": 12,
+        "mapping": { "0": "name", "1": "grade", "2": "gender", "3": "dateOfBirth" },
+        "why": "Nothing says whose the email and phone are, so they are left for the admin.",
+        "gradeValues": { "Grade 1": "1" }, "genderValues": { "Boy": "male", "Girl": "female" },
+        "rules": { "kind": "unknown", "mapping": {} } }
+    ],
+    "eleves.csv": [
+      { "sheet": null, "kind": "students", "headerRow": 1, "rowCount": 16,
+        "mapping": { "0": "lastName", "1": "firstName", "2": "grade", "3": "gender", "4": "dateOfBirth", "5": "motherName", "6": "motherEmail", "7": "motherPhone", "8": "fatherName", "9": "fatherPhone", "10": "homeroomTeacher" },
+        "gradeValues": { "Maternelle": "JK", "Jardin": "SK", "3e année": "3" }, "genderValues": { "F": "female", "G": "male" } }
+    ],
+    "private-in-odd-places.csv": [
+      { "sheet": null, "kind": "students", "headerRow": 1, "rowCount": 10,
+        "mapping": { "0": "name", "2": "grade", "3": "medicalNotes", "4": "emergencyContact" },
+        "either": { "1": ["healthCardNumber", null], "3": ["medicalNotes", null], "4": ["emergencyContact", "motherName", "motherPhone", null] },
+        "rules": { "kind": "students", "mapping": { "0": "name", "2": "grade" } } }
+    ],
+    "school-workbook.xlsx": [
+      { "sheet": "Enrolment", "kind": "students", "headerRow": 4, "rowCount": 14,
+        "mapping": { "0": "name", "1": "grade", "2": "dateOfBirth", "3": "healthCardNumber", "4": "motherName", "5": "motherPhone", "6": "motherEmail", "7": "fatherName", "8": "fatherPhone", "9": "fatherEmail", "10": "emergencyContact", "11": "emergencyContact" } },
+      { "sheet": "Teachers", "kind": "staff", "headerRow": 1, "rowCount": 8,
+        "mapping": { "1": "firstName", "2": "lastName", "3": "email", "4": "role" },
+        "rules": { "kind": "staff", "mapping": { "1": "firstName", "2": "lastName", "3": "email" } } },
+      { "sheet": "Who teaches what", "kind": "classes", "headerRow": 1, "rowCount": 16,
+        "mapping": { "0": "grade", "1": "subject", "2": "teacher" } }
+    ]
+  }
+}

@@ -1,0 +1,30 @@
+Maple Grove Academy
+"Family contact list, 2026-2027 (office copy)"
+
+#,"Student (Last, First)",Level,B/G,Parent/Guardian,Cell,E-mail,Other Parent,Cell,E-mail,Allergies / things to know,HR,Paid?
+1,"Testman, Amina",JK,G,Rania Testman,416 555 0100,rania.testman0@example.test,,,,Peanuts,Ms. Testina,N
+2,"Sampleton, Yusuf",Sr. K,B,Huda Sampleton,416 555 0101,huda.sampleton1@example.test,Ali Sampleton,(647) 555-0141,ali1@example.test,,Ms. Testina,Y
+3,"Fixture, Layla",Gr. 1,G,Lina Fixture,416 555 0102,lina.fixture2@example.test,Nabil Fixture,(647) 555-0142,nabil2@example.test,,Ms. Testina,Y
+4,"Mockford, Zayd",Gr. 2,B,Maha Mockford,416 555 0103,maha.mockford3@example.test,,,,,Mr. Samplero,Y
+5,"Placeholder, Sara",Gr 3,G,Nadia Placeholder,416 555 0104,nadia.placeholder4@example.test,Fadi Placeholder,(647) 555-0144,fadi4@example.test,,Mr. Samplero,N
+6,"Exampleton, Omar",Gr. 4,B,Rania Exampleton,416 555 0105,rania.exampleton5@example.test,Hassan Exampleton,(647) 555-0145,hassan5@example.test,,Mr. Samplero,Y
+7,"Dummer, Hana",Grade Five,G,Huda Dummer,416 555 0106,huda.dummer6@example.test,,,,Peanuts,Mrs. Mockett,Y
+8,"Trialson, Adam",Gr. 6A,B,Lina Trialson,416 555 0107,lina.trialson7@example.test,Nabil Trialson,(647) 555-0147,nabil7@example.test,Call Lina at 416-555-0107 before any medicine,Mrs. Mockett,Y
+9,"Testman, Noor",Gr. 7,G,Maha Testman,416 555 0108,maha.testman8@example.test,Rami Testman,(647) 555-0148,rami8@example.test,,Mrs. Mockett,N
+10,"Sampleton, Musa",Gr. 8,B,Nadia Sampleton,416 555 0109,nadia.sampleton9@example.test,,,,,Ms. Fixton,Y
+11,"Fixture, Mariam",JK,G,Rania Fixture,416 555 0110,rania.fixture10@example.test,Hassan Fixture,(647) 555-0150,hassan10@example.test,,Ms. Testina,Y
+12,"Mockford, Bilal",Sr. K,B,Huda Mockford,416 555 0111,huda.mockford11@example.test,Ali Mockford,(647) 555-0151,ali11@example.test,,Ms. Testina,Y
+13,"Placeholder, Zara",Gr. 1,G,Lina Placeholder,416 555 0112,lina.placeholder12@example.test,,,,Peanuts,Ms. Testina,N
+14,"Exampleton, Sami",Gr. 2,B,Maha Exampleton,416 555 0113,maha.exampleton13@example.test,Rami Exampleton,(647) 555-0153,rami13@example.test,,Mr. Samplero,Y
+15,"Dummer, Dina",Gr 3,G,Nadia Dummer,416 555 0114,nadia.dummer14@example.test,Fadi Dummer,(647) 555-0154,fadi14@example.test,Call Nadia at 416-555-0114 before any medicine,Mr. Samplero,Y
+16,"Trialson, Idris",Gr. 4,B,Rania Trialson,416 555 0115,rania.trialson15@example.test,,,,,Mr. Samplero,Y
+17,"Testman, Iman",Grade Five,G,Huda Testman,416 555 0116,huda.testman16@example.test,Ali Testman,(647) 555-0156,ali16@example.test,,Mrs. Mockett,N
+18,"Sampleton, Karim",Gr. 6A,B,Lina Sampleton,416 555 0117,lina.sampleton17@example.test,Nabil Sampleton,(647) 555-0157,nabil17@example.test,,Mrs. Mockett,Y
+19,"Fixture, Salma",Gr. 7,G,Maha Fixture,416 555 0118,maha.fixture18@example.test,,,,Peanuts,Mrs. Mockett,Y
+20,"Mockford, Tariq",Gr. 8,B,Nadia Mockford,416 555 0119,nadia.mockford19@example.test,Fadi Mockford,(647) 555-0159,fadi19@example.test,,Ms. Fixton,Y
+21,"Placeholder, Amina",JK,G,Rania Placeholder,416 555 0120,rania.placeholder20@example.test,Hassan Placeholder,(647) 555-0160,hassan20@example.test,,Ms. Testina,N
+22,"Exampleton, Yusuf",Sr. K,B,Huda Exampleton,416 555 0121,huda.exampleton21@example.test,,,,Call Huda at 416-555-0121 before any medicine,Ms. Testina,Y
+23,"Dummer, Layla",Gr. 1,G,Lina Dummer,416 555 0122,lina.dummer22@example.test,Nabil Dummer,(647) 555-0162,nabil22@example.test,,Ms. Testina,Y
+24,"Trialson, Zayd",Gr. 2,B,Maha Trialson,416 555 0123,maha.trialson23@example.test,Rami Trialson,(647) 555-0163,rami23@example.test,,Mr. Samplero,Y
+
+,Total: 24

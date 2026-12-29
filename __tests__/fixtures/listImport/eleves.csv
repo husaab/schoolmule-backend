@@ -1,0 +1,17 @@
+Nom,Prénom,Niveau,Sexe,Date de naissance,Nom de la mère,Courriel de la mère,Téléphone de la mère,Nom du père,Téléphone du père,Enseignante titulaire
+Testman,Amina,Maternelle,F,01/01/2022,Rania Testman,rania.testman0@example.test,416-555-0100,Hassan Testman,(647) 555-0140,Mme Testina
+Sampleton,Yusuf,Jardin,G,08/02/2021,Huda Sampleton,huda.sampleton1@example.test,416-555-0101,Ali Sampleton,(647) 555-0141,M. Samplero
+Fixture,Layla,1re année,F,15/03/2020,Lina Fixture,lina.fixture2@example.test,416-555-0102,Nabil Fixture,(647) 555-0142,Mme Testina
+Mockford,Zayd,2e année,G,22/04/2019,Maha Mockford,maha.mockford3@example.test,416-555-0103,Rami Mockford,(647) 555-0143,M. Samplero
+Placeholder,Sara,3e année,F,01/05/2018,Nadia Placeholder,nadia.placeholder4@example.test,416-555-0104,Fadi Placeholder,(647) 555-0144,Mme Testina
+Exampleton,Omar,4e année,G,08/06/2017,Rania Exampleton,rania.exampleton5@example.test,416-555-0105,Hassan Exampleton,(647) 555-0145,M. Samplero
+Dummer,Hana,5e année,F,15/07/2016,Huda Dummer,huda.dummer6@example.test,416-555-0106,Ali Dummer,(647) 555-0146,Mme Testina
+Trialson,Adam,6e année,G,22/08/2015,Lina Trialson,lina.trialson7@example.test,416-555-0107,Nabil Trialson,(647) 555-0147,M. Samplero
+Testman,Noor,7e année,F,01/09/2014,Maha Testman,maha.testman8@example.test,416-555-0108,Rami Testman,(647) 555-0148,Mme Testina
+Sampleton,Musa,8e année,G,08/10/2013,Nadia Sampleton,nadia.sampleton9@example.test,416-555-0109,Fadi Sampleton,(647) 555-0149,M. Samplero
+Fixture,Mariam,Maternelle,F,15/11/2022,Rania Fixture,rania.fixture10@example.test,416-555-0110,Hassan Fixture,(647) 555-0150,Mme Testina
+Mockford,Bilal,Jardin,G,22/12/2021,Huda Mockford,huda.mockford11@example.test,416-555-0111,Ali Mockford,(647) 555-0151,M. Samplero
+Placeholder,Zara,1re année,F,01/01/2020,Lina Placeholder,lina.placeholder12@example.test,416-555-0112,Nabil Placeholder,(647) 555-0152,Mme Testina
+Exampleton,Sami,2e année,G,08/02/2019,Maha Exampleton,maha.exampleton13@example.test,416-555-0113,Rami Exampleton,(647) 555-0153,M. Samplero
+Dummer,Dina,3e année,F,15/03/2018,Nadia Dummer,nadia.dummer14@example.test,416-555-0114,Fadi Dummer,(647) 555-0154,Mme Testina
+Trialson,Idris,4e année,G,22/04/2017,Rania Trialson,rania.trialson15@example.test,416-555-0115,Hassan Trialson,(647) 555-0155,M. Samplero
