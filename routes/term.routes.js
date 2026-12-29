@@ -3,6 +3,7 @@
 const express = require('express');
 const router = express.Router();
 const termController = require('../controllers/term.controller');
+const nextTermController = require('../controllers/nextTerm.controller');
 const { requirePermission } = require('../middleware/access');
 
 // Terms are read by every role (parents too) and are always the caller's own
@@ -26,6 +27,12 @@ router.get('/current', termController.getCurrentTermBySchool);
 
 // GET /api/terms/academic-year?school=SCHOOL_ENUM&year=2024-2025 - Get terms for academic year
 router.get('/academic-year', termController.getTermsByAcademicYear);
+
+// GET /api/terms/next-term/preview?to=TERM_ID - What a term is missing compared with the one before it
+router.get('/next-term/preview', schoolSetup, nextTermController.preview);
+
+// POST /api/terms/next-term/apply - Make the picked changes
+router.post('/next-term/apply', schoolSetup, nextTermController.apply);
 
 // GET /api/terms/:id - Get term by ID
 router.get('/:id', termController.getTermById);

@@ -421,7 +421,8 @@ const classQueries = {
           on_report_card     = s.on_report_card,
           report_teacher_name = s.report_teacher_name,
           progress_comments_only = s.progress_comments_only,
-          progress_goals     = s.progress_goals
+          progress_goals     = s.progress_goals,
+          copied_from_class_id = s.class_id
       FROM classes s
       WHERE n.class_id = $1 AND s.class_id = $2
     `,

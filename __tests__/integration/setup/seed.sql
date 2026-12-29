@@ -1921,6 +1921,7 @@ ALTER TABLE classes  ADD COLUMN IF NOT EXISTS progress_comments_only BOOLEAN NOT
 ALTER TABLE classes  ADD COLUMN IF NOT EXISTS progress_goals     TEXT;
 ALTER TABLE classes  ADD COLUMN IF NOT EXISTS archived_at        TIMESTAMPTZ;
 ALTER TABLE classes  ADD COLUMN IF NOT EXISTS archived_by        UUID REFERENCES users(user_id) ON DELETE SET NULL;
+ALTER TABLE classes  ADD COLUMN IF NOT EXISTS copied_from_class_id UUID REFERENCES classes(class_id) ON DELETE SET NULL;  -- class_copied_from_migration.sql
 ALTER TABLE users    ADD COLUMN IF NOT EXISTS avatar     JSONB;
 ALTER TABLE users    ADD COLUMN IF NOT EXISTS photo_path TEXT;
 ALTER TABLE users    ADD COLUMN IF NOT EXISTS signature_path TEXT;  -- staff_signatures_migration.sql
