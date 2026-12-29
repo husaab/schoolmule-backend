@@ -48,6 +48,14 @@ describe('parseSpreadsheet', () => {
     ]);
   });
 
+  it('an empty merged range is just empty', async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('S');
+    ws.addRows([['Name', 'Email', '', ''], ['Amal Haddad', 'amal.haddad@example.com']]);
+    ws.mergeCells('C1:D2');
+    expect((await parseSpreadsheet(Buffer.from(await wb.xlsx.writeBuffer()), 's.xlsx')).rows).toEqual([['Name', 'Email'], ['Amal Haddad', 'amal.haddad@example.com']]);
+  });
+
   it(`refuses more than ${MAX_IMPORT_ROWS} rows after a header`, async () => {
     const rows = [['Name', 'Email']];
     for (let i = 0; i <= MAX_IMPORT_ROWS; i += 1) rows.push([`Student ${i}`, `s${i}@example.com`]);
