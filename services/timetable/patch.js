@@ -81,74 +81,83 @@ function applyPatch(setup, patch) {
   return doc;
 }
 
+const INDEX = /^(0|[1-9]\d*)$/;
+const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
+const hasOwn = (o, key) => Object.prototype.hasOwnProperty.call(o, key);
+
+/** Where `item` (from the base's array) sits in the current array: by its id, else by its value. */
+function find(item, list) {
+  if (isObject(item) && typeof item.id === 'string') return list.findIndex((x) => isObject(x) && x.id === item.id);
+  const json = JSON.stringify(item);
+  return list.findIndex((x) => JSON.stringify(x) === json);
+}
+
 /**
- * rebasePatch(patch, base, current) -> SetupPatch | null
+ * Moves a patch worked out against `base` onto `current`, which may have changed since (by hand, or by
+ * other answers). Each array index is swapped for where the same item (same id, else same value) is in
+ * `current`; an index at the end of the base's array stays at the end; "-" stays; object keys pass
+ * through. Steps are lined up one after another: each is applied to both documents before the next.
+ * Returns null when something the patch points at is no longer there. Never mutates its inputs; throws
+ * PatchError on a malformed or forbidden path, as applyPatch does.
  *
- * A patch made for `base` (a question's answer, made for the setup a read
- * returned), rewritten to apply to `current` (that setup after other answers).
- * Pure; never mutates. The web's rebasePatch is the same, with the same test
- * vectors: keep the two in step.
- *
- * Steps are followed in order, with a running `b` (base) and `c` (current).
- * Each step's path is walked through both:
- *   - an array index (0, 1, ...) is moved to where the same item now is in
- *     `c`: matched by `id` when the item is an object with a string id,
- *     otherwise the first item with the same JSON. No match: null.
- *     An index equal to the base array's length (an add at the end) becomes
- *     the current array's length. "-" stays.
- *   - an object key passes through. Missing in `c`: null, unless it is the
- *     last key of an add.
- * Then the original step is applied to `b` and the rewritten one to `c`.
- * A path applyPatch refuses (a bad path, a key into the prototype) throws its
- * PatchError.
+ * This is the web's rebasePatch (schoolmule src/lib/timetable/patch.ts) line for line, and both run
+ * the same test vectors (patch.test.js "rebasePatch (the web's edge cases)"): keep the two in step.
  */
 function rebasePatch(patch, base, current) {
+  // Every path is parsed first, so a malformed or forbidden one throws before anything is rebased.
+  const steps = patch.map((op) => ({ op, keys: parse(op.path) }));
   let b = base;
   let c = current;
   const out = [];
-  for (const step of patch) {
-    const keys = parse(step.path);
-    const moved = [];
-    let bNode = b;
-    let cNode = c;
-    for (let k = 0; k < keys.length; k += 1) {
-      const key = keys[k];
-      const last = k === keys.length - 1;
-      if (Array.isArray(bNode) && /^(0|[1-9]\d*)$/.test(key)) {
-        if (!Array.isArray(cNode)) return null;
-        const i = Number(key);
-        if (i === bNode.length) {
-          moved.push(String(cNode.length));
-          bNode = undefined;
-          cNode = undefined;
+  for (const { op, keys } of steps) {
+    if (keys.length === 0) throw new PatchError('Cannot change the whole setup');
+    let bAt = b;
+    let cAt = c;
+    const rewritten = [];
+    for (let n = 0; n < keys.length; n += 1) {
+      const key = keys[n];
+      const last = n === keys.length - 1;
+      if (Array.isArray(bAt)) {
+        if (!Array.isArray(cAt)) return null;
+        if (key === '-') {
+          rewritten.push(key);
+          bAt = undefined;
+          cAt = undefined;
           continue;
         }
-        const item = bNode[i];
-        const j = isContainer(item) && typeof item.id === 'string'
-          ? cNode.findIndex((x) => isContainer(x) && x.id === item.id)
-          : cNode.findIndex((x) => JSON.stringify(x) === JSON.stringify(item));
+        if (!INDEX.test(key)) return null;
+        const i = Number(key);
+        if (i === bAt.length) {
+          // An add at the end of the base's list goes at the end of the current one.
+          rewritten.push(String(cAt.length));
+          bAt = undefined;
+          cAt = undefined;
+          continue;
+        }
+        if (i > bAt.length) return null;
+        const j = find(bAt[i], cAt);
         if (j < 0) return null;
-        moved.push(String(j));
-        bNode = item;
-        cNode = cNode[j];
-        continue;
+        rewritten.push(String(j));
+        bAt = bAt[i];
+        cAt = cAt[j];
+      } else if (isObject(bAt) || isObject(cAt)) {
+        if (!isObject(cAt) || (!hasOwn(cAt, key) && !(last && op.op === 'add'))) return null;
+        rewritten.push(key);
+        bAt = isObject(bAt) ? bAt[key] : undefined;
+        cAt = cAt[key];
+      } else {
+        return null;
       }
-      // "-", a key, or an index applyPatch will refuse.
-      moved.push(key);
-      if (Array.isArray(bNode)) {
-        bNode = undefined;
-        cNode = undefined;
-        continue;
-      }
-      const missing = !isContainer(cNode) || !(key in cNode);
-      if (missing && !(last && step.op === 'add')) return null;
-      bNode = isContainer(bNode) ? bNode[key] : undefined;
-      cNode = isContainer(cNode) ? cNode[key] : undefined;
     }
-    const next = { ...step, path: `/${moved.map(escape).join('/')}` };
-    b = applyPatch(b, [step]);
-    c = applyPatch(c, [next]);
-    out.push(next);
+    const moved = { ...op, path: `/${rewritten.map(escape).join('/')}` };
+    try {
+      b = applyPatch(b, [op]);
+      c = applyPatch(c, [moved]);
+    } catch (err) {
+      if (err instanceof PatchError) return null;
+      throw err;
+    }
+    out.push(moved);
   }
   return out;
 }

@@ -260,3 +260,35 @@ describe('rebasePatch (the shared vectors)', () => {
     expect(Object.prototype.polluted).toBeUndefined();
   });
 });
+
+// The web's rebasePatch is the reference (schoolmule src/lib/timetable/patch.ts). These are the edge
+// cases both were checked against, with the web's answers: keep the two in step.
+describe("rebasePatch (the web's edge cases)", () => {
+  const P = (...ids) => ({ people: ids.map((id) => ({ id, name: id.toUpperCase() })), x: ['a', 'b'], o: { k: 1 }, n: 5 });
+  const NULL = null;
+  it.each([
+    ['remove "-" (fails to apply)', [{ op: 'remove', path: '/people/-' }], P('a', 'b'), P('a', 'b'), NULL],
+    ['non-index key under array, last', [{ op: 'remove', path: '/people/abc' }], P('a', 'b'), P('a', 'b'), NULL],
+    ['non-index "01" under array', [{ op: 'replace', path: '/people/01/name', value: 'q' }], P('a', 'b'), P('a', 'b'), NULL],
+    ['unknown op', [{ op: 'move', path: '/people/0' }], P('a', 'b'), P('a', 'b'), NULL],
+    ['replace with no value', [{ op: 'replace', path: '/people/0/name' }], P('a', 'b'), P('a', 'b'), NULL],
+    ['add into a scalar (last)', [{ op: 'add', path: '/n/k', value: 1 }], P('a'), P('a'), NULL],
+    ['add under "-" mid-path', [{ op: 'add', path: '/people/-/name', value: 1 }], P('a'), P('a'), NULL],
+    ['add under end-index mid-path', [{ op: 'add', path: '/people/1/name', value: 1 }], P('a'), P('a'), NULL],
+    ['inherited key in c (toString)', [{ op: 'replace', path: '/o/toString', value: 1 }], P('a'), P('a'), NULL],
+    ['"-" where c is no longer an array', [{ op: 'add', path: '/x/-', value: 'z' }], P('a'), { ...P('a'), x: { y: 1 } }, NULL],
+    ['object in b, array in c', [{ op: 'replace', path: '/o/0', value: 9 }], P('a'), { ...P('a'), o: [1] }, NULL],
+    ['spec vector 5', [{ op: 'remove', path: '/x/0' }], { x: ['a', 'b'] }, { x: ['b', 'a'] }, [{ op: 'remove', path: '/x/1' }]],
+  ])('%s', (_name, patch, b, c, expected) => {
+    expect(rebasePatch(patch, b, c)).toEqual(expected);
+  });
+
+  it('null then forbidden (parse order): every path is checked before anything is rebased', () => {
+    const patch = [{ op: 'remove', path: '/people/0' }, { op: 'add', path: '/__proto__/p', value: 1 }];
+    expect(() => rebasePatch(patch, P('a', 'b'), P('b'))).toThrow(new PatchError('Bad path "/__proto__/p"'));
+  });
+
+  it('empty path', () => {
+    expect(() => rebasePatch([{ op: 'replace', path: '', value: 1 }], P('a'), P('a'))).toThrow(new PatchError('Cannot change the whole setup'));
+  });
+});

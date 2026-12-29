@@ -10,12 +10,27 @@ describe('stripFences', () => {
   });
 
   it('removes markers that only form once an inner one is gone', () => {
-    // "<<" + ">>>" + "<END_X<" + ">>>>>": removing the ">>>" runs leaves "<<<END_X<".
+    // A run of < and > mixed is removed whole, so nothing joins up afterwards.
     const out = stripFences('<<>>><END_X<>>>>>');
     expect(out).not.toMatch(/<{3,}|>{3,}/);
-    expect(out).toBe('END_X<');
+    expect(out).toBe('END_X');
+    expect(stripFences('a<<>b')).toBe('ab');
+    expect(stripFences('a<>b')).toBe('a<>b');
     expect(stripFences('<<<<>>>><<<')).not.toMatch(/<{3,}|>{3,}/);
     expect(stripFences('<<>><<>>><<>>>>')).not.toMatch(/<{3,}|>{3,}/);
+  });
+
+  it('is linear: a 200,000-character nest of markers takes under 50 ms, and one pass is enough', () => {
+    // Built inside out, so a strip that removes only one kind of bracket at a time needs a pass per layer.
+    let nest = '<<<';
+    for (let d = 1; nest.length < 200000; d += 1) nest = d % 2 ? `>>${nest}>` : `<<${nest}<`;
+    nest = `Grade ${nest.slice(0, 200000)} 4`;
+    const started = process.hrtime.bigint();
+    const out = stripFences(nest);
+    const ms = Number(process.hrtime.bigint() - started) / 1e6;
+    expect(ms).toBeLessThan(50);
+    expect(out).not.toMatch(/<{3,}|>{3,}/);
+    expect(stripFences(out)).toBe(out);
   });
 
   it('gives an empty string for nothing', () => {

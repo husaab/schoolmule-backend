@@ -1,15 +1,16 @@
 // The text of an uploaded PDF, read on the server (it costs nothing, where
-// sending the PDF to the model costs tokens). Two guards against a hostile
-// PDF, since a 1 MB file can open up to gigabytes:
-//   1. Before anything parses it, every compressed stream is opened and
-//      counted (pdfBudget.js), keeping nothing: past PDF_MAX_DECODED_BYTES in
-//      all, the PDF is refused.
-//   2. PDF.js runs in a child process (pdfChild.js) with a memory cap and a
-//      time limit, at most two at a time, and is killed outright past either.
-//      Running out of memory takes down that child, never the API.
-// Nothing is written to disk.
+// sending the PDF to the model costs tokens). A 1 MB file can open up to
+// gigabytes, so this process does no PDF work at all: everything happens in a
+// child process (pdfChild.js), at most two at a time, each with
+//   - a count of what its compressed streams open up to, before PDF.js reads
+//     it (pdfBudget.js): past PDF_MAX_DECODED_BYTES the PDF is refused;
+//   - a memory cap (PDF_READER_MEMORY_MB) and a hard kill at timeoutMs, plus
+//     its own deadline 2 s later in case this process can't kill it;
+//   - the text cut to MAX_FILE_TEXT_CHARS before it comes back.
+// Running out of memory takes down that child, never the API. Nothing is
+// written to disk.
 //
-//   extractPdfText(buffer, { maxPages, timeoutMs, memoryMb }) -> { text, pages, pageTexts }
+//   extractPdfText(buffer, { maxPages, timeoutMs, memoryMb }) -> { text, pages, pageTexts, truncated }
 //
 // A PDF with more than maxPages pages is counted, not read: pageTexts is []
 // and text is ''. Throws PdfTooBigError when the PDF opens up past a cap, and
@@ -18,12 +19,15 @@
 const path = require('path');
 const { fork } = require('child_process');
 const LIMITS = require('../../../config/timetableLimits');
-const { decodedSize } = require('./pdfBudget');
 
 const CHILD = path.join(__dirname, 'pdfChild.js');
 const MAX_AT_ONCE = 2;
+// The child ends itself this long after the parent should have killed it.
+const CHILD_GRACE_MS = 2000;
 // The child's own JS heap; PDF.js's buffers sit outside it, under the watchdog's cap.
 const HEAP_MB = 256;
+
+const TOO_BIG = 'The PDF opens up to more than the server will read';
 
 class PdfReadError extends Error {
   constructor(message) {
@@ -58,7 +62,7 @@ function release() {
 
 function readInChild(buffer, maxPages, timeoutMs, memoryMb) {
   return new Promise((resolve, reject) => {
-    const child = fork(CHILD, [String(memoryMb)], {
+    const child = fork(CHILD, [String(memoryMb), String(timeoutMs + CHILD_GRACE_MS)], {
       execArgv: [`--max-old-space-size=${HEAP_MB}`],
       serialization: 'advanced',
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
@@ -80,10 +84,16 @@ function readInChild(buffer, maxPages, timeoutMs, memoryMb) {
     }, timeoutMs);
     child.on('message', (msg) => {
       if (msg && msg.ready) {
-        child.send({ data: new Uint8Array(buffer), maxPages });
+        child.send({
+          data: new Uint8Array(buffer),
+          maxPages,
+          maxDecodedBytes: LIMITS.PDF_MAX_DECODED_BYTES,
+          maxChars: LIMITS.MAX_FILE_TEXT_CHARS,
+        });
         return;
       }
       if (msg && msg.ok) finish(resolve, msg);
+      else if (msg && msg.tooBig) finish(reject, new PdfTooBigError(TOO_BIG));
       else finish(reject, new PdfReadError((msg && msg.message) || 'The PDF could not be read'));
     });
     child.once('error', (err) => finish(reject, new PdfReadError(err.message)));
@@ -105,15 +115,13 @@ async function extractPdfText(buffer, {
   memoryMb = LIMITS.PDF_READER_MEMORY_MB,
 } = {}) {
   if (!Buffer.isBuffer(buffer) || buffer.length === 0) throw new PdfReadError('The PDF is empty');
-  if ((await decodedSize(buffer, LIMITS.PDF_MAX_DECODED_BYTES)) === Infinity) {
-    throw new PdfTooBigError('The PDF opens up to more than the server will read');
-  }
   await slot();
   try {
     const pages = Number.isFinite(maxPages) ? maxPages : Number.MAX_SAFE_INTEGER;
     const out = await readInChild(buffer, pages, timeoutMs, memoryMb);
     if (!Number.isInteger(out.pages) || out.pages < 1) throw new PdfReadError('The PDF has no pages');
-    return { pages: out.pages, pageTexts: out.pageTexts, text: out.pageTexts.join('\n\n') };
+    const pageTexts = Array.isArray(out.pageTexts) ? out.pageTexts.map(String) : [];
+    return { pages: out.pages, pageTexts, text: pageTexts.join('\n\n'), truncated: out.truncated === true };
   } finally {
     release();
   }

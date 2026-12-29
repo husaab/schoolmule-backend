@@ -83,7 +83,7 @@ async function readPdf(buffer, name, label) {
   const texts = out.pageTexts
     .map((text, i) => ({ file: name, label, page: i + 1, text: text.trim() }))
     .filter((t) => t.text);
-  return { texts, part: null };
+  return { texts, part: null, truncated: out.truncated };
 }
 
 async function prepareUploads(files) {
@@ -102,11 +102,14 @@ async function prepareUploads(files) {
 
   const texts = [];
   const parts = [];
+  // The reader already cut a long PDF's text to the cap.
+  let cutByReader = false;
   for (const [i, { name, buffer, kind }] of checked.entries()) {
     const label = `file-${i + 1}`;
     if (kind === 'pdf') {
       const pdf = await readPdf(buffer, name, label);
       texts.push(...pdf.texts);
+      if (pdf.truncated) cutByReader = true;
       if (pdf.part) parts.push(textPart(`${label} (a scanned PDF):`), pdf.part);
     } else {
       const part = await photoPart(buffer, kind);
@@ -116,7 +119,7 @@ async function prepareUploads(files) {
 
   // The cap on file text: keep whole pages while they fit, then cut the next one.
   let room = LIMITS.MAX_FILE_TEXT_CHARS;
-  let truncated = false;
+  let truncated = cutByReader;
   const kept = [];
   for (const t of texts) {
     if (room <= 0) {

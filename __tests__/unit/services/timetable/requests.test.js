@@ -25,14 +25,14 @@ describe('readInput', () => {
     expect([err.status, err.message]).toEqual([413, 'Paste up to 8,000 characters.']);
   });
 
-  it('takes a current setup only when it is valid', () => {
+  it('takes a half-edited current setup: only its names are used, so it only has to be an object', () => {
     expect(readInput(req({ text: 'x', setup: JSON.stringify(k8Setup()) })).setup).toEqual(k8Setup());
     const broken = k8Setup();
     broken.activities[0].groupIds = ['nowhere'];
-    const err = refusal(() => readInput(req({ text: 'x', setup: broken })));
-    expect(err).toBeInstanceOf(InvalidSetup);
-    expect(err.status).toBe(400);
-    expect(err.errors).toContain("Play-based names a class that isn't in your list.");
+    delete broken.version;
+    expect(readInput(req({ text: 'x', setup: broken })).setup).toEqual(broken);
+    expect(readInput(req({ text: 'x', setup: { groups: 'not a list' } })).setup).toEqual({ groups: 'not a list' });
+    expect(readInput(req({ text: 'x', setup: '' })).setup).toBeNull();
   });
 
   it('refuses a current setup past the size cap with 413, before checking it', () => {

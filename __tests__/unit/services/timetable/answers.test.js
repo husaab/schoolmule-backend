@@ -134,6 +134,45 @@ describe('answers compose in any order', () => {
     expect(validateSetup(all).ok).toBe(true);
   });
 
+  it('never offers a Study answer that would pass the cap on activities', async () => {
+    const classes = Array.from({ length: 75 }, (_, i) => `Class ${i + 1}`);
+    const result = await read({
+      ...week,
+      dayRanges: [{ start: '08:30', end: '12:30' }],
+      groups: classes.map((name) => ({ name })),
+      people: [],
+      activities: SUBJECTS.map((name) => ({ name, groups: classes, people: [], perWeek: 1 })),
+    });
+    expect(result.setup.activities).toHaveLength(600);
+    expect(result.questions.length).toBeGreaterThan(0);
+    for (const q of result.questions) {
+      expect(q.options.map((o) => o.label)).not.toContain('Make them study periods');
+      for (const o of q.options) expect(validateSetup(applyPatch(result.setup, o.patch)).ok).toBe(true);
+    }
+    for (const o of everyPair(result)) expect(o.valid).toEqual({ ok: true, errors: [] });
+  });
+
+  it('offers Study only while there is room for one more activity per answer', async () => {
+    // 74 classes of 8 subjects (592) and one class with 1: 593, so room for 7 more.
+    const classes = Array.from({ length: 74 }, (_, i) => `Class ${i + 1}`);
+    const result = await read({
+      ...week,
+      dayRanges: [{ start: '08:30', end: '12:30' }],
+      groups: [...classes, 'Grade X'].map((name) => ({ name })),
+      people: [],
+      activities: [
+        ...SUBJECTS.map((name) => ({ name, groups: classes, people: [], perWeek: 1 })),
+        { name: 'Math', groups: ['Grade X'], people: [], perWeek: 1 },
+      ],
+    });
+    expect(result.setup.activities).toHaveLength(593);
+    // Grade X has only one subject, so Study is its only real answer; it fits.
+    const x = result.questions.find((q) => q.id === 'leftover-grade-x');
+    expect(x.options[0].label).toBe('Make them study periods');
+    const all = result.questions.reduce((acc, q) => applyPatch(acc, rebasePatch(q.options[0].patch, result.setup, acc)), result.setup);
+    expect(validateSetup(all).ok).toBe(true);
+  });
+
   it('(a) merges both pairs of people, whichever is answered first', async () => {
     const result = await read(twoPairs());
     const same = result.questions.filter((q) => q.id.startsWith('same-people-'));

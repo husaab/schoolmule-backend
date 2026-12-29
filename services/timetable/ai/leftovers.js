@@ -20,7 +20,8 @@
 //     Subjects that now come at most once a day join the assumed "once a
 //     day" rule; it's a preference, so the others are spread as evenly as
 //     they can be.
-//   - "Make them study periods": one Study subject with the rest, nobody teaching it.
+//   - "Make them study periods": one Study subject with the rest, nobody
+//     teaching it. Offered only while the activities cap has room for it.
 //   - "Leave them free": nothing.
 
 const LIMITS = require('../../../config/timetableLimits');
@@ -91,31 +92,44 @@ function leftoverQuestions(setup, { unsized = new Set(), taken = new Set(), defa
 
   const questions = [];
   const notAsked = [];
+  // Room left under the caps, for every answer offered together: lessons a
+  // week (an answer adds at most the periods left) and activities (Study adds one).
   let room = LIMITS.MAX_SESSIONS_PER_WEEK
     - setup.activities.reduce((n, a) => n + a.perWeek, 0)
     - pairingGames(setup.pairings);
+  let activityRoom = LIMITS.MAX_ACTIVITIES - setup.activities.length;
   for (const load of loads) {
-    if (questions.length >= max || skipGroupIds.has(load.groupId) || load.left > room) {
+    const spread = questions.length < max && !skipGroupIds.has(load.groupId) && load.left <= room
+      ? spreadOption(setup, load.groupId, load.left, unsized, defaultRuleIds)
+      : null;
+    const studyFits = activityRoom > 0;
+    // Asked only when there is a real choice to make: Study or Spread, besides Free.
+    if (questions.length >= max || skipGroupIds.has(load.groupId) || load.left > room || (!studyFits && !spread)) {
       notAsked.push({ groupId: load.groupId, name: load.name, left: load.left });
       continue;
     }
     room -= load.left;
-    const studyId = slugId(`${load.groupId}-study`, taken, 'study');
-    taken.add(studyId);
-    const study = {
-      label: 'Make them study periods',
-      patch: [{
-        op: 'add',
-        path: '/activities/-',
-        value: { id: studyId, name: 'Study', groupIds: [load.groupId], peopleIds: [], perWeek: load.left },
-      }],
-    };
     const free = { label: 'Leave them free', patch: [] };
-    const spread = spreadOption(setup, load.groupId, load.left, unsized, defaultRuleIds);
+    let study = null;
+    if (studyFits) {
+      activityRoom -= 1;
+      const studyId = slugId(`${load.groupId}-study`, taken, 'study');
+      taken.add(studyId);
+      study = {
+        label: 'Make them study periods',
+        patch: [{
+          op: 'add',
+          path: '/activities/-',
+          value: { id: studyId, name: 'Study', groupIds: [load.groupId], peopleIds: [], perWeek: load.left },
+        }],
+      };
+    }
+    const spreadAnswer = spread && { label: spread.label, patch: spread.patch };
     let options;
     if (!spread) options = [study, free];
-    else if (spread.first) options = [{ label: spread.label, patch: spread.patch }, study, free];
-    else options = [study, free, { label: spread.label, patch: spread.patch }];
+    else if (spread.first) options = [spreadAnswer, study, free];
+    else options = [study, free, spreadAnswer];
+    options = options.filter(Boolean);
     questions.push({
       id: slugId(`leftover-${load.groupId}`, taken, 'leftover'),
       text: leftText(load.name, load.left),

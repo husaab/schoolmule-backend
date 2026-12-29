@@ -182,13 +182,14 @@ describe('POST /api/timetable/read', () => {
     expect(res.body).toEqual({ ok: false, message: "That setup can't be read." });
   });
 
-  it('checks a current setup like any other: not valid is 400, too big is 413, and the model is never called', async () => {
-    global.fetch = jest.fn();
+  it('takes a half-edited current setup for its names, and refuses one that is too big with 413', async () => {
+    stubModel(grade4Reply());
     const broken = k8Setup();
     broken.activities[0].groupIds = ['nowhere'];
     let res = await post('/api/timetable/read').send({ text: GRADE4_TEXT, setup: broken });
-    expect(res.status).toBe(400);
-    expect(res.body.errors).toContain("Play-based names a class that isn't in your list.");
+    expect(res.status).toBe(200);
+    expect(JSON.stringify(sentBodies()[0])).toContain('Sr. Maryam');
+    global.fetch = jest.fn();
     const list = Array.from({ length: 300 }, (_, i) => ({ id: `x${i}`, name: `${'n'.repeat(800)}${i}` }));
     res = await readForm().field('text', GRADE4_TEXT).field('setup', JSON.stringify({ groups: list, people: list, places: list }));
     expect(res.status).toBe(413);

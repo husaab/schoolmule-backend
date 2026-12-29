@@ -602,6 +602,22 @@ describe('readSchool: what it tells the caller', () => {
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
+  it("uses the names of a half-edited setup that doesn't validate, and passes over what isn't a name", async () => {
+    stubModel(grade4Reply());
+    const draft = {
+      groups: [{ name: 'Grade 9 Blue' }, { name: 42 }, null, 'loose'],
+      people: 'not a list',
+      activities: [{ id: 'x' }, { name: `Robotics ${'r'.repeat(5000)}` }],
+    };
+    const result = await readSchool({ text: GRADE4_TEXT, template: 'school', setup: draft });
+    expect(result.setup.groups).toHaveLength(1);
+    const user = userText(sentBodies()[0]);
+    expect(user).toContain('Grade 9 Blue');
+    expect(user).toContain(`Robotics ${'r'.repeat(111)}`);
+    expect(user).not.toContain('r'.repeat(112));
+    expect(user).not.toContain('42');
+  });
+
   it('keeps the names already known short: 120 characters each, 4,000 in all', async () => {
     stubModel(grade4Reply());
     const long = (i) => `${'n'.repeat(800)}${i}`;

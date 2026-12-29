@@ -3,7 +3,10 @@
 // exhaust the server).
 
 const { extractPdfText, PdfReadError, PdfTooBigError } = require('../../../../services/timetable/files/extractPdfText');
-const { textPdf, pagesPdf, scannedPdf, corruptPdf, bombPdf } = require('./fileFixtures');
+const crypto = require('crypto');
+const path = require('path');
+const { fork } = require('child_process');
+const { textPdf, pagesPdf, scannedPdf, corruptPdf, bombPdf, nestedPdf } = require('./fileFixtures');
 
 describe('extractPdfText', () => {
   it('reads the text of every page, page by page', async () => {
@@ -58,6 +61,60 @@ describe('extractPdfText', () => {
     expect(err.message).toBe('The PDF opens up to more than the server will read');
   });
 
+  it.each([
+    ['a space before the line end', { eol: ' \n' }],
+    ['a line end of CR only', { eol: '\r' }],
+    ['CR LF', { eol: '\r\n' }],
+    ['a zlib header claiming a window PDF.js ignores (CMF 0x88)', { cmf: 0x88 }],
+  ])('counts a bomb with %s, as PDF.js would read it', async (_name, form) => {
+    const err = await extractPdfText(await bombPdf(60, form), { maxPages: 10 }).catch((e) => e);
+    expect(err).toBeInstanceOf(PdfTooBigError);
+    expect(err.message).toBe('The PDF opens up to more than the server will read');
+  });
+
+  it('refuses nested streams that share one tail within a bounded time', async () => {
+    const pdf = nestedPdf(200, 1);
+    const started = Date.now();
+    const err = await extractPdfText(pdf, { maxPages: 10 }).catch((e) => e);
+    expect(err).toBeInstanceOf(PdfTooBigError);
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+
+  it('does none of the work in this process: little CPU here, and its timers and thread pool stay on time', async () => {
+    const pdf = nestedPdf(400, 9);
+    const cpuBefore = process.cpuUsage();
+    let worst = 0;
+    let last = Date.now();
+    const timer = setInterval(() => {
+      const now = Date.now();
+      worst = Math.max(worst, now - last - 10);
+      last = now;
+    }, 10);
+    const reading = extractPdfText(pdf, { maxPages: 10 }).catch((e) => e);
+    // A 1-iteration hash queued on the thread pool during the read.
+    await new Promise((r) => setTimeout(r, 100));
+    const queued = Date.now();
+    const poolMs = await new Promise((resolve) => crypto.pbkdf2('x', 'y', 1, 32, 'sha256', () => resolve(Date.now() - queued)));
+    expect(await reading).toBeInstanceOf(PdfTooBigError);
+    clearInterval(timer);
+    const cpu = process.cpuUsage(cpuBefore);
+    // Counting this file's streams here took about 2.4 s of CPU; the child does it now.
+    expect((cpu.user + cpu.system) / 1000).toBeLessThan(400);
+    expect(worst).toBeLessThan(200);
+    expect(poolMs).toBeLessThan(200);
+  });
+
+  it('cuts the text to 30,000 characters in the reader, and says so', async () => {
+    const line = 'Grade 4 has Math five times a week with Ms. Lee in Room 12. ';
+    const pdf = await textPdf(Array.from({ length: 10 }, () => line.repeat(70)));
+    const out = await extractPdfText(pdf, { maxPages: 10 });
+    expect(out.text.length).toBeLessThanOrEqual(30000 + 2 * 9);
+    expect(out.pageTexts.join('').length).toBeLessThanOrEqual(30000);
+    expect(out.truncated).toBe(true);
+    const small = await extractPdfText(await textPdf(['Some text']));
+    expect(small.truncated).toBe(false);
+  });
+
   it('still reads a PDF whose streams open up to less than the cap', async () => {
     const out = await extractPdfText(await bombPdf(2), { maxPages: 10 });
     expect(out.pages).toBe(1);
@@ -69,5 +126,34 @@ describe('extractPdfText', () => {
     await expect(extractPdfText(pdf, { memoryMb: 1 })).rejects.toBeInstanceOf(PdfTooBigError);
     // The next PDF is read as usual.
     expect((await extractPdfText(pdf)).pages).toBe(1);
+  });
+
+  describe('the reader process on its own', () => {
+    const CHILD = path.join(__dirname, '../../../../services/timetable/files/pdfChild.js');
+    const start = (deadlineMs) => {
+      const child = fork(CHILD, ['512', String(deadlineMs)], {
+        serialization: 'advanced',
+        stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+        env: { PATH: process.env.PATH || '' },
+      });
+      const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
+      const ready = new Promise((resolve) => child.once('message', resolve));
+      return { child, exited, ready };
+    };
+
+    it('ends itself past its deadline, even when nobody stops it', async () => {
+      const { exited, ready } = start(300);
+      await ready;
+      const started = Date.now();
+      expect(await exited).toEqual({ code: null, signal: 'SIGTERM' });
+      expect(Date.now() - started).toBeLessThan(2000);
+    });
+
+    it('ends itself when the API goes away', async () => {
+      const { child, exited, ready } = start(60000);
+      await ready;
+      child.disconnect();
+      expect(await exited).toEqual({ code: 1, signal: null });
+    });
   });
 });

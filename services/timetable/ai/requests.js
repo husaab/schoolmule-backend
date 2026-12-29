@@ -38,13 +38,19 @@ function parseSetup(raw) {
   return value;
 }
 
+const TOO_BIG = 'This setup is too big to work with here.';
+
+/** A setup object of at most MAX_REVISE_SETUP_CHARS of JSON, or null when none was sent. */
+function cappedSetup(raw) {
+  const setup = parseSetup(raw);
+  if (setup && JSON.stringify(setup).length > LIMITS.MAX_REVISE_SETUP_CHARS) throw new ReaderError(TOO_BIG, 413);
+  return setup;
+}
+
 /** A setup that must be there and be valid, at most MAX_REVISE_SETUP_CHARS of JSON. */
 function validSetup(raw) {
-  const setup = parseSetup(raw);
+  const setup = cappedSetup(raw);
   if (!setup) throw new ReaderError(UNREADABLE_SETUP, 400);
-  if (JSON.stringify(setup).length > LIMITS.MAX_REVISE_SETUP_CHARS) {
-    throw new ReaderError('This setup is too big to work with here.', 413);
-  }
   const valid = validateSetup(setup);
   if (!valid.ok) throw new InvalidSetup(valid.errors);
   return setup;
@@ -61,8 +67,9 @@ function readInput(req) {
   if (typeof template !== 'string' || !Object.prototype.hasOwnProperty.call(TEMPLATES, template)) {
     throw new ReaderError(`Pick a kind of schedule: ${listText(TEMPLATE_ORDER.map((id) => TEMPLATES[id].title.toLowerCase()))}.`, 400);
   }
-  // The current setup is only a spelling guide for names, but it is checked and capped like any other.
-  const setup = body.setup === undefined || body.setup === null || body.setup === '' ? null : validSetup(body.setup);
+  // The current setup is only a spelling guide for its names, so a half-edited
+  // draft is fine: it only has to be an object, within the size cap.
+  const setup = cappedSetup(body.setup);
   const files = Array.isArray(req.files) ? req.files : [];
   return { text, template, setup, files };
 }

@@ -17,8 +17,8 @@
 //   7. quickCheck.
 //
 //   readSchool({ text, files, template, setup, ctx }) -> ReadResult
-//     setup: the person's current setup, if any: its names are passed to the
-//            model as context (it isn't merged).
+//     setup: the person's current setup, if any, valid or not: its names are
+//            passed to the model as context (it isn't merged).
 //     ctx.known: more names already in use ({ groups, people, places, activities }).
 //     ctx.beforeModel(): called once before the first model call; throw to refuse.
 //     ctx.onUsage(usage, attempt): after each model call that reported tokens;
@@ -68,13 +68,24 @@ function emptyResult(template, unhandled) {
   return { setup, questions: [], assumptions: [], unhandled, quickCheck: quickCheck(setup), summary: EMPTY_SUMMARY };
 }
 
-/** The names in the current setup and in ctx.known, for the prompt. */
+// A known name is only a spelling guide: the first 120 characters are plenty (readPrompt caps the block).
+const KNOWN_NAME_CHARS = 120;
+
+/**
+ * The names in the current setup and in ctx.known, for the prompt. The setup
+ * may be a half-edited draft that doesn't validate: anything that isn't a
+ * list of items with a name in words is passed over.
+ */
 function knownNames(current, known) {
   const out = { groups: [], people: [], places: [], activities: [] };
+  const nameOf = (x) => (typeof x === 'string' ? x : isObj(x) && typeof x.name === 'string' ? x.name : null);
   for (const key of Object.keys(out)) {
-    const fromSetup = isObj(current) && Array.isArray(current[key]) ? current[key].map((x) => isObj(x) && x.name) : [];
-    const fromCtx = isObj(known) && Array.isArray(known[key]) ? known[key] : [];
-    out[key] = [...new Set([...fromSetup, ...fromCtx].filter((n) => typeof n === 'string' && n.trim()))];
+    const fromSetup = isObj(current) && Array.isArray(current[key]) ? current[key].map((x) => isObj(x) && nameOf(x)) : [];
+    const fromCtx = isObj(known) && Array.isArray(known[key]) ? known[key].map(nameOf) : [];
+    out[key] = [...new Set([...fromSetup, ...fromCtx]
+      .filter((n) => typeof n === 'string')
+      .map((n) => n.slice(0, KNOWN_NAME_CHARS))
+      .filter((n) => n.trim()))];
   }
   return Object.values(out).some((l) => l.length) ? out : null;
 }

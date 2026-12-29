@@ -10,18 +10,12 @@ const crypto = require('crypto');
 const newNonce = () => crypto.randomBytes(6).toString('hex');
 
 /**
- * The text with every run of three or more angle brackets removed, again and
- * again until none is left: "<<>>><END" loses its ">>>" and would otherwise
- * leave a new "<<<END".
+ * The text with every run of three or more angle brackets, of either kind,
+ * removed. One pass is enough: a removed run is a longest run, so what was
+ * on either side of it isn't a bracket, and joining the two never makes a new
+ * run ("<<>>><END" loses "<<>>><" whole). Linear in the text's length.
  */
-function stripFences(text) {
-  let out = String(text == null ? '' : text);
-  for (;;) {
-    const next = out.replace(/<{3,}|>{3,}/g, '');
-    if (next === out) return out;
-    out = next;
-  }
-}
+const stripFences = (text) => String(text == null ? '' : text).replace(/[<>]{3,}/g, '');
 
 /** "<<<NAME_nonce>>>\ntext\n<<<END_NAME_nonce>>>". `text` must already be stripped. */
 const fenced = (name, nonce, text) => `<<<${name}_${nonce}>>>\n${text}\n<<<END_${name}_${nonce}>>>`;

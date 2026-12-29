@@ -93,7 +93,8 @@ function knownNames(template, known) {
   for (const [key, label] of lists) {
     const names = [...new Set((Array.isArray(known[key]) ? known[key] : [])
       .filter((n) => typeof n === 'string')
-      .map((n) => stripFences(n).replace(/\s+/g, ' ').trim().slice(0, MAX_KNOWN_NAME).trim())
+      // Cut first, so a long name costs nothing to clean.
+      .map((n) => stripFences(n.slice(0, MAX_KNOWN_NAME)).replace(/\s+/g, ' ').trim())
       .filter(Boolean))];
     let line = '';
     for (const name of names) {
