@@ -32,7 +32,7 @@ describe('decodedSize', () => {
     for (const eol of ['\n', '\r\n', '\r', ' \n', '  \r\n']) expect(await decodedSize(pdfOf([body], eol), 50 * MB)).toBe(1000);
   });
 
-  it('does not judge the window size in the header, as PDF.js does not', async () => {
+  it('does not judge the window size in the header', async () => {
     const body = zlib.deflateSync(Buffer.alloc(1000));
     // CMF 0x88 with its matching check byte.
     let flg = 0;

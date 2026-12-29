@@ -2,10 +2,11 @@
 // sending the PDF to the model costs tokens). A 1 MB file can open up to
 // gigabytes, so this process does no PDF work at all: everything happens in a
 // child process (pdfChild.js), at most two at a time, each with
-//   - a count of what its compressed streams open up to, before PDF.js reads
-//     it (pdfBudget.js): past PDF_MAX_DECODED_BYTES the PDF is refused;
-//   - a memory cap (PDF_READER_MEMORY_MB) and a hard kill at timeoutMs, plus
-//     its own deadline 2 s later in case this process can't kill it;
+//   - a heap cap (READER_HEAP_MB), an RSS watchdog (PDF_READER_MEMORY_MB) and
+//     a hard kill at timeoutMs, plus its own deadline 2 s later in case this
+//     process can't kill it: these are the guarantee;
+//   - first, a quick count of what its zlib streams open up to (pdfBudget.js),
+//     which refuses an ordinary Flate bomb before PDF.js reads it;
 //   - the text cut to MAX_FILE_TEXT_CHARS before it comes back.
 // Running out of memory takes down that child, never the API. Nothing is
 // written to disk.
@@ -24,8 +25,9 @@ const CHILD = path.join(__dirname, 'pdfChild.js');
 const MAX_AT_ONCE = 2;
 // The child ends itself this long after the parent should have killed it.
 const CHILD_GRACE_MS = 2000;
-// The child's own JS heap; PDF.js's buffers sit outside it, under the watchdog's cap.
-const HEAP_MB = 256;
+// The child's JS heap cap (--max-old-space-size). PDF.js's typed arrays sit
+// outside it, under the watchdog's RSS cap (LIMITS.PDF_READER_MEMORY_MB).
+const READER_HEAP_MB = 256;
 
 const TOO_BIG = 'The PDF opens up to more than the server will read';
 
@@ -63,7 +65,7 @@ function release() {
 function readInChild(buffer, maxPages, timeoutMs, memoryMb) {
   return new Promise((resolve, reject) => {
     const child = fork(CHILD, [String(memoryMb), String(timeoutMs + CHILD_GRACE_MS)], {
-      execArgv: [`--max-old-space-size=${HEAP_MB}`],
+      execArgv: [`--max-old-space-size=${READER_HEAP_MB}`],
       serialization: 'advanced',
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
       // None of the server's settings or keys.

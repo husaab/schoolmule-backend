@@ -68,7 +68,7 @@ module.exports = {
   REVISE_TIMEOUT_MS: 30000,
   PDF_TIMEOUT_MS: 15000, // reading one PDF's text
   PDF_MAX_DECODED_BYTES: 50 * 1024 * 1024, // all of a PDF's compressed streams, opened
-  PDF_READER_MEMORY_MB: 512, // the process that reads a PDF is stopped past this
+  PDF_READER_MEMORY_MB: 384, // the PDF reader process's RSS cap: past it, the process is killed
   PUBLIC_BUDGET_MS: 20000,
   FIX_CHECK_BUDGET_MS: 5000,
   // Size caps on a setup

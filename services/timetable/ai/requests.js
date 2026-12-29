@@ -39,11 +39,22 @@ function parseSetup(raw) {
 }
 
 const TOO_BIG = 'This setup is too big to work with here.';
+const TOO_DEEP = 'This setup is too complicated to read.';
+
+/** The length of the setup as JSON. Nesting too deep to write out (JSON.parse reads it, stringify can't) is a 400. */
+function jsonLength(setup) {
+  try {
+    return JSON.stringify(setup).length;
+  } catch (err) {
+    if (err instanceof RangeError) throw new ReaderError(TOO_DEEP, 400);
+    throw err;
+  }
+}
 
 /** A setup object of at most MAX_REVISE_SETUP_CHARS of JSON, or null when none was sent. */
 function cappedSetup(raw) {
   const setup = parseSetup(raw);
-  if (setup && JSON.stringify(setup).length > LIMITS.MAX_REVISE_SETUP_CHARS) throw new ReaderError(TOO_BIG, 413);
+  if (setup && jsonLength(setup) > LIMITS.MAX_REVISE_SETUP_CHARS) throw new ReaderError(TOO_BIG, 413);
   return setup;
 }
 

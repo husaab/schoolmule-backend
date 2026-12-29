@@ -1,25 +1,29 @@
-// How big a PDF gets once opened, worked out before PDF.js reads it. A small
-// PDF can hold a compressed stream that opens up to gigabytes (a "Flate
-// bomb"); this inflates every stream as it goes, keeping nothing, and stops
-// as soon as the total passes the limit. It runs only in the PDF reader's
-// child process (pdfChild.js), under its memory cap and time limit.
+// A fast early refusal for ordinary Flate bombs: before PDF.js reads an
+// upload, every zlib stream in it is inflated as it goes, keeping nothing,
+// and the file is refused once the total passes the limit. It runs only in
+// the PDF reader's child process (pdfChild.js).
+//
+// It is only a fast path, not the guarantee. zlib is stricter than PDF.js's
+// own inflate (PDF.js accepts, on purpose, things zlib calls errors, such as
+// an empty stored block written LEN=0/NLEN=0), so a stream can count as
+// nothing here and still open up to gigabytes in PDF.js. What keeps the API
+// safe is the child: its heap cap, its RSS watchdog and the kill on timeout
+// (extractPdfText.js, pdfChild.js). This count just turns the common bomb
+// into a quick, plain refusal instead of a killed reader.
 //
 //   decodedSize(buffer, limit) -> bytes, or Infinity when the file is refused:
-//     past `limit` opened, past MAX_STREAMS compressed streams, or once it
-//     has made zlib read WORK_FACTOR times the file's size.
+//     past `limit` opened, past MAX_STREAMS zlib streams, or once it has made
+//     zlib read WORK_FACTOR times the file's size.
 //
-// It reads the raw bytes, not the PDF's structure (pdf-lib would itself open
-// object streams without a limit), and finds streams the way PDF.js does:
-//   - after each "stream" keyword (not "endstream"), the data starts past the
-//     first CR, LF or CR LF, whatever comes before it (PDF.js skipToNextLine);
-//   - a zlib header is what PDF.js accepts: deflate, a good check byte, no
-//     preset dictionary; the window size is not judged, as PDF.js doesn't;
-//   - the deflate data after the 2-byte header is inflated raw, and zlib finds
-//     where it ends, so neither /Length nor the word "endstream" (which the
-//     compressed bytes may contain) is trusted.
-// Candidates can overlap (a stream inside another's data), so the bytes zlib
-// reads in all are capped too. A stream behind another filter is skipped: the
-// child's memory cap is the guard for those.
+// How it looks for streams: it reads the raw bytes, not the PDF's structure
+// (pdf-lib would itself open object streams without a limit). After each
+// "stream" keyword (not "endstream"), the data starts past the first CR, LF or
+// CR LF. Data that starts with a zlib header (deflate, a good check byte, no
+// preset dictionary; the window size isn't judged) is inflated raw after the
+// header, and zlib finds where it ends, so neither /Length nor the word
+// "endstream" is trusted. Candidates can overlap (a stream inside another's
+// data), so the bytes zlib reads in all are capped too. A stream behind
+// another filter is skipped.
 
 const zlib = require('zlib');
 
@@ -31,7 +35,7 @@ const WORK_FACTOR = 4;
 const CR = 0x0d;
 const LF = 0x0a;
 
-// PDF.js's own check on a zlib header, without the window size.
+// A zlib header: deflate, a good check byte, no preset dictionary. The window size isn't judged.
 const flateHeader = (buf, at) =>
   at + 2 <= buf.length && (buf[at] & 0x0f) === 8 && ((buf[at] << 8) | buf[at + 1]) % 31 === 0 && !(buf[at + 1] & 0x20);
 

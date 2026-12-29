@@ -91,8 +91,10 @@ const flgFor = (cmf) => {
  *            "endstream", so a scan that stops at that word sees almost nothing.
  *   eol:     what follows the "stream" keyword ("\n", " \n", "\r", "\r\n").
  *   cmf:     the first zlib header byte (0x88 claims a window PDF.js ignores).
+ *   lenient: the data starts with an empty stored block written LEN=0/NLEN=0,
+ *            which zlib refuses and PDF.js reads on purpose (pdf.js issue 1277).
  */
-async function bombPdf(mb, { hideEnd = false, eol = '\n', cmf = 0x78 } = {}) {
+async function bombPdf(mb, { hideEnd = false, eol = '\n', cmf = 0x78, lenient = false } = {}) {
   const chunks = [];
   const deflate = zlib.createDeflateRaw({ level: 9 });
   deflate.on('data', (c) => chunks.push(c));
@@ -112,6 +114,7 @@ async function bombPdf(mb, { hideEnd = false, eol = '\n', cmf = 0x78 } = {}) {
     raw = Buffer.concat([stored, word, raw]);
     opened.unshift(word);
   }
+  if (lenient) raw = Buffer.concat([Buffer.from([0, 0, 0, 0, 0]), raw]);
   const tail = Buffer.alloc(4);
   tail.writeUInt32BE(adler32(opened), 0);
   const body = Buffer.concat([Buffer.from([cmf, flgFor(cmf)]), raw, tail]);

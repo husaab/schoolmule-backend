@@ -3,6 +3,7 @@
 // exhaust the server).
 
 const { extractPdfText, PdfReadError, PdfTooBigError } = require('../../../../services/timetable/files/extractPdfText');
+const { decodedSize } = require('../../../../services/timetable/files/pdfBudget');
 const crypto = require('crypto');
 const path = require('path');
 const { fork } = require('child_process');
@@ -66,10 +67,26 @@ describe('extractPdfText', () => {
     ['a line end of CR only', { eol: '\r' }],
     ['CR LF', { eol: '\r\n' }],
     ['a zlib header claiming a window PDF.js ignores (CMF 0x88)', { cmf: 0x88 }],
-  ])('counts a bomb with %s, as PDF.js would read it', async (_name, form) => {
+  ])('counts a bomb with %s', async (_name, form) => {
     const err = await extractPdfText(await bombPdf(60, form), { maxPages: 10 }).catch((e) => e);
     expect(err).toBeInstanceOf(PdfTooBigError);
     expect(err.message).toBe('The PDF opens up to more than the server will read');
+  });
+
+  it("stops a bomb the count can't open with the reader's memory cap, and this process stays flat", async () => {
+    // An empty stored block written LEN=0/NLEN=0 first: zlib refuses it, PDF.js reads past it.
+    const pdf = await bombPdf(300, { lenient: true });
+    expect(await decodedSize(pdf, 50 * 1024 * 1024)).toBeLessThan(1024);
+    const before = process.memoryUsage.rss();
+    let peak = before;
+    const timer = setInterval(() => {
+      peak = Math.max(peak, process.memoryUsage.rss());
+    }, 10);
+    const err = await extractPdfText(pdf, { maxPages: 10, memoryMb: 200 }).catch((e) => e);
+    clearInterval(timer);
+    expect(err).toBeInstanceOf(PdfTooBigError);
+    expect(err.message).toBe('The PDF needed more memory than its reader may use');
+    expect((peak - before) / (1024 * 1024)).toBeLessThan(50);
   });
 
   it('refuses nested streams that share one tail within a bounded time', async () => {
@@ -131,7 +148,7 @@ describe('extractPdfText', () => {
   describe('the reader process on its own', () => {
     const CHILD = path.join(__dirname, '../../../../services/timetable/files/pdfChild.js');
     const start = (deadlineMs) => {
-      const child = fork(CHILD, ['512', String(deadlineMs)], {
+      const child = fork(CHILD, ['384', String(deadlineMs)], {
         serialization: 'advanced',
         stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
         env: { PATH: process.env.PATH || '' },

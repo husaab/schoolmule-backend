@@ -182,6 +182,19 @@ describe('POST /api/timetable/read', () => {
     expect(res.body).toEqual({ ok: false, message: "That setup can't be read." });
   });
 
+  it('refuses a setup nested too deeply to read with 400, never a 500, on read and revise', async () => {
+    global.fetch = jest.fn();
+    const deep = `{"groups":[{"name":"Grade 4","x":${'{"a":'.repeat(40000)}1${'}'.repeat(40000)}}]}`;
+    const want = { ok: false, message: 'This setup is too complicated to read.' };
+    let res = await readForm().field('text', GRADE4_TEXT).field('setup', deep);
+    expect([res.status, res.body]).toEqual([400, want]);
+    res = await post('/api/timetable/read').set('Content-Type', 'application/json').send(`{"text":"Grade 4","setup":${deep}}`);
+    expect([res.status, res.body]).toEqual([400, want]);
+    res = await post('/api/timetable/revise').set('Content-Type', 'application/json').send(`{"instruction":"More math","setup":${deep}}`);
+    expect([res.status, res.body]).toEqual([400, want]);
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
   it('takes a half-edited current setup for its names, and refuses one that is too big with 413', async () => {
     stubModel(grade4Reply());
     const broken = k8Setup();

@@ -41,6 +41,19 @@ describe('readInput', () => {
     expect(err.status).toBe(413);
   });
 
+  it('refuses a setup nested too deeply to measure with 400, on read, revise and check', () => {
+    const deep = (depth) => `{"groups":[{"name":"Grade 4","x":${'{"a":'.repeat(depth)}1${'}'.repeat(depth)}}]}`;
+    const message = 'This setup is too complicated to read.';
+    for (const setup of [deep(40000), JSON.parse(deep(40000))]) {
+      let err = refusal(() => readInput(req({ text: 'x', setup })));
+      expect([err.status, err.message]).toEqual([400, message]);
+      err = refusal(() => reviseInput(req({ setup, instruction: 'More math' })));
+      expect([err.status, err.message]).toEqual([400, message]);
+      err = refusal(() => checkInput(req({ setup })));
+      expect([err.status, err.message]).toEqual([400, message]);
+    }
+  });
+
   it("says plainly when the setup can't be read", () => {
     expect(refusal(() => readInput(req({ setup: '{not json' }))).message).toBe("That setup can't be read.");
     expect(refusal(() => readInput(req({ setup: [1, 2] }))).message).toBe("That setup can't be read.");
