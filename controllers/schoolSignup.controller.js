@@ -24,13 +24,13 @@ const { openSession } = require('./auth.controller');
 
 const { SignupError } = signups;
 
-const FULL_NAME_MAX = 160;
+const FULL_NAME_MAX = 100;
 const EMAIL_MAX = 254;
 // What a browser's email field accepts, with a dot in the domain. Stricter than
 // elsewhere on purpose: a quoted name or brackets could send the code to one
 // address and make the account for another.
 const EMAIL_RE = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
-// The founder waits for their two emails this long at most: the school exists by then.
+// An answer that is already decided waits this long at most for the emails that go with it.
 const EMAILS_WAIT_MS = 10_000;
 
 const badInput = (message) => new SignupError(400, 'BAD_INPUT', message);
@@ -45,11 +45,21 @@ const visitor = (req) => ({
 const send = (res, status, code, message, data) =>
   res.status(status).json({ status: 'failed', code, message, ...(data && { data }) });
 
+/** Wait for emails that must not fail, or hold up for long, what they are about. */
+const waitForEmails = (sending) => withTimeout(sending, EMAILS_WAIT_MS, 'Sending the sign-up emails')
+  .catch((err) => logger.error({ err }, 'School sign-up: the emails failed or are taking too long'));
+
+/** Tell the owner about each of the day's limits that is reached; they hear of each once a day. */
+const tellAboutLimits = () => waitForEmails((async () => {
+  for (const cap of await signups.limitsReached()) await emails.noticeCap(cap);
+})());
+
 /** Runs `fn(req)` and answers with what it returns, or with why it refused. */
 const answer = (what, fn) => async (req, res) => {
   try {
     return res.json({ status: 'success', data: await fn(req) });
   } catch (err) {
+    if (err.platformLimit) await tellAboutLimits();
     if (err instanceof SignupError || err instanceof SchoolError) return send(res, err.status, err.code, err.message, err.data);
     logger.error({ err }, `School sign-up: could not ${what}`);
     return send(res, 500, 'SERVER_ERROR', 'Something went wrong. Please try again.');
@@ -73,7 +83,7 @@ const requestCode = answer('send a code', async (req) => {
   if (website) return { signupId: crypto.randomUUID(), resendInSeconds: rules.RESEND_WAIT_SECONDS };
 
   const fullName = tidyName(rawName);
-  if (!fullName || fullName.length > FULL_NAME_MAX) throw badInput('Enter your name.');
+  if (!fullName || fullName.length > FULL_NAME_MAX) throw badInput(`Enter your name (${FULL_NAME_MAX} characters at most).`);
   const email = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
   if (email.length > EMAIL_MAX || !EMAIL_RE.test(email)) throw badInput('Enter a valid email address.');
 
@@ -86,6 +96,7 @@ const requestCode = answer('send a code', async (req) => {
     logger.error({ err, signupId }, 'School sign-up: the email was refused');
     throw new SignupError(500, 'EMAIL_FAILED', "We couldn't send the email. Wait a minute and try again.");
   }
+  await tellAboutLimits();
   return { signupId, resendInSeconds: rules.RESEND_WAIT_SECONDS };
 });
 
@@ -100,8 +111,9 @@ async function googleIdentity(code) {
     return await googleSignIn.verifySignInCode(code);
   } catch (err) {
     if (err instanceof googleSignIn.GoogleSignInError) throw failed(400);
-    // Only the message: Google's client keeps the request, popup code included, on its errors.
-    logger.error({ reason: err.message }, 'School sign-up: Google could not be asked');
+    // Never the error itself, nor its message: Google's client puts the popup code
+    // on the one and can quote the person's ID token in the other.
+    logger.error({ errorName: String(err.name), errorCode: String(err.code) }, 'School sign-up: Google could not be asked');
     throw failed(500);
   }
 }
@@ -147,10 +159,16 @@ const createSchool = answer('create the school', async (req) => {
     actorView: user.role,
     requestId: req.id ? String(req.id) : null,
   });
-  await withTimeout(Promise.all([emails.sendWelcome({ user, school }), emails.noticeOwner({ user, school })]), EMAILS_WAIT_MS, 'Sending the welcome email')
-    .catch((err) => logger.error({ err, school: school.code }, 'School sign-up: the emails are taking too long'));
-  const session = await openSession(req, user, { email: user.email, via: 'school_signup', message: 'School created' });
-  return session.data;
+  await waitForEmails(Promise.all([emails.sendWelcome({ user, school }), emails.noticeOwner({ user, school })]));
+  await tellAboutLimits();
+  try {
+    const session = await openSession(req, user, { email: user.email, via: 'school_signup', message: 'School created' });
+    return session.data;
+  } catch (err) {
+    // The school is there and the welcome email has the way in: "try again" would only find the ticket used.
+    logger.error({ err, school: school.code }, 'School sign-up: the founder could not be signed in');
+    throw new SignupError(409, 'SCHOOL_READY_SIGN_IN', 'Your school is ready. Check your email to sign in.');
+  }
 });
 
 const notFound = (_req, res) => send(res, 404, 'NOT_FOUND', "That page doesn't exist.");

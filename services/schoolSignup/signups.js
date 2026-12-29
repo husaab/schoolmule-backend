@@ -10,8 +10,10 @@
 // can't slip past), 3 codes an hour for each address, and a ceiling for the
 // whole platform each day. Only an HMAC of the code is stored.
 //
-// An address that already has an account gets a row like any other
-// (has_account) and an email that says so, but no code.
+// An address that already has an account gets an email that says so, and no
+// code. Its row (has_account) holds the hash of something nobody will ever
+// type, so guessing at it goes exactly as it does for any other address: from
+// outside, the two can't be told apart.
 
 const crypto = require('crypto');
 const db = require('../../config/database');
@@ -20,17 +22,22 @@ const { keyFor, readTicket } = require('./ticket');
 const { queue } = require('./queue');
 const rules = require('./rules');
 
-/** A refusal the person can act on. `data` goes out beside the code and message. */
+/**
+ * A refusal the person can act on. `data` goes out beside the code and message;
+ * `platformLimit` marks one of the day's limits for everyone, which the owner hears about.
+ */
 class SignupError extends Error {
-  constructor(status, code, message, data = null) {
+  constructor(status, code, message, { data = null, platformLimit = false } = {}) {
     super(message);
     this.status = status;
     this.code = code;
     this.data = data;
+    this.platformLimit = platformLimit;
   }
 }
 
-const tooMany = (message) => new SignupError(429, 'TOO_MANY', message);
+const tooMany = (message, more) => new SignupError(429, 'TOO_MANY', message, more);
+const networkFull = () => tooMany('Too many sign-ups from this network today. Try again tomorrow, or book a demo.');
 const codeExpired = () => new SignupError(400, 'CODE_EXPIRED', 'That code no longer works. Send a new one.');
 const ticketExpired = () => new SignupError(400, 'TICKET_EXPIRED', 'Confirm your email again to carry on.');
 const accountExists = () => new SignupError(409, 'ACCOUNT_EXISTS', 'You already have a SchoolMule account. Sign in instead.');
@@ -47,11 +54,13 @@ const hashCode = (signupId, code) =>
 const inTurn = queue();
 
 // Every count and the row it allows happen under one lock, so two requests at
-// once can't both take the last place. Nothing slow runs inside.
+// once can't both take the last place. Nothing slow runs inside, and a stalled
+// one gives up rather than hold the line.
 const counted = (fn) => inTurn(async () => {
   const client = await db.connect();
   try {
     await client.query('BEGIN');
+    await client.query("SET LOCAL statement_timeout = '10s'; SET LOCAL lock_timeout = '5s'");
     await client.query("SELECT pg_advisory_xact_lock(hashtext('school-signup:counts'))");
     const out = await fn(client);
     await client.query('COMMIT');
@@ -70,13 +79,17 @@ const counted = (fn) => inTurn(async () => {
 const selectSent = `
   SELECT COALESCE(sum(code_sends) FILTER (WHERE email = $1 AND last_sent_at > NOW() - interval '1 hour'), 0)::int AS address_hour,
          COALESCE(bool_or(email = $1 AND last_sent_at > NOW() - make_interval(secs => $2)), false) AS just_sent,
+         COALESCE(sum(code_sends) FILTER (WHERE email = $1 AND last_sent_at >= ${TODAY}), 0)::int AS address_day,
+         COALESCE(sum(code_sends) FILTER (WHERE ip = $3 AND last_sent_at >= ${TODAY}), 0)::int AS network_day,
          COALESCE(sum(code_sends) FILTER (WHERE last_sent_at >= ${TODAY}), 0)::int AS platform_day
   FROM school_signups
   WHERE created_at > NOW() - interval '2 days'
 `;
+// Only for the same network: someone else who types this address gets a row of
+// their own, and can't spend this one's tries, replace its code or change its name.
 const selectReusable = `
   SELECT signup_id FROM school_signups
-  WHERE email = $1 AND method = 'code' AND verified_at IS NULL AND completed_at IS NULL
+  WHERE email = $1 AND ip = $2 AND method = 'code' AND verified_at IS NULL AND completed_at IS NULL
     AND created_at > NOW() - interval '1 hour'
   ORDER BY created_at DESC LIMIT 1
   FOR UPDATE
@@ -84,8 +97,7 @@ const selectReusable = `
 const saveCode = `
   INSERT INTO school_signups
     (signup_id, email, full_name, method, code_hash, code_expires_at, code_sends, last_sent_at, has_account, ip, user_agent)
-  VALUES ($1, $2, $3, 'code', $4::text, CASE WHEN $4::text IS NOT NULL THEN NOW() + make_interval(mins => $5) END,
-          1, NOW(), $4::text IS NULL, $6, $7)
+  VALUES ($1, $2, $3, 'code', $4, NOW() + make_interval(mins => $5), 1, NOW(), $6, $7, $8)
   ON CONFLICT (signup_id) DO UPDATE SET
     full_name = EXCLUDED.full_name, code_hash = EXCLUDED.code_hash, code_expires_at = EXCLUDED.code_expires_at,
     code_attempts = 0, code_sends = school_signups.code_sends + 1, last_sent_at = NOW(), has_account = EXCLUDED.has_account
@@ -94,9 +106,7 @@ const saveCode = `
 async function assertNetworkHasRoom(client, network) {
   const { rows: [{ n }] } = await client.query(
     `SELECT count(*)::int AS n FROM school_signups WHERE ip = $1 AND created_at >= ${TODAY}`, [network]);
-  if (n >= rules.MAX_SIGNUPS_PER_IP_PER_DAY) {
-    throw tooMany('Too many sign-ups from this network today. Try again tomorrow, or book a demo.');
-  }
+  if (n >= rules.MAX_SIGNUPS_PER_IP_PER_DAY) throw networkFull();
 }
 
 /** Whether an account has this address, in any spelling, or this Google account. */
@@ -112,34 +122,40 @@ async function hasAccount(client, { email, googleSub = null }) {
  *   address has an account and should be told that instead
  */
 const startWithCode = ({ fullName, email, network, userAgent }) => counted(async (client) => {
-  const { rows: [sent] } = await client.query(selectSent, [email, rules.RESEND_WAIT_SECONDS]);
+  const { rows: [sent] } = await client.query(selectSent, [email, rules.RESEND_WAIT_SECONDS, network]);
   if (sent.just_sent) throw tooMany('We just sent you an email. Wait a minute before asking for another.');
+  if (sent.address_day >= rules.MAX_SENDS_PER_EMAIL_PER_DAY) {
+    throw tooMany('Too many codes for this address today. Try again tomorrow, or continue with Google.');
+  }
   if (sent.address_hour >= rules.MAX_SENDS_PER_EMAIL_PER_HOUR) {
     throw tooMany('Too many codes for this address. Try again in an hour.');
   }
+  if (sent.network_day >= rules.MAX_SENDS_PER_IP_PER_DAY) throw networkFull();
   if (sent.platform_day >= rules.maxCodesPerDay()) {
-    throw tooMany("We can't send any more codes today. Try again tomorrow, or continue with Google.");
+    throw tooMany("We can't send any more codes today. Try again tomorrow, or continue with Google.", { platformLimit: true });
   }
-  const { rows: [reusable] } = await client.query(selectReusable, [email]);
+  const { rows: [reusable] } = await client.query(selectReusable, [email, network]);
   if (!reusable) await assertNetworkHasRoom(client, network);
 
   const signupId = reusable ? reusable.signup_id : crypto.randomUUID();
-  const code = (await hasAccount(client, { email })) ? null : String(crypto.randomInt(1_000_000)).padStart(6, '0');
+  const taken = await hasAccount(client, { email });
+  const code = taken ? null : String(crypto.randomInt(1_000_000)).padStart(6, '0');
   await client.query(saveCode, [
-    signupId, email, fullName, code && hashCode(signupId, code), rules.CODE_TTL_MINUTES, network, userAgent,
+    signupId, email, fullName, hashCode(signupId, code ?? crypto.randomUUID()), rules.CODE_TTL_MINUTES, taken, network, userAgent,
   ]);
   return { signupId, code };
 });
 
 // The try is counted, checked and spent in one statement: Postgres runs
 // updates of one row one after the other, and each sees the count the last
-// one left.
+// one left. An address with an account is never proved this way.
+const RIGHT = 'code_hash = $2 AND NOT has_account';
 const checkCode = `
   UPDATE school_signups
   SET code_attempts = code_attempts + 1,
-      verified_at = CASE WHEN code_hash = $2 THEN NOW() END,
-      code_expires_at = CASE WHEN code_hash = $2 THEN NULL ELSE code_expires_at END,
-      code_hash = CASE WHEN code_hash = $2 THEN NULL ELSE code_hash END
+      verified_at = CASE WHEN ${RIGHT} THEN NOW() END,
+      code_expires_at = CASE WHEN ${RIGHT} THEN NULL ELSE code_expires_at END,
+      code_hash = CASE WHEN ${RIGHT} THEN NULL ELSE code_hash END
   WHERE signup_id = $1 AND code_hash IS NOT NULL AND verified_at IS NULL AND completed_at IS NULL
     AND code_expires_at > NOW() AND code_attempts < $3
   RETURNING verified_at IS NOT NULL AS proven, code_attempts, signup_id, email, full_name
@@ -154,7 +170,7 @@ async function proveCode({ signupId, code }) {
   if (!row) throw codeExpired();
   if (!row.proven) {
     throw new SignupError(400, 'CODE_WRONG', "That code isn't right. Check the email and try again.", {
-      attemptsLeft: rules.CODE_MAX_ATTEMPTS - row.code_attempts,
+      data: { attemptsLeft: rules.CODE_MAX_ATTEMPTS - row.code_attempts },
     });
   }
   return row;
@@ -173,13 +189,22 @@ const startWithGoogle = ({ fullName, email, googleSub, network, userAgent }) => 
   return row;
 });
 
+// A proved sign-up that has not made its school yet. $1 = signup_id.
+const UNUSED = 'signup_id = $1 AND verified_at IS NOT NULL AND completed_at IS NULL';
+
+/** Whether this sign-up can still make a school. */
+async function isUnused(signupId) {
+  const { rows } = await db.query(`SELECT 1 FROM school_signups WHERE ${UNUSED}`, [signupId]);
+  return rows.length > 0;
+}
+
 /** The proved sign-up a ticket names, still without a school. */
 async function signupFor(ticket) {
   const claims = readTicket(ticket);
   const { rows: [row] } = claims
     ? await db.query(
       `SELECT signup_id, email, full_name, method, google_sub, ip FROM school_signups
-       WHERE signup_id = $1 AND email = $2 AND verified_at IS NOT NULL AND completed_at IS NULL`,
+       WHERE ${UNUSED} AND email = $2`,
       [claims.sid, claims.email])
     : { rows: [] };
   if (!row) throw ticketExpired();
@@ -200,6 +225,18 @@ async function isOpen() {
   return rules.signupOpen() && (await schoolsToday(db)).platform < rules.maxSchoolsPerDay();
 }
 
+/** Which of today's limits for the whole platform are reached. A limit of 0 is a choice, not news. */
+async function limitsReached() {
+  const { rows: [{ codes }] } = await db.query(
+    `SELECT COALESCE(sum(code_sends), 0)::int AS codes FROM school_signups WHERE last_sent_at >= ${TODAY}`);
+  const { platform: schools } = await schoolsToday(db);
+  const reached = (n, limit) => limit > 0 && n >= limit;
+  return [
+    ...(reached(codes, rules.maxCodesPerDay()) ? ['codes'] : []),
+    ...(reached(schools, rules.maxSchoolsPerDay()) ? ['schools'] : []),
+  ];
+}
+
 module.exports = {
   SignupError,
   accountExists,
@@ -209,7 +246,10 @@ module.exports = {
   startWithCode,
   proveCode,
   startWithGoogle,
+  UNUSED,
+  isUnused,
   signupFor,
   schoolsToday,
   isOpen,
+  limitsReached,
 };

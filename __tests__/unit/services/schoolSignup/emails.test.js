@@ -4,7 +4,7 @@ jest.mock('../../../../services/observe/alerts/ownerPush', () => ({ refresh: jes
 
 const db = require('../../../__mocks__/config/database');
 const ownerPush = require('../../../../services/observe/alerts/ownerPush');
-const { sendCode, sendAccountExists, sendWelcome, noticeOwner } = require('../../../../services/schoolSignup/emails');
+const { sendCode, sendAccountExists, sendWelcome, noticeOwner, noticeCap } = require('../../../../services/schoolSignup/emails');
 
 const school = {
   code: 'MAPLEGROVE', name: 'Maple Grove Academy', sizeBand: '50_150', gradesOffered: ['JK', 'SK', '1', '2'],
@@ -88,10 +88,11 @@ describe('sign-up emails', () => {
   });
 
   describe('the notice to the owner', () => {
-    const created = (n) => db.query.mockResolvedValueOnce({ rows: [{ n }] });
+    // The claim answers a row when this notice may go out, and none when it may not.
+    const claimed = (may = true) => db.query.mockResolvedValueOnce({ rows: may ? [{ kind: 'x' }] : [] });
 
     it('says who joined, by email and by push', async () => {
-      created(1);
+      claimed();
       await noticeOwner({ user: founder, school });
       const { to, subject, html } = sent();
       expect(to).toEqual(['owner@example.test']);
@@ -101,18 +102,28 @@ describe('sign-up emails', () => {
       expect(ownerPush.send).toHaveBeenCalledWith(expect.objectContaining({ path: '/observe/schools', title: 'New school: Maple Grove Academy' }));
     });
 
-    it('stops after 10 in an hour', async () => {
-      created(10);
+    it('is claimed first, against 10 an hour, and says nothing when it is not given', async () => {
+      claimed(false);
       await noticeOwner({ user: founder, school });
-      expect(mockSend).toHaveBeenCalledTimes(1);
-      created(11);
-      await noticeOwner({ user: founder, school });
-      expect(mockSend).toHaveBeenCalledTimes(1);
-      expect(ownerPush.send).toHaveBeenCalledTimes(1);
+      expect(db.query).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO owner_notices'), ['school:MAPLEGROVE', 10]);
+      expect(mockSend).not.toHaveBeenCalled();
+      expect(ownerPush.send).not.toHaveBeenCalled();
+    });
+
+    it("a day's limit reached: which one, what stops working, and what to change", async () => {
+      claimed();
+      await noticeCap('codes');
+      expect(db.query).toHaveBeenCalledWith(expect.any(String), ['cap:codes', 10]);
+      expect(sent()).toMatchObject({ to: ['owner@example.test'], subject: "Today's limit on sign-up codes is reached" });
+      expect(sent().html).toContain('SELF_SERVE_MAX_CODES_PER_DAY');
+      claimed();
+      await noticeCap('schools');
+      expect(mockSend.mock.calls[1][0].html).toContain('SELF_SERVE_MAX_SCHOOLS_PER_DAY');
+      expect(ownerPush.send).toHaveBeenCalledTimes(2);
     });
 
     it('never throws, and a failed email does not stop the push', async () => {
-      created(1);
+      claimed();
       mockSend.mockRejectedValue(new Error('mail is down'));
       await noticeOwner({ user: founder, school });
       expect(ownerPush.send).toHaveBeenCalledTimes(1);
@@ -127,7 +138,9 @@ describe('sign-up emails', () => {
     await sendAccountExists({ to: 'a@example.test' });
     await sendWelcome({ user: founder, school });
     await noticeOwner({ user: founder, school });
-    expect(mockSend).toHaveBeenCalledTimes(4);
+    await noticeCap('codes');
+    await noticeCap('schools');
+    expect(mockSend).toHaveBeenCalledTimes(6);
     for (const [payload] of mockSend.mock.calls) expect(payload.subject + payload.html).not.toContain('—');
   });
 });

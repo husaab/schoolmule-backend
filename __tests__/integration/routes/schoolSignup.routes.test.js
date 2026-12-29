@@ -23,6 +23,7 @@ const { checkLinkName } = require('../../../services/schools/schools');
 const { verifySignInCode, GoogleSignInError } = require('../../../services/google/googleSignIn');
 const { hashCode, signupFor, startWithCode } = require('../../../services/schoolSignup/signups');
 const { signTicket } = require('../../../services/schoolSignup/ticket');
+const db = require('../../../config/database');
 const { createSchoolFromSignup } = require('../../../services/schoolSignup/create');
 
 const BASE = '/api/public/school-signup';
@@ -161,12 +162,14 @@ describe('Integration: starting a school from the website', () => {
       expect(await isOpen()).toEqual({ open: true });
       expect((await post('/school', { ...SCHOOL, ticket: first })).status).toBe(200);
       expect(await isOpen()).toEqual({ open: false });
+      expect(emailsTo(OWNER).map((mail) => mail.subject)).toEqual(['New school: Maple Grove Academy', "Today's limit on new schools is reached"]);
       const before = await labels();
       const res = await post('/school', { ...SCHOOL, linkName: 'capbirchhill', ticket: second });
       expect(refusal(res)).toEqual({ status: 429, code: 'SIGNUPS_FULL' });
       expect(res.body.message).toBe("We've reached today's limit for new schools. Try again tomorrow, or book a demo.");
       expect(await labels()).toEqual(before);
       expect(await accountsOf('second@example.test')).toBe(0);
+      expect(emailsTo(OWNER)).toHaveLength(2);
 
       await pool.query("UPDATE school_signups SET completed_at = completed_at - interval '1 day'");
       expect(await isOpen()).toEqual({ open: true });
@@ -246,6 +249,22 @@ describe('Integration: starting a school from the website', () => {
     expect(JSON.stringify(audit[0])).not.toContain(FOUNDER);
   });
 
+  it('a school whose founder could not be signed in: said plainly, and the welcome email has the way in', async () => {
+    const ticket = await prove();
+    const query = db.query.bind(db);
+    const broken = jest.spyOn(db, 'query').mockImplementation((text, ...rest) => (
+      /staff_roles/.test(text) ? Promise.reject(new Error('connection refused')) : query(text, ...rest)));
+    try {
+      const res = await post('/school', { ...SCHOOL, ticket });
+      expect(res.status).toBe(409);
+      expect(res.body).toEqual({ status: 'failed', code: 'SCHOOL_READY_SIGN_IN', message: 'Your school is ready. Check your email to sign in.' });
+    } finally {
+      broken.mockRestore();
+    }
+    expect(await schoolsCalled('MAPLEGROVE')).toBe(1);
+    expect(emailsTo(FOUNDER).at(-1)).toMatchObject({ subject: 'Maple Grove Academy is ready', html: expect.stringContaining('/reset-password?token=') });
+  });
+
   describe('the code', () => {
     it('five wrong tries, then not even the right one works', async () => {
       const { signupId, code } = await askForCode();
@@ -309,6 +328,22 @@ describe('Integration: starting a school from the website', () => {
       expect(await rowsOf('SELECT 1 FROM school_signups')).toHaveLength(1);
     });
 
+    it("a stranger who asked first can't spend the tries or change the name of the person whose address it is", async () => {
+      const theirs = (await post('/code', { fullName: 'A Stranger', email: FOUNDER }, '203.0.113.20')).body.data;
+      await waitFor('61 seconds');
+      const mine = await askForCode();
+      expect(mine.signupId).not.toBe(theirs.signupId);
+      for (let i = 0; i < 6; i += 1) await post('/verify', { signupId: theirs.signupId, code: mine.code }, '203.0.113.20');
+      await waitFor('61 seconds');
+      await post('/code', { fullName: 'A Stranger', email: FOUNDER }, '203.0.113.20');
+      const proved = await post('/verify', mine);
+      expect(proved.status).toBe(200);
+      expect(proved.body.data.fullName).toBe('Test Founder');
+      // The address's own limit counts them all.
+      await waitFor('61 seconds');
+      expect(refusal(await post('/code', { fullName: 'Test Founder', email: FOUNDER }))).toEqual({ status: 429, code: 'TOO_MANY' });
+    });
+
     it('a proved sign-up is never reopened: asking again starts another', async () => {
       const first = await askForCode();
       await post('/verify', first);
@@ -348,6 +383,28 @@ describe('Integration: starting a school from the website', () => {
       expect((await ask(FOUNDER)).status).toBe(200);
     });
 
+    it('one address: six a day', async () => {
+      await askForCode();
+      await pool.query("UPDATE school_signups SET code_sends = 6, last_sent_at = last_sent_at - interval '61 seconds'");
+      const seventh = await ask(FOUNDER, '203.0.113.21');
+      expect(refusal(seventh)).toEqual(tooMany);
+      expect(seventh.body.message).toContain('tomorrow');
+      await waitFor('1 day');
+      expect((await ask(FOUNDER)).status).toBe(200);
+    });
+
+    it('one network: fifteen emails a day, however few the addresses', async () => {
+      for (let round = 0; round < 2; round += 1) {
+        for (let i = 0; i < 8; i += 1) {
+          const res = await ask(`person${i}@example.test`);
+          expect(refusal(res)).toEqual(round * 8 + i < 15 ? { status: 200, code: undefined } : tooMany);
+        }
+        await waitFor('61 seconds');
+      }
+      expect(mockSend).toHaveBeenCalledTimes(15);
+      expect((await ask('person7@example.test', '203.0.113.22')).status).toBe(200);
+    });
+
     it('two requests at once send one email', async () => {
       const both = await Promise.all([ask(FOUNDER), ask(FOUNDER)]);
       expect(both.map((r) => r.status).sort()).toEqual([200, 429]);
@@ -382,12 +439,27 @@ describe('Integration: starting a school from the website', () => {
       expect((await ask('eleventh@example.test', '2001:db8:1:3::1')).status).toBe(200);
     });
 
+    it('the flood limit in front of them also counts an IPv6 network as one', async () => {
+      const last = [];
+      for (let i = 0; i < 31; i += 1) last.push(refusal(await ask('not an address', `2001:db8:9:9::${(i + 1).toString(16)}`)));
+      expect(last[29]).toEqual({ status: 400, code: 'BAD_INPUT' });
+      expect(last[30]).toEqual(tooMany);
+    });
+
     it('the whole platform: a ceiling each day', async () => {
       process.env.SELF_SERVE_MAX_CODES_PER_DAY = '2';
       await askForCode('person1@example.test');
       await askForCode('person2@example.test', '203.0.113.11');
+      expect(emailsTo(OWNER)).toHaveLength(1); // told as soon as it is reached
+      for (const n of [12, 13]) expect(refusal(await ask('person3@example.test', `203.0.113.${n}`))).toEqual(tooMany);
+      expect(mockSend).toHaveBeenCalledTimes(3);
+      expect(emailsTo(OWNER)[0].subject).toBe("Today's limit on sign-up codes is reached");
+      expect(emailsTo(OWNER)[0].html).toContain('SELF_SERVE_MAX_CODES_PER_DAY');
+
+      // A new day, a new notice.
+      await pool.query('UPDATE owner_notices SET day = day - 1');
       expect(refusal(await ask('person3@example.test', '203.0.113.12'))).toEqual(tooMany);
-      expect(mockSend).toHaveBeenCalledTimes(2);
+      expect(emailsTo(OWNER)).toHaveLength(2);
     });
   });
 
@@ -403,15 +475,32 @@ describe('Integration: starting a school from the website', () => {
       expect(email.subject).toBe('You already have a SchoolMule account');
       expect(email.html).toContain('/login');
       expect(email.html).not.toMatch(/>\s*\d{6}\s*</);
-      const { signupId } = known.body.data;
-      expect(await signupRow(signupId)).toMatchObject({ email: 'teacher@example.test', has_account: true, code_hash: null });
-      expect(refusal(await post('/verify', { signupId, code: '123456' }))).toEqual({ status: 400, code: 'CODE_EXPIRED' });
+      expect(await signupRow(known.body.data.signupId)).toMatchObject({ email: 'teacher@example.test', has_account: true });
+      expect(await signupRow(fresh.body.data.signupId)).toMatchObject({ has_account: false });
+
+      // Guessing at a code says nothing either: side by side, the two answer alike to the end.
+      const wrong = codeIn(emailsTo(FOUNDER)[0]) === '111111' ? '222222' : '111111';
+      for (const left of [4, 3, 2, 1, 0, null]) {
+        const [one, other] = [known, fresh].map((res) => res.body.data.signupId);
+        const guess = await post('/verify', { signupId: one, code: wrong });
+        expect(refusal(guess)).toEqual({ status: 400, code: left === null ? 'CODE_EXPIRED' : 'CODE_WRONG' });
+        if (left !== null) expect(guess.body.data).toEqual({ attemptsLeft: left });
+        expect((await post('/verify', { signupId: other, code: wrong })).body).toEqual(guess.body);
+      }
+      expect((await signupRow(known.body.data.signupId)).verified_at).toBeNull();
 
       // Asking again is held to the same limits, in the same words.
       const again = [await post('/code', { fullName: 'T', email: 'teacher@example.test' }), await post('/code', { fullName: 'T', email: FOUNDER })];
       expect(refusal(again[0])).toEqual({ status: 429, code: 'TOO_MANY' });
       expect(again[0].body).toEqual(again[1].body);
     });
+  });
+
+  it('no code can prove an address that already has an account, whatever is stored for it', async () => {
+    await addAccount('teacher@example.test');
+    const { signupId } = (await post('/code', { fullName: 'Test Person', email: 'teacher@example.test' })).body.data;
+    await pool.query('UPDATE school_signups SET code_hash = $2 WHERE signup_id = $1', [signupId, hashCode(signupId, '123456')]);
+    expect(refusal(await post('/verify', { signupId, code: '123456' }))).toEqual({ status: 400, code: 'CODE_WRONG' });
   });
 
   describe('Google', () => {
@@ -463,9 +552,9 @@ describe('Integration: starting a school from the website', () => {
     it('a Google outage is logged without the popup code', async () => {
       const lines = jest.spyOn(logger, 'error').mockImplementation(() => {});
       try {
-        verifySignInCode.mockRejectedValue(Object.assign(new Error('socket hang up'), { config: { body: 'code=popup-secret' } }));
+        verifySignInCode.mockRejectedValue(Object.assign(new Error('Wrong number of segments in token: popup-secret'), { code: 'ERR_TOKEN', config: { body: 'code=popup-secret' } }));
         expect(refusal(await post('/google', { code: 'popup-secret' }))).toEqual({ status: 500, code: 'GOOGLE_FAILED' });
-        expect(lines).toHaveBeenCalled();
+        expect(JSON.stringify(lines.mock.calls)).toContain('ERR_TOKEN');
         expect(JSON.stringify(lines.mock.calls)).not.toContain('popup-secret');
       } finally {
         lines.mockRestore();
@@ -511,9 +600,22 @@ describe('Integration: starting a school from the website', () => {
       expect((await labels()).length).toBe(before.length + 1);
     });
 
+    it("a late second press is told the ticket is used, not that the founder's own link is taken", async () => {
+      const ticket = await prove();
+      const signup = await signupFor(ticket); // the second press got this far before the first one finished
+      expect((await post('/school', { ...SCHOOL, ticket })).status).toBe(200);
+      const late = await createSchoolFromSignup({ signup, ...SCHOOL, ip: network }).catch((err) => err);
+      expect(late).toMatchObject({ status: 400, code: 'TICKET_EXPIRED' });
+    });
+
     it('makes one school even when two servers get it at once', async () => {
       const ticket = await prove();
       expect(await onTwoServers([[ticket, 'serverone'], [ticket, 'servertwo']])).toEqual({ status: 400, code: 'TICKET_EXPIRED' });
+    });
+
+    it('nor two schools of one name', async () => {
+      const ticket = await prove();
+      expect(await onTwoServers([[ticket, 'oneserver'], [ticket, 'oneserver']])).toEqual({ status: 400, code: 'TICKET_EXPIRED' });
     });
   });
 
@@ -543,6 +645,29 @@ describe('Integration: starting a school from the website', () => {
       expect(await schoolsCalled('MAPLEGROVE')).toBe(0);
       expect(await accountsOf(FOUNDER)).toBe(0);
     });
+
+    it('a lock that never comes: given up after five seconds, and the next press works', async () => {
+      const ticket = await prove();
+      const stuck = async (lock, path, body) => {
+        const holder = await pool.connect();
+        try {
+          await holder.query('SELECT pg_advisory_lock(hashtext($1))', [lock]);
+          const from = Date.now();
+          expect(refusal(await post(path, body))).toEqual({ status: 500, code: 'SERVER_ERROR' });
+          return Date.now() - from;
+        } finally {
+          await holder.query('SELECT pg_advisory_unlock_all()');
+          holder.release();
+        }
+      };
+      const waits = await Promise.all([
+        stuck('schools.signup_position', '/school', { ...SCHOOL, ticket }),
+        stuck('school-signup:counts', '/code', { fullName: 'Test Second', email: 'second@example.test' }),
+      ]);
+      for (const wait of waits) expect(Math.round(wait / 1000)).toBe(5);
+      expect((await post('/school', { ...SCHOOL, ticket })).status).toBe(200);
+      expect((await post('/code', { fullName: 'Test Second', email: 'second@example.test' })).status).toBe(200);
+    }, 20_000);
 
     it('two sign-ups of one address, finished at once: one account', async () => {
       const first = await prove();
@@ -612,6 +737,14 @@ describe('Integration: starting a school from the website', () => {
       expect(await onTwoServers(tickets.map((ticket) => [ticket, 'onename']))).toEqual({ status: 409, code: 'LINK_TAKEN', data: { suggestion: 'onename2' } });
     });
 
+    it('is never called taken because another school has the address of its forms', async () => {
+      await pool.query(`INSERT INTO schools (school_code, name, slug) VALUES ('PLAYGROUND', 'Another School', 'al-noor-ottawa')`);
+      await pool.query("UPDATE schools SET slug = 'al-noor' WHERE school_code::text = 'ALHAADIACADEMY'");
+      const res = await post('/school', { ...SCHOOL, schoolName: 'Al Noor', linkName: 'ottawa', ticket: await prove() });
+      expect(refusal(res)).toEqual({ status: 200, code: undefined });
+      expect((await rowsOf("SELECT slug FROM schools WHERE school_code::text = 'OTTAWA'"))[0].slug).toBe('al-noor-ottawa-2');
+    });
+
     it('accounts under a label no school has: taken too, so nobody inherits them', async () => {
       await addAccount('stranger@example.test', 'PLAYGROUND');
       expect(await schoolsCalled('PLAYGROUND')).toBe(0);
@@ -655,7 +788,8 @@ describe('Integration: starting a school from the website', () => {
       const badInput = { status: 400, code: 'BAD_INPUT' };
       const badName = { status: 400, code: 'BAD_NAME' };
       for (const acceptTerms of [undefined, false, 'true', 1]) expect(await refused({ acceptTerms, schoolName: '' })).toEqual(badInput);
-      for (const schoolName of ['', 'x', 'x'.repeat(121), null, 42, 'Maple\u0000 Grove', 'The School Mule Academy', 'SCHOOLMULE', 'School\u200bMule']) {
+      for (const schoolName of ['', 'x', 'x'.repeat(121), null, 42, 'Maple\u0000 Grove', 'The School Mule Academy', 'SCHOOLMULE', 'School\u200bMule',
+        'Sch\u043e\u043elMule Academy', 'M\u0430ple Grove']) {
         expect(await refused({ schoolName })).toEqual(badName);
       }
       for (const grades of [undefined, [], '1', ['9'], ['JK', 'jk'], [1], [null], { 0: '1' }]) expect(await refused({ grades })).toEqual(badInput);
@@ -678,7 +812,7 @@ describe('Integration: starting a school from the website', () => {
 
     it('a name and one plain address, or nothing is sent', async () => {
       const bad = [
-        ['', FOUNDER], ['   ', FOUNDER], ['x'.repeat(161), FOUNDER], [undefined, FOUNDER], [42, FOUNDER], ['Test\u0000', FOUNDER],
+        ['', FOUNDER], ['   ', FOUNDER], ['x'.repeat(101), FOUNDER], [undefined, FOUNDER], [42, FOUNDER], ['Test\u0000', FOUNDER],
         ...['', 'founder', 'founder@example', 'a@example.test, b@example.test', '"x" <founder@example.test>', 'x<founder@example.test>',
           'founder@example.test\r\nBcc: a@example.test', `${'x'.repeat(250)}@example.test`, 'fo under@example.test', undefined, [FOUNDER], { a: 1 }]
           .map((email) => ['Test Founder', email]),

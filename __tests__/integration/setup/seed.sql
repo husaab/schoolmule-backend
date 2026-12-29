@@ -82,6 +82,14 @@ CREATE TABLE school_email_daily (
 );
 ALTER TABLE school_email_daily ENABLE ROW LEVEL SECURITY;
 
+CREATE TABLE owner_notices (
+  kind    TEXT NOT NULL,
+  day     DATE NOT NULL,
+  sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (kind, day)
+);
+ALTER TABLE owner_notices ENABLE ROW LEVEL SECURITY;
+
 CREATE TABLE users (
   user_id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   email                  TEXT NOT NULL,

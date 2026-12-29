@@ -26,4 +26,20 @@ describe('queue', () => {
     await expect(failed).rejects.toThrow('no');
     await expect(next).resolves.toBe('yes');
   });
+
+  it('one that never ends holds the others for half a minute, not for good', async () => {
+    jest.useFakeTimers();
+    try {
+      const inTurn = queue();
+      inTurn(() => new Promise(() => {}));
+      const started = jest.fn();
+      const next = inTurn(async () => { started(); return 'yes'; });
+      await jest.advanceTimersByTimeAsync(29_000);
+      expect(started).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(2_000);
+      await expect(next).resolves.toBe('yes');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

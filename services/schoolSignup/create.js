@@ -16,8 +16,8 @@
 
 const db = require('../../config/database');
 const { createSchool, checkLinkName, SchoolError } = require('../schools/schools');
-const { cleanSchoolName, nameMentionsPlatform } = require('../schools/schoolCode');
-const { SignupError, accountExists, ticketExpired, hasAccount, schoolsToday } = require('./signups');
+const { cleanSchoolName, selfServeNameProblem } = require('../schools/schoolCode');
+const { SignupError, accountExists, ticketExpired, hasAccount, schoolsToday, UNUSED, isUnused } = require('./signups');
 const { SIZE_LABELS } = require('./emails');
 const { queue } = require('./queue');
 const rules = require('./rules');
@@ -28,21 +28,34 @@ const inTurn = queue();
 
 const badName = (message) => new SignupError(400, 'BAD_NAME', message);
 const badInput = (message) => new SignupError(400, 'BAD_INPUT', message);
-const linkTaken = (suggestion = null) => new SignupError(409, 'LINK_TAKEN', 'Another school already uses that link. Pick another one.', { suggestion });
-const full = () => new SignupError(429, 'SIGNUPS_FULL', "We've reached today's limit for new schools. Try again tomorrow, or book a demo.");
+const linkTaken = (suggestion = null) => new SignupError(409, 'LINK_TAKEN', 'Another school already uses that link. Pick another one.', { data: { suggestion } });
+const full = (more) => new SignupError(429, 'SIGNUPS_FULL', "We've reached today's limit for new schools. Try again tomorrow, or book a demo.", more);
 
 const LINK_PROBLEMS = {
   invalid: 'Your link needs 3 to 40 small letters and numbers, starting with a letter.',
   reserved: "That link can't be used. Pick another one.",
 };
 
-/** What the founder filled in, checked in the order of the page. */
-async function readSchool({ schoolName, linkName, grades, sizeBand }) {
+/**
+ * Why a link name that was free is gone: another school has it, or this very
+ * sign-up made its school a moment ago (a second press of the button).
+ */
+async function linkGone(signup, linkName) {
+  if (!(await isUnused(signup.signup_id))) return ticketExpired();
+  return linkTaken((await checkLinkName(db, linkName)).suggestion);
+}
+
+/**
+ * What the founder filled in, checked in the order of the page. Every length
+ * the inserts depend on is checked here or at /code, before the label is added.
+ */
+async function readSchool(signup, { schoolName, linkName, grades, sizeBand }) {
   const name = cleanSchoolName(schoolName);
   if (!name) throw badName("Enter your school's name (2 to 120 characters).");
-  if (nameMentionsPlatform(name)) throw badName("Use your school's own name.");
+  const problem = selfServeNameProblem(name);
+  if (problem) throw badName(problem);
   const link = await checkLinkName(db, linkName);
-  if (link.reason === 'taken') throw linkTaken(link.suggestion);
+  if (link.reason === 'taken') throw await linkGone(signup, linkName);
   if (link.reason) throw badInput(LINK_PROBLEMS[link.reason]);
   if (!Array.isArray(grades) || !grades.length || !grades.every((g) => GRADES.includes(g))) throw badInput('Pick at least one grade, JK to 8.');
   if (typeof sizeBand !== 'string' || !Object.hasOwn(SIZE_LABELS, sizeBand)) throw badInput('Pick about how many students you have.');
@@ -52,10 +65,9 @@ async function readSchool({ schoolName, linkName, grades, sizeBand }) {
 /** Throws unless the platform and this network may make another school today. */
 async function assertRoom(client, networks) {
   const today = await schoolsToday(client, networks);
-  if (today.platform >= rules.maxSchoolsPerDay() || today.network >= rules.MAX_SCHOOLS_PER_IP_PER_DAY) throw full();
+  if (today.platform >= rules.maxSchoolsPerDay()) throw full({ platformLimit: true });
+  if (today.network >= rules.MAX_SCHOOLS_PER_IP_PER_DAY) throw full();
 }
-
-const unused = 'signup_id = $1 AND verified_at IS NOT NULL AND completed_at IS NULL';
 
 /** "Test Al Founder" -> ["Test Al", "Founder"]; one word is a first name. */
 function splitName(fullName) {
@@ -76,7 +88,7 @@ async function addFounder(client, { schoolId, code }, signup, networks) {
   await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`school-signup:${signup.email}`]);
   await assertRoom(client, networks);
   const { rowCount } = await client.query(
-    `UPDATE school_signups SET completed_at = NOW(), terms_accepted_at = NOW(), school_code = $2 WHERE ${unused}`,
+    `UPDATE school_signups SET completed_at = NOW(), terms_accepted_at = NOW(), school_code = $2 WHERE ${UNUSED}`,
     [signup.signup_id, code]);
   if (!rowCount) throw ticketExpired();
   if (await hasAccount(client, { email: signup.email, googleSub: signup.google_sub })) throw accountExists();
@@ -95,8 +107,7 @@ const ACCOUNT_KEYS = new Set(['users_duplicate_email_key', 'users_google_sub_key
 
 async function create({ signup, linkName, school, networks }) {
   // Asked again: the attempt this one waited for may have used the ticket.
-  const { rows: open } = await db.query(`SELECT 1 FROM school_signups WHERE ${unused}`, [signup.signup_id]);
-  if (!open.length) throw ticketExpired();
+  if (!(await isUnused(signup.signup_id))) throw ticketExpired();
   await assertRoom(db, networks);
   if (await hasAccount(db, { email: signup.email, googleSub: signup.google_sub })) throw accountExists();
 
@@ -113,9 +124,7 @@ async function create({ signup, linkName, school, networks }) {
     return { user, school: made };
   } catch (error) {
     // Two founders after one name at once: the second is offered another.
-    if ((error instanceof SchoolError && error.code === 'CODE_TAKEN') || error.code === 'LINK_TAKEN') {
-      throw linkTaken((await checkLinkName(db, linkName)).suggestion);
-    }
+    if ((error instanceof SchoolError && error.code === 'CODE_TAKEN') || error.code === 'LINK_TAKEN') throw await linkGone(signup, linkName);
     if (error.code === '23505' && ACCOUNT_KEYS.has(error.constraint)) throw accountExists();
     throw error;
   }
@@ -129,7 +138,7 @@ async function create({ signup, linkName, school, networks }) {
  * @throws {SignupError}
  */
 async function createSchoolFromSignup({ signup, schoolName, linkName, grades, sizeBand, ip }) {
-  const school = await readSchool({ schoolName, linkName, grades, sizeBand });
+  const school = await readSchool(signup, { schoolName, linkName, grades, sizeBand });
   return inTurn(() => create({ signup, linkName, school, networks: [signup.ip, ip] }));
 }
 

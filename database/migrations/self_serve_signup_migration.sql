@@ -11,6 +11,9 @@
 --                       limits are counted from it.
 --   school_email_daily  queued emails a school sent each Toronto day, for the
 --                       daily cap on trial schools.
+--   owner_notices       what SchoolMule's owner was told about sign-ups, so
+--                       each piece of news goes out once a day at most and only
+--                       so many an hour.
 --
 -- schools.created_by_user_id has no foreign key: the school outlives its
 -- founder's account.
@@ -77,5 +80,14 @@ CREATE TABLE IF NOT EXISTS school_email_daily (
   PRIMARY KEY (school, day)
 );
 ALTER TABLE school_email_daily ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS owner_notices (
+  kind    TEXT NOT NULL,
+  -- The Toronto day.
+  day     DATE NOT NULL,
+  sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (kind, day)
+);
+ALTER TABLE owner_notices ENABLE ROW LEVEL SECURITY;
 
 COMMIT;

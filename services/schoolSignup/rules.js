@@ -13,6 +13,8 @@ const CODE_TTL_MINUTES = 10;
 const CODE_MAX_ATTEMPTS = 5;
 const RESEND_WAIT_SECONDS = 60;
 const MAX_SENDS_PER_EMAIL_PER_HOUR = 3;
+const MAX_SENDS_PER_EMAIL_PER_DAY = 6;
+const MAX_SENDS_PER_IP_PER_DAY = 15;
 const MAX_SIGNUPS_PER_IP_PER_DAY = 10;
 
 // From a proven email to a school.
@@ -20,7 +22,7 @@ const TICKET_TTL_MINUTES = 60;
 const MAX_SCHOOLS_PER_IP_PER_DAY = 3;
 const TRIAL_DAYS = 30;
 
-// Emails to the owner about new schools; the rest are dropped.
+// Emails to the owner about sign-ups; the rest are dropped.
 const MAX_OWNER_NOTICES_PER_HOUR = 10;
 
 // A count from the environment. Anything that isn't one keeps the default, so
@@ -50,6 +52,8 @@ module.exports = {
   CODE_MAX_ATTEMPTS,
   RESEND_WAIT_SECONDS,
   MAX_SENDS_PER_EMAIL_PER_HOUR,
+  MAX_SENDS_PER_EMAIL_PER_DAY,
+  MAX_SENDS_PER_IP_PER_DAY,
   MAX_SIGNUPS_PER_IP_PER_DAY,
   TICKET_TTL_MINUTES,
   MAX_SCHOOLS_PER_IP_PER_DAY,

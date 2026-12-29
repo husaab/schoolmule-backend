@@ -9,6 +9,7 @@
 // (services/schoolSignup).
 const express = require('express');
 const rateLimit = require('express-rate-limit');
+const { keyOf } = require('../services/staffCheckIn/network');
 const c = require('../controllers/schoolSignup.controller');
 
 const limiter = (max) => rateLimit({
@@ -17,6 +18,8 @@ const limiter = (max) => rateLimit({
   message: { status: 'failed', code: 'TOO_MANY', message: 'Too many tries. Wait a few minutes and try again.' },
   standardHeaders: true,
   legacyHeaders: false,
+  // An IPv6 network counts whole, as in services/schoolSignup.
+  keyGenerator: (req) => keyOf(req.ip) ?? req.ip,
 });
 
 const router = express.Router();

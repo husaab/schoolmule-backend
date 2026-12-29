@@ -9,6 +9,7 @@ process.env.EMAIL_DELIVER_RESERVED_DOMAINS = 'true';
 const ALL_TABLES = [
   'school_signups',
   'school_email_daily',
+  'owner_notices',
   'media_library_album_items',
   'media_library_albums',
   'media_library_shares',
