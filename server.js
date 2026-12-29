@@ -118,7 +118,8 @@ const corsOptions = {
   origin: allowedOrigins.length === 1 ? allowedOrigins[0] : allowedOrigins,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
   // Idempotency-Key: Muley's Save and Undo send one, so a press retried after a dropped connection is done once.
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-School-Year', 'Idempotency-Key', 'X-Muley-Client'],
+  // X-Workspace-Token: the free timetable generator's own workspace token (never a session).
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-School-Year', 'Idempotency-Key', 'X-Muley-Client', 'X-Workspace-Token'],
   // Lets the browser read download filenames (CSV/PDF exports) across origins,
   // and which students a QR-card print skipped.
   // The report designer's server preview says its page count and warnings.
@@ -174,8 +175,8 @@ app.use("/api/registration/google", googleSheetsPublicRoutes);
 // Intuit OAuth callback: no JWT on the redirect, school comes from the signed state.
 app.use("/api/finance/qbo", financePublicRoutes);
 app.use("/api/schedule/public", schedulePublicRoutes);
-// The free timetable generator: no sign-in, rate limited per address.
-// Its workspace token header (Task 9) must be added to allowedHeaders above.
+// The free timetable generator: no sign-in, rate limited per address. Its
+// free workspaces use their own X-Workspace-Token (allowedHeaders above).
 app.use("/api/timetable", timetablePublicRoutes);
 // A bell device (the tablet by the school's speakers): its own token, no user.
 app.use("/api/bells/device", bellsDeviceRoutes);

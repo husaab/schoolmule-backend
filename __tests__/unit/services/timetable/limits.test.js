@@ -106,9 +106,11 @@ describe('LIMITS', () => {
       { scope: 'global', limit: 3000, windowSeconds: 86400 },
     ]);
     expect(LIMITS.check).toEqual([{ scope: 'ip', limit: 120, windowSeconds: 3600 }]);
+    // Reading, saving and deleting a free workspace, per workspace token.
+    expect(LIMITS.workspace).toEqual([{ scope: 'workspace', limit: 600, windowSeconds: 3600 }]);
     expect(Object.keys(LIMITS).sort()).toEqual([
       'appCheckSwap', 'appExport', 'appGenerate', 'appRead', 'build', 'check', 'checkSwap',
-      'codeRequest', 'codeVerify', 'export', 'read', 'revise', 'workspaceCreate',
+      'codeRequest', 'codeVerify', 'export', 'read', 'revise', 'workspace', 'workspaceCreate',
     ]);
   });
 });

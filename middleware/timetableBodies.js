@@ -3,7 +3,8 @@
 //
 //   readBody(fail)  multipart (text, template, setup and up to MAX_FILES
 //                   files, held in memory, never on disk) or JSON
-//   jsonBody(fail)  JSON up to 1 MB (a setup with its rules)
+//   jsonBody(fail)  JSON up to 1 MB (a setup with its rules); jsonBody(fail,
+//                   { limit: '4kb' }) for a small one such as an email
 //
 // `fail(res, status, message)` answers in the router's own envelope: the
 // public routes say { ok: false, message }, the planner { status: 'failed', message }.
@@ -39,9 +40,10 @@ const MULTER_ERRORS = {
 
 const json = express.json({ limit: JSON_LIMIT });
 
-function jsonBody(fail) {
+function jsonBody(fail, { limit } = {}) {
+  const parse = limit ? express.json({ limit }) : json;
   return (req, res, next) =>
-    json(req, res, (err) => {
+    parse(req, res, (err) => {
       if (!err) return next();
       if (err.type === 'entity.too.large') return fail(res, 413, TOO_MUCH);
       return fail(res, 400, UNREADABLE);

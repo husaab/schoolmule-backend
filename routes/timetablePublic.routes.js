@@ -2,13 +2,21 @@
 // of verifyUser. Each route that costs CPU or money has a Postgres-backed
 // limit (config/timetableLimits.js), checked before the body is read, so a
 // refused caller never makes the server buffer an upload. Later routes
-// (workspaces, generate, export) are added below the same way.
+// (generate, export) are added below the same way.
+//
+// Free workspaces: /auth/* emails and checks a 6-digit code; /workspace/*
+// needs the workspace's own token (X-Workspace-Token, requireWorkspace),
+// checked before the limit and the body. request-code reads its small body
+// first, because one of its limits is per email.
 
 const express = require('express');
 const router = express.Router();
 const controller = require('../controllers/timetablePublic.controller');
 const { timetableLimit } = require('../middleware/timetableLimit');
 const { readBody, jsonBody } = require('../middleware/timetableBodies');
+const workspaces = require('../controllers/timetableWorkspaces.controller');
+const { requireWorkspace } = require('../middleware/requireWorkspace');
+const { emailKey } = require('../services/timetable/emailCode');
 
 const fail = (res, status, message) => res.status(status).json({ ok: false, message });
 
@@ -20,9 +28,27 @@ const limitCheck = timetableLimit('check');
 const reads = readBody(fail);
 const json = jsonBody(fail);
 
+// Codes: per email (a keyed hash, never the address) and per address. Checks:
+// per address. A new workspace: 5 a day per address, counted only when one is made.
+const limitCodeRequest = timetableLimit('codeRequest', { email: (req) => emailKey(req.body && req.body.email) });
+const limitCodeVerify = timetableLimit('codeVerify');
+const limitWorkspaceCreate = timetableLimit('workspaceCreate');
+const limitWorkspace = timetableLimit('workspace', { workspace: (req) => req.workspace && req.workspace.id });
+const smallJson = jsonBody(fail, { limit: '4kb' });
+const onlyWhen = (test, middleware) => (req, res, next) => (test(req) ? middleware(req, res, next) : next());
+
 router.get('/templates', controller.templates);
 router.post('/read', limitRead, reads, controller.read);
 router.post('/revise', limitRevise, json, controller.reviseSetup);
 router.post('/check', limitCheck, json, controller.check);
+
+router.post('/auth/request-code', smallJson, limitCodeRequest, workspaces.requestCode);
+router.post('/auth/verify', limitCodeVerify, json, workspaces.checkCode, onlyWhen(workspaces.makesWorkspace, limitWorkspaceCreate), workspaces.verify);
+
+router.get('/workspace', requireWorkspace, limitWorkspace, workspaces.getWorkspace);
+router.put('/workspace/setup', requireWorkspace, limitWorkspace, json, workspaces.saveSetup);
+router.delete('/workspace', requireWorkspace, limitWorkspace, workspaces.deleteWorkspace);
+router.post('/workspace/move-request', requireWorkspace, limitWorkspace, workspaces.moveRequest);
+router.post('/workspace/want-more', requireWorkspace, limitWorkspace, workspaces.wantMore);
 
 module.exports = router;

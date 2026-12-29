@@ -69,6 +69,13 @@ const UNFENCED_ROUTES = [
   'POST /api/timetable/read',                                     // the free timetable generator: read a description, rate limited per address
   'POST /api/timetable/revise',                                   // the free timetable generator: change a setup in words, rate limited
   'POST /api/timetable/check',                                    // the free timetable generator: check a setup, rate limited
+  'POST /api/timetable/auth/request-code',                        // the free timetable generator: email a 6-digit code, rate limited per address and email
+  'POST /api/timetable/auth/verify',                              // check that code: open or make a free workspace, rate limited per address
+  'GET /api/timetable/workspace',                                 // requireWorkspace: the caller's own workspace token, never a user's
+  'PUT /api/timetable/workspace/setup',                           // requireWorkspace
+  'DELETE /api/timetable/workspace',                              // requireWorkspace
+  'POST /api/timetable/workspace/move-request',                   // requireWorkspace
+  'POST /api/timetable/workspace/want-more',                      // requireWorkspace
 ];
 
 // server.js mounts on an /api path that are not routers.

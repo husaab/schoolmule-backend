@@ -29,6 +29,8 @@ const LIMITS = {
   ],
   codeVerify: [{ scope: 'ip', limit: 30, windowSeconds: HOUR }],
   workspaceCreate: [{ scope: 'ip', limit: 5, windowSeconds: DAY }],
+  // Reading, saving and deleting a free workspace (the token is checked first).
+  workspace: [{ scope: 'workspace', limit: 600, windowSeconds: HOUR }],
   build: [
     { scope: 'workspace', limit: 20, windowSeconds: DAY },
     { scope: 'ip', limit: 40, windowSeconds: DAY },
@@ -54,6 +56,10 @@ const LIMITS = {
 module.exports = {
   LIMITS,
   FREE_RUNS: 3,
+  // Free workspaces (services/timetable/emailCode.js, workspaces.js)
+  CODE_TTL_MINUTES: 10, // a 6-digit email code works this long
+  CODE_MAX_ATTEMPTS: 5, // tries per code, right or wrong; then a new code is needed
+  TOKEN_TTL_DAYS: 90, // a workspace token, from the sign-in that made it
   MAX_TEXT_CHARS: 8000,
   MAX_FILES: 3,
   MAX_FILE_BYTES: 10485760,

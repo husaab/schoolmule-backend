@@ -2894,6 +2894,44 @@ CREATE INDEX IF NOT EXISTS timetable_limit_counters_window_start
   ON timetable_limit_counters (window_start);
 ALTER TABLE timetable_limit_counters ENABLE ROW LEVEL SECURITY;
 
+-- Timetable generator free workspaces and their email codes
+-- (timetable_workspaces_migration.sql).
+CREATE EXTENSION IF NOT EXISTS citext;
+CREATE TABLE IF NOT EXISTS timetable_workspaces (
+  id                UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  email             CITEXT      NOT NULL UNIQUE,
+  school_name       TEXT,
+  person_name       TEXT,
+  role              TEXT,
+  template          TEXT        NOT NULL DEFAULT 'school',
+  setup             JSONB,
+  marketing_consent BOOLEAN     NOT NULL DEFAULT false,
+  consent_at        TIMESTAMPTZ,
+  runs_used         INTEGER     NOT NULL DEFAULT 0 CHECK (runs_used >= 0),
+  token_hash        TEXT        UNIQUE,
+  token_expires_at  TIMESTAMPTZ,
+  created_ip        INET,
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_active_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  move_requested_at TIMESTAMPTZ,
+  wants_more_at     TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS timetable_workspaces_created_at
+  ON timetable_workspaces (created_at DESC);
+CREATE TABLE IF NOT EXISTS timetable_email_codes (
+  id          UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  email       CITEXT      NOT NULL UNIQUE,
+  code_hash   TEXT        NOT NULL,
+  attempts    INTEGER     NOT NULL DEFAULT 0,
+  expires_at  TIMESTAMPTZ NOT NULL,
+  created_ip  INET,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS timetable_email_codes_expires_at
+  ON timetable_email_codes (expires_at);
+ALTER TABLE timetable_workspaces ENABLE ROW LEVEL SECURITY;
+ALTER TABLE timetable_email_codes ENABLE ROW LEVEL SECURITY;
+
 -- School asset history (school_asset_versions_migration.sql). The private
 -- storage bucket is not mirrored here: storage is mocked in tests.
 CREATE TABLE IF NOT EXISTS school_asset_versions (
