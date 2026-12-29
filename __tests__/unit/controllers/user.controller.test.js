@@ -5,7 +5,7 @@ jest.mock('resend', () => ({
 const request = require('supertest');
 const { getApp } = require('../../helpers/testApp');
 const { mockAdminUser, mockTeacherUser, TEST_ADMIN_USER_ID, TEST_TEACHER_USER_ID, TEST_SCHOOL } = require('../../helpers/mockAuth');
-const { mockQueryResponse, mockQueryError, mockTransactionSequence, mockTransactionError } = require('../../helpers/mockDb');
+const { mockQueryResponse, mockQueryError, mockPgError, mockTransactionSequence, mockTransactionError } = require('../../helpers/mockDb');
 const { buildUserRow } = require('../../helpers/factories');
 const db = require('../../__mocks__/config/database');
 
@@ -339,11 +339,56 @@ describe('User Controller', () => {
       expect(updates()).toHaveLength(1);
     });
 
-    it("keeps the owner's capitals out of another admin's reach", async () => {
+    it.each([
+      ['to a fresh address', 'moved@example.test'],
+      ['to other capitals', 'Owner@example.test'],
+    ])("refuses another full admin moving the owner's account %s", async (_how, email) => {
       mockQueryResponse([row(OWNER)]);
-      const res = await save('Owner@example.test', { token: mockAdminUser() });
-      expect(res.status).toBe(409);
+      const res = await save(email, { token: mockAdminUser() });
+      expect(res.status).toBe(403);
       expect(updates()).toHaveLength(0);
+    });
+
+    it("still lets another full admin save the owner's account with its address unchanged", async () => {
+      mockQueryResponse([row(OWNER)]);
+      expect((await save(OWNER, { token: mockAdminUser() })).status).toBe(200);
+      expect(updates()).toHaveLength(1);
+    });
+
+    it('still lets the owner move to another address themselves', async () => {
+      mockQueryResponse([row(OWNER)]);
+      expect((await save('new.owner@example.test')).status).toBe(200);
+      expect(updates()).toHaveLength(1);
+    });
+
+    it.each(['TEACHER', 'STUDENT'])('never edits a student login, even for a full admin (role sent: %s)', async (role) => {
+      mockQueryResponse([row('pupil@example.test', { role: 'STUDENT' })]);
+      const res = await save('pupil@example.test', { token: mockAdminUser(), role });
+      expect(res.status).toBe(404);
+      expect(updates()).toHaveLength(0);
+    });
+
+    it('saves the address without the spaces around it', async () => {
+      mockQueryResponse([row('teacher@example.test')]);
+      mockQueryResponse([]);
+      expect((await save(' \tFresh@example.test ')).status).toBe(200);
+      expect(updates()[0][1][0]).toBe('Fresh@example.test');
+    });
+
+    it('answers 400 to an address that is not text or is only spaces', async () => {
+      for (const email of [['owner@example.test'], { a: 1 }, '   ']) {
+        expect((await save(email)).status).toBe(400);
+      }
+      expect(updates()).toHaveLength(0);
+    });
+
+    it('answers the same 409 when another save takes the address first (23505)', async () => {
+      mockQueryResponse([row('teacher@example.test')]);
+      mockQueryResponse([]);
+      mockPgError('23505');
+      const res = await save('fresh@example.test');
+      expect(res.status).toBe(409);
+      expect(res.body).toEqual(TAKEN);
     });
 
     it('saves a new name on an account whose unchanged address differs from another by capitals only', async () => {

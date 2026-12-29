@@ -6,7 +6,8 @@
 // address the admin chose for a student row can safely be theirs.
 //
 // Blocking problems (the address can't be saved or invited):
-//   email_in_use         another SchoolMule account signs in with it
+//   email_in_use         another SchoolMule account signs in with it, or it is
+//                        a platform owner's (whether or not an account has it)
 //   family_address       a parent's address on file for this student
 //   shared_with_student  another student of the same school year has it
 //   invalid_email, has_login (import only), duplicate_in_list (import only)
@@ -15,6 +16,7 @@
 
 const db = require('../../config/database');
 const { normalizeName } = require('../import/matching');
+const { isPlatformOwner } = require('../../middleware/requirePlatformOwner');
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -118,7 +120,8 @@ function problemsFor(row, { domains, forImport = false }) {
   if (forImport && row.loginEmail && String(row.loginEmail).toLowerCase() !== email) {
     out.push(problem('has_login', true, 'This student has an account. Change it with Edit email.'));
   }
-  if (row.conflict) out.push(problem(row.conflict.kind, true, conflictMessage(row.conflict.kind, row.conflict)));
+  const conflict = row.conflict ?? (isPlatformOwner(email) ? { kind: 'email_in_use' } : null);
+  if (conflict) out.push(problem(conflict.kind, true, conflictMessage(conflict.kind, conflict)));
   out.push(...addressWarnings(email, row.name, domains));
   const current = row.currentEmail ? String(row.currentEmail).trim().toLowerCase() : null;
   if (current && current !== email) {
