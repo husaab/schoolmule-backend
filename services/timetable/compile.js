@@ -128,6 +128,33 @@ function chainEnd(first, breaks) {
   return end;
 }
 
+// "Not right after this break" as never-windows, one set per group of
+// classes: [end, end + snap) on each open day that has the break, where end
+// is chainEnd. A break for some classes only blocks those classes (and only
+// the ones the rule names, if it names any). Days whose break is for a
+// different set of classes get a set of their own; a day with no class in
+// common gets none. `days` = [{ iso, breaks: [{ id, startMin, endMin,
+// groupIds? }] }], open days only. -> [{ classGroupIds | null, windows }]
+function avoidAfterScopes({ breakId, classGroupIds: named, days, snap }) {
+  const scopes = new Map(); // sorted classes -> { classGroupIds, windows }
+  for (const d of days) {
+    for (const b of d.breaks || []) {
+      if (b.id !== breakId) continue;
+      const breakGroups = unique(b.groupIds);
+      let classGroupIds = named || null;
+      if (breakGroups.length) {
+        classGroupIds = classGroupIds ? classGroupIds.filter((id) => breakGroups.includes(id)) : breakGroups;
+        if (!classGroupIds.length) continue;
+      }
+      const key = classGroupIds ? [...classGroupIds].sort().join('\n') : '';
+      if (!scopes.has(key)) scopes.set(key, { classGroupIds, windows: [] });
+      const end = chainEnd(b, d.breaks);
+      scopes.get(key).windows.push({ day: d.iso, startMin: end, endMin: end + snap });
+    }
+  }
+  return [...scopes.values()];
+}
+
 function solverTarget(target) {
   const out = {};
   for (const [from, to] of TARGETS) {
@@ -266,30 +293,13 @@ function compileSetup(setup, { budgetMs, candidateCount } = {}) {
         solver = { kind: 'order', params: { beforeActivityIds: unique(params.beforeActivityIds) } };
         break;
       case 'avoid_after': {
-        // A break for some classes only blocks those classes (and only the
-        // ones the rule names, if it names any). Days whose break is for a
-        // different set of classes get a rule of their own.
-        const scopes = new Map(); // sorted classes -> { classGroupIds, windows }
-        for (const o of open) {
-          for (const b of o.day.breaks || []) {
-            if (b.id !== params.breakId) continue;
-            const breakGroups = unique(b.groupIds);
-            let classGroupIds = target.classGroupIds || null;
-            if (breakGroups.length) {
-              classGroupIds = classGroupIds ? classGroupIds.filter((id) => breakGroups.includes(id)) : breakGroups;
-              if (!classGroupIds.length) continue;
-            }
-            const key = classGroupIds ? [...classGroupIds].sort().join('\n') : '';
-            if (!scopes.has(key)) scopes.set(key, { classGroupIds, windows: [] });
-            const end = chainEnd(b, o.day.breaks);
-            scopes.get(key).windows.push({ day: o.iso, startMin: end, endMin: end + snap });
-          }
-        }
-        solver = [...scopes.values()].map(({ classGroupIds, windows }) => ({
-          kind: 'window',
-          target: classGroupIds ? { ...target, classGroupIds } : target,
-          params: { mode: 'never', windows },
-        }));
+        const week = open.map((o) => ({ iso: o.iso, breaks: o.day.breaks || [] }));
+        solver = avoidAfterScopes({ breakId: params.breakId, classGroupIds: target.classGroupIds || null, days: week, snap })
+          .map(({ classGroupIds, windows }) => ({
+            kind: 'window',
+            target: classGroupIds ? { ...target, classGroupIds } : target,
+            params: { mode: 'never', windows },
+          }));
         break;
       }
       default:
@@ -401,4 +411,4 @@ function compileSetup(setup, { budgetMs, candidateCount } = {}) {
   };
 }
 
-module.exports = { compileSetup, SOLVER_DEFAULT_SNAP };
+module.exports = { compileSetup, avoidAfterScopes, SOLVER_DEFAULT_SNAP };

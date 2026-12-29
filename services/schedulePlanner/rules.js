@@ -17,14 +17,21 @@
 
 const { validateRule } = require('../timetable/setupSchema');
 const { ruleCardText } = require('../timetable/ruleSentence');
+const { avoidAfterScopes } = require('../timetable/compile');
+const { setupBreakIds } = require('./breaks');
 const logger = require('../../logger');
 
 /** What the planner offers. "Right after a break" is said with a time window instead. */
 const PLANNER_RULE_KINDS = ['window', 'availability', 'spread', 'consecutive', 'load', 'same_time', 'order'];
+/**
+ * What planner_rules may hold: the planner's own kinds, and avoid_after, which
+ * only a setup brings (POST /apply-setup). The rules API keeps refusing it.
+ */
+const STORED_RULE_KINDS = [...PLANNER_RULE_KINDS, 'avoid_after'];
 const TARGET_FIELDS = ['teacherIds', 'classGroupIds', 'courseIds', 'roomIds'];
 const SETUP_TARGET = { courseIds: 'activityIds', teacherIds: 'peopleIds', classGroupIds: 'groupIds', roomIds: 'placeIds' };
 /** Kinds about lessons: an empty list on them means every lesson, so a list may never be emptied by a delete. */
-const LESSON_KINDS = new Set(['window', 'spread', 'same_time', 'order']);
+const LESSON_KINDS = new Set(['window', 'spread', 'same_time', 'order', 'avoid_after']);
 const SOLVER_PARAMS = {
   window: ['mode', 'windows'],
   availability: ['mode', 'windows'],
@@ -215,20 +222,25 @@ function solverParams(kind, params) {
 /**
  * The solver's rules (shared context, Task 2) from the stored rows. `ctx` =
  * { known: { teacherIds, classGroupIds, courseIds, roomIds } as Sets, names:
- * namesSetup(...), teacherIds, classGroupIds } (the lists an empty target
- * fills with). An id no longer in the planner comes off the way a delete
- * takes it off; a rule that could only widen without it is left out.
+ * namesSetup(...), teacherIds, classGroupIds (the lists an empty target
+ * fills with), week?: { snap, days: [{ iso, breaks: [{ id, startMin, endMin,
+ * groupIds }] }] } (open days, each break with its setup id), spares?: Map }.
+ * An id no longer in the planner comes off the way a delete takes it off; a
+ * rule that could only widen without it is left out. As compile.js does for
+ * a setup: avoid_after becomes never-windows right after the break (and its
+ * chain), and a load's maxSparesPerDay goes onto each teacher it names
+ * (ctx.spares: teacherId -> the lowest), the rest of that rule a Must.
  */
 function compileRules(rows, ctx) {
   const out = [];
+  const spares = ctx.spares instanceof Map ? ctx.spares : new Map();
   // A rule left out is never silent: a Must that vanished would let a
-  // timetable break it. (avoid_after and spares come from a setup; Task 13
-  // translates them.)
+  // timetable break it.
   const skip = (row, reason) => {
     logger.warn({ ruleId: row.rule_id, kind: row.kind, strength: row.strength, reason }, 'A planner rule was left out of generate');
   };
   for (const row of rows || []) {
-    if (!PLANNER_RULE_KINDS.includes(row.kind)) {
+    if (!STORED_RULE_KINDS.includes(row.kind)) {
       skip(row, 'kind the planner cannot send the scheduler');
       continue;
     }
@@ -267,18 +279,45 @@ function compileRules(rows, ctx) {
         continue;
       }
     }
-    const params = solverParams(rule.kind, rule.params);
-    if (rule.kind === 'load' && Object.keys(params).length === 0) {
-      skip(row, 'a load rule with no limit the scheduler takes (spares are set on the teacher)');
-      continue;
+    let strength = rule.strength;
+    let parts;
+    if (rule.kind === 'avoid_after') {
+      const week = ctx.week || { snap: 5, days: [] };
+      parts = avoidAfterScopes({ breakId: rule.params.breakId, classGroupIds: target.classGroupIds || null, days: week.days, snap: week.snap })
+        .map(({ classGroupIds, windows }) => ({
+          kind: 'window',
+          target: classGroupIds ? { ...target, classGroupIds } : target,
+          params: { mode: 'never', windows },
+        }));
+      if (parts.length === 0) {
+        skip(row, 'the break it names is not in the week');
+        continue;
+      }
+    } else {
+      const params = solverParams(rule.kind, rule.params);
+      if (rule.kind === 'load' && Number.isInteger(rule.params.maxSparesPerDay)) {
+        // Spares are always kept, so all of the rule is (compile.js does the same).
+        strength = 'must';
+        for (const id of target.teacherIds || []) {
+          spares.set(id, spares.has(id) ? Math.min(spares.get(id), rule.params.maxSparesPerDay) : rule.params.maxSparesPerDay);
+        }
+        if (Object.keys(params).length === 0) continue;
+      } else if (rule.kind === 'load' && Object.keys(params).length === 0) {
+        skip(row, 'a load rule with no limit the scheduler takes');
+        continue;
+      }
+      parts = [{ kind: rule.kind, target, params }];
     }
 
-    const compiled = { ruleId: row.rule_id, kind: rule.kind, strength: rule.strength };
-    if (rule.strength === 'prefer') compiled.weight = Number.isInteger(rule.weight) && rule.weight >= 1 ? rule.weight : DEFAULT_WEIGHT;
-    compiled.target = target;
-    compiled.params = params;
-    compiled.text = text;
-    out.push(compiled);
+    parts.forEach((part, i) => {
+      // The first keeps the rule's id; more get "<id>-2", "<id>-3".
+      const compiled = { ruleId: i === 0 ? row.rule_id : `${row.rule_id}-${i + 1}`, kind: part.kind, strength };
+      if (strength === 'prefer') compiled.weight = Number.isInteger(rule.weight) && rule.weight >= 1 ? rule.weight : DEFAULT_WEIGHT;
+      compiled.target = part.target;
+      compiled.params = part.params;
+      compiled.text = text;
+      out.push(compiled);
+    });
   }
   return out;
 }
@@ -293,6 +332,7 @@ function courseGroupIds(course) {
 /** The planner's names in the setup's shape, for ruleSentence. Every weekday is there, so a rule always names its day. */
 function namesSetup({ teachers = [], rooms = [], groups = [], courses = [], days = [], blocks = [] }) {
   const ranges = new Map(days.map((d) => [Number(d.day_of_week), Array.isArray(d.fillable_ranges) ? d.fillable_ranges : []]));
+  const breakIds = setupBreakIds(blocks);
   return {
     template: 'school',
     days: WEEKDAYS.map((label, i) => {
@@ -304,7 +344,7 @@ function namesSetup({ teachers = [], rooms = [], groups = [], courses = [], days
         ranges: ranges.get(iso) || [],
         breaks: blocks
           .filter((b) => Number(b.day_of_week) === iso)
-          .map((b) => ({ id: b.fixed_block_id, label: b.label, startMin: b.start_min, endMin: b.end_min })),
+          .map((b) => ({ id: breakIds.get(b.fixed_block_id), label: b.label, startMin: b.start_min, endMin: b.end_min })),
       };
     }),
     groups: groups.map((g) => ({ id: g.class_group_id, name: g.name })),
@@ -353,6 +393,7 @@ module.exports = {
   courseGroupIds,
   toSetupRule,
   PLANNER_RULE_KINDS,
+  STORED_RULE_KINDS,
   TARGET_FIELDS,
   DEFAULT_WEIGHT,
   MAX_WEIGHT,

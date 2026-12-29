@@ -162,6 +162,47 @@ const mapleSetup = () => ({
   rules: [],
 });
 
+// ── Maple Grove with everything a planner has to keep ────────────────
+// Every part of a setup the planner has to keep: a day with its own name and
+// a closed day, breaks for some classes, a combined lesson, a split pair, a
+// pool of teachers, a lesson for no one, people's own limits, and every kind
+// of rule at both strengths with weights, words and each kind of source.
+function everythingSetup() {
+  const s = mapleSetup();
+  s.days[0].label = 'Mon';
+  s.days[1].breaks.push({ id: 'g4-quiet', label: 'Quiet time', startMin: 725, endMin: 740, groupIds: ['g4'] });
+  s.days.push({ id: 'wed', label: 'Wednesday', iso: 3, ranges: [], breaks: [] });
+  s.people = [
+    { id: 't1', name: 'Test Teacher', role: 'Homeroom', maxPerDay: 6, maxPerWeek: 25, maxDaysPerWeek: 4 },
+    { id: 't2', name: 'Other Teacher' },
+    { id: 't3', name: 'Third Teacher', role: 'Music' },
+  ];
+  s.places.push({ id: 'lab', name: 'Lab' });
+  s.activities = [
+    { id: 'math', name: 'Math', groupIds: ['g4'], peopleIds: ['t1'], perWeek: 2, maxPerDay: 1 },
+    { id: 'pe', name: 'PE', groupIds: ['g4', 'g5'], peopleIds: ['t2'], placeId: 'gym', perWeek: 1 },
+    { id: 'band', name: 'Band', groupIds: ['g5'], peopleIds: ['t2'], perWeek: 2, minutes: 30, parallelGroup: 'Music' },
+    { id: 'choir', name: 'Choir', groupIds: ['g5'], peopleIds: ['t3'], perWeek: 2, minutes: 30, parallelGroup: 'Music' },
+    { id: 'science', name: 'Science', groupIds: ['g4'], peopleIds: ['t1', 't3'], placeId: 'lab', perWeek: 3, minutes: 45, maxPerDay: 2 },
+    { id: 'art', name: 'Art', groupIds: ['g5'], peopleIds: [], perWeek: 1 },
+  ];
+  s.rules = [
+    { id: 'r-window', kind: 'window', strength: 'must', target: { activityIds: ['math'] }, params: { mode: 'only', windows: [{ dayId: 'mon', startMin: 510, endMin: 700 }] }, source: { quote: 'Math is in the morning.', file: 'notes.pdf', page: 2 }, text: 'Math is in the morning' },
+    { id: 'r-late', kind: 'window', strength: 'prefer', weight: 30, target: { groupIds: ['g5'] }, params: { mode: 'never', windows: [{ startMin: 840, endMin: 900 }] }, source: { quote: 'Grade 5 goes home early if we can.' } },
+    { id: 'r-away', kind: 'availability', strength: 'must', target: { peopleIds: ['t2'] }, params: { mode: 'never', windows: [{ dayId: 'tue', startMin: 510, endMin: 600 }] }, source: { quote: 'Other Teacher is away Tuesday mornings.' } },
+    { id: 'r-mondays', kind: 'availability', strength: 'prefer', target: { peopleIds: ['t3'] }, params: { mode: 'only', windows: [{ dayId: 'mon', startMin: 510, endMin: 900 }] }, source: { assumed: 'Part-time staff like Mondays.' } },
+    { id: 'r-spread', kind: 'spread', strength: 'must', target: { activityIds: ['science'] }, params: { maxPerDay: 1, maxDaysWithRepeats: 0, notConsecutiveDays: true }, source: { quote: 'Science is spread out.' } },
+    { id: 'r-row', kind: 'consecutive', strength: 'prefer', weight: 5, target: { peopleIds: ['t1'] }, params: { maxInRow: 2, breakMinutes: 15 }, source: { quote: 'Two in a row at most.' } },
+    { id: 'r-g4-load', kind: 'load', strength: 'must', target: { groupIds: ['g4'] }, params: { maxPerDay: 7 }, source: { quote: 'Grade 4 has 7 a day at most.' } },
+    { id: 'r-spares', kind: 'load', strength: 'must', target: { peopleIds: ['t2'] }, params: { maxSparesPerDay: 2, maxPerWeek: 20 }, source: { quote: 'Two spares a day at most.' } },
+    { id: 'r-same', kind: 'same_time', strength: 'prefer', target: { activityIds: ['science'] }, params: {}, source: { quote: 'Science at the same time each day.' } },
+    { id: 'r-order', kind: 'order', strength: 'must', target: { activityIds: ['science'] }, params: { beforeActivityIds: ['math'] }, source: { quote: 'Math before Science.' } },
+    { id: 'r-lunch', kind: 'avoid_after', strength: 'prefer', target: { activityIds: ['math'] }, params: { breakId: 'lunch' }, source: { quote: 'Not Math right after lunch.' }, text: "Math isn't right after lunch" },
+    { id: 'r-quiet', kind: 'avoid_after', strength: 'must', target: {}, params: { breakId: 'g4-quiet' }, source: { quote: 'Nothing right after quiet time.' } },
+  ];
+  return s;
+}
+
 // ── A youth soccer league (the web's league example) ──────────────────
 // Six teams, every team plays every other team once, two fields, Saturday
 // and Sunday 9:00 to 3:00 with 60-minute games.
@@ -265,4 +306,4 @@ function birchWeek() {
   ];
 }
 
-module.exports = { at, k8Setup, mapleSetup, leagueSetup, birchSetup, birchWeek, K8_GROUPS, MATH_IDS, QURAN_IDS, TEAMS };
+module.exports = { at, k8Setup, mapleSetup, everythingSetup, leagueSetup, birchSetup, birchWeek, K8_GROUPS, MATH_IDS, QURAN_IDS, TEAMS };

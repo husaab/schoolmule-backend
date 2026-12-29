@@ -10,6 +10,10 @@ const { runSolverInWorker } = require('../../../services/scheduleSolver/run');
 const { mockQueryResponse } = require('../../helpers/mockDb');
 const logger = require('../../../logger');
 const { generateSchedule } = require('../../../controllers/schedulePlanner.controller');
+const solverClient = require('../../../services/timetable/solverClient');
+const { generateSchedules } = require('../../../services/scheduleSolver');
+const { validateSetup } = require('../../../services/timetable/setupSchema');
+const { applyPatch } = require('../../../services/timetable/patch');
 
 // The planner reads assembleSolverInput makes, in order: settings,
 // teachers, rooms, class groups, courses, day templates, fixed blocks,
@@ -185,12 +189,45 @@ describe('generateSchedule: why nothing fits', () => {
     ...(explanation === undefined ? {} : { explanation }),
   });
 
-  it('adds the causes in words, with no fixes, when CP-SAT named a core', async () => {
+  it('adds the causes in words and the planner as a setup; no fix is offered when none could be checked', async () => {
+    // No SOLVER_URL here: no fix can be built, so none is offered.
     runSolverInWorker.mockResolvedValue(failed({ core: [{ type: 'teacher_days', teacherId: 't-1' }, { type: 'course_demand', courseId: 'c-1' }], minimal: true }));
     const { status, body } = await generate();
     expect(status).toBe(422);
-    expect(body.data.explanation).toEqual({ causes: [{ text: "Test Teacher isn't free when Math for Grade 1 can happen." }], fixes: [] });
+    const { explanation } = body.data;
+    expect(explanation.causes).toEqual([{ text: "Test Teacher isn't free when Math for Grade 1 can happen." }]);
+    expect(explanation.fixes).toEqual([]);
+    expect(validateSetup(explanation.base)).toEqual({ ok: true, errors: [] });
+    expect(explanation.base).toMatchObject({
+      people: [{ id: 't-1', name: 'Test Teacher' }],
+      groups: [{ id: 'g-1', name: 'Grade 1' }],
+      activities: [{ id: 'c-1', name: 'Math', groupIds: ['g-1'], peopleIds: ['t-1'], perWeek: 2, minutes: 40 }],
+    });
     expect(body.data).toMatchObject({ phase: 'search', diagnostics: [{ code: 'INFEASIBLE' }], partial: null, meta });
+  });
+
+  it('offers the fixes the scheduler built, each checked on the planner as it is', async () => {
+    // The in-app solver service (SOLVER_URL), played by the in-process scheduler.
+    runSolverInWorker.mockResolvedValue(failed({ core: [{ type: 'teacher_days', teacherId: 't-1' }, { type: 'course_demand', courseId: 'c-1' }], minimal: true }));
+    const asked = [];
+    const solve = jest.spyOn(solverClient, 'solve').mockImplementation(async (input, options) => {
+      asked.push(options);
+      return generateSchedules(input);
+    });
+    try {
+      const { status, body } = await generate();
+      expect(status).toBe(422);
+      const { fixes, base } = body.data.explanation;
+      expect(fixes.length).toBeGreaterThan(0);
+      for (const fix of fixes) {
+        expect(fix).toEqual({ id: expect.any(String), title: expect.any(String), detail: expect.any(String), patch: expect.any(Array) });
+        expect(validateSetup(applyPatch(base, fix.patch)).ok).toBe(true);
+      }
+      expect(asked.length).toBeGreaterThanOrEqual(fixes.length);
+      expect(asked.every((o) => o.publicTool === false)).toBe(true);
+    } finally {
+      solve.mockRestore();
+    }
   });
 
   it('leaves explanation out for an explain error, an empty core, or no core', async () => {

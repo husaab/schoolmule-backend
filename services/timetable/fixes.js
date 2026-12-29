@@ -1,8 +1,11 @@
 // Fixes for "nothing fits", each checked before it is shown.
 //
 //   proposeFixes(setup, core, idMap) -> Fix[]    candidates, best first, not yet checked
-//   verifyFixes(setup, fixes, { solve?, pins? }) -> Fix[]  only those whose setup builds,
-//                                                      with the build's pins kept
+//   verifyFixes(setup, fixes, { solve?, pins?, compile? }) -> Fix[]  only those whose setup
+//                                                      builds, with the build's pins kept.
+//                                                      compile(setup, { budgetMs, candidateCount })
+//                                                      -> { input } is compileSetup unless the
+//                                                      caller builds its own way (the planner)
 //
 // Fix: { id, title, detail, patch } where patch is a SetupPatch on `setup`
 // (the setup nothing fitted in). Ids are stable, from the kind and target.
@@ -426,7 +429,7 @@ function proposeFixes(setup, core, idMap) {
 }
 
 // One fix: its setup builds, and the timetable it gives passes the validator.
-async function works(setup, fix, solve, pins) {
+async function works(setup, fix, solve, pins, compile) {
   let patched;
   try {
     patched = applyPatch(setup, fix.patch);
@@ -435,7 +438,7 @@ async function works(setup, fix, solve, pins) {
     throw err;
   }
   if (!validateSetup(patched).ok) return false;
-  const { input } = compileSetup(patched, { budgetMs: FIX_CHECK_BUDGET_MS, candidateCount: 1 });
+  const { input } = compile(patched, { budgetMs: FIX_CHECK_BUDGET_MS, candidateCount: 1 });
   // The build's locked lessons stay locked: a fix only counts when it works with them.
   input.pins = list(pins);
   try {
@@ -449,7 +452,7 @@ async function works(setup, fix, solve, pins) {
   return validator.screenCandidates(input, envelope.candidates).kept.length > 0;
 }
 
-async function verifyFixes(setup, fixes, { solve = require('./solverClient').solve, pins = [] } = {}) {
+async function verifyFixes(setup, fixes, { solve = require('./solverClient').solve, pins = [], compile = compileSetup } = {}) {
   const queue = list(fixes).map((fix, i) => ({ fix, i }));
   const passed = [];
   const worker = async () => {
@@ -457,7 +460,7 @@ async function verifyFixes(setup, fixes, { solve = require('./solverClient').sol
       const { fix, i } = queue.shift();
       let ok = false;
       try {
-        ok = await works(setup, fix, solve, pins);
+        ok = await works(setup, fix, solve, pins, compile);
       } catch {
         ok = false;
       }

@@ -195,9 +195,10 @@ describe('compileRules: the rules generate sends the solver', () => {
     const warn = jest.spyOn(logger, 'warn').mockImplementation(() => {});
     try {
       const out = compile([
+        // No break called lunch in this week.
         stored({ rule_id: 'r1', kind: 'avoid_after', target: { courseIds: ['math'] }, params: { breakId: 'lunch' } }),
         stored({ rule_id: 'r2', kind: 'same_time', target: { courseIds: ['gone'] } }),
-        stored({ rule_id: 'r3', kind: 'load', target: { teacherIds: ['t1'] }, params: { maxSparesPerDay: 1 } }),
+        stored({ rule_id: 'r3', kind: 'load', target: { teacherIds: ['t1'] }, params: {} }),
         stored({ rule_id: 'r4', kind: 'same_time', target: { courseIds: ['math'] } }),
       ]);
       expect(out.map((r) => r.ruleId)).toEqual(['r4']);
@@ -212,6 +213,44 @@ describe('compileRules: the rules generate sends the solver', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it("puts a saved spares limit on its teachers, the lowest one, and keeps the rest of that rule as a Must", () => {
+    const spares = new Map();
+    const out = compileRules([
+      stored({ rule_id: 'r1', kind: 'load', strength: 'prefer', target: { teacherIds: ['t1', 't2'] }, params: { maxSparesPerDay: 2 } }),
+      stored({ rule_id: 'r2', kind: 'load', strength: 'prefer', weight: 30, target: { teacherIds: ['t1'] }, params: { maxSparesPerDay: 1, maxPerWeek: 20 } }),
+    ], { known: known(), names: namesSetup(rows()), teacherIds: ['t1', 't2'], classGroupIds: ['g4', 'g5'], spares });
+    expect([...spares]).toEqual([['t1', 1], ['t2', 2]]);
+    expect(out).toEqual([
+      { ruleId: 'r2', kind: 'load', strength: 'must', target: { teacherIds: ['t1'] }, params: { maxPerWeek: 20 }, text: expect.any(String) },
+    ]);
+  });
+
+  it('puts "not right after a break" just after that break, on its days, for its classes', () => {
+    const week = {
+      snap: 5,
+      days: [
+        { iso: 1, breaks: [{ id: 'lunch', startMin: 720, endMin: 760, groupIds: [] }] },
+        { iso: 2, breaks: [{ id: 'lunch', startMin: 730, endMin: 770, groupIds: [] }, { id: 'recess', startMin: 600, endMin: 615, groupIds: ['g4'] }] },
+      ],
+    };
+    const out = compileRules([
+      stored({ rule_id: 'r1', kind: 'avoid_after', strength: 'prefer', target: { courseIds: ['math'] }, params: { breakId: 'lunch' }, text: "Math isn't right after lunch" }),
+      stored({ rule_id: 'r2', kind: 'avoid_after', target: {}, params: { breakId: 'recess' } }),
+    ], { known: known(), names: namesSetup(rows()), teacherIds: ['t1', 't2'], classGroupIds: ['g4', 'g5'], week });
+    expect(out).toEqual([
+      {
+        ruleId: 'r1', kind: 'window', strength: 'prefer', weight: 10, target: { courseIds: ['math'] },
+        params: { mode: 'never', windows: [{ day: 1, startMin: 760, endMin: 765 }, { day: 2, startMin: 770, endMin: 775 }] },
+        text: "Math isn't right after lunch",
+      },
+      {
+        ruleId: 'r2', kind: 'window', strength: 'must', target: { classGroupIds: ['g4'] },
+        params: { mode: 'never', windows: [{ day: 2, startMin: 615, endMin: 620 }] },
+        text: expect.any(String),
+      },
+    ]);
   });
 
   it('passes only the params each kind takes', () => {

@@ -1141,6 +1141,49 @@ CREATE TABLE IF NOT EXISTS planner_rules (
 CREATE INDEX IF NOT EXISTS idx_planner_rules_school ON planner_rules (school, school_year_id);
 ALTER TABLE planner_rules ENABLE ROW LEVEL SECURITY;
 
+-- Timetable bridge (timetable_bridge_migration.sql): the planner as a setup,
+-- and backups of it before an import replaces it.
+ALTER TABLE planner_teachers
+  ADD COLUMN IF NOT EXISTS role TEXT,
+  ADD COLUMN IF NOT EXISTS max_lessons_per_day INTEGER
+    CHECK (max_lessons_per_day IS NULL OR max_lessons_per_day >= 1),
+  ADD COLUMN IF NOT EXISTS max_lessons_per_week INTEGER
+    CHECK (max_lessons_per_week IS NULL OR max_lessons_per_week >= 1);
+ALTER TABLE planner_fixed_blocks ADD COLUMN IF NOT EXISTS break_key TEXT;
+ALTER TABLE planner_day_templates ADD COLUMN IF NOT EXISTS label TEXT;
+DO $$
+DECLARE c record;
+BEGIN
+  FOR c IN
+    SELECT conname FROM pg_constraint
+    WHERE conrelid = 'planner_courses'::regclass AND contype = 'c'
+      AND (pg_get_constraintdef(oid) LIKE '%sessions_per_week <= 20)%'
+        OR pg_get_constraintdef(oid) LIKE '%max_per_day <= 20)%')
+  LOOP
+    EXECUTE format('ALTER TABLE planner_courses DROP CONSTRAINT %I', c.conname);
+  END LOOP;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'planner_courses_sessions_per_week_range') THEN
+    ALTER TABLE planner_courses ADD CONSTRAINT planner_courses_sessions_per_week_range
+      CHECK (sessions_per_week BETWEEN 1 AND 2000);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'planner_courses_max_per_day_range') THEN
+    ALTER TABLE planner_courses ADD CONSTRAINT planner_courses_max_per_day_range
+      CHECK (max_per_day BETWEEN 1 AND 2000);
+  END IF;
+END $$;
+CREATE TABLE IF NOT EXISTS planner_setup_backups (
+  id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  school         school NOT NULL,
+  school_year_id UUID NOT NULL REFERENCES school_years(school_year_id),
+  setup          JSONB NOT NULL,
+  reason         TEXT NOT NULL,
+  created_by     UUID REFERENCES users(user_id) ON DELETE SET NULL,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_planner_setup_backups_year
+  ON planner_setup_backups (school, school_year_id, created_at DESC);
+ALTER TABLE planner_setup_backups ENABLE ROW LEVEL SECURITY;
+
 -- ─── Assessment Publishing (from assessment_publish_migration.sql) ─────
 
 ALTER TABLE assessments ADD COLUMN IF NOT EXISTS is_published BOOLEAN NOT NULL DEFAULT FALSE;

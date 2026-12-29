@@ -11,6 +11,9 @@ const { screenCandidates } = require('../services/scheduleSolver/validator');
 const { usesNewFeatures } = require('../services/scheduleSolver/rules');
 const { nameOptions, preferencesFor } = require('../services/timetable/options');
 const plannerRules = require('../services/schedulePlanner/rules');
+const { loadPlannerRows, inputFromRows } = require('../services/schedulePlanner/solverInput');
+const bridge = require('../services/timetable/plannerBridge');
+const { validateSetup } = require('../services/timetable/setupSchema');
 const { usableCore, describeCore } = require('../services/timetable/causes');
 const { naming } = require('../services/timetable/naming');
 const { listText } = require('../services/timetable/templates');
@@ -1055,141 +1058,10 @@ const mapSchedule = (row) => ({
   bellTimes: row.bell_times ?? null,
 });
 
-// Loads the school's planner config and builds the solver input JSON.
+// Loads the school's planner config and builds the solver input JSON
+// (services/schedulePlanner/solverInput.js).
 async function assembleSolverInput(school, body = {}, yearId = null) {
-  const [settingsQ, teachersQ, roomsQ, groupsQ, coursesQ, daysQ, blocksQ, rulesQ, plannerRulesQ] = await Promise.all([
-    db.query(q.selectSettings, [school, yearId]),
-    db.query(q.selectTeachersBySchool, [school, yearId]),
-    db.query(q.selectRoomsBySchool, [school, yearId]),
-    db.query(q.selectClassGroupsBySchool, [school, yearId]),
-    db.query(q.selectCoursesBySchool, [school, yearId]),
-    db.query(q.selectDayTemplatesBySchool, [school, yearId]),
-    db.query(q.selectFixedBlocksBySchool, [school, yearId]),
-    db.query(q.selectPeriodRulesBySchool, [school, yearId]),
-    db.query(q.selectPlannerRules, [school, yearId]),
-  ]);
-  const settings = settingsQ.rows.length ? mapSettings(settingsQ.rows[0]) : DEFAULT_SETTINGS;
-  // JSONB id arrays are not FK-enforced — drop references to deleted rows
-  // so a stale pool/block entry can't fail the whole generate call.
-  const knownGroupIds = new Set(groupsQ.rows.map((r) => r.class_group_id));
-  const knownTeacherIds = new Set(teachersQ.rows.map((r) => r.planner_teacher_id));
-  const known = {
-    teacherIds: knownTeacherIds,
-    classGroupIds: knownGroupIds,
-    courseIds: new Set(coursesQ.rows.map((r) => r.course_id)),
-    roomIds: new Set(roomsQ.rows.map((r) => r.room_id)),
-  };
-  // A split group is one group whatever its spelling: the first one seen
-  // names it. One course alone runs at the same time as nothing, so it is
-  // sent as a plain course (and the old scheduler can still build it).
-  const splitKey = (raw) => (typeof raw === 'string' ? raw.trim().toLowerCase() : '');
-  const splitNames = new Map();
-  const splitSizes = new Map();
-  for (const r of coursesQ.rows) {
-    const key = splitKey(r.parallel_group);
-    if (!key) continue;
-    if (!splitNames.has(key)) splitNames.set(key, r.parallel_group.trim());
-    splitSizes.set(key, (splitSizes.get(key) || 0) + 1);
-  }
-  const splitName = (raw) => {
-    const key = splitKey(raw);
-    return key && splitSizes.get(key) >= 2 ? splitNames.get(key) : null;
-  };
-  return {
-    config: {
-      snapMinutes: settings.snapMinutes,
-      defaultCourseDurationMinutes: settings.defaultDurationMinutes,
-      candidateCount: body.numCandidates ?? 20,
-      timeBudgetMs: body.timeBudgetMs ?? 10000,
-      seed: body.seed,
-    },
-    days: daysQ.rows
-      .filter((r) => Array.isArray(r.fillable_ranges) && r.fillable_ranges.length > 0)
-      .map((r) => ({ day: r.day_of_week, fillableRanges: r.fillable_ranges })),
-    fixedBlocks: blocksQ.rows
-      .map((r) => ({
-        label: r.label,
-        day: r.day_of_week,
-        startMin: r.start_min,
-        endMin: r.end_min,
-        classGroupIds: (r.class_group_ids || []).filter((id) => knownGroupIds.has(id)),
-        wasScoped: (r.class_group_ids || []).length > 0,
-      }))
-      // A scoped block whose groups were all deleted must not silently
-      // become school-wide — drop it instead.
-      .filter((b) => !b.wasScoped || b.classGroupIds.length > 0)
-      .map(({ wasScoped, ...block }) => block), // eslint-disable-line no-unused-vars
-    teachers: teachersQ.rows.map((r) => ({
-      teacherId: r.planner_teacher_id,
-      name: r.display_name,
-      fullTime: r.is_full_time,
-      maxMinutesPerWeek: r.max_weekly_minutes,
-      dailySpareMinutes: r.daily_spare_minutes,
-      maxDaysPerWeek: r.max_days_per_week,
-      maxSparesPerDay: r.max_spares_per_day,
-      avoidAdjacentSpares: r.avoid_adjacent_spares === true,
-      allowedDays: r.allowed_days,
-      excludedWindows: r.excluded_windows,
-    })),
-    rooms: roomsQ.rows.map((r) => ({ roomId: r.room_id, name: r.name })),
-    classGroups: groupsQ.rows.map((r) => ({ classGroupId: r.class_group_id, name: r.name })),
-    courses: coursesQ.rows.map((r) => ({
-      courseId: r.course_id,
-      classGroupId: r.class_group_id,
-      name: r.name,
-      sessionsPerWeek: r.sessions_per_week,
-      durationMinutes: r.duration_minutes,
-      teacherId: r.assigned_teacher_id,
-      teacherCandidateIds: (() => {
-        const pool = (Array.isArray(r.candidate_teacher_ids) ? r.candidate_teacher_ids : []).filter(
-          (id) => knownTeacherIds.has(id)
-        );
-        return pool.length > 0 ? pool : null;
-      })(),
-      roomId: r.required_room_id,
-      maxPerDay: r.max_per_day,
-      maxRepeatDays: r.max_repeat_days,
-      // Only a combined or split lesson carries these, so a plain week stays
-      // one the in-process scheduler can build (usesNewFeatures).
-      ...(() => {
-        const extra = {};
-        const others = plannerRules.courseGroupIds(r).slice(1).filter((id) => knownGroupIds.has(id));
-        if (others.length) extra.classGroupIds = [r.class_group_id, ...others];
-        const split = splitName(r.parallel_group);
-        if (split) extra.parallelGroup = split;
-        return extra;
-      })(),
-    })),
-    rules: plannerRules.compileRules(plannerRulesQ.rows, {
-      known,
-      names: plannerRules.namesSetup({
-        teachers: teachersQ.rows,
-        rooms: roomsQ.rows,
-        groups: groupsQ.rows,
-        courses: coursesQ.rows,
-        days: daysQ.rows,
-        blocks: blocksQ.rows,
-      }),
-      teacherIds: teachersQ.rows.map((r) => r.planner_teacher_id),
-      classGroupIds: groupsQ.rows.map((r) => r.class_group_id),
-    }),
-    pins: Array.isArray(body.pinnedSessions) ? body.pinnedSessions : [],
-    // Drop rules whose teacher/class no longer exists (JSONB-era safety net)
-    periodRules: rulesQ.rows
-      .filter(
-        (r) =>
-          knownTeacherIds.has(r.teacher_id) &&
-          (r.kind !== 'teach' || knownGroupIds.has(r.class_group_id))
-      )
-      .map((r) => ({
-        teacherId: r.teacher_id,
-        classGroupId: r.class_group_id,
-        kind: r.kind,
-        startMin: r.start_min,
-        endMin: r.end_min,
-        minPerWeek: r.min_per_week,
-      })),
-  };
+  return inputFromRows(await loadPlannerRows(db, school, yearId), body);
 }
 
 const ORACLE_MISMATCH_MESSAGE =
@@ -1261,7 +1133,8 @@ const generateSchedule = async (req, res) => {
       baseSessions = rows[0].sessions;
     }
 
-    const input = await assembleSolverInput(req.user.school, body, req.schoolYear?.schoolYearId || null);
+    const rows = await loadPlannerRows(db, req.user.school, req.schoolYear?.schoolYearId || null);
+    const input = inputFromRows(rows, body);
     if (baseSessions) input.baseSessions = baseSessions;
     if (input.days.length === 0) {
       return fail(res, 400, 'Set up day templates (school hours) before generating');
@@ -1296,8 +1169,8 @@ const generateSchedule = async (req, res) => {
       return fail(res, 400, result.diagnostics[0]?.message || 'Invalid planner configuration');
     }
     // CP-SAT says why, as a small set of restrictions: worded with the
-    // planner's names. Fixes need the setup form of the planner (Task 13).
-    const explanation = explainFailure(input, result);
+    // planner's names, with fixes checked against the planner as a setup.
+    const explanation = await explainFailure(input, result, rows);
     return res.status(422).json({
       status: 'failed',
       message: result.diagnostics[0]?.message || 'No valid schedule exists for these constraints',
@@ -1315,20 +1188,68 @@ const generateSchedule = async (req, res) => {
   }
 };
 
-// { causes, fixes: [] } when CP-SAT ran and named a core that could be
+// { causes, fixes, base } when CP-SAT ran and named a core that could be
 // worded; null otherwise (no explanation, an empty core, or an explain error).
-function explainFailure(input, result) {
+// base is the planner as a setup now (what GET /setup reads), and each fix
+// is a patch on it that was built and checked first (plannerBridge.plannerFixes).
+// When the planner can't be read as a setup there is no base and no fix.
+async function explainFailure(input, result, rows) {
   if (result.engine !== 'cpsat') return null;
   const core = usableCore(result.explanation);
   if (!core) return null;
+  let causes;
   try {
-    const causes = describeCore(core, { input, n: naming({ input }) });
-    return causes.length ? { causes, fixes: [] } : null;
+    causes = describeCore(core, { input, n: naming({ input }) });
   } catch (err) {
     logger.warn({ err }, 'Wording why nothing fits failed');
     return null;
   }
+  if (!causes.length) return null;
+  const explanation = { causes, fixes: [] };
+  if (!rows) return explanation;
+  try {
+    const found = await bridge.plannerFixes(rows, input, core);
+    if (found) {
+      explanation.fixes = found.fixes;
+      explanation.base = found.base;
+    }
+  } catch (err) {
+    logger.warn({ err }, 'Finding fixes for the planner failed');
+  }
+  return explanation;
 }
+
+// ─── The planner as a setup ("Describe your school in words") ─────────
+
+// GET /setup -> { setup }: the planner as a TimetableSetup, with the planner's own ids.
+const getSetup = async (req, res) => {
+  const yearId = req.schoolYear?.schoolYearId;
+  if (!yearId) return fail(res, 400, 'No school year configured for your school');
+  try {
+    return ok(res, { setup: await bridge.plannerToSetup(req.user.school, yearId) });
+  } catch (error) {
+    return handleError(res, error, 'reading the planner');
+  }
+};
+
+// POST /apply-setup { setup } -> { created, updated, removed }: the setup
+// replaces the year's planner setup, in one transaction (plannerBridge).
+const applySetup = async (req, res) => {
+  const yearId = req.schoolYear?.schoolYearId;
+  if (!yearId) return fail(res, 400, 'No school year configured for your school');
+  const setup = req.body && req.body.setup;
+  if (!setup || typeof setup !== 'object' || Array.isArray(setup)) return fail(res, 400, 'Send the setup to save.');
+  const check = validateSetup(setup);
+  if (!check.ok) {
+    return res.status(400).json({ status: 'failed', message: check.errors[0].message, errors: check.errors });
+  }
+  try {
+    return ok(res, await bridge.applySetupToPlanner(req.user.school, yearId, setup));
+  } catch (error) {
+    if (error instanceof bridge.BridgeError) return fail(res, error.status, error.message);
+    return handleError(res, error, 'saving the setup');
+  }
+};
 
 // POST /check-swap {sessions, a, b}: a hand swap of two lessons, checked
 // against the planner as it is now. Same answer as the free generator's:
@@ -1974,6 +1895,8 @@ module.exports = {
   updateRule,
   deleteRule,
   generateSchedule,
+  getSetup,
+  applySetup,
   checkSwap,
   listSchedules,
   getSchedule,

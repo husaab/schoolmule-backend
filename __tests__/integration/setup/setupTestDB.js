@@ -136,6 +136,7 @@ const ALL_TABLES = [
   'payment_requests',
   'tax_rates',
   'payment_settings',
+  'planner_setup_backups',
   'planner_rules',
   'planner_period_rules',
   'planner_schedule_sessions',

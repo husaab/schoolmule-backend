@@ -90,6 +90,9 @@ router.patch('/rules/:ruleId', controller.updateRule);
 router.delete('/rules/:ruleId', controller.deleteRule);
 
 router.post('/generate', limitGenerate, controller.generateSchedule);
+// The planner as a timetable setup: read it, and save one back (one transaction).
+router.get('/setup', controller.getSetup);
+router.post('/apply-setup', setupBody, controller.applySetup);
 // A swap of two lessons, checked against the planner's rules (a whole week of lessons, up to 1 MB).
 router.post('/check-swap', limitAppCheckSwap, setupBody, controller.checkSwap);
 

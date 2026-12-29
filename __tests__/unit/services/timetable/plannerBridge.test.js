@@ -1,0 +1,234 @@
+// The Schedule Planner as a timetable setup and back, without the database:
+// rowsToSetup reads planner rows as a setup, planApply works out what saving
+// a setup does to them. What comes back is the setup that went in, ids aside.
+
+const { rowsToSetup, planApply, BridgeError, PLANNER_SOURCE } = require('../../../../services/timetable/plannerBridge');
+const { inputFromRows } = require('../../../../services/schedulePlanner/solverInput');
+const { validateSetup } = require('../../../../services/timetable/setupSchema');
+const { compileSetup } = require('../../../../services/timetable/compile');
+const { applyPatch } = require('../../../../services/timetable/patch');
+const { verifyFixes } = require('../../../../services/timetable/fixes');
+const { withoutIds } = require('../../../helpers/setupIds');
+const { k8Setup, mapleSetup, everythingSetup, MATH_IDS } = require('./setupFixtures');
+
+const EMPTY = () => ({ settings: null, teachers: [], rooms: [], groups: [], courses: [], days: [], blocks: [], periodRules: [], rules: [] });
+const saved = (setup, rows = EMPTY()) => planApply(rows, setup);
+const roundTrip = (setup, rows = EMPTY()) => rowsToSetup(planApply(rows, setup).next);
+
+describe('plannerBridge: a setup saved in the planner reads back the same', () => {
+  it('keeps the K-8 example whole', () => {
+    const setup = k8Setup();
+    const back = roundTrip(setup);
+    expect(validateSetup(back)).toEqual({ ok: true, errors: [] });
+    expect(withoutIds(back)).toEqual(withoutIds(setup));
+  });
+
+  it('keeps every part: days, breaks, combined and split lessons, limits, and every rule kind', () => {
+    const setup = everythingSetup();
+    expect(validateSetup(setup).ok).toBe(true);
+    const back = roundTrip(setup);
+    expect(validateSetup(back)).toEqual({ ok: true, errors: [] });
+    expect(withoutIds(back)).toEqual(withoutIds(setup));
+  });
+
+  it('counts what it makes, and saving the same setup again changes nothing', () => {
+    const setup = k8Setup();
+    const first = saved(setup);
+    // 10 classes, 14 people, a gym, 71 lessons, 4 rules, 5 days, 13 breaks.
+    expect(first.counts).toEqual({ created: 10 + 14 + 1 + 71 + 4 + 5 + 13, updated: 0, removed: 0 });
+    const again = saved(setup, first.next);
+    expect(again.counts).toEqual({ created: 0, updated: 0, removed: 0 });
+    const ids = (rows) => ({
+      teachers: rows.teachers.map((r) => r.planner_teacher_id),
+      groups: rows.groups.map((r) => r.class_group_id),
+      courses: rows.courses.map((r) => r.course_id),
+      rules: rows.rules.map((r) => r.rule_id),
+      blocks: rows.blocks.map((r) => r.fixed_block_id),
+    });
+    expect(ids(again.next)).toEqual(ids(first.next));
+    // And through its own read, with the planner's ids.
+    expect(saved(rowsToSetup(first.next), first.next).counts).toEqual({ created: 0, updated: 0, removed: 0 });
+  });
+
+  it('keeps ids by id first, then by name: a rename keeps the teacher, a lesson keeps its class', () => {
+    const first = saved(k8Setup());
+    const read = rowsToSetup(first.next);
+    const chen = read.people.find((p) => p.name === 'Ms. Chen');
+    chen.name = 'Ms. Chen-Lee';
+    // A fresh id with the same name (spaces and capitals aside) is the same class.
+    read.groups[2] = { id: 'new-id', name: '  grade 1 ' };
+    for (const a of read.activities) a.groupIds = a.groupIds.map((id) => (id === first.ids.groups.get('g1') ? 'new-id' : id));
+    for (const d of read.days) for (const b of d.breaks) if (b.groupIds) b.groupIds = b.groupIds.map((id) => (id === first.ids.groups.get('g1') ? 'new-id' : id));
+    const plan = saved(read, first.next);
+    expect(plan.counts).toEqual({ created: 0, updated: 2, removed: 0 });
+    expect(plan.next.teachers.find((t) => t.display_name === 'Ms. Chen-Lee').planner_teacher_id).toBe(chen.id);
+    expect(plan.next.groups.find((g) => g.name === '  grade 1 ').class_group_id).toBe(first.ids.groups.get('g1'));
+    expect(plan.next.courses.filter((c) => c.class_group_id === first.ids.groups.get('g1'))).toHaveLength(8);
+  });
+
+  it("matches a renamed teacher to the account they're linked to, and keeps the link", () => {
+    const first = saved(mapleSetup());
+    const rows = first.next;
+    const linked = rows.teachers.find((t) => t.display_name === 'Test Teacher');
+    linked.user_id = 'user-1';
+    linked.staff_id = 'staff-1';
+    rows.accounts = new Map([['user-1', 'Amina Test']]);
+    const setup = mapleSetup();
+    setup.people[0] = { id: 'someone-new', name: 'Sr. Amina' };
+    setup.activities[0].peopleIds = ['someone-new'];
+    const plan = saved(setup, rows);
+    const t = plan.next.teachers.find((x) => x.display_name === 'Sr. Amina');
+    expect(t).toMatchObject({ planner_teacher_id: linked.planner_teacher_id, user_id: 'user-1', staff_id: 'staff-1' });
+    expect(plan.counts).toEqual({ created: 0, updated: 1, removed: 0 });
+  });
+
+  it('takes out what the setup leaves out, period rules with their teacher', () => {
+    const first = saved(mapleSetup());
+    const rows = first.next;
+    const t2 = first.ids.people.get('t2');
+    rows.periodRules = [
+      { rule_id: 'p-1', teacher_id: t2, class_group_id: first.ids.groups.get('g5'), kind: 'teach', start_min: 510, end_min: 550, min_per_week: 1 },
+      { rule_id: 'p-2', teacher_id: first.ids.people.get('t1'), class_group_id: null, kind: 'free', start_min: 510, end_min: 550, min_per_week: 1 },
+    ];
+    const setup = mapleSetup();
+    setup.people = setup.people.filter((p) => p.id !== 't2');
+    setup.activities = setup.activities.filter((a) => a.id !== 'pe');
+    const plan = saved(setup, rows);
+    // Other Teacher, PE, and Other Teacher's period rule.
+    expect(plan.counts).toEqual({ created: 0, updated: 0, removed: 3 });
+    expect(plan.next.periodRules.map((r) => r.rule_id)).toEqual(['p-2']);
+  });
+});
+
+describe('plannerBridge: what only the planner has, read as rules and saved back', () => {
+  function plannerRows() {
+    const plan = saved(everythingSetup());
+    const rows = plan.next;
+    const byName = (name) => rows.teachers.find((t) => t.display_name === name);
+    byName('Test Teacher').allowed_days = [1, 6];
+    byName('Other Teacher').excluded_windows = [{ day: 2, startMin: 510, endMin: 540 }, { day: 6, startMin: 600, endMin: 660 }];
+    byName('Third Teacher').max_spares_per_day = 1;
+    rows.courses.find((c) => c.name === 'Science').max_repeat_days = 0;
+    return { rows, plan };
+  }
+
+  it("says a teacher's days and hours, spares and a lesson's repeat days as Must rules", () => {
+    const { rows, plan } = plannerRows();
+    const setup = rowsToSetup(rows);
+    expect(validateSetup(setup)).toEqual({ ok: true, errors: [] });
+    const t1 = plan.ids.people.get('t1');
+    const t2 = plan.ids.people.get('t2');
+    const t3 = plan.ids.people.get('t3');
+    const science = plan.ids.activities.get('science');
+    const synthetic = setup.rules.filter((r) => r.id.includes(':'));
+    expect(synthetic).toEqual([
+      { id: `teacher-days:${t1}`, kind: 'availability', strength: 'must', target: { peopleIds: [t1] }, params: { mode: 'only', windows: [{ dayId: 'monday', startMin: 510, endMin: 900 }] }, source: PLANNER_SOURCE },
+      { id: `teacher-times:${t2}`, kind: 'availability', strength: 'must', target: { peopleIds: [t2] }, params: { mode: 'never', windows: [{ dayId: 'tuesday', startMin: 510, endMin: 540 }] }, source: PLANNER_SOURCE },
+      { id: `teacher-spares:${t3}`, kind: 'load', strength: 'must', target: { peopleIds: [t3] }, params: { maxSparesPerDay: 1 }, source: PLANNER_SOURCE },
+      { id: `course-repeats:${science}`, kind: 'spread', strength: 'must', target: { activityIds: [science] }, params: { maxDaysWithRepeats: 0 }, source: PLANNER_SOURCE },
+    ]);
+  });
+
+  it('saves those rules back into the fields, changing nothing', () => {
+    const { rows } = plannerRows();
+    const plan = saved(rowsToSetup(rows), rows);
+    expect(plan.counts).toEqual({ created: 0, updated: 0, removed: 0 });
+    const t = (rs, name) => rs.teachers.find((x) => x.display_name === name);
+    // Saturday isn't a school day here, so what was said about it stays.
+    expect(t(plan.next, 'Test Teacher').allowed_days).toEqual([1, 6]);
+    expect(t(plan.next, 'Other Teacher').excluded_windows).toEqual([{ day: 2, startMin: 510, endMin: 540 }, { day: 6, startMin: 600, endMin: 660 }]);
+    expect(t(plan.next, 'Third Teacher').max_spares_per_day).toBe(1);
+    expect(plan.next.courses.find((c) => c.name === 'Science').max_repeat_days).toBe(0);
+    expect(plan.next.rules).toHaveLength(rows.rules.length);
+  });
+
+  it('takes a widened day into the teacher, and keeps a rule it no longer can be as a rule', () => {
+    const { rows, plan } = plannerRows();
+    const t1 = plan.ids.people.get('t1');
+    const setup = rowsToSetup(rows);
+    const days = setup.rules.findIndex((r) => r.id === `teacher-days:${t1}`);
+    const widened = applyPatch(setup, [{ op: 'add', path: `/rules/${days}/params/windows/-`, value: { dayId: 'tuesday', startMin: 510, endMin: 900 } }]);
+    const one = saved(widened, rows);
+    expect(one.next.teachers.find((x) => x.planner_teacher_id === t1).allowed_days).toEqual([1, 2, 6]);
+    expect(one.counts).toEqual({ created: 0, updated: 1, removed: 0 });
+
+    const softened = applyPatch(setup, [{ op: 'replace', path: `/rules/${days}/strength`, value: 'prefer' }]);
+    const two = saved(softened, rows);
+    expect(two.next.teachers.find((x) => x.planner_teacher_id === t1).allowed_days).toEqual([1, 2, 6]);
+    const kept = two.next.rules.find((r) => r.kind === 'availability' && r.strength === 'prefer' && r.target.teacherIds && r.target.teacherIds[0] === t1 && r.params.windows.length === 1 && r.params.windows[0].day === 1);
+    expect(kept).toBeTruthy();
+    expect(two.counts).toEqual({ created: 1, updated: 1, removed: 0 });
+  });
+});
+
+describe('plannerBridge: what the planner refuses, in plain words', () => {
+  const refuses = (setup, message, rows = EMPTY()) => {
+    let err = null;
+    try {
+      planApply(rows, setup);
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(BridgeError);
+    expect(err.message).toBe(message);
+  };
+
+  it('refuses a camp, a round robin, two classes with one name and a weight over 100', () => {
+    refuses({ ...mapleSetup(), template: 'camp' }, 'Only a school timetable can go into the Schedule Planner.');
+    refuses({ ...mapleSetup(), pairings: { mode: 'round_robin', groupIds: ['g4', 'g5'], perPair: 1, minutes: 40 } }, "The Schedule Planner can't hold a round robin.");
+    const twins = mapleSetup();
+    twins.groups[1].name = 'grade  4';
+    refuses(twins, 'Two classes are called "grade  4". Give each its own name.');
+    const heavy = everythingSetup();
+    heavy.rules[1].weight = 101;
+    refuses(heavy, 'A rule can have a weight of at most 100.');
+  });
+});
+
+describe('plannerBridge: what generate sends from the saved planner', () => {
+  const map = (plan, key) => (id) => plan.ids[key].get(id);
+
+  it("puts 'not right after lunch' after the whole break, as compile does", () => {
+    const setup = k8Setup();
+    const plan = saved(setup);
+    const input = inputFromRows(plan.next, {});
+    const ref = compileSetup(setup).input.rules.find((r) => r.ruleId === 'math-after-lunch');
+    const got = input.rules.find((r) => r.ruleId === plan.ids.rules.get('math-after-lunch'));
+    expect(got).toEqual({ ...ref, ruleId: got.ruleId, target: { courseIds: MATH_IDS.map(map(plan, 'activities')) }, text: "Math isn't right after lunch" });
+    expect(got.params).toEqual({ mode: 'never', windows: [1, 2, 3, 4].map((day) => ({ day, startMin: 780, endMin: 785 })) });
+  });
+
+  it("keeps a break's own classes, and puts spares and people's limits on the teachers", () => {
+    const setup = everythingSetup();
+    const plan = saved(setup);
+    const input = inputFromRows(plan.next, {});
+    const ref = compileSetup(setup).input;
+    const quiet = input.rules.find((r) => r.ruleId === plan.ids.rules.get('r-quiet'));
+    expect(quiet).toMatchObject({ kind: 'window', strength: 'must', target: { classGroupIds: [map(plan, 'groups')('g4')] } });
+    expect(quiet.params).toEqual(ref.rules.find((r) => r.ruleId === 'r-quiet').params);
+
+    const t2 = input.teachers.find((t) => t.teacherId === map(plan, 'people')('t2'));
+    expect(t2.maxSparesPerDay).toBe(2);
+    const spares = input.rules.find((r) => r.ruleId === plan.ids.rules.get('r-spares'));
+    expect(spares).toMatchObject({ kind: 'load', strength: 'must', params: { maxPerWeek: 20 } });
+
+    const t1 = map(plan, 'people')('t1');
+    expect(input.rules.find((r) => r.ruleId === `limits:${t1}`)).toMatchObject({
+      kind: 'load', strength: 'must', target: { teacherIds: [t1] }, params: { maxPerDay: 6, maxPerWeek: 25 },
+    });
+    expect(input.teachers.find((t) => t.teacherId === t1).maxDaysPerWeek).toBe(4);
+  });
+});
+
+describe('verifyFixes: building each fix the caller\'s way', () => {
+  it('builds with the compile it is given', async () => {
+    const setup = mapleSetup();
+    const compile = jest.fn((s, options) => compileSetup(s, options));
+    const solve = jest.fn(async () => ({ ok: false }));
+    const fix = { id: 'lower:math', title: 'One fewer', detail: '', patch: [{ op: 'replace', path: '/activities/0/perWeek', value: 1 }] };
+    await verifyFixes(setup, [fix], { solve, compile });
+    expect(compile).toHaveBeenCalledWith(expect.objectContaining({ activities: expect.any(Array) }), { budgetMs: 5000, candidateCount: 1 });
+    expect(compile.mock.calls[0][0].activities[0].perWeek).toBe(1);
+    expect(solve).toHaveBeenCalledTimes(1);
+  });
+});

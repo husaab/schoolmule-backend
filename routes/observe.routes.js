@@ -20,5 +20,7 @@ router.get('/scanner', c.getScanner);
 router.get('/scanner/series', c.getScannerSeries);
 // The free timetable generator's workspaces (leads). Never their setups.
 router.get('/timetable-workspaces', timetable.listTimetableWorkspaces);
+// Bring one into a school's Schedule Planner (backup first, drafts after).
+router.post('/timetable-workspaces/:id/import', timetable.importTimetableWorkspace);
 
 module.exports = router;
