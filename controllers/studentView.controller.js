@@ -17,6 +17,7 @@ const certificateTemplateQueries = require('../queries/certificateTemplates.quer
 const { certificateSetup, isUuid } = require('../services/certificates/templates');
 const { cleanEmailArray, getResend } = require('../utils/emailUtils');
 const { schoolSender } = require('../services/email/senderIdentity');
+const { refuseDirect } = require('../services/email/sendingGate');
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -500,6 +501,11 @@ const sendStudentViewCertificateEmails = async (req, res) => {
       tasks.push({ student, parentEmails });
     }
 
+    // Every email goes to the cc addresses too.
+    const emails = tasks.reduce((n, t) => n + t.parentEmails.length + ccAddresses.length, 0);
+    const refused = await refuseDirect(view.school, { emails, typed: ccAddresses.length });
+    if (refused) return res.status(refused.status).json(refused.body);
+
     // Render every certificate PDF in a SINGLE browser launch (one page per
     // child), instead of relaunching Puppeteer inside the rate-limited loop.
     const setup = tasks.length > 0 ? await certificateSetup(view, { schoolInfo, paper, templateId }) : null;
@@ -651,6 +657,10 @@ const sendSingleStudentViewCertificateEmail = async (req, res) => {
     const sender = schoolSender({ school: view.school, schoolInfo, role: 'academics' });
     const resend = getResend();
     const ccAddresses = cleanEmailArray(rawCcAddresses);
+
+    const typed = emailAddresses.length + ccAddresses.length;
+    const refused = await refuseDirect(view.school, { emails: typed, typed });
+    if (refused) return res.status(refused.status).json(refused.body);
 
     const setup = await certificateSetup(view, { schoolInfo, paper, templateId });
     const pdfBuffer = await createPDFBuffer(certificateHtml(view, [student], setup), CERTIFICATE_PDF);

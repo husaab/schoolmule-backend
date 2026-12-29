@@ -26,6 +26,7 @@ const schoolQueries = require('../queries/school.queries');
 const { getAnnouncementEmailHTML } = require('../templates/emailTemplate');
 const { getResend, sendOrThrow } = require('../utils/emailUtils');
 const { schoolSender, senderAddress } = require('../services/email/senderIdentity');
+const { refuseDirect } = require('../services/email/sendingGate');
 const { getSchoolName } = require('../utils/schoolUtils');
 const { BUCKET, SIGNED_URL_TTL, signedUrlMap, removeObjects } = require('../utils/attachmentUpload');
 const { scopeLabel } = require('../utils/announcementScope');
@@ -394,6 +395,8 @@ const previewEmail = async (req, res) => {
   try {
     const check = await checkScope(actorOf(req), scope, classId, grade, yearOf(req), studentIds);
     if (check.error) return failed(res, check.error[0], check.error[1]);
+    const refused = await refuseDirect(req.user.school, { emails: to.length, typed: to.length });
+    if (refused) return res.status(refused.status).json(refused.body);
     const label = scopeLabel({ scope, grade, class_subject: check.classSubject, class_grade: check.classGrade });
     const { rows: schoolRows } = await db.query(schoolQueries.selectSchoolByCode, [req.user.school]);
     const authorName = req.user.username || 'SchoolMule';

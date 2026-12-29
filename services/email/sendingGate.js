@@ -10,13 +10,19 @@
 // Each email that goes out is counted with noteSent. Every other school is
 // never counted and never waits.
 //
-// Neither function throws. When the gate can't be read nobody waits, so a
-// fault here can't stop the email of the schools that were here before it.
+// Neither of those throws. When the gate can't be read nobody waits, so a fault
+// here can't stop the email of the schools that were here before it.
+//
+// A few emails go straight to the provider while someone waits for the answer
+// (a certificate to typed addresses, an announcement preview). There is no
+// queue to wait in, so their handlers ask refuseDirect first and send nothing
+// when it answers.
 
+const db = require('../../config/database');
 const logger = require('../../logger');
 const { dailyEmailCap } = require('../schoolSignup/rules');
 const { torontoDay } = require('../schools/defaults');
-const { ON_TRIAL } = require('../schools/standing');
+const { ON_TRIAL, standingOf, SCHOOL_SUSPENDED } = require('../schools/standing');
 const { noticeEmailCap } = require('./capNotice');
 
 const TODAY = "(NOW() AT TIME ZONE 'America/Toronto')::date";
@@ -36,6 +42,15 @@ const countSent = `/* email:count-sent */
   INSERT INTO school_email_daily (school, day, sent)
   SELECT s.school_code::text, ${TODAY}, $2::int FROM schools s WHERE s.school_code::text = $1 AND ${ON_TRIAL}
   ON CONFLICT (school, day) DO UPDATE SET sent = school_email_daily.sent + EXCLUDED.sent`;
+
+// Counts these emails if there is room for all of them, in one statement, so
+// several requests at once can't pass the cap together. $1 school, $2 emails, $3 the cap
+const takeSome = `/* email:take */
+  INSERT INTO school_email_daily (school, day, sent)
+  SELECT $1::text, ${TODAY}, $2::int WHERE $2::bigint <= $3::bigint
+  ON CONFLICT (school, day) DO UPDATE SET sent = school_email_daily.sent + EXCLUDED.sent
+    WHERE school_email_daily.sent + EXCLUDED.sent <= $3::bigint
+  RETURNING sent`;
 
 // The schools whose notice this process has tried today. The queues ask before
 // every email, so without it a notice refused for the hour would be tried
@@ -79,4 +94,34 @@ async function noteSent(client, school, n = 1) {
   }
 }
 
-module.exports = { heldSchools, noteSent, forgetNotices };
+/**
+ * May this school send `n` emails now, past the queues? Counts them when it may.
+ * Always true, and nothing is counted, for a school the trial limits don't apply to.
+ */
+async function takeEmails(school, n) {
+  if (!(await standingOf(school)).onTrial) return true;
+  const { rows } = await db.query(takeSome, [school, n, dailyEmailCap()]);
+  return rows.length > 0;
+}
+
+// Addresses a trial school may type into one request.
+const MAX_TYPED = 10;
+
+const refusal = (status, code, message) => ({ status, body: { status: 'failed', code, message } });
+
+/**
+ * Why a request may not send its emails, as { status, body } to answer with, or
+ * null: they are counted and may go. Ask before making or sending anything.
+ * @param {string} school
+ * @param {{ emails: number, typed?: number }} what every address an email goes to
+ *   (to and cc, once for each email), and how many of them the person typed
+ */
+async function refuseDirect(school, { emails, typed = 0 }) {
+  const { status, onTrial } = await standingOf(school);
+  if (status === 'suspended') return refusal(SCHOOL_SUSPENDED.status, SCHOOL_SUSPENDED.code, SCHOOL_SUSPENDED.message);
+  if (onTrial && typed > MAX_TYPED) return refusal(400, 'TOO_MANY_RECIPIENTS', `Send to at most ${MAX_TYPED} addresses at a time.`);
+  if (await takeEmails(school, emails)) return null;
+  return refusal(429, 'EMAILS_FULL', "Your school has reached today's email limit. Try again tomorrow.");
+}
+
+module.exports = { heldSchools, noteSent, takeEmails, refuseDirect, forgetNotices };
