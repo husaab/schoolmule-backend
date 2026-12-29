@@ -5,6 +5,9 @@
 // environment on each call; the rest are constants. Counting is always done in
 // Postgres: the in-memory limiters reset on every deploy.
 
+const { instantAt, addDays } = require('../staffCheckIn/clock');
+const { torontoDay } = require('../schools/defaults');
+
 // Codes emailed to prove an address.
 const CODE_TTL_MINUTES = 10;
 const CODE_MAX_ATTEMPTS = 5;
@@ -26,6 +29,9 @@ const countFrom = (name, fallback) => {
   const raw = String(process.env[name] ?? '').trim();
   return /^\d+$/.test(raw) ? Number(raw) : fallback;
 };
+
+/** When a trial begun now ends: with the Toronto day TRIAL_DAYS from today, so "30 days left" is true all of today. */
+const trialEnd = (now = new Date()) => new Date(instantAt(addDays(torontoDay(now), TRIAL_DAYS + 1), 0).getTime() - 1);
 
 /** Sign-up is closed unless SELF_SERVE_SIGNUP is exactly `on`. */
 const signupOpen = () => process.env.SELF_SERVE_SIGNUP === 'on';
@@ -49,6 +55,7 @@ module.exports = {
   MAX_SCHOOLS_PER_IP_PER_DAY,
   TRIAL_DAYS,
   MAX_OWNER_NOTICES_PER_HOUR,
+  trialEnd,
   signupOpen,
   maxSchoolsPerDay,
   maxCodesPerDay,

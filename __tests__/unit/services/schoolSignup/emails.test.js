@@ -1,0 +1,133 @@
+const mockSend = jest.fn();
+jest.mock('resend', () => ({ Resend: jest.fn(() => ({ emails: { send: mockSend } })) }));
+jest.mock('../../../../services/observe/alerts/ownerPush', () => ({ refresh: jest.fn(), send: jest.fn() }));
+
+const db = require('../../../__mocks__/config/database');
+const ownerPush = require('../../../../services/observe/alerts/ownerPush');
+const { sendCode, sendAccountExists, sendWelcome, noticeOwner } = require('../../../../services/schoolSignup/emails');
+
+const school = {
+  code: 'MAPLEGROVE', name: 'Maple Grove Academy', sizeBand: '50_150', gradesOffered: ['JK', 'SK', '1', '2'],
+};
+const founder = { user_id: 'u1', email: 'founder@example.test', first_name: 'Test', last_name: 'Founder', google_sub: null };
+const sent = () => mockSend.mock.calls[0][0];
+
+describe('sign-up emails', () => {
+  const env = { owners: process.env.PLATFORM_OWNER_EMAILS, url: process.env.FRONTEND_URL };
+  beforeEach(() => {
+    mockSend.mockResolvedValue({ data: { id: 'sent' }, error: null });
+    ownerPush.send.mockResolvedValue({ sent: 0, devices: 0 });
+    process.env.PLATFORM_OWNER_EMAILS = 'owner@example.test';
+    process.env.FRONTEND_URL = 'https://schoolmule.test';
+  });
+  afterAll(() => {
+    process.env.PLATFORM_OWNER_EMAILS = env.owners;
+    process.env.FRONTEND_URL = env.url;
+  });
+
+  describe('the code', () => {
+    it('is in the body, once, and never in the subject (subjects are logged)', async () => {
+      await sendCode({ to: 'founder@example.test', code: '048213' });
+      expect(mockSend).toHaveBeenCalledTimes(1);
+      expect(sent()).toMatchObject({ to: 'founder@example.test', from: expect.stringMatching(/^"SchoolMule" <verify@/) });
+      expect(sent().html.match(/048213/g)).toHaveLength(1);
+      expect(sent().html).toMatch(/>048213</);
+      expect(sent().html).toContain('10 minutes');
+      expect(sent().subject).not.toMatch(/\d/);
+    });
+
+    it('a refused send reaches the caller, without the code', async () => {
+      mockSend.mockResolvedValue({ data: null, error: { message: 'refused' } });
+      const err = await sendCode({ to: 'founder@example.test', code: '048213' }).catch((e) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect(JSON.stringify([err.message, err.stack, { ...err }])).not.toContain('048213');
+    });
+  });
+
+  it('an address with an account is told so, with a way to sign in and no code', async () => {
+    await sendAccountExists({ to: 'teacher@example.test' });
+    expect(sent()).toMatchObject({ to: 'teacher@example.test', from: expect.stringMatching(/<verify@/) });
+    expect(sent().html).toContain('https://schoolmule.test/login');
+    expect(sent().html).toContain('https://schoolmule.test/forgot-password');
+    expect(sent().html).not.toMatch(/>\s*\d{6}\s*</);
+  });
+
+  describe('welcome', () => {
+    it('to a founder who used a code: what to do next, and a link to choose a password', async () => {
+      db.query.mockResolvedValueOnce({ rows: [{ token: 'one-time-token' }] });
+      await sendWelcome({ user: founder, school });
+      const { to, subject, html } = sent();
+      expect(to).toBe('founder@example.test');
+      expect(subject).toBe('Maple Grove Academy is ready');
+      expect(html).toContain('https://schoolmule.test/get-started');
+      expect(html).toContain('https://schoolmule.test/reset-password?token=one-time-token"');
+      expect(html).toContain('https://schoolmule.test/signup/maplegrove');
+      for (const step of ['Add your students', 'Invite your staff', 'Share your sign-up page']) expect(html).toContain(step);
+      expect(html.toLowerCase()).not.toContain('invited');
+    });
+
+    it('to a founder who used Google: no password link', async () => {
+      await sendWelcome({ user: { ...founder, google_sub: 'g-1' }, school });
+      expect(db.query).not.toHaveBeenCalled();
+      expect(sent().html).not.toContain('reset-password');
+      expect(sent().html).toContain('Continue with Google');
+    });
+
+    it('prints a name as text, whatever is in it', async () => {
+      await sendWelcome({ user: { ...founder, google_sub: 'g-1', first_name: '<b>Test' }, school: { ...school, name: '<img src=x> Academy' } });
+      expect(sent().html).not.toContain('<img src=x>');
+      expect(sent().html).not.toContain('<b>Test');
+    });
+
+    it('never throws', async () => {
+      mockSend.mockRejectedValue(new Error('mail is down'));
+      db.query.mockRejectedValueOnce(new Error('database is down'));
+      await expect(sendWelcome({ user: founder, school })).resolves.toBe(false);
+      await expect(sendWelcome({ user: { ...founder, google_sub: 'g-1' }, school })).resolves.toBe(false);
+    });
+  });
+
+  describe('the notice to the owner', () => {
+    const created = (n) => db.query.mockResolvedValueOnce({ rows: [{ n }] });
+
+    it('says who joined, by email and by push', async () => {
+      created(1);
+      await noticeOwner({ user: founder, school });
+      const { to, subject, html } = sent();
+      expect(to).toEqual(['owner@example.test']);
+      expect(subject).toBe('New school: Maple Grove Academy');
+      for (const fact of ['maplegrove', 'founder@example.test', '50 to 150', 'JK, SK, 1, 2']) expect(html).toContain(fact);
+      expect(ownerPush.refresh).toHaveBeenCalledWith(expect.any(Number), { force: true });
+      expect(ownerPush.send).toHaveBeenCalledWith(expect.objectContaining({ path: '/observe/schools', title: 'New school: Maple Grove Academy' }));
+    });
+
+    it('stops after 10 in an hour', async () => {
+      created(10);
+      await noticeOwner({ user: founder, school });
+      expect(mockSend).toHaveBeenCalledTimes(1);
+      created(11);
+      await noticeOwner({ user: founder, school });
+      expect(mockSend).toHaveBeenCalledTimes(1);
+      expect(ownerPush.send).toHaveBeenCalledTimes(1);
+    });
+
+    it('never throws, and a failed email does not stop the push', async () => {
+      created(1);
+      mockSend.mockRejectedValue(new Error('mail is down'));
+      await noticeOwner({ user: founder, school });
+      expect(ownerPush.send).toHaveBeenCalledTimes(1);
+      db.query.mockRejectedValueOnce(new Error('database is down'));
+      await expect(noticeOwner({ user: founder, school })).resolves.toBeUndefined();
+    });
+  });
+
+  it('no email uses an em dash', async () => {
+    db.query.mockResolvedValue({ rows: [{ token: 't', n: 1 }] });
+    await sendCode({ to: 'a@example.test', code: '048213' });
+    await sendAccountExists({ to: 'a@example.test' });
+    await sendWelcome({ user: founder, school });
+    await noticeOwner({ user: founder, school });
+    expect(mockSend).toHaveBeenCalledTimes(4);
+    for (const [payload] of mockSend.mock.calls) expect(payload.subject + payload.html).not.toContain('—');
+  });
+});
