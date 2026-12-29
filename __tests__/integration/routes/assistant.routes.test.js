@@ -445,6 +445,23 @@ describe('Muley: turns, tools and who it answers', () => {
       expect(await ask()).toEqual(NOT);
     });
 
+    it('points to Bring in your lists only where the tool is on', async () => {
+      const ask = async (token = {}) => {
+        const fake = script([[toolCall('find_feature', { query: 'import students from a spreadsheet', class: null }, 'find')], [text('Here.')]]);
+        const { of } = await turn({ message: 'how do I import our student list?' }, token);
+        const { results } = JSON.parse(fake.calls.at(-1).messages.at(-1).content);
+        return { offered: results.some((r) => r.title === 'Bring in your lists'), button: of('card')[0]?.card.href ?? null };
+      };
+      const was = process.env.LIST_IMPORT;
+      try {
+        delete process.env.LIST_IMPORT;
+        expect((await ask()).offered).toBe(false);
+        process.env.LIST_IMPORT = 'on';
+        expect(await ask()).toEqual({ offered: true, button: '/admin-panel/import' });
+        expect((await ask(TEACHER_A)).button).not.toBe('/admin-panel/import');
+      } finally { if (was === undefined) delete process.env.LIST_IMPORT; else process.env.LIST_IMPORT = was; }
+    });
+
     it('opens the class\'s own page from the guide, without telling the model the id', async () => {
       const fake = script([[toolCall('find_feature', { query: 'omit a student from the class average', class: 'c1' })], [text('Steps.')]]);
       const { of } = await turn({ message: 'how do I omit a student from class average?', pageContext: { classId } });

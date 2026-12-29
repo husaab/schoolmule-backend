@@ -15,6 +15,7 @@ const guide = require('../../guide/find');
 const db = require('../../../../config/database');
 const { visibleToFamilies } = require('../../../staffDirectory');
 const { isSetupOpen } = require('../../../schoolSetup/setup');
+const { listImportOn } = require('../../../listImport/rules');
 
 const STAFF = ['ADMIN', 'TEACHER'];
 const EVERYONE = ['ADMIN', 'TEACHER', 'PARENT'];
@@ -45,7 +46,7 @@ defineTool({
     const hits = guide
       .find(String(args.query).slice(0, 200), {
         parent,
-        without: hasSetup ? [] : ['get-started'],
+        without: [...(hasSetup ? [] : ['get-started']), ...(listImportOn() ? [] : ['list-import'])],
         canOpen: (entry) => guide.canOpen(entry, ctx.access),
       })
       .filter(({ entry }) => !(hideDirectory && entry.id === 'parent-staff'));
