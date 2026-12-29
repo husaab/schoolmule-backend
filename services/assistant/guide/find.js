@@ -118,9 +118,11 @@ const RARITY = { staff: rarityOf(AUDIENCES.staff), parent: rarityOf(AUDIENCES.pa
  * can that matches as many of their words: a teacher's "upload my signature
  * for report cards" is their own signature, not the principal's in School
  * Assets; "the principal signature" still finds School Assets.
+ *
+ * `without`: the ids of pages this school doesn't have.
  * @returns {Array<{entry: object, score: number, matched: number, of: number}>}
  */
-function find(query, { limit = 3, parent = false, canOpen: openable = null } = {}) {
+function find(query, { limit = 3, parent = false, canOpen: openable = null, without = [] } = {}) {
   const stems = [...new Set(wordsOf(query).map(stem))];
   const queryWords = stems.filter((word) => !VERBS.has(word));
   const verbs = stems.filter((word) => VERBS.has(word));
@@ -128,6 +130,7 @@ function find(query, { limit = 3, parent = false, canOpen: openable = null } = {
   const audience = parent ? 'parent' : 'staff';
   const possessive = POSSESSIVE.test(String(query || ''));
   const matches = AUDIENCES[audience]
+    .filter((entry) => !without.includes(entry.id))
     .map((entry) => ({ entry, ...score(entry, queryWords, RARITY[audience], verbs), of: queryWords.length }))
     .filter((hit) => hit.matched > 0);
   const closed = new Set(openable ? matches.filter((hit) => !openable(hit.entry)).map((hit) => hit.entry) : []);

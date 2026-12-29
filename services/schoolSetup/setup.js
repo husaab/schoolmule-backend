@@ -60,6 +60,12 @@ async function getSetup(school, userId) {
   };
 }
 
+/** Is the checklist open at this school? The part of schoolSetupOpen (sessionExtras) that is the school's. */
+async function isSetupOpen(school) {
+  const { rows: [row] } = await db.query(`SELECT ${SETUP_OPEN} AS open FROM schools s WHERE s.school_code::text = $1`, [school]);
+  return Boolean(row?.open);
+}
+
 /** The sign-up link was copied, or its QR code or poster taken. The first time is the one kept. */
 async function markShared(school) {
   const { rows: [row] } = await db.query(
@@ -79,4 +85,4 @@ async function setDismissed(school, dismissed) {
 /** GET /api/school-setup/signup-qr: { svg, url } of the school's sign-up page. */
 const signupQr = (school) => siteQr(signupPath(school));
 
-module.exports = { SETUP_OPEN, getSetup, markShared, setDismissed, signupQr };
+module.exports = { SETUP_OPEN, getSetup, isSetupOpen, markShared, setDismissed, signupQr };

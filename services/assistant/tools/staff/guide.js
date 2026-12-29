@@ -14,6 +14,7 @@ const { ToolError } = require('../../errors');
 const guide = require('../../guide/find');
 const db = require('../../../../config/database');
 const { visibleToFamilies } = require('../../../staffDirectory');
+const { isSetupOpen } = require('../../../schoolSetup/setup');
 
 const STAFF = ['ADMIN', 'TEACHER'];
 const EVERYONE = ['ADMIN', 'TEACHER', 'PARENT'];
@@ -39,9 +40,12 @@ defineTool({
     const parent = Boolean(ctx.access && ctx.access.view === 'PARENT');
     // A school that keeps its staff directory for staff: never point a parent at it.
     const hideDirectory = parent && ctx.user && !(await visibleToFamilies(db, ctx.user.school).catch(() => true));
+    // Get started is a page only a new school's full admins have, until they hide it.
+    const hasSetup = Boolean(ctx.access && ctx.access.isFullAdmin && ctx.user) && (await isSetupOpen(ctx.user.school).catch(() => false));
     const hits = guide
       .find(String(args.query).slice(0, 200), {
         parent,
+        without: hasSetup ? [] : ['get-started'],
         canOpen: (entry) => guide.canOpen(entry, ctx.access),
       })
       .filter(({ entry }) => !(hideDirectory && entry.id === 'parent-staff'));
