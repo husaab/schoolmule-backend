@@ -24,7 +24,7 @@ const outbox = require('../../../services/email/outbox');
 const notifier = require('../../../services/messageNotifier');
 const classroom = require('../../../services/classroom/classroomNotifier');
 const { setSchoolStatus } = require('../../../services/schools/schools');
-const { heldSchools, noteSent } = require('../../../services/email/sendingGate');
+const { heldSchools, noteSent, forgetNotices } = require('../../../services/email/sendingGate');
 
 const OWNER = 'owner@example.test';
 const FOUNDER = 'ALHAADIACADEMY'; // made by SchoolMule's owner, like every school before sign-up opened
@@ -64,9 +64,14 @@ describe('the email queues and the sending gate', () => {
   beforeEach(async () => {
     KEYS.forEach((k) => delete process.env[k]);
     process.env.PLATFORM_OWNER_EMAILS = OWNER;
-    mockSend.mockReset().mockResolvedValue({ data: { id: 'sent' }, error: null });
+    ownerMail.length = 0;
+    mockSend.mockReset().mockImplementation(async (m) => {
+      if ([].concat(m.to).includes(OWNER)) ownerMail.push(m);
+      return { data: { id: 'sent' }, error: null };
+    });
     classroom.resetScheduleState();
     outbox.resetOutboxState();
+    forgetNotices();
     await pool.query(
       `INSERT INTO schools (school_code, name, origin, trial_ends_at) VALUES ($1, 'Maple Grove Academy', 'self_serve', NOW() + interval '20 days')`, [TRIAL]);
     await addSchool(FOUNDER);
@@ -121,7 +126,13 @@ describe('the email queues and the sending gate', () => {
     },
   };
 
-  const toOwner = () => mockSend.mock.calls.map(([m]) => m).filter((m) => [].concat(m.to).includes(OWNER));
+  // The drains don't wait for the owner's notice, so its email is collected apart from theirs.
+  const ownerMail = [];
+  const toOwner = async (n) => {
+    for (let i = 0; i < 40 && ownerMail.length < n; i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+    if (!n) await new Promise((resolve) => setTimeout(resolve, 300));
+    return ownerMail.map((m) => m.subject);
+  };
   /** The queued emails that went out since the last look, as the titles they were about. */
   const sent = (titles) => {
     const mails = mockSend.mock.calls.map(([m]) => m).filter((m) => ![].concat(m.to).includes(OWNER));
@@ -157,7 +168,7 @@ describe('the email queues and the sending gate', () => {
       const titles = ['Trial one', 'Trial two', 'Trial three', 'Founder one', 'Founder two', 'Founder three'];
       for (const title of titles) await add(title.startsWith('Trial') ? TRIAL : FOUNDER, title);
       await drain();
-      expect(toOwner().map((m) => m.subject)).toEqual(["Maple Grove Academy reached today's email limit"]);
+      expect(await toOwner(1)).toEqual(["Maple Grove Academy reached today's email limit"]);
       const first = sent(titles);
       expect(first.filter((t) => t.startsWith('Founder'))).toEqual(['Founder one', 'Founder three', 'Founder two']);
       expect(first.filter((t) => t.startsWith('Trial'))).toHaveLength(2);
@@ -165,12 +176,13 @@ describe('the email queues and the sending gate', () => {
       expect(await counted()).toEqual([{ school: TRIAL, sent: 2 }]);
 
       await drain();
-      expect(mockSend).not.toHaveBeenCalled(); // still waiting, and no second notice
+      expect(sent(titles)).toEqual([]); // still waiting
 
       await pool.query('UPDATE school_email_daily SET day = day - 1');
       await drain();
       expect(sent(titles)).toHaveLength(1);
       expect(await waiting(table, TRIAL)).toEqual([]);
+      expect(await toOwner(0)).toHaveLength(1); // told once
     });
 
     it('sends everything when the gate cannot be read', async () => {
@@ -259,15 +271,31 @@ describe('the email queues and the sending gate', () => {
     expect(await waiting('email_outbox', TRIAL)).toEqual([UNTOUCHED]);
   });
 
-  it("a notice dropped for the hour's limit goes out later the same day", async () => {
-    process.env.SELF_SERVE_DAILY_EMAIL_CAP = '1';
+  it("a notice past the hour's limit is dropped, not tried again before every email", async () => {
+    process.env.SELF_SERVE_DAILY_EMAIL_CAP = '0';
     await pool.query("INSERT INTO owner_notices (kind, day) SELECT 'school:TEST' || n, CURRENT_DATE FROM generate_series(1, 10) n");
-    await noteSent(db, TRIAL);
+    const query = jest.spyOn(db, 'query');
+    for (let i = 0; i < 5; i += 1) await heldSchools(db);
+    expect(await toOwner(0)).toEqual([]);
+    expect(query.mock.calls.filter(([sql]) => sql.includes('INSERT INTO owner_notices'))).toHaveLength(1);
+  });
+
+  it('tells the owner once even when two servers find out together, or this one restarts', async () => {
+    process.env.SELF_SERVE_DAILY_EMAIL_CAP = '0';
     await heldSchools(db);
-    expect(toOwner()).toHaveLength(0);
-    await pool.query("UPDATE owner_notices SET sent_at = NOW() - interval '2 hours'");
+    forgetNotices();
     await heldSchools(db);
-    await heldSchools(db);
-    expect(toOwner()).toHaveLength(1);
+    expect(await toOwner(1)).toHaveLength(1);
+    expect(await toOwner(0)).toHaveLength(1);
+  });
+
+  it("another school's email does not wait for a slow notice", async () => {
+    process.env.SELF_SERVE_DAILY_EMAIL_CAP = '0';
+    mockSend.mockImplementation(({ to }) => ([].concat(to).includes(OWNER) ? new Promise(() => {}) : Promise.resolve({ data: { id: 'sent' }, error: null })));
+    await QUEUES.email_outbox.add(FOUNDER, 'Founder one');
+    const began = Date.now();
+    await QUEUES.email_outbox.drain();
+    expect(Date.now() - began).toBeLessThan(3000);
+    expect(sent(['Founder one'])).toEqual(['Founder one']);
   });
 });

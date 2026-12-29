@@ -3,8 +3,7 @@
 // Tells SchoolMule's owner, by email and push, that a trial school reached its
 // daily email cap: once a Toronto day for each school. It shares owner_notices
 // (and its limit on notices an hour) with the news about sign-ups in
-// services/schoolSignup/emails.js, whose claim this repeats: news refused for
-// the hour isn't marked, so it can still go out later that day.
+// services/schoolSignup/emails.js, whose claim this repeats.
 
 const db = require('../../config/database');
 const logger = require('../../logger');
@@ -12,14 +11,8 @@ const { getResend, sendSafely } = require('../../utils/emailUtils');
 const { platformSender } = require('./senderIdentity');
 const notifier = require('../observe/alerts/notifier');
 const ownerPush = require('../observe/alerts/ownerPush');
-const { withTimeout } = require('../observe/alerts/withTimeout');
 const { SCHOOLMULE_BRAND, renderEmail, paragraph, finePrint, button, facts, escapeHtml } = require('../../templates/emailLayout');
 const { MAX_OWNER_NOTICES_PER_HOUR, dailyEmailCap } = require('../schoolSignup/rules');
-
-// owner_notices.kind is this followed by the school's code.
-const KIND = 'email-cap:';
-// The queues wait for this, and other schools' emails are in them.
-const TIMEOUT_MS = 15 * 1000;
 
 const claimNotice = `
   INSERT INTO owner_notices (kind, day)
@@ -35,7 +28,7 @@ const selectSchool = `
 `;
 
 async function tellOwner(school) {
-  const { rows } = await db.query(claimNotice, [`${KIND}${school}`, MAX_OWNER_NOTICES_PER_HOUR]);
+  const { rows } = await db.query(claimNotice, [`email-cap:${school}`, MAX_OWNER_NOTICES_PER_HOUR]);
   if (!rows.length) return;
   const { rows: [{ name, founder_email: founder }] } = await db.query(selectSchool, [school]);
   const title = `${name} reached today's email limit`;
@@ -68,13 +61,13 @@ async function tellOwner(school) {
   await ownerPush.send({ title, body: now, path: '/observe/schools', kind: 'school_email_cap' });
 }
 
-/** A school is at its daily email cap. Never throws, and never takes longer than TIMEOUT_MS. */
+/** A school is at its daily email cap. Never throws. */
 async function noticeEmailCap(school) {
   try {
-    await withTimeout(tellOwner(school), TIMEOUT_MS, 'Email limit notice');
+    await tellOwner(school);
   } catch (err) {
     logger.error({ err, school }, 'Email limit notice to the owner failed');
   }
 }
 
-module.exports = { noticeEmailCap, KIND };
+module.exports = { noticeEmailCap };

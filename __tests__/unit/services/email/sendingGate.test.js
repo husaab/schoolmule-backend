@@ -3,26 +3,44 @@
 jest.mock('../../../../logger', () => ({ error: jest.fn(), info: jest.fn(), warn: jest.fn() }));
 jest.mock('../../../../services/email/capNotice', () => ({ noticeEmailCap: jest.fn().mockResolvedValue(undefined) }));
 
-const { heldSchools, noteSent } = require('../../../../services/email/sendingGate');
+let mockToday = '2026-12-29';
+jest.mock('../../../../services/schools/defaults', () => ({
+  ...jest.requireActual('../../../../services/schools/defaults'), torontoDay: () => mockToday,
+}));
+
+const { heldSchools, noteSent, forgetNotices } = require('../../../../services/email/sendingGate');
 const { noticeEmailCap } = require('../../../../services/email/capNotice');
 
 const clientWith = (rows) => ({ query: jest.fn().mockResolvedValue({ rows }) });
-const row = (school, fields = {}) => ({ school, capped: false, told: false, ...fields });
+const row = (school, capped = false) => ({ school, capped });
 
 describe('heldSchools', () => {
   const cap = process.env.SELF_SERVE_DAILY_EMAIL_CAP;
-  afterEach(() => { if (cap === undefined) delete process.env.SELF_SERVE_DAILY_EMAIL_CAP; else process.env.SELF_SERVE_DAILY_EMAIL_CAP = cap; });
+  beforeEach(() => forgetNotices());
+  afterEach(() => { mockToday = '2026-12-29'; if (cap === undefined) delete process.env.SELF_SERVE_DAILY_EMAIL_CAP; else process.env.SELF_SERVE_DAILY_EMAIL_CAP = cap; });
 
   it('names the schools that wait, against the cap as it is set now', async () => {
     process.env.SELF_SERVE_DAILY_EMAIL_CAP = '7';
-    const client = clientWith([row('BIRCHHILL'), row('MAPLEGROVE', { capped: true, told: true })]);
+    const client = clientWith([row('BIRCHHILL'), row('MAPLEGROVE', true)]);
     expect(await heldSchools(client)).toEqual(['BIRCHHILL', 'MAPLEGROVE']);
     expect(client.query.mock.calls[0][1]).toEqual([7]);
   });
 
-  it('tells the owner about a school at its cap, once: never again after it was told, and never for a suspension', async () => {
-    await heldSchools(clientWith([row('BIRCHHILL'), row('MAPLEGROVE', { capped: true }), row('OAKRIDGE', { capped: true, told: true })]));
+  it('tells the owner about each school at its cap, tried once a Toronto day, and never about a suspension', async () => {
+    const client = clientWith([row('BIRCHHILL'), row('MAPLEGROVE', true)]);
+    await heldSchools(client);
+    await heldSchools(client);
     expect(noticeEmailCap.mock.calls).toEqual([['MAPLEGROVE']]);
+    await heldSchools(clientWith([row('MAPLEGROVE', true), row('OAKRIDGE', true)]));
+    expect(noticeEmailCap.mock.calls).toEqual([['MAPLEGROVE'], ['OAKRIDGE']]);
+    mockToday = '2026-12-30';
+    await heldSchools(client);
+    expect(noticeEmailCap).toHaveBeenCalledTimes(3);
+  });
+
+  it("never waits for the notice: other schools' emails are behind it", async () => {
+    noticeEmailCap.mockReturnValueOnce(new Promise(() => {}));
+    expect(await heldSchools(clientWith([row('MAPLEGROVE', true)]))).toEqual(['MAPLEGROVE']);
   });
 
   it('holds nobody when it cannot tell', async () => {
