@@ -1,6 +1,13 @@
 // Independent candidate checker: re-derives every constraint from the RAW
 // solver input using plain interval arithmetic (no bitsets, nothing shared
 // with the search). Used as the test oracle and as a final safety net.
+//
+// Combined lessons (a course with classGroupIds) occupy every listed group
+// for every per-group check. Split lessons (courses sharing a parallelGroup)
+// may share their group's time with each other, and only with each other;
+// each still checks its own teacher and room.
+
+const { checkRules, sessionGroupIds, parallelTag } = require('./rules');
 
 function overlaps(a, b) {
   return a.day === b.day && a.startMin < b.endMin && b.startMin < a.endMin;
@@ -177,6 +184,7 @@ function validateCandidate(rawInput, candidate) {
   const courseById = new Map(rawInput.courses.map((c) => [c.courseId, c]));
   const teacherById = new Map(rawInput.teachers.map((t) => [t.teacherId, t]));
   const daysByIso = new Map(rawInput.days.map((d) => [d.day, d]));
+  const groupsOf = (s) => sessionGroupIds(courseById.get(s.courseId), s);
 
   // Pairwise resource conflicts.
   for (let i = 0; i < sessions.length; i++) {
@@ -200,7 +208,18 @@ function validateCandidate(rawInput, candidate) {
           )
         );
       }
-      if (a.classGroupId === b.classGroupId) {
+      const groupsA = groupsOf(a);
+      const groupsB = groupsOf(b);
+      const shared = groupsA.find((g) => groupsB.includes(g));
+      if (shared === undefined || splitPartners(courseById, a, b)) continue;
+      if (groupsA.length > 1 || groupsB.length > 1) {
+        violations.push(
+          violation(
+            'COMBINED_GROUP_OVERLAP',
+            `Class group ${shared} is double-booked on day ${a.day}: combined lesson "${groupsA.length > 1 ? a.courseName : b.courseName}" overlaps "${groupsA.length > 1 ? b.courseName : a.courseName}".`
+          )
+        );
+      } else {
         violations.push(
           violation(
             'CLASS_OVERLAP',
@@ -246,9 +265,10 @@ function validateCandidate(rawInput, candidate) {
       );
     }
 
+    const sessionGroups = sessionGroupIds(course, s);
     for (const block of rawInput.fixedBlocks || []) {
       const groupIds = Array.isArray(block.classGroupIds) ? block.classGroupIds : [];
-      const applies = groupIds.length === 0 || groupIds.includes(s.classGroupId);
+      const applies = groupIds.length === 0 || groupIds.some((g) => sessionGroups.includes(g));
       if (applies && overlaps(s, { day: block.day, startMin: block.startMin, endMin: block.endMin })) {
         violations.push(
           violation(
@@ -382,7 +402,7 @@ function validateCandidate(rawInput, candidate) {
       for (const dayDef of rawInput.days) {
         const inWindow = sessions.filter(
           (s) =>
-            s.classGroupId === rule.classGroupId &&
+            groupsOf(s).includes(rule.classGroupId) &&
             s.day === dayDef.day &&
             s.startMin < rule.endMin &&
             rule.startMin < s.endMin
@@ -478,7 +498,70 @@ function validateCandidate(rawInput, candidate) {
     }
   }
 
+  violations.push(...parallelViolations(rawInput, sessions));
+  violations.push(...checkRules(rawInput, sessions).violations);
+
   return violations;
 }
 
-module.exports = { validateCandidate, spareCapViolations, repeatDayViolations };
+// Two sessions of different courses in one parallelGroup, at the same day and
+// start: a split lesson, which may share its group's time.
+function splitPartners(courseById, a, b) {
+  const tag = parallelTag(courseById.get(a.courseId));
+  return (
+    tag !== null &&
+    a.courseId !== b.courseId &&
+    tag === parallelTag(courseById.get(b.courseId)) &&
+    a.day === b.day &&
+    a.startMin === b.startMin
+  );
+}
+
+// Split lessons run together: for each parallelGroup, the k-th session
+// (by sessionIndex) of every member must share its day and start.
+function parallelViolations(rawInput, sessions) {
+  const out = [];
+  const members = new Map();
+  for (const course of rawInput.courses || []) {
+    const tag = parallelTag(course);
+    if (tag === null) continue;
+    if (!members.has(tag)) members.set(tag, []);
+    members.get(tag).push(course);
+  }
+  for (const [tag, courses] of members) {
+    if (courses.length < 2) continue;
+    const most = Math.max(...courses.map((c) => (Number.isInteger(c.sessionsPerWeek) ? c.sessionsPerWeek : 0)));
+    for (let k = 0; k < most; k++) {
+      const placed = courses
+        .map((c) => ({ c, s: sessions.find((s) => s.courseId === c.courseId && s.sessionIndex === k) }))
+        .filter((x) => x.s);
+      if (placed.length < 2) continue;
+      const first = placed[0];
+      const off = placed.find((x) => x.s.day !== first.s.day || x.s.startMin !== first.s.startMin);
+      if (off) {
+        out.push(
+          violation(
+            'PARALLEL_MISMATCH',
+            `Split lessons "${tag}" don't line up: session ${k + 1} of "${first.c.name}" is on day ${first.s.day} at minute ${first.s.startMin}, but "${off.c.name}" is on day ${off.s.day} at minute ${off.s.startMin}.`
+          )
+        );
+      }
+    }
+  }
+  return out;
+}
+
+// Runs every candidate through validateCandidate. -> { kept: candidates with
+// zero violations, dropped: [{ candidateIndex, codes }] } (codes sorted, unique).
+function screenCandidates(rawInput, candidates) {
+  const kept = [];
+  const dropped = [];
+  for (const candidate of candidates || []) {
+    const found = validateCandidate(rawInput, candidate);
+    if (found.length === 0) kept.push(candidate);
+    else dropped.push({ candidateIndex: candidate.candidateIndex, codes: [...new Set(found.map((v) => v.code))].sort() });
+  }
+  return { kept, dropped };
+}
+
+module.exports = { validateCandidate, spareCapViolations, repeatDayViolations, screenCandidates };

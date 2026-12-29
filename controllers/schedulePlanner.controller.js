@@ -6,7 +6,8 @@ const db = require('../config/database');
 const q = require('../queries/schedulePlanner.queries');
 const calendarQ = require('../queries/schoolCalendar.queries');
 const logger = require('../logger');
-const { runSolverInWorker } = require('../services/scheduleSolver/run');
+const { runSolverInWorker, BUSY_MESSAGE } = require('../services/scheduleSolver/run');
+const { screenCandidates } = require('../services/scheduleSolver/validator');
 const { sendScheduleExport } = require('../services/scheduleExport');
 const { DAY_LABELS } = require('../templates/scheduleTemplate');
 const { publishScheduleTx, PublishError } = require('../services/schedulePlanner/publishTx');
@@ -864,6 +865,35 @@ async function assembleSolverInput(school, body = {}, yearId = null) {
   };
 }
 
+const ORACLE_MISMATCH_MESSAGE =
+  "The scheduler's answer didn't pass our checks, so it isn't shown. Try again, and tell us if it happens again.";
+
+// Every CP-SAT candidate must pass the validator. Candidates that don't are
+// dropped and logged; if none is left, the request fails with 422.
+function sendCheckedServiceAnswer(res, input, result) {
+  const { kept, dropped } = screenCandidates(input, result.candidates);
+  if (dropped.length === 0) return ok(res, { candidates: result.candidates, meta: result.meta });
+
+  const codes = [...new Set(dropped.flatMap((d) => d.codes))].sort();
+  logger.error(
+    { code: 'SOLVER_ORACLE_MISMATCH', codes, dropped, kept: kept.length },
+    'CP-SAT candidates failed the validator and were dropped'
+  );
+  if (kept.length === 0) {
+    return res.status(422).json({
+      status: 'failed',
+      message: ORACLE_MISMATCH_MESSAGE,
+      data: {
+        phase: 'internal',
+        diagnostics: [{ code: 'SOLVER_ORACLE_MISMATCH', message: ORACLE_MISMATCH_MESSAGE, details: { codes } }],
+        partial: null,
+        meta: result.meta,
+      },
+    });
+  }
+  return ok(res, { candidates: kept, meta: { ...result.meta, returned: kept.length } });
+}
+
 const generateSchedule = async (req, res) => {
   try {
     const body = req.body || {};
@@ -889,6 +919,13 @@ const generateSchedule = async (req, res) => {
     }
 
     const result = await runSolverInWorker(input);
+    if (result.phase === 'busy') {
+      res.set('Retry-After', '60');
+      return fail(res, 503, BUSY_MESSAGE);
+    }
+    if (result.ok && result.engine === 'cpsat') {
+      return sendCheckedServiceAnswer(res, input, result);
+    }
     if (result.ok) {
       return ok(res, { candidates: result.candidates, meta: result.meta });
     }
