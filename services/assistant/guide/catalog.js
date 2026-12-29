@@ -86,6 +86,10 @@ const ENTRIES = [
   { id: 'form-submissions', title: 'Form Submissions', words: ['registrations', 'applications', 'responses', 'import students from a form'], path: '/admin-panel/forms/submissions', needs: ['forms'],
     steps: ['In the sidebar, open Forms and choose Submissions.'] },
 
+  // ── A school that made itself ───────────────────────────────
+  { id: 'get-started', title: 'Get started', words: ['setup checklist'], path: '/get-started', needs: FULL_ADMIN,
+    steps: ['In the sidebar, choose Get started: the checklist for setting up a new school.', 'Hide this page takes it out of the sidebar. To bring it back, open Admin Panel, choose School Settings, then Show the setup checklist again.'] },
+
   // ── Admin Panel: People ─────────────────────────────────────
   { id: 'users', title: 'Users', words: ['staff accounts', 'parent accounts', 'invite a teacher', 'add a user', 'archive a user'], path: '/admin-panel/users', needs: ['users'],
     steps: ['In the sidebar, open Admin Panel.', 'Under People, choose Users.'] },
@@ -95,7 +99,9 @@ const ENTRIES = [
     steps: ['In the sidebar, open Admin Panel.', 'Under People, choose Roles.'] },
   { id: 'student-accounts', title: 'Student accounts', words: ['student logins', 'student portal accounts', 'qr cards', 'student passwords', 'reset a student password'], path: '/admin-panel/student-accounts', needs: ['users'],
     steps: ['In the sidebar, open Admin Panel.', 'Under People, choose Student accounts.'] },
-  { id: 'approvals', title: 'User Approvals', words: ['pending sign-ups', 'approve a parent', 'approve a teacher', 'new accounts'], path: '/admin-panel/approvals', needs: ['users'],
+  { id: 'sign-up-page', title: 'Sign-up page', words: ['signup page', 'sign-up link', 'signup link', 'where parents sign up', 'sign-up poster', 'sign-up code'], path: '/admin-panel/sign-up-page', needs: ['users'],
+    steps: ['In the sidebar, open Admin Panel.', 'Under People, choose Sign-up page.', 'Copy the link, download the QR code, or print the poster. Whoever signs up there waits under User Approvals until you approve them.'] },
+  { id: 'approvals', title: 'User Approvals', words: ['pending sign-ups', 'pending signups', 'approve a parent', 'approve a teacher', 'new accounts'], path: '/admin-panel/approvals', needs: ['users'],
     steps: ['In the sidebar, open Admin Panel.', 'Under People, choose User Approvals.'] },
   { id: 'relations', title: 'Parent Relations', words: ['link a parent to a student', 'guardians', 'siblings', 'parent links'], path: '/admin-panel/relations', needs: ['users'],
     steps: ['In the sidebar, open Admin Panel.', 'Under People, choose Parent Relations.'] },
