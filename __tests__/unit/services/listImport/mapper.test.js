@@ -51,6 +51,15 @@ describe('the question', () => {
     expect(JSON.parse(user)).toMatchObject({ fileName: 'list [hidden].csv', sheetName: '[hidden]' });
   });
 
+  it('a person used as a heading, a tab or a file name is masked; an ordinary label is not', () => {
+    const rows = rowsOf('Subject|Grade|Amina Test|Yusuf Al-Sample|Ms. Example|Legal Guardian|Bus Route\nMath|4|A|B|C|x|y\nArt|4|B|B|C|x|y');
+    const asked = (fileName, sheetName) => JSON.parse(buildQuestion({ fileName, sheetName, rows }, describeSheet(rows, 1)).user);
+    expect(asked('a.xlsx', null).columns.map((c) => c.heading)).toEqual(['Subject', 'Grade', 'Aaaaa Aaaa', 'Aaaaa Aa-Aaaaaa', 'Aa. Aaaaaaa', 'Legal Guardian', 'Aaa Aaaaa']);
+    expect(asked('Amina Test.xlsx', 'Yusuf Sample')).toMatchObject({ fileName: 'Aaaaa Aaaa.xlsx', sheetName: 'Aaaaa Aaaaaa' });
+    expect(asked('Class List 2026-2027.xlsx', 'Student Information')).toMatchObject({ fileName: 'Class List 2026-2027.xlsx', sheetName: 'Student Information' });
+    expect(asked('our kids.csv', 'Sheet1')).toMatchObject({ fileName: 'our kids.csv', sheetName: 'Sheet1' });
+  });
+
   it('is bounded: an empty column is left out and only the first 60 are asked about', () => {
     const wide = { fileName: 'a.csv', sheetName: null, rows: [Array.from({ length: 90 }, (_, i) => `Name ${i}`), Array.from({ length: 90 }, () => 'x')] };
     expect(JSON.parse(buildQuestion(wide, describeSheet(wide.rows, 1)).user).columns).toHaveLength(60);

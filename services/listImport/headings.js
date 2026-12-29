@@ -89,6 +89,7 @@ function headingsOf(rows, headerRow) {
   });
 }
 
+/** The rows under the headings that hold something. */
 const dataRows = (rows, headerRow) => rows.slice(headerRow).filter((row) => row.length > 0);
 
 /** The columns that hold anything: [{ index, heading, type, filled, distinct, values?, shapes? }] (profile.js). */
@@ -110,4 +111,4 @@ function describeSheet(rows, headerRow = findHeadingRow(rows)) {
   return { headerRow, columns: columnsOf(rows, headerRow), rowCount: dataRows(rows, headerRow).length };
 }
 
-module.exports = { headingWords, readsLikeHeading, findHeadingRow, couldBeHeadingRow, headingsOf, describeSheet };
+module.exports = { headingWords, readsLikeHeading, findHeadingRow, couldBeHeadingRow, headingsOf, dataRows, describeSheet };

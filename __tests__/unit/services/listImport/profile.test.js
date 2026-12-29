@@ -154,6 +154,11 @@ describe('names', () => {
     [null, ['Amina Test', 'Yusuf Test', 'Sara Sample']],
     ['Class', ['4A - Ms. Haddad', '5B - Mr. Khalil']],
     ['Led by', ['Amina Haddad', 'Yusuf Khalil']],
+    ['Class', ['Amina Haddad', 'Yusuf Khalil']],
+    ['Group', ['Haddad, Amina', 'Khalil, Yusuf']],
+    ['Role', ['Amina Haddad']],
+    ['Phone', ['Haddad', 'Khalil']],
+    ['Email', ['Amina', 'Yusuf']],
   ])('a short list of people under "%s" is masked, once or repeated', (heading, people) => {
     for (const values of [people, repeated(60, people)]) {
       const json = JSON.stringify(profileColumn(heading, values));
@@ -174,6 +179,14 @@ describe('what is sensitive without being a contact detail', () => {
   });
 });
 
+it('a street address is never sent as typed, whatever its column is called', () => {
+  for (const heading of ['Room', 'Group', 'Pickup', 'Misc', null]) {
+    for (const v of ['12 Testman Street', '4-120 Sampleton Rd.', '9 rue Testman', '77 Fixture Cres']) {
+      expect(JSON.stringify(profileColumn(heading, repeated(30, [v])))).not.toMatch(/Testman|Sampleton|Fixture/);
+    }
+  }
+});
+
 describe('categories are sent as typed', () => {
   it('a column of 8 distinct subjects', () => {
     const subjects = ['Math', 'Science', 'English', 'French', 'Arabic', 'Art', 'Music', 'Physical Education'];
@@ -189,13 +202,13 @@ describe('categories are sent as typed', () => {
 
   it.each([
     ['Grade', ['Gr. 4', 'Grade Four', '4A', 'JK', 'Sr. K', '10']], ['Homeroom', ['4A', 'SK']], ['Student Grade', ['1', '2', '3']], ['Gender', ['M', 'F']], ['Sex', ['Boy', 'Girl']],
-    ['Role', ['Teacher', 'Vice Principal', 'Admin']], ['Position', ['Homeroom Teacher', 'Office']], ['Class', ['Owls', 'Bears']], ['Subject', ['Robotics', 'Qur’an']],
+    ['Role', ['Teacher', 'Vice Principal', 'Admin']], ['Position', ['Homeroom Teacher', 'Office']], ['Grade', ['Senior Kinder', 'Junior Class']], ['Subject', ['Social Skills', 'Language Support']], ['Class', ['Owls', 'Bears']], ['Subject', ['Robotics', 'Qur’an']],
   ])('%s', (heading, list) => {
     expect([...profileColumn(heading, repeated(30, list)).values].sort()).toEqual([...list].sort());
   });
 
   it('is off past 12 distinct values', () => {
-    const thirteen = Array.from({ length: 13 }, (_, i) => `Club ${String.fromCharCode(65 + i)}`);
+    const thirteen = Array.from({ length: 13 }, (_, i) => `club ${String.fromCharCode(97 + i)}`);
     expect(profileColumn('Subject', repeated(39, thirteen)).values).toBeUndefined();
     expect(profileColumn('Subject', repeated(36, thirteen.slice(0, 12))).values).toHaveLength(12);
   });

@@ -9,7 +9,7 @@
 
 const { FIELDS, fieldOf } = require('./fields');
 const { headingWords } = require('./headings');
-const { READERS } = require('./values');
+const { READERS, isGradeCode } = require('./values');
 
 const SURE = 0.9; // the heading says so
 const LIKELY = 0.6; // its place in the list says so
@@ -86,23 +86,29 @@ function studentFields(columns) {
     else if (says(/\bhealth ?card\b|\bohip\b/)) { own(); give(column, 'healthCardNumber', SURE); }
     else if (says(/\b(?:dob|birth ?date|birth ?day|birth|born|naissance)\b/)) { own(); give(column, 'dateOfBirth', SURE); }
     else if (says(/\bgender\b|\bsex\b|\bsexe\b/)) { own(); give(column, 'gender', SURE); }
-    else if (says(/\bmedical\b|\ballerg|\bhealth\b|\bmedication/)) { own(); give(column, 'medicalNotes', SURE); }
-    else if (says(/^(?:(?:home|street|mailing|residential|student) )?address\b|^adresse\b|^street\b|^city\b|^town\b|^province\b|^postal ?code\b|^ville\b/)) { own(); give(column, 'address', SURE); }
+    else if (says(/\bmedical\b|\ballerg|\bhealth\b|\bmed(?:ication)?s?\b|\bepi ?pen/)) { own(); give(column, 'medicalNotes', SURE); }
+    else if (says(/^(?:(?:home|street|mailing|residential|student) )?address\b|^adresse\b|^street\b|^city\b|^town\b|^province\b|^postal(?: ?code)?\b|^ville\b/)) { own(); give(column, 'address', SURE); }
     else if (says(/\b(?:student|child|pupil)\b.*\bemail\b/)) { own(); give(column, 'studentEmail', SURE); }
     else if (says(/\b(?:grade|gr|niveau|annee)\b/) || (says(/^(?:class|classe|level|year)$/) && isGrades(column))) { own(); give(column, 'grade', SURE); }
     else if (says(/\b(?:last|surname)\b.*\b(?:first|given)\b|\bfirst\b.*\blast\b/)) { own(); give(column, 'name', SURE); } // "Student (Last, First)"
-    else if (says(/\b(?:first|given|preferred) name\b|^first$|^prenoms?$/)) { own(); give(column, 'firstName', SURE); }
+    else if (says(/\b(?:first|given|preferred) name\b|^(?:first|given)$|^prenoms?$/)) { own(); give(column, 'firstName', SURE); }
     else if (says(/\b(?:last|family) name\b|\bsurname\b|^last$|^nom$/)) { own(); give(column, 'lastName', SURE); }
     else if (says(/^(?:students?|child|pupil|learner|kid)$|\b(?:student|child|pupil|learner|full|legal)\b.*\bname\b|^names?$|\bname of (?:the )?(?:student|child)\b/)) { own(); give(column, 'name', SURE); }
     // An email or phone that belongs to nobody in particular is left for the admin.
+  }
+  // No heading says "grade", but one column holds nothing else ("Going into": Gr 1, Gr 2).
+  if (!taken.has('grade') && taken.size) {
+    const free = columns.filter((c) => c.type === 'text' && c.values?.length > 1 && !out.some((o) => o.index === c.index));
+    const grades = free.filter((c) => c.values.every(isGradeCode));
+    if (grades.length === 1) give(grades[0], 'grade', LIKELY);
   }
   return out;
 }
 
 const STAFF_RULES = [
-  ['firstName', /\b(?:first|given|preferred) name\b|^first$|^prenoms?$/],
+  ['firstName', /\b(?:first|given|preferred) name\b|^(?:first|given)$|^prenoms?$/],
   ['lastName', /\b(?:last|family) name\b|\bsurname\b|^last$|^nom$/],
-  ['email', /\bemail\b|\bcourriel\b/],
+  ['email', /\be?mail\b|\bcourriel\b/],
   ['role', /\brole\b|\bposition\b|\bposte\b/],
   ['title', /\btitle\b/],
   ['fullName', /\bname\b|^(?:staff|teacher|employee)(?: member)?$/],
@@ -151,7 +157,7 @@ function suggestKind(columns, names = '') {
   const aboutStudents = [...students].some((f) => STUDENT_ONLY.test(f)) || /\b(?:student|child|pupil|learner)\b/.test(heading);
 
   if (classes.has('subject') && (classes.has('teacher') || classes.has('grade')) && !named) return 'classes';
-  const calledStaff = /\b(?:staff|teachers?|faculty|employees?|personnel)\b/;
+  const calledStaff = /\b(?:staff|teachers?|faculty|employees?|personnel|team)\b/;
   const aboutStaff = staff.has('role') || calledStaff.test(called) || /\b(?:staff|teacher|employee)\b/.test(heading);
   if (named && aboutStudents) return 'students';
   if (staff.has('email') && (staff.has('fullName') || staff.has('lastName')) && aboutStaff) return 'staff';

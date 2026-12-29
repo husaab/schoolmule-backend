@@ -43,6 +43,28 @@
         "either": { "1": ["healthCardNumber", null], "3": ["medicalNotes", null], "4": ["emergencyContact", "motherName", "motherPhone", null] },
         "rules": { "kind": "students", "mapping": { "0": "name", "2": "grade" } } }
     ],
+    "families.csv": [
+      { "sheet": null, "kind": "students", "headerRow": 1, "rowCount": 18,
+        "mapping": { "0": "firstName", "1": "lastName", "2": "grade", "3": "motherName", "4": "motherPhone", "5": "motherEmail", "6": "fatherName", "7": "fatherPhone", "8": "fatherEmail", "9": "address", "10": "address", "11": "address", "12": "medicalNotes", "13": "emergencyContact", "14": "emergencyContact" },
+        "gradeValues": { "KG2": "SK", "Gr 8": "8", "Grade 9": null },
+        "rules": { "kind": "students", "mapping": { "0": "firstName", "1": "lastName", "2": "grade", "3": "motherName", "4": "motherPhone", "5": "motherEmail", "6": "fatherName", "7": "fatherPhone", "8": "fatherEmail", "9": "address", "10": "address", "11": "address", "12": "medicalNotes" } } }
+    ],
+    "team-directory.csv": [
+      { "sheet": null, "kind": "staff", "headerRow": 2, "rowCount": 10,
+        "mapping": { "0": "lastName", "1": "firstName", "2": "email", "3": "role" },
+        "roleValues": { "Principal": "ADMIN", "Teacher": "TEACHER" },
+        "rules": { "kind": "staff", "mapping": { "0": "lastName", "1": "firstName", "2": "email" } } }
+    ],
+    "marks-term-1.csv": [
+      { "sheet": null, "kind": "unknown", "headerRow": 1, "rowCount": 20, "mapping": {},
+        "rules": { "kind": "students", "mapping": { "0": "name", "1": "grade" } } }
+    ],
+    "who-teaches.csv": [
+      { "sheet": null, "kind": "classes", "headerRow": 1, "rowCount": 20,
+        "mapping": { "0": "teacher", "1": "grade", "2": "subject" },
+        "gradeValues": { "3A": "3", "JK": "JK" },
+        "rules": { "kind": "unknown", "mapping": {} } }
+    ],
     "school-workbook.xlsx": [
       { "sheet": "Enrolment", "kind": "students", "headerRow": 4, "rowCount": 14,
         "mapping": { "0": "name", "1": "grade", "2": "dateOfBirth", "3": "healthCardNumber", "4": "motherName", "5": "motherPhone", "6": "motherEmail", "7": "fatherName", "8": "fatherPhone", "9": "fatherEmail", "10": "emergencyContact", "11": "emergencyContact" } },

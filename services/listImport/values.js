@@ -119,6 +119,9 @@ function isSubject(text) {
   return words.some((w) => SUBJECT_WORDS.has(w)) && words.every((w) => SUBJECT_WORDS.has(w) || SMALL_WORDS.has(w) || /^\d{1,2}[a-z]?$|^[a-f]$/.test(w));
 }
 
+/** Is any word of this one that grades, subjects and jobs are written with? */
+const hasListWord = (raw) => plain(raw).split(/[^a-z]+/).some((w) => SUBJECT_WORDS.has(w) || SMALL_WORDS.has(w)) || TEACHER_TITLE.test(plain(raw)) || /admin|office|principal|director|secretar/.test(plain(raw));
+
 /** "4A", "Grade 5", "JK Girls": a grade or a class code and nothing more ("Grade 4 Haddad" isn't). */
 function isGradeCode(raw) {
   const { grade, section, outside } = readGrade(raw);
@@ -130,4 +133,4 @@ function isKnownValue(raw) {
   return isGradeCode(raw) || Boolean(readGender(raw) || readRole(raw)) || PLAIN_ANSWERS.test(plain(raw)) || isSubject(raw);
 }
 
-module.exports = { ROLE_VALUES, READERS, ALLOWED, plain, readGrade, readGender, readRole, readPersonName, isGradeCode, isKnownValue };
+module.exports = { ROLE_VALUES, READERS, ALLOWED, plain, readGrade, readGender, readRole, readPersonName, isGradeCode, hasListWord, isKnownValue };

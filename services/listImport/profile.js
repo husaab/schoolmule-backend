@@ -24,7 +24,7 @@
 // under a heading that says nothing a value goes as typed only when it is a
 // word lists are made of, or repeats down the column and isn't shaped like a name.
 
-const { plain, isKnownValue, isGradeCode } = require('./values');
+const { plain, isKnownValue, isGradeCode, hasListWord } = require('./values');
 
 const MAX_CATEGORIES = 12;
 const MAX_SHAPES = 3;
@@ -117,12 +117,12 @@ function shapeOf(raw) {
 // ── What a heading says about its column ───
 
 const words = (list) => new Set(list.split(' '));
-const PERSONAL = /\b(?:medical|medications?|medicines?|allerg\w*|health|conditions?|diagnos\w*|iep|custody|concerns?|needs|accommodations?|notes?|comments?|remarks?|details?|descriptions?|reasons?|emergency|address\w*|adresse|street|rue|city|ville|town|postal|dob|born|birth\w*|naissance|age|passwords?|sin|oen|cards?)\b/;
+const PERSONAL = /\b(?:medical|medications?|medicines?|allerg\w*|health|conditions?|diagnos\w*|iep|custody|concerns?|needs|accommodations?|notes?|comments?|remarks?|details?|descriptions?|reasons?|emergency|address\w*|adresse|street|rue|city|ville|town|postal|dob|born|birth\w*|naissance|age|passwords?|sin|oen|cards?|phones?|telephone|tel|cell|mobile|emails?|mail|courriel)\b/;
 const PEOPLE = words('name names nom prenom surname student students child children pupil learner parent parents guardian guardians mother father mom dad mum mere pere family famille teacher teachers instructor educator enseignant enseignante staff employee faculty contact contacts principal homeroom advisor adviser coach supervisor sibling siblings brother sister relative by username login person people');
 const CATEGORY = words('grade grades gr level niveau annee class classe gender sex sexe role position job title subject subjects matiere course courses division department program programme section status term semester type group room block stream language');
 const NAMES_A_THING = words('name names nom title code'); // "Course name" is the course, "Student name" the student
 
-/** 'personal' (health, birth, address, remarks) | 'people' | 'category' | 'unknown' */
+/** 'personal' (health, birth, address, phone, email, remarks) | 'people' | 'category' | 'unknown' */
 function headingSays(heading) {
   if (!heading) return 'unknown';
   const text = plain(heading).replace(/['’]s\b/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -136,7 +136,11 @@ function headingSays(heading) {
 }
 
 const HONORIFIC = /(?:^|[^\p{L}])(?:mr|mrs|ms|miss|mme|mlle|m\.|dr|prof|sr|br|sister|brother|imam|sheikh|shaykh|ustadh\w*|ustaz\w*|father|rev)\.?\s+\p{L}/iu;
+const STREET = /^\d{1,5}(?:\s?-\s?\d{1,5})?[a-z]?,?\s.*\b(?:street|st|road|rd|avenue|ave|drive|dr|lane|ln|court|crt|ct|crescent|cres|boulevard|blvd|way|place|pl|terrace|trail|circle|parkway|highway|hwy)\b|^\d{1,5}[a-z]?,?\s(?:rue|chemin|avenue|boulevard)\b/i;
 const NAME_SHAPED = /^\p{Lu}[\p{L}'’.-]*,?(?:\s+\p{Lu}[\p{L}'’.-]*){1,3}$/u;
+
+/** "Amina Test", "Test, Amina", "Ms. Test": what a person's name looks like. */
+const looksLikeName = (text) => NAME_SHAPED.test(text) || HONORIFIC.test(text);
 
 /** The profile of one column, safe to send. `values` are its cells under the heading, blank ones included. */
 function profileColumn(heading, cells) {
@@ -164,9 +168,11 @@ function profileColumn(heading, cells) {
   const asTyped = ([text, n]) => {
     if (distinct > MAX_CATEGORIES || says === 'personal' || text.length > MAX_TYPED_CHARS) return false;
     if (isGradeCode(text)) return true; // also under "Homeroom", which may hold 4A as well as a teacher
-    if (says === 'people' || HONORIFIC.test(text)) return false;
-    if (says === 'category' || isKnownValue(text)) return true;
-    return Boolean(heading) && repeats && n > 1 && !NAME_SHAPED.test(text) && text.split(' ').length <= 4;
+    if (says === 'people' || HONORIFIC.test(text) || STREET.test(text)) return false;
+    if (isKnownValue(text)) return true;
+    // "Class" may hold a teacher's full name; "Social Skills" has a word of ours in it.
+    if (NAME_SHAPED.test(text) && !hasListWord(text)) return false;
+    return says === 'category' || (Boolean(heading) && repeats && n > 1 && text.split(' ').length <= 4);
   };
 
   const values = byCount.filter(asTyped).map(([text]) => text);
@@ -178,4 +184,4 @@ function profileColumn(heading, cells) {
   return examples.length ? { ...profile, shapes: examples } : profile;
 }
 
-module.exports = { MAX_CATEGORIES, flat, isPrivate, scrub, withoutSchoolYear, typeOf, shapeOf, headingSays, profileColumn };
+module.exports = { MAX_CATEGORIES, flat, isPrivate, scrub, withoutSchoolYear, typeOf, shapeOf, looksLikeName, profileColumn };

@@ -8,8 +8,8 @@
 // scripts/listImport/tryModel.js runs this file as it is.
 
 const { FIELDS, fieldOf } = require('./fields');
-const { describeSheet, couldBeHeadingRow } = require('./headings');
-const { flat, scrub } = require('./profile');
+const { describeSheet, couldBeHeadingRow, readsLikeHeading } = require('./headings');
+const { flat, scrub, shapeOf, looksLikeName } = require('./profile');
 const { suggestFields, suggestKind, fits } = require('./suggest');
 const { READERS, ALLOWED } = require('./values');
 
@@ -71,14 +71,25 @@ const SCHEMA = object({
   notes: { type: 'string' },
 });
 
+/**
+ * A heading, tab or file name as it is sent: as typed, unless it is a person's
+ * name (students across the top of a sheet, a tab for each child). "Father
+ * Name" is shaped like one too, but reads like a heading.
+ */
+function label(raw) {
+  const text = scrub(raw);
+  return !readsLikeHeading(text) && looksLikeName(text) ? shapeOf(text) : text;
+}
+const fileLabel = (name) => { const [, base, extension] = /^(.*?)(\.[a-z]+)?$/i.exec(scrub(name)); return `${label(base)}${extension || ''}`; };
+
 /** What the model is asked about one sheet: `user` is everything about the file that leaves the server. */
 function buildQuestion({ fileName, sheetName }, { headerRow, columns, rowCount }) {
   const asked = columns.filter((c) => c.filled).slice(0, MAX_ASKED_COLUMNS).map(({ index, heading, type, filled, distinct, values, shapes }) => ({
-    index, heading: heading === null ? null : scrub(heading), type, filled, distinct, ...(values ? { values } : {}), ...(shapes ? { shapes } : {}),
+    index, heading: heading === null ? null : label(heading), type, filled, distinct, ...(values ? { values } : {}), ...(shapes ? { shapes } : {}),
   }));
   return {
     system: SYSTEM,
-    user: JSON.stringify({ fileName: scrub(fileName), sheetName: sheetName ? scrub(sheetName) : null, headingRow: headerRow, rowCount, columns: asked }),
+    user: JSON.stringify({ fileName: fileLabel(fileName), sheetName: sheetName ? label(sheetName) : null, headingRow: headerRow, rowCount, columns: asked }),
     schema: SCHEMA,
   };
 }
@@ -95,7 +106,7 @@ function readAnswer(answer, rows, described) {
   if (!answer || typeof answer !== 'object' || !ANSWER_KINDS.includes(answer.kind)) return null;
   const { kind } = answer;
   let sheet = described;
-  if (answer.headerRow !== described.headerRow && couldBeHeadingRow(rows, answer.headerRow)) sheet = describeSheet(rows, answer.headerRow);
+  if (Number.isInteger(answer.headerRow) && answer.headerRow !== described.headerRow && couldBeHeadingRow(rows, answer.headerRow)) sheet = describeSheet(rows, answer.headerRow);
   if (kind === 'unknown') return { ...sheet, kind, mapping: {}, confidence: {}, suggested: {} };
 
   const byIndex = new Map(sheet.columns.map((c) => [c.index, c]));
