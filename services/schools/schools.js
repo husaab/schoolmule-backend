@@ -24,6 +24,7 @@ const {
 } = require('./schoolCode');
 const { defaultYear, defaultTerms } = require('./defaults');
 const { logoUrlsFor } = require('./brand');
+const nameCache = require('./nameCache');
 
 class SchoolError extends Error {
   constructor(status, code, message) {
@@ -239,6 +240,7 @@ async function createSchool({
     if (error.code === '23505' && !callerFailed) throw new SchoolError(409, 'CODE_TAKEN', `There's already a school with the code ${code}.`);
     throw error;
   }
+  nameCache.set(code, name);
   return getSchool(code);
 }
 
@@ -269,6 +271,7 @@ async function updateSchool(code, { name: rawName, showOnSignup } = {}) {
       await renumber(client);
     }
   });
+  if (name !== undefined) nameCache.set(code, name);
   return { before: toSchool(before), after: await getSchool(code) };
 }
 

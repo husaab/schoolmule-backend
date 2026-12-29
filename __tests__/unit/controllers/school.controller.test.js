@@ -266,7 +266,7 @@ describe('school sender settings', () => {
     const row = buildSchoolRow({ email_reply_to: ['a@x.ca', 'b@x.ca'] });
     mockQueryResponse([row]); // own-school lookup
     mockQueryResponse([row]);
-    const res = await authPut(`/api/schools/${row.school_id}`).send({ name: 'S', emailReplyTo: 'A@x.ca, b@x.ca,a@x.ca' });
+    const res = await authPut(`/api/schools/${row.school_id}`).send({ name: row.name, emailReplyTo: 'A@x.ca, b@x.ca,a@x.ca' });
     expect(res.status).toBe(200);
     const params = db.query.mock.calls.at(-1)[1];
     expect(params[7]).toEqual(['a@x.ca', 'b@x.ca']);
@@ -277,7 +277,7 @@ describe('school sender settings', () => {
     const row = buildSchoolRow();
     mockQueryResponse([row]); // own-school lookup
     mockQueryResponse([row]);
-    await authPut(`/api/schools/${row.school_id}`).send({ name: 'S' });
+    await authPut(`/api/schools/${row.school_id}`).send({ name: row.name });
     expect(db.query.mock.calls.at(-1)[1][7]).toBeNull();
   });
 
@@ -302,17 +302,17 @@ describe('school sender settings', () => {
     const row = buildSchoolRow();
     mockQueryResponse([row]); // own-school lookup
     mockQueryResponse([row]);
-    await authPut(`/api/schools/${row.school_id}`).send({ name: 'S', principalName: '  Principal Sample ', boardName: 'Private' });
+    await authPut(`/api/schools/${row.school_id}`).send({ name: row.name, principalName: '  Principal Sample ', boardName: 'Private' });
     expect(db.query.mock.calls.at(-1)[1].slice(8)).toEqual([row.school_id, 'Principal Sample', 'Private']);
 
     mockQueryResponse([row]);
     mockQueryResponse([row]);
-    await authPut(`/api/schools/${row.school_id}`).send({ name: 'S' });
+    await authPut(`/api/schools/${row.school_id}`).send({ name: row.name });
     expect(db.query.mock.calls.at(-1)[1].slice(9)).toEqual([null, null]);
 
     mockQueryResponse([row]);
     mockQueryResponse([row]);
-    await authPut(`/api/schools/${row.school_id}`).send({ name: 'S', principalName: null, boardName: '' });
+    await authPut(`/api/schools/${row.school_id}`).send({ name: row.name, principalName: null, boardName: '' });
     expect(db.query.mock.calls.at(-1)[1].slice(9)).toEqual(['', '']);
   });
 

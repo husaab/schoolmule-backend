@@ -7,6 +7,8 @@ const db = require('../../../config/database');
 const {
   SchoolError, createSchool, getSchool, deleteSchool, checkLinkName, setSchoolStatus,
 } = require('../../../services/schools/schools');
+const nameCache = require('../../../services/schools/nameCache');
+const { getSchoolName } = require('../../../utils/schoolUtils');
 const { LINK_NAME_RE } = require('../../../services/schools/schoolCode');
 
 const NOW = new Date('2026-12-29T15:00:00Z');
@@ -32,6 +34,7 @@ const failure = async (promise) => {
 describe('createSchool for a self-serve school', () => {
   let pool;
   beforeAll(() => { pool = getTestPool(); });
+  afterEach(() => nameCache.clear());
 
   const rowsFor = async (code) => {
     const count = async (sql) => (await pool.query(sql, [code])).rows[0].n;
@@ -61,6 +64,16 @@ describe('createSchool for a self-serve school', () => {
     const { rows: statuses } = await pool.query("SELECT key, is_default FROM registration_statuses WHERE school::text = 'MAPLEGROVE' ORDER BY sort_order");
     expect(statuses.map((s) => s.key)).toEqual(['new', 'reviewed', 'waitlist', 'archived']);
     expect(statuses.filter((s) => s.is_default)).toHaveLength(1);
+  });
+
+  it('answers with its real name in email from the moment it exists, and not before', async () => {
+    await selfServe({ inTransaction: async () => { throw new Error('stop'); } }).catch(() => {});
+    expect(nameCache.lookup('MAPLEGROVE')).toBeUndefined();
+    await selfServe();
+    expect(getSchoolName('MAPLEGROVE')).toBe('Maple Grove Academy');
+    nameCache.clear();
+    await nameCache.warm();
+    expect(getSchoolName('MAPLEGROVE')).toBe('Maple Grove Academy');
   });
 
   it('as Observe calls it: code from the name, listed, founder, no trial, statuses seeded', async () => {

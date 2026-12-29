@@ -10,6 +10,8 @@ const ownsSchool = (req, schoolCode) =>
   String(schoolCode) === String(req.user.school) || (!req.user.impersonator && isPlatformOwner(req.user.email));
 const { cleanEmailArray } = require('../utils/emailUtils');
 const { schoolSender, senderAddress } = require('../services/email/senderIdentity');
+const { cleanSchoolName, nameMentionsPlatform } = require('../services/schools/schoolCode');
+const nameCache = require('../services/schools/nameCache');
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -277,8 +279,19 @@ const updateSchool = async (req, res) => {
     if (found.length === 0 || !ownsSchool(req, found[0].school_code)) {
       return res.status(404).json({ status: 'failed', message: 'School not found' });
     }
+    // Checked only when it changes, so a school whose name is older than these
+    // rules can still save its other details. The platform owner names a school
+    // freely in Observe → Schools.
+    const renamed = name !== found[0].name;
+    const newName = renamed ? cleanSchoolName(name) : name;
+    if (!newName) {
+      return res.status(400).json({ status: 'failed', code: 'BAD_NAME', message: "Enter the school's name (2 to 120 characters)." });
+    }
+    if (renamed && nameMentionsPlatform(newName)) {
+      return res.status(400).json({ status: 'failed', code: 'BAD_NAME', message: "Use your school's own name." });
+    }
     const { rows } = await db.query(schoolQueries.updateSchool, [
-      name,
+      newName,
       address || null,
       phone || null,
       email || null,
@@ -299,6 +312,7 @@ const updateSchool = async (req, res) => {
     }
 
     const school = rows[0];
+    nameCache.set(school.school_code, school.name);
     return res.status(200).json({
       status: 'success',
       data: toSchoolPayload(school)

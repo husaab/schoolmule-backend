@@ -11,6 +11,8 @@ const sharp = require('sharp');
 const { getApp, authenticatedRequest } = require('../setup/integrationApp');
 const { getTestPool } = require('../setup/setupTestDB');
 const supabase = require('../../__mocks__/config/supabaseClient');
+const nameCache = require('../../../services/schools/nameCache');
+const { getSchoolName } = require('../../../utils/schoolUtils');
 
 const OWNER_ID = '550e8400-e29b-41d4-a716-446655440100';
 const ADMIN_ID = '550e8400-e29b-41d4-a716-446655440101';
@@ -141,6 +143,7 @@ describe('Integration: schools onboarding', () => {
       const hide = await as(owner, 'patch', '/api/observe/schools/SECONDTESTSCHOOL').send({ showOnSignup: false, name: 'Second Test Academy' });
       expect(hide.status).toBe(200);
       expect(hide.body.data).toMatchObject({ name: 'Second Test Academy', showOnSignup: false, position: null });
+      expect(getSchoolName('SECONDTESTSCHOOL')).toBe('Second Test Academy');
       expect(await order()).toEqual(['1:ALHAADIACADEMY', '2:TESTWOODISLAMICSCHOOL']);
 
       const { rows } = await pool.query(`SELECT action FROM audit_log WHERE school::text = 'SECONDTESTSCHOOL' ORDER BY ts`);
@@ -159,6 +162,46 @@ describe('Integration: schools onboarding', () => {
       expect(gone.status).toBe(200);
       expect((await pool.query(`SELECT 1 FROM schools WHERE school_code::text = 'TESTWOODISLAMICSCHOOL'`)).rows).toHaveLength(0);
       expect((await as(owner, 'delete', '/api/observe/schools/ALHAADIACADEMY')).status).toBe(409);
+    });
+  });
+
+  describe("a school's own admin renames it", () => {
+    let schoolId;
+    beforeEach(async () => {
+      ({ rows: [{ school_id: schoolId }] } = await pool.query("SELECT school_id FROM schools WHERE school_code = 'ALHAADIACADEMY'"));
+    });
+    afterEach(() => nameCache.clear());
+    const rename = (name) => as(schoolAdmin, 'put', `/api/schools/${schoolId}`).send({ name });
+    const stored = async () => (await pool.query('SELECT name FROM schools WHERE school_id = $1', [schoolId])).rows[0].name;
+
+    it('the new name is tidied, saved and in the next email at once', async () => {
+      const res = await rename('  Maple   Grove Academy ');
+      expect(res.status).toBe(200);
+      expect(res.body.data.name).toBe('Maple Grove Academy');
+      expect(await stored()).toBe('Maple Grove Academy');
+      expect(getSchoolName('ALHAADIACADEMY')).toBe('Maple Grove Academy');
+    });
+
+    it("refuses a name that is too long, too short, not text, or SchoolMule's", async () => {
+      const before = await stored();
+      for (const name of ['x'.repeat(300), 'x', '   ', 42, ['Maple Grove']]) {
+        const res = await rename(name);
+        expect(res.status).toBe(400);
+        expect(res.body).toMatchObject({ status: 'failed', code: 'BAD_NAME', message: "Enter the school's name (2 to 120 characters)." });
+      }
+      const res = await rename('SchoolMule Official');
+      expect(res.status).toBe(400);
+      expect(res.body).toMatchObject({ status: 'failed', code: 'BAD_NAME', message: "Use your school's own name." });
+      expect(await stored()).toBe(before);
+      expect(nameCache.lookup('ALHAADIACADEMY')).toBeUndefined();
+    });
+
+    it('a school whose name is older than these rules can still save its other details', async () => {
+      const old = `The  SchoolMule ${'x'.repeat(120)}`;
+      await pool.query('UPDATE schools SET name = $2 WHERE school_id = $1', [schoolId, old]);
+      const res = await as(schoolAdmin, 'put', `/api/schools/${schoolId}`).send({ name: old, phone: '555-0100' });
+      expect(res.status).toBe(200);
+      expect(res.body.data).toMatchObject({ name: old, phone: '555-0100' });
     });
   });
 

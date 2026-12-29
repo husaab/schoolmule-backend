@@ -287,6 +287,9 @@ if (require.main === module) {
       logger.info(`cross origin enabled for ${process.env.CROSS_ORIGIN_URL}`)
   });
 
+  // School names for the emails this process sends.
+  require("./services/schools/nameCache").start();
+
   // Drains the Google Sheets sync outbox. Deliberately started here rather
   // than at module load: every test suite requires this file, and a poller
   // started on import would leave timers running across the whole suite.
