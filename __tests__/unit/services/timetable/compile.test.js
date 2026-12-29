@@ -49,7 +49,9 @@ describe('compileSetup: the K-8 example', () => {
     expect(input.fixedBlocks.filter((b) => b.label === 'Dhuhr').map((b) => b.day)).toEqual([1, 2, 3, 4]);
   });
 
-  it('compiles avoid_after lunch to window never from 12:45 to 12:50 on Monday to Thursday', () => {
+  // Lunch (12:05 to 12:45) runs straight into Dhuhr (12:45 to 13:00), so the
+  // first lesson after lunch is at 13:00.
+  it('compiles avoid_after lunch to window never from 13:00 to 13:05 on Monday to Thursday, past Dhuhr', () => {
     const { input } = compiled(k8Setup());
     const r = ruleById(input, 'math-after-lunch');
     expect(r).toEqual({
@@ -60,7 +62,7 @@ describe('compileSetup: the K-8 example', () => {
       target: { courseIds: MATH_IDS },
       params: {
         mode: 'never',
-        windows: [1, 2, 3, 4].map((day) => ({ day, startMin: at(12, 45), endMin: at(12, 50) })),
+        windows: [1, 2, 3, 4].map((day) => ({ day, startMin: at(13), endMin: at(13, 5) })),
       },
     });
   });
@@ -229,6 +231,59 @@ describe('compileSetup: rules', () => {
       strength: 'must',
       target: { courseIds: ['math'], teacherIds: ['t1'], classGroupIds: ['g4'], roomIds: ['gym'] },
       params: { mode: 'never', windows: [{ day: 1, startMin: 725, endMin: 730 }, { day: 2, startMin: 725, endMin: 730 }] },
+    });
+  });
+
+  describe('avoid_after with breaks that touch', () => {
+    const afterLunch = (setup) => {
+      setup.rules = [base({ id: 'no-math-after-lunch', kind: 'avoid_after', target: { activityIds: ['math'] }, params: { breakId: 'lunch' } })];
+      return compiled(setup).input.rules[0].params.windows;
+    };
+    const withBreaks = (extra, lunchGroups) => {
+      const setup = mapleSetup();
+      for (const day of setup.days) {
+        if (lunchGroups) day.breaks.find((b) => b.id === 'lunch').groupIds = lunchGroups;
+        day.breaks.push(...extra.map((b) => ({ ...b })));
+      }
+      return setup;
+    };
+
+    it('skips a prayer break that starts as lunch ends', () => {
+      const setup = withBreaks([{ id: 'prayer', label: 'Prayer', startMin: 725, endMin: 740 }]);
+      expect(afterLunch(setup)).toEqual([{ day: 1, startMin: 740, endMin: 745 }, { day: 2, startMin: 740, endMin: 745 }]);
+    });
+
+    it('follows a chain of touching breaks to its end, in any order in the list', () => {
+      const setup = withBreaks([
+        { id: 'tidy', label: 'Tidy up', startMin: 740, endMin: 745 },
+        { id: 'prayer', label: 'Prayer', startMin: 725, endMin: 740 },
+      ]);
+      expect(afterLunch(setup)).toEqual([{ day: 1, startMin: 745, endMin: 750 }, { day: 2, startMin: 745, endMin: 750 }]);
+    });
+
+    it('stops at a gap: a break five minutes later is not part of lunch', () => {
+      const setup = withBreaks([{ id: 'prayer', label: 'Prayer', startMin: 730, endMin: 745 }]);
+      expect(afterLunch(setup)).toEqual([{ day: 1, startMin: 725, endMin: 730 }, { day: 2, startMin: 725, endMin: 730 }]);
+    });
+
+    it('does not chain a break for other classes onto a break for everyone', () => {
+      const setup = withBreaks([{ id: 'prayer', label: 'Prayer', startMin: 725, endMin: 740, groupIds: ['g5'] }]);
+      expect(afterLunch(setup)).toEqual([{ day: 1, startMin: 725, endMin: 730 }, { day: 2, startMin: 725, endMin: 730 }]);
+    });
+
+    it('chains a break for the same classes, and a break for everyone, onto a class lunch', () => {
+      const same = withBreaks([{ id: 'prayer', label: 'Prayer', startMin: 725, endMin: 740, groupIds: ['g4'] }], ['g4']);
+      expect(afterLunch(same)[0]).toEqual({ day: 1, startMin: 740, endMin: 745 });
+      const everyone = withBreaks([{ id: 'prayer', label: 'Prayer', startMin: 725, endMin: 740 }], ['g4']);
+      expect(afterLunch(everyone)[0]).toEqual({ day: 1, startMin: 740, endMin: 745 });
+      const other = withBreaks([{ id: 'prayer', label: 'Prayer', startMin: 725, endMin: 740, groupIds: ['g5'] }], ['g4']);
+      expect(afterLunch(other)[0]).toEqual({ day: 1, startMin: 725, endMin: 730 });
+    });
+
+    it('chains only on the days where the breaks touch', () => {
+      const setup = mapleSetup();
+      setup.days[0].breaks.push({ id: 'prayer', label: 'Prayer', startMin: 725, endMin: 740 });
+      expect(afterLunch(setup)).toEqual([{ day: 1, startMin: 740, endMin: 745 }, { day: 2, startMin: 725, endMin: 730 }]);
     });
   });
 

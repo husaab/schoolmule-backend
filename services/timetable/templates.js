@@ -3,9 +3,10 @@
 // The engine and the rule kinds are the same for all of them (design 6b).
 // GET /api/timetable/templates serves these; JSON drops defaultRules.
 //
-// Examples and blank-form defaults match the web's TEMPLATE_COPY
-// (schoolmule src/components/timetableGenerator/copy.ts), which these values
-// override once the web fetches them.
+// Labels (the card headings), examples and blank-form defaults match the
+// web's TEMPLATE_COPY (schoolmule src/components/timetableGenerator/copy.ts)
+// word for word, since these values override the web's once it fetches them.
+// `description` is the design's longer wording (6b), for the template picker.
 
 const { slugId, takenIds } = require('./names');
 
@@ -96,6 +97,7 @@ const TEMPLATES = {
     id: 'school',
     title: 'School timetable',
     labels: { groups: 'Classes', people: 'Teachers', activities: 'Subjects', places: 'Rooms', days: 'Days' },
+    description: 'Classes, teachers, subjects',
     one: { groups: 'class', people: 'teacher', activities: 'subject', places: 'room', days: 'day' },
     many: { groups: 'classes', people: 'teachers', activities: 'subjects', places: 'rooms', days: 'days' },
     lesson: { one: 'lesson', many: 'lessons' },
@@ -124,13 +126,8 @@ const TEMPLATES = {
   camp: {
     id: 'camp',
     title: 'Camp or program',
-    labels: {
-      groups: 'Groups or cabins',
-      people: 'Leaders or counsellors',
-      activities: 'Activities or stations',
-      places: 'Places',
-      days: 'Named days or dates',
-    },
+    labels: { groups: 'Groups', people: 'Leaders', activities: 'Activities', places: 'Places', days: 'Days' },
+    description: 'Groups or cabins, leaders or counsellors, activities or stations',
     one: { groups: 'group', people: 'leader', activities: 'activity', places: 'place', days: 'day' },
     many: { groups: 'groups', people: 'leaders', activities: 'activities', places: 'places', days: 'days' },
     lesson: { one: 'activity', many: 'activities' },
@@ -149,13 +146,8 @@ const TEMPLATES = {
   event: {
     id: 'event',
     title: 'Event or conference',
-    labels: {
-      groups: 'Tracks or audiences',
-      people: 'Speakers or hosts',
-      activities: 'Sessions or talks',
-      places: 'Rooms or stages',
-      days: 'Named days',
-    },
+    labels: { groups: 'Tracks', people: 'Speakers', activities: 'Sessions', places: 'Rooms', days: 'Days' },
+    description: 'Tracks or audiences, speakers or hosts, sessions or talks',
     one: { groups: 'track', people: 'speaker', activities: 'session', places: 'room', days: 'day' },
     many: { groups: 'tracks', people: 'speakers', activities: 'sessions', places: 'rooms', days: 'days' },
     lesson: { one: 'session', many: 'sessions' },
@@ -174,13 +166,8 @@ const TEMPLATES = {
   league: {
     id: 'league',
     title: 'League or tournament',
-    labels: {
-      groups: 'Teams',
-      people: 'Referees or officials',
-      activities: 'Games (two teams each)',
-      places: 'Fields, courts or rinks',
-      days: 'Dates',
-    },
+    labels: { groups: 'Teams', people: 'Officials', activities: 'Games', places: 'Fields', days: 'Dates' },
+    description: 'Teams, referees or officials, games (two teams each)',
     one: { groups: 'team', people: 'official', activities: 'game', places: 'field', days: 'date' },
     many: { groups: 'teams', people: 'officials', activities: 'games', places: 'fields', days: 'dates' },
     lesson: { one: 'game', many: 'games' },

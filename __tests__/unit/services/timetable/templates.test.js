@@ -6,18 +6,21 @@ const { takenIds } = require('../../../../services/timetable/names');
 const { k8Setup, mapleSetup, leagueSetup } = require('./setupFixtures');
 
 describe('TEMPLATES', () => {
-  it('has the school labels, and the other labels from the design', () => {
+  // The web shows these as card headings, so they match its TEMPLATE_COPY.labels word for word.
+  it('has the same short card headings as the web', () => {
     expect(TEMPLATE_ORDER).toEqual(['school', 'camp', 'event', 'league']);
     expect(TEMPLATES.school.labels).toEqual({ groups: 'Classes', people: 'Teachers', activities: 'Subjects', places: 'Rooms', days: 'Days' });
-    expect(TEMPLATES.camp.labels).toEqual({
-      groups: 'Groups or cabins', people: 'Leaders or counsellors', activities: 'Activities or stations', places: 'Places', days: 'Named days or dates',
-    });
-    expect(TEMPLATES.event.labels).toEqual({
-      groups: 'Tracks or audiences', people: 'Speakers or hosts', activities: 'Sessions or talks', places: 'Rooms or stages', days: 'Named days',
-    });
-    expect(TEMPLATES.league.labels).toEqual({
-      groups: 'Teams', people: 'Referees or officials', activities: 'Games (two teams each)', places: 'Fields, courts or rinks', days: 'Dates',
-    });
+    expect(TEMPLATES.camp.labels).toEqual({ groups: 'Groups', people: 'Leaders', activities: 'Activities', places: 'Places', days: 'Days' });
+    expect(TEMPLATES.event.labels).toEqual({ groups: 'Tracks', people: 'Speakers', activities: 'Sessions', places: 'Rooms', days: 'Days' });
+    expect(TEMPLATES.league.labels).toEqual({ groups: 'Teams', people: 'Officials', activities: 'Games', places: 'Fields', days: 'Dates' });
+  });
+
+  it("describes each template for the picker in the design's longer words", () => {
+    expect(TEMPLATES.school.description).toBe('Classes, teachers, subjects');
+    expect(TEMPLATES.camp.description).toBe('Groups or cabins, leaders or counsellors, activities or stations');
+    expect(TEMPLATES.event.description).toBe('Tracks or audiences, speakers or hosts, sessions or talks');
+    expect(TEMPLATES.league.description).toBe('Teams, referees or officials, games (two teams each)');
+    expect(JSON.parse(JSON.stringify(TEMPLATES)).camp.description).toBe(TEMPLATES.camp.description);
   });
 
   it('uses weekdays for a school and labelled days for the rest', () => {

@@ -22,8 +22,11 @@
 // ISO `day`. Lesson kinds use any mix of lists as filters. An empty target
 // means every lesson (all classGroupIds) for lesson kinds and everyone (all
 // teachers and groups) for availability, consecutive and load. Then:
-//   - avoid_after becomes window never [break end, break end + snap) on each
-//     day that has the break, keeping its target.
+//   - avoid_after becomes window never [end, end + snap) on each day that has
+//     the break, keeping its target. `end` is where the break ends, or where
+//     the breaks that touch it end ("right after lunch" with Dhuhr straight
+//     after lunch means after Dhuhr). Only a break for everyone, or for the
+//     same classes, carries the chain on.
 //   - a Must availability on people goes into those teachers' allowedDays
 //     and excludedWindows, so the pre-check and the explainer see it. Only
 //     its groups and places, if any, stay a solver rule.
@@ -97,6 +100,27 @@ function gaps(merged, span) {
   }
   if (cursor < span.endMin) out.push({ startMin: cursor, endMin: span.endMin });
   return out.filter((iv) => iv.endMin > iv.startMin);
+}
+
+// Where a break ends once the breaks that touch it are counted: lunch 12:05 to
+// 12:45 then Dhuhr 12:45 to 13:00 ends at 13:00. A break carries the chain on
+// when it is for everyone or for the same classes as the first break, and it
+// starts by the time the chain so far ends.
+function chainEnd(first, breaks) {
+  const groupsOf = (b) => unique(b.groupIds).sort().join('\n');
+  const own = groupsOf(first);
+  let end = first.endMin;
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const b of breaks) {
+      const joins = groupsOf(b) === '' || groupsOf(b) === own;
+      if (joins && b.startMin <= end && b.endMin > end) {
+        end = b.endMin;
+        grew = true;
+      }
+    }
+  }
+  return end;
 }
 
 function solverTarget(target) {
@@ -236,7 +260,9 @@ function compileSetup(setup, { budgetMs, candidateCount } = {}) {
         const windows = [];
         for (const o of open) {
           for (const b of o.day.breaks || []) {
-            if (b.id === params.breakId) windows.push({ day: o.iso, startMin: b.endMin, endMin: b.endMin + snap });
+            if (b.id !== params.breakId) continue;
+            const end = chainEnd(b, o.day.breaks);
+            windows.push({ day: o.iso, startMin: end, endMin: end + snap });
           }
         }
         if (windows.length) solver = { kind: 'window', params: { mode: 'never', windows } };
