@@ -37,7 +37,7 @@ function launch() {
   });
 }
 
-/** A page of `browser` that runs no scripts and loads only what mayLoad allows. */
+/** A page of `browser` that runs no scripts and loads only what mayLoad allows. Nothing opens a page to print any other way. */
 async function openPage(browser) {
   const page = await browser.newPage();
   await page.setJavaScriptEnabled(false);
@@ -203,4 +203,4 @@ async function createPNGBuffer(html, { width, height, scale = 1 } = {}) {
   }
 }
 
-module.exports = { createPDFBuffer, createPDFBuffers, createPNGBuffer, launchPDFBrowser };
+module.exports = { createPDFBuffer, createPDFBuffers, createPNGBuffer, launchPDFBrowser, openPage };

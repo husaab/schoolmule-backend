@@ -120,6 +120,17 @@ describe('printing a page', () => {
     });
   });
 
+  it('is the only way a page is opened on the server', () => {
+    const files = (dir) => fs.readdirSync(dir, { withFileTypes: true })
+      .flatMap((f) => (f.isDirectory() ? files(path.join(dir, f.name)) : f.name.endsWith('.js') ? [path.join(dir, f.name)] : []));
+    const root = path.join(__dirname, '../../..');
+    const opening = ['controllers', 'services', 'utils', 'workers', 'templates'].flatMap((dir) => files(path.join(root, dir)))
+      .filter((file) => /\.newPage\(|puppeteer\.launch\(/.test(fs.readFileSync(file, 'utf8')))
+      .map((file) => path.relative(root, file));
+    // The report engine runs our own script in its page and has a lock-down of its own.
+    expect(opening.sort()).toEqual(['services/reportEngine/render.js', 'utils/pdfGenerator.js']);
+  });
+
   it('prints with no storage configured, and then allows no host at all', async () => {
     delete process.env.SUPABASE_URL;
     try {
