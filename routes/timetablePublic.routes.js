@@ -16,12 +16,13 @@ const fail = (res, status, message) => res.status(status).json({ ok: false, mess
 const limitRead = timetableLimit('read');
 // Revise asks the model too; check is code only but parses a whole setup.
 const limitRevise = timetableLimit('revise');
+const limitCheck = timetableLimit('check');
 const reads = readBody(fail);
 const json = jsonBody(fail);
 
 router.get('/templates', controller.templates);
 router.post('/read', limitRead, reads, controller.read);
 router.post('/revise', limitRevise, json, controller.reviseSetup);
-router.post('/check', limitRevise, json, controller.check);
+router.post('/check', limitCheck, json, controller.check);
 
 module.exports = router;

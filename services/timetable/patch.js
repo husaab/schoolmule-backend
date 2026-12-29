@@ -13,6 +13,7 @@ class PatchError extends Error {
 }
 
 const unescape = (s) => s.replace(/~1/g, '/').replace(/~0/g, '~');
+const escape = (s) => s.replace(/~/g, '~0').replace(/\//g, '~1');
 
 // The one addition to the web's version: patches reach the server from the AI
 // and from users, so a key that walks into Object.prototype is refused.
@@ -80,4 +81,76 @@ function applyPatch(setup, patch) {
   return doc;
 }
 
-module.exports = { applyPatch, PatchError };
+/**
+ * rebasePatch(patch, base, current) -> SetupPatch | null
+ *
+ * A patch made for `base` (a question's answer, made for the setup a read
+ * returned), rewritten to apply to `current` (that setup after other answers).
+ * Pure; never mutates. The web's rebasePatch is the same, with the same test
+ * vectors: keep the two in step.
+ *
+ * Steps are followed in order, with a running `b` (base) and `c` (current).
+ * Each step's path is walked through both:
+ *   - an array index (0, 1, ...) is moved to where the same item now is in
+ *     `c`: matched by `id` when the item is an object with a string id,
+ *     otherwise the first item with the same JSON. No match: null.
+ *     An index equal to the base array's length (an add at the end) becomes
+ *     the current array's length. "-" stays.
+ *   - an object key passes through. Missing in `c`: null, unless it is the
+ *     last key of an add.
+ * Then the original step is applied to `b` and the rewritten one to `c`.
+ * A path applyPatch refuses (a bad path, a key into the prototype) throws its
+ * PatchError.
+ */
+function rebasePatch(patch, base, current) {
+  let b = base;
+  let c = current;
+  const out = [];
+  for (const step of patch) {
+    const keys = parse(step.path);
+    const moved = [];
+    let bNode = b;
+    let cNode = c;
+    for (let k = 0; k < keys.length; k += 1) {
+      const key = keys[k];
+      const last = k === keys.length - 1;
+      if (Array.isArray(bNode) && /^(0|[1-9]\d*)$/.test(key)) {
+        if (!Array.isArray(cNode)) return null;
+        const i = Number(key);
+        if (i === bNode.length) {
+          moved.push(String(cNode.length));
+          bNode = undefined;
+          cNode = undefined;
+          continue;
+        }
+        const item = bNode[i];
+        const j = isContainer(item) && typeof item.id === 'string'
+          ? cNode.findIndex((x) => isContainer(x) && x.id === item.id)
+          : cNode.findIndex((x) => JSON.stringify(x) === JSON.stringify(item));
+        if (j < 0) return null;
+        moved.push(String(j));
+        bNode = item;
+        cNode = cNode[j];
+        continue;
+      }
+      // "-", a key, or an index applyPatch will refuse.
+      moved.push(key);
+      if (Array.isArray(bNode)) {
+        bNode = undefined;
+        cNode = undefined;
+        continue;
+      }
+      const missing = !isContainer(cNode) || !(key in cNode);
+      if (missing && !(last && step.op === 'add')) return null;
+      bNode = isContainer(bNode) ? bNode[key] : undefined;
+      cNode = isContainer(cNode) ? cNode[key] : undefined;
+    }
+    const next = { ...step, path: `/${moved.map(escape).join('/')}` };
+    b = applyPatch(b, [step]);
+    c = applyPatch(c, [next]);
+    out.push(next);
+  }
+  return out;
+}
+
+module.exports = { applyPatch, PatchError, rebasePatch };

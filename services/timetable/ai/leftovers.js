@@ -3,21 +3,32 @@
 // arithmetic is the quick check's own (quickCheck.classLoads), never the
 // model's. Schools only: elsewhere free blocks are normal. Pure.
 //
-//   leftoverQuestions(setup, { unsized, taken, defaultRuleIds, max }) ->
+//   leftoverQuestions(setup, { unsized, taken, defaultRuleIds, skipGroupIds, max }) ->
 //     { questions: [question], notAsked: [{ groupId, name, left }] }
 //
-// Most left over first, at most `max`. The answers, as patches that apply to
-// `setup`:
+// Most left over first, at most `max`. A class in `skipGroupIds` (one that
+// may be the same as another, asked about first) is never asked about, nor
+// one whose answer wouldn't fit under the cap on lessons a week together
+// with every other answer offered (each answer adds at most the periods
+// left). The
+// answers, as patches that apply to `setup` and to it after other answers
+// (rebasePatch): they change only this class's own lessons, and add to the
+// assumed rules one element at a time, never replacing a whole list.
 //   - "Spread them over the core subjects: English 13, Math 13": more of the
 //     class's own subjects, in turn, until the week is full. Offered when the
 //     class has 2 or more; first when they have no counts yet (`unsized`).
+//     Subjects that now come at most once a day join the assumed "once a
+//     day" rule; it's a preference, so the others are spread as evenly as
+//     they can be.
 //   - "Make them study periods": one Study subject with the rest, nobody teaching it.
 //   - "Leave them free": nothing.
 
+const LIMITS = require('../../../config/timetableLimits');
 const { classLoads } = require('../quickCheck');
+const { pairingGames } = require('../setupSchema');
 const { slugId } = require('../names');
 const { applyPatch } = require('../patch');
-const { defaultRuleOps } = require('./defaults');
+const { defaultRuleAdds } = require('./defaults');
 
 const leftText = (name, left) => `${name} has ${left} ${left === 1 ? 'period' : 'periods'} left. How should they split?`;
 const QUESTION_COPY = '{group} has {count} periods left. How should they split?';
@@ -60,9 +71,9 @@ function spreadOption(setup, groupId, left, unsized, defaultRuleIds) {
     path: `/activities/${i}/perWeek`,
     value: a.perWeek + added.get(i),
   }));
-  // The subjects counted now are no longer unknown; the template's rules follow the new counts.
+  // The subjects counted now are no longer unknown, so the template's rules can cover them.
   const stillUnsized = new Set([...unsized].filter((id) => !core.some(({ a }) => a.id === id)));
-  patch.push(...defaultRuleOps(setup, applyPatch(setup, patch), stillUnsized, defaultRuleIds));
+  patch.push(...defaultRuleAdds(setup, applyPatch(setup, patch), stillUnsized, defaultRuleIds));
   const counts = core.map(({ a, i }) => `${a.name} ${a.perWeek + added.get(i)}`).join(', ');
   return {
     label: `Spread them over the core subjects: ${counts}`,
@@ -71,7 +82,7 @@ function spreadOption(setup, groupId, left, unsized, defaultRuleIds) {
   };
 }
 
-function leftoverQuestions(setup, { unsized = new Set(), taken = new Set(), defaultRuleIds = [], max = 3 } = {}) {
+function leftoverQuestions(setup, { unsized = new Set(), taken = new Set(), defaultRuleIds = [], skipGroupIds = new Set(), max = 3 } = {}) {
   if (setup.template !== 'school') return { questions: [], notAsked: [] };
   const loads = classLoads(setup)
     .map((l, order) => ({ ...l, left: l.periods - l.used, order }))
@@ -80,11 +91,15 @@ function leftoverQuestions(setup, { unsized = new Set(), taken = new Set(), defa
 
   const questions = [];
   const notAsked = [];
+  let room = LIMITS.MAX_SESSIONS_PER_WEEK
+    - setup.activities.reduce((n, a) => n + a.perWeek, 0)
+    - pairingGames(setup.pairings);
   for (const load of loads) {
-    if (questions.length >= max) {
+    if (questions.length >= max || skipGroupIds.has(load.groupId) || load.left > room) {
       notAsked.push({ groupId: load.groupId, name: load.name, left: load.left });
       continue;
     }
+    room -= load.left;
     const studyId = slugId(`${load.groupId}-study`, taken, 'study');
     taken.add(studyId);
     const study = {

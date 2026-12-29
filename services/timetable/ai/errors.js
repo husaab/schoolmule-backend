@@ -39,6 +39,8 @@ const UPLOAD_MESSAGES = Object.freeze({
   unreadable: "This file is empty or can't be read.",
   wrongType: 'Add PDFs or photos (JPEG, PNG, HEIC or WebP).',
   heic: "We can't read this HEIC photo. Save it as a JPEG or PNG and try again.",
+  photo: "This photo can't be read. Try a JPEG or PNG.",
+  pdfTooBig: 'This PDF is too big to read once opened. Try a smaller PDF or a photo of the page.',
 });
 
 module.exports = { ReaderError, UploadError, ReaderUnavailable, ReviseFailed, UPLOAD_MESSAGES };

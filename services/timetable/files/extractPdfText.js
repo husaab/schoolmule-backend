@@ -1,21 +1,29 @@
 // The text of an uploaded PDF, read on the server (it costs nothing, where
-// sending the PDF to the model costs tokens). The PDF is read in a worker
-// thread (pdfWorker.js) with a time limit and a memory cap, at most two at a
-// time in this process, so one heavy or hostile file can't stall the server.
+// sending the PDF to the model costs tokens). Two guards against a hostile
+// PDF, since a 1 MB file can open up to gigabytes:
+//   1. Before anything parses it, every compressed stream is opened and
+//      counted (pdfBudget.js), keeping nothing: past PDF_MAX_DECODED_BYTES in
+//      all, the PDF is refused.
+//   2. PDF.js runs in a child process (pdfChild.js) with a memory cap and a
+//      time limit, at most two at a time, and is killed outright past either.
+//      Running out of memory takes down that child, never the API.
 // Nothing is written to disk.
 //
-//   extractPdfText(buffer, { maxPages, timeoutMs }) -> { text, pages, pageTexts }
+//   extractPdfText(buffer, { maxPages, timeoutMs, memoryMb }) -> { text, pages, pageTexts }
 //
 // A PDF with more than maxPages pages is counted, not read: pageTexts is []
-// and text is ''. Throws PdfReadError for anything that isn't a readable PDF.
+// and text is ''. Throws PdfTooBigError when the PDF opens up past a cap, and
+// PdfReadError for anything else that isn't a readable PDF.
 
 const path = require('path');
-const { Worker } = require('worker_threads');
-const { PDF_TIMEOUT_MS } = require('../../../config/timetableLimits');
+const { fork } = require('child_process');
+const LIMITS = require('../../../config/timetableLimits');
+const { decodedSize } = require('./pdfBudget');
 
-const WORKER = path.join(__dirname, 'pdfWorker.js');
+const CHILD = path.join(__dirname, 'pdfChild.js');
 const MAX_AT_ONCE = 2;
-const WORKER_MEMORY_MB = 256;
+// The child's own JS heap; PDF.js's buffers sit outside it, under the watchdog's cap.
+const HEAP_MB = 256;
 
 class PdfReadError extends Error {
   constructor(message) {
@@ -24,7 +32,15 @@ class PdfReadError extends Error {
   }
 }
 
-// A small queue: at most MAX_AT_ONCE workers at a time.
+/** The PDF opens up to more than the server will hold. */
+class PdfTooBigError extends PdfReadError {
+  constructor(message) {
+    super(message);
+    this.name = 'PdfTooBigError';
+  }
+}
+
+// A small queue: at most MAX_AT_ONCE readers at a time.
 let running = 0;
 const waiting = [];
 function slot() {
@@ -40,43 +56,67 @@ function release() {
   else running -= 1;
 }
 
-function readInWorker(buffer, maxPages, timeoutMs) {
+function readInChild(buffer, maxPages, timeoutMs, memoryMb) {
   return new Promise((resolve, reject) => {
-    // A copy the worker owns; the caller's buffer is left alone.
-    const data = new Uint8Array(buffer);
-    const worker = new Worker(WORKER, {
-      workerData: { data, maxPages },
-      transferList: [data.buffer],
-      resourceLimits: { maxOldGenerationSizeMb: WORKER_MEMORY_MB },
+    const child = fork(CHILD, [String(memoryMb)], {
+      execArgv: [`--max-old-space-size=${HEAP_MB}`],
+      serialization: 'advanced',
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      // None of the server's settings or keys.
+      env: { PATH: process.env.PATH || '' },
     });
     let settled = false;
+    let timedOut = false;
     const finish = (fn, value) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      worker.terminate().catch(() => {});
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
       fn(value);
     };
-    const timer = setTimeout(() => finish(reject, new PdfReadError('Reading the PDF took too long')), timeoutMs);
-    worker.once('message', (msg) => {
+    const timer = setTimeout(() => {
+      timedOut = true;
+      finish(reject, new PdfReadError('Reading the PDF took too long'));
+    }, timeoutMs);
+    child.on('message', (msg) => {
+      if (msg && msg.ready) {
+        child.send({ data: new Uint8Array(buffer), maxPages });
+        return;
+      }
       if (msg && msg.ok) finish(resolve, msg);
       else finish(reject, new PdfReadError((msg && msg.message) || 'The PDF could not be read'));
     });
-    worker.once('error', (err) => finish(reject, new PdfReadError(err.message)));
-    worker.once('exit', (code) => finish(reject, new PdfReadError(`The PDF reader stopped (${code})`)));
+    child.once('error', (err) => finish(reject, new PdfReadError(err.message)));
+    child.once('exit', (code, signal) => {
+      if (timedOut) return;
+      // Killed by its watchdog (or the system) for memory, or out of heap.
+      if (signal === 'SIGKILL' || signal === 'SIGABRT' || code === 134) {
+        finish(reject, new PdfTooBigError('The PDF needed more memory than its reader may use'));
+      } else {
+        finish(reject, new PdfReadError(`The PDF reader stopped (${signal || code})`));
+      }
+    });
   });
 }
 
-async function extractPdfText(buffer, { maxPages = Infinity, timeoutMs = PDF_TIMEOUT_MS } = {}) {
+async function extractPdfText(buffer, {
+  maxPages = Infinity,
+  timeoutMs = LIMITS.PDF_TIMEOUT_MS,
+  memoryMb = LIMITS.PDF_READER_MEMORY_MB,
+} = {}) {
   if (!Buffer.isBuffer(buffer) || buffer.length === 0) throw new PdfReadError('The PDF is empty');
+  if ((await decodedSize(buffer, LIMITS.PDF_MAX_DECODED_BYTES)) === Infinity) {
+    throw new PdfTooBigError('The PDF opens up to more than the server will read');
+  }
   await slot();
   try {
-    const { pages, pageTexts } = await readInWorker(buffer, Number.isFinite(maxPages) ? maxPages : Number.MAX_SAFE_INTEGER, timeoutMs);
-    if (!Number.isInteger(pages) || pages < 1) throw new PdfReadError('The PDF has no pages');
-    return { pages, pageTexts, text: pageTexts.join('\n\n') };
+    const pages = Number.isFinite(maxPages) ? maxPages : Number.MAX_SAFE_INTEGER;
+    const out = await readInChild(buffer, pages, timeoutMs, memoryMb);
+    if (!Number.isInteger(out.pages) || out.pages < 1) throw new PdfReadError('The PDF has no pages');
+    return { pages: out.pages, pageTexts: out.pageTexts, text: out.pageTexts.join('\n\n') };
   } finally {
     release();
   }
 }
 
-module.exports = { extractPdfText, PdfReadError };
+module.exports = { extractPdfText, PdfReadError, PdfTooBigError };

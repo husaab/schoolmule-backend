@@ -76,27 +76,44 @@ ${RULE_SHAPES(t)}
 Use only names that appear in your lists: every name in activities and rules must be in "groups", "people", "places" or "breaks".`;
 }
 
-/** "Classes: A, B\nTeachers: C" for the names already known, or '' when there are none. */
+const MAX_KNOWN_NAME = 120;
+const MAX_KNOWN_CHARS = 4000;
+
+/**
+ * "Classes: A, B\nTeachers: C" for the names already known, or '' when there
+ * are none. Each name is cut to 120 characters and the whole block to 4,000:
+ * they are only a spelling guide.
+ */
 function knownNames(template, known) {
   if (!known) return '';
   const t = TEMPLATES[template] || TEMPLATES.school;
-  const line = (key, label) => {
-    const names = [...new Set((Array.isArray(known[key]) ? known[key] : []).map((n) => stripFences(n).trim()).filter(Boolean))].slice(0, 300);
-    return names.length ? `${label}: ${names.join(', ')}` : null;
-  };
-  return [
-    line('groups', t.labels.groups),
-    line('people', t.labels.people),
-    line('activities', t.labels.activities),
-    line('places', t.labels.places),
-  ].filter(Boolean).join('\n');
+  const lists = [['groups', t.labels.groups], ['people', t.labels.people], ['activities', t.labels.activities], ['places', t.labels.places]];
+  const lines = [];
+  let room = MAX_KNOWN_CHARS;
+  for (const [key, label] of lists) {
+    const names = [...new Set((Array.isArray(known[key]) ? known[key] : [])
+      .filter((n) => typeof n === 'string')
+      .map((n) => stripFences(n).replace(/\s+/g, ' ').trim().slice(0, MAX_KNOWN_NAME).trim())
+      .filter(Boolean))];
+    let line = '';
+    for (const name of names) {
+      const next = line ? `${line}, ${name}` : `${label}: ${name}`;
+      // +1 for the line break before the next line.
+      if (next.length + 1 > room) break;
+      line = next;
+    }
+    if (!line) continue;
+    lines.push(line);
+    room -= line.length + 1;
+  }
+  return lines.join('\n');
 }
 
 /**
  * @param {object} p
  * @param {string} p.template
  * @param {string} p.text        the pasted text, fences already stripped
- * @param {{ file: string, page: number, text: string }[]} p.fileTexts  text read from PDFs, stripped
+ * @param {{ label: string, page: number, text: string }[]} p.fileTexts  text read from PDFs, stripped (label: file-1...)
  * @param {object[]} p.parts     file and image content parts (prepareUploads)
  * @param {object} [p.known]     names already in use: { groups, people, places, activities }
  * @param {string} p.nonce
@@ -106,7 +123,7 @@ function readMessages({ template, text, fileTexts = [], parts = [], known = null
   blocks.push('Read the description between the fence lines below, and any attached files or pictures, and answer with the JSON object described in your instructions.');
   if (text && text.trim()) blocks.push(`The person's words:\n${fenced('SCHEDULE_TEXT', nonce, text)}`);
   for (const t of fileTexts) {
-    blocks.push(`From ${stripFences(t.file)}, page ${t.page}:\n${fenced('FILE_TEXT', nonce, t.text)}`);
+    blocks.push(`From ${t.label}, page ${t.page}:\n${fenced('FILE_TEXT', nonce, t.text)}`);
   }
   const names = knownNames(template, known);
   if (names) {

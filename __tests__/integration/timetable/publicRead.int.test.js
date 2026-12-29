@@ -11,7 +11,7 @@ const supabase = require('../../../config/supabaseClient');
 const logger = require('../../../logger');
 const { validateSetup } = require('../../../services/timetable/setupSchema');
 const { K8_TEXT, GRADE4_TEXT, k8Reply, grade4Reply, failure, stubModel, sentBodies } = require('../../unit/services/timetable/readFixtures');
-const { textPdf, pagesPdf, scannedPdf, png, corruptPdf } = require('../../unit/services/timetable/fileFixtures');
+const { textPdf, pagesPdf, scannedPdf, png, corruptPdf, bombPdf } = require('../../unit/services/timetable/fileFixtures');
 const { k8Setup } = require('../../unit/services/timetable/setupFixtures');
 
 const UNAVAILABLE = "The reader isn't available right now. Try again in a minute, or start from a blank form.";
@@ -132,8 +132,20 @@ describe('POST /api/timetable/read', () => {
       .attach('files', await png(), { filename: 'board.png', contentType: 'image/png' });
     expect(res.status).toBe(200);
     const parts = userParts(sentBodies()[0]);
-    expect(parts.filter((p) => p.type === 'file').map((p) => p.file.filename)).toEqual(['scan.pdf']);
+    // Labelled by order; the person's file names never reach the model.
+    expect(parts.filter((p) => p.type === 'file').map((p) => p.file.filename)).toEqual(['file-1.pdf']);
+    expect(parts.filter((p) => p.type === 'text').map((p) => p.text)).toEqual(expect.arrayContaining(['file-1 (a scanned PDF):', 'file-2 (a photo):']));
     expect(parts.filter((p) => p.type === 'image_url')).toHaveLength(1);
+    expect(JSON.stringify(sentBodies()[0])).not.toMatch(/scan\.pdf|board\.png/);
+  });
+
+  it('refuses a PDF that opens up past 50 MB, without calling the model', async () => {
+    global.fetch = jest.fn();
+    const bomb = await bombPdf(60);
+    const res = await readForm().field('text', GRADE4_TEXT).attach('files', bomb, { filename: 'small.pdf', contentType: 'application/pdf' });
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ ok: false, message: 'This PDF is too big to read once opened. Try a smaller PDF or a photo of the page.' });
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 
   it('never writes an upload to disk or storage', async () => {
@@ -168,6 +180,20 @@ describe('POST /api/timetable/read', () => {
     res = await readForm().field('text', GRADE4_TEXT).field('setup', '{not json');
     expect(res.status).toBe(400);
     expect(res.body).toEqual({ ok: false, message: "That setup can't be read." });
+  });
+
+  it('checks a current setup like any other: not valid is 400, too big is 413, and the model is never called', async () => {
+    global.fetch = jest.fn();
+    const broken = k8Setup();
+    broken.activities[0].groupIds = ['nowhere'];
+    let res = await post('/api/timetable/read').send({ text: GRADE4_TEXT, setup: broken });
+    expect(res.status).toBe(400);
+    expect(res.body.errors).toContain("Play-based names a class that isn't in your list.");
+    const list = Array.from({ length: 300 }, (_, i) => ({ id: `x${i}`, name: `${'n'.repeat(800)}${i}` }));
+    res = await readForm().field('text', GRADE4_TEXT).field('setup', JSON.stringify({ groups: list, people: list, places: list }));
+    expect(res.status).toBe(413);
+    expect(res.body).toEqual({ ok: false, message: 'This setup is too big to work with here.' });
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 
   it('refuses the 11th read from one address in an hour', async () => {
@@ -258,6 +284,40 @@ describe('POST /api/timetable/check', () => {
     expect(res.body.ok).toBe(false);
     expect(res.body.errors.length).toBeGreaterThan(0);
     expect(res.body.message).toBe(res.body.errors[0]);
+  });
+
+  it('has its own limit: checking never uses up changes, and the 121st check in an hour is refused', async () => {
+    global.fetch = jest.fn();
+    const ip = nextIp();
+    // 30 changes (an empty one is refused, but counted).
+    for (let i = 0; i < 30; i += 1) {
+      expect((await post('/api/timetable/revise', ip).send({ setup: k8Setup(), instruction: ' ' })).status).toBe(400);
+    }
+    expect((await post('/api/timetable/check', ip).send({ setup: k8Setup() })).status).toBe(200);
+    expect((await post('/api/timetable/revise', ip).send({ setup: k8Setup(), instruction: ' ' })).status).toBe(429);
+    for (let i = 1; i < 120; i += 1) {
+      expect((await post('/api/timetable/check', ip).send({ setup: { version: 1 } })).status).toBe(400);
+    }
+    const res = await post('/api/timetable/check', ip).send({ setup: k8Setup() });
+    expect(res.status).toBe(429);
+    expect(res.body.error).toBe('RATE_LIMITED');
+    expect((await post('/api/timetable/check').send({ setup: k8Setup() })).status).toBe(200);
+  });
+});
+
+describe('POST /api/timetable/revise: the cap for everyone', () => {
+  it('refuses a change from anyone once 3,000 were made today, before calling the model', async () => {
+    global.fetch = jest.fn();
+    await getTestPool().query(
+      `INSERT INTO timetable_limit_counters (key, window_start, count)
+       VALUES ('revise:global:all', to_timestamp(floor(extract(epoch FROM now()) / 86400) * 86400), 3000)`,
+    );
+    const res = await post('/api/timetable/revise').send({ setup: k8Setup(), instruction: 'More math' });
+    expect(res.status).toBe(429);
+    expect(res.body.error).toBe('RATE_LIMITED');
+    expect(global.fetch).not.toHaveBeenCalled();
+    // The quick check isn't held up by it.
+    expect((await post('/api/timetable/check').send({ setup: k8Setup() })).status).toBe(200);
   });
 });
 

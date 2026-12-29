@@ -1,0 +1,56 @@
+// Unit: the reader's request bodies, checked the same way for the public
+// routes and their in-app twins.
+
+const { readInput, reviseInput, checkInput, InvalidSetup } = require('../../../../services/timetable/ai/requests');
+const { k8Setup } = require('./setupFixtures');
+
+const req = (body, files) => ({ body, files });
+const refusal = (fn) => {
+  try {
+    fn();
+  } catch (err) {
+    return err;
+  }
+  throw new Error('expected a refusal');
+};
+
+describe('readInput', () => {
+  it('takes text, a template and files', () => {
+    expect(readInput(req({ text: 'Grade 4', template: 'camp' }, []))).toEqual({ text: 'Grade 4', template: 'camp', setup: null, files: [] });
+    expect(readInput(req({})).template).toBe('school');
+  });
+
+  it('refuses more than 8,000 characters with 413', () => {
+    const err = refusal(() => readInput(req({ text: 'a'.repeat(8001) })));
+    expect([err.status, err.message]).toEqual([413, 'Paste up to 8,000 characters.']);
+  });
+
+  it('takes a current setup only when it is valid', () => {
+    expect(readInput(req({ text: 'x', setup: JSON.stringify(k8Setup()) })).setup).toEqual(k8Setup());
+    const broken = k8Setup();
+    broken.activities[0].groupIds = ['nowhere'];
+    const err = refusal(() => readInput(req({ text: 'x', setup: broken })));
+    expect(err).toBeInstanceOf(InvalidSetup);
+    expect(err.status).toBe(400);
+    expect(err.errors).toContain("Play-based names a class that isn't in your list.");
+  });
+
+  it('refuses a current setup past the size cap with 413, before checking it', () => {
+    const list = Array.from({ length: 300 }, (_, i) => ({ id: `x${i}`, name: `${'n'.repeat(800)}${i}` }));
+    const err = refusal(() => readInput(req({ text: 'x', setup: { groups: list, people: list, places: list, activities: list } })));
+    expect(err.status).toBe(413);
+  });
+
+  it("says plainly when the setup can't be read", () => {
+    expect(refusal(() => readInput(req({ setup: '{not json' }))).message).toBe("That setup can't be read.");
+    expect(refusal(() => readInput(req({ setup: [1, 2] }))).message).toBe("That setup can't be read.");
+  });
+});
+
+describe('reviseInput and checkInput', () => {
+  it('need a valid setup, and revise needs words', () => {
+    expect(reviseInput(req({ setup: k8Setup(), instruction: ' More math ' }))).toEqual({ setup: k8Setup(), instruction: 'More math' });
+    expect(refusal(() => reviseInput(req({ setup: k8Setup(), instruction: '  ' }))).message).toBe('Type the change you want.');
+    expect(refusal(() => checkInput(req({ setup: { version: 1 } })))).toBeInstanceOf(InvalidSetup);
+  });
+});

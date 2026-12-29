@@ -4,10 +4,11 @@
 
 const fs = require('fs');
 const supabase = require('../../../../config/supabaseClient');
+const logger = require('../../../../logger');
 const { prepareUploads } = require('../../../../services/timetable/files/prepareUploads');
 const { UploadError } = require('../../../../services/timetable/ai/errors');
 const LIMITS = require('../../../../config/timetableLimits');
-const { textPdf, pagesPdf, scannedPdf, png, jpeg, heic, corruptPdf, upload } = require('./fileFixtures');
+const { textPdf, pagesPdf, scannedPdf, png, jpeg, heic, corruptPdf, bombPdf, upload } = require('./fileFixtures');
 
 const refusal = async (files) => {
   try {
@@ -31,7 +32,8 @@ describe('prepareUploads', () => {
     ]);
     const out = await prepareUploads([upload('timetable-2025.pdf', pdf, 'application/pdf')]);
     expect(out.parts).toEqual([]);
-    expect(out.texts.map((t) => [t.file, t.page])).toEqual([['timetable-2025.pdf', 1], ['timetable-2025.pdf', 2]]);
+    // The real name is kept for the rule's source; the prompt only ever sees the label.
+    expect(out.texts.map((t) => [t.file, t.label, t.page])).toEqual([['timetable-2025.pdf', 'file-1', 1], ['timetable-2025.pdf', 'file-1', 2]]);
     expect(out.texts[0].text).toContain('Grade 4 has Math 5 times a week');
     expect(out.truncated).toBe(false);
   });
@@ -40,10 +42,11 @@ describe('prepareUploads', () => {
     const pdf = await scannedPdf();
     const out = await prepareUploads([upload('scan.pdf', pdf, 'application/pdf')]);
     expect(out.texts).toEqual([]);
-    // Each file part comes after a line that names the file.
+    // Each file part comes after a line that labels it; the person's file name never reaches the model.
     expect(out.parts.map((p) => p.type)).toEqual(['text', 'file']);
-    expect(out.parts[0].text).toBe('The file "scan.pdf" (a scanned PDF):');
-    expect(out.parts[1].file.filename).toBe('scan.pdf');
+    expect(out.parts[0].text).toBe('file-1 (a scanned PDF):');
+    expect(out.parts[1].file.filename).toBe('file-1.pdf');
+    expect(JSON.stringify(out.parts)).not.toContain('scan.pdf');
     expect(out.parts[1].file.file_data).toBe(`data:application/pdf;base64,${pdf.toString('base64')}`);
   });
 
@@ -51,7 +54,8 @@ describe('prepareUploads', () => {
     const out = await prepareUploads([upload('week.png', await png(), 'image/png')]);
     expect(out.texts).toEqual([]);
     expect(out.parts.map((p) => p.type)).toEqual(['text', 'image_url']);
-    expect(out.parts[0].text).toBe('The file "week.png" (a photo):');
+    expect(out.parts[0].text).toBe('file-1 (a photo):');
+    expect(JSON.stringify(out.parts)).not.toContain('week.png');
     expect(out.parts[1].image_url.url).toMatch(/^data:image\/jpeg;base64,/);
     expect(out.parts[1].image_url.detail).toBe('high');
   });
@@ -89,6 +93,50 @@ describe('prepareUploads', () => {
     expect((await refusal([upload('broken.pdf', corruptPdf(), 'application/pdf')])).message).toBe("This file is empty or can't be read.");
     const brokenPng = Buffer.concat([(await png()).subarray(0, 40)]);
     expect((await refusal([upload('broken.png', brokenPng, 'image/png')])).message).toBe("This file is empty or can't be read.");
+  });
+
+  it('numbers files in the order they came', async () => {
+    const out = await prepareUploads([
+      upload('IMG_1.png', await png(), 'image/png'),
+      upload('scan.pdf', await scannedPdf(), 'application/pdf'),
+    ]);
+    expect(out.parts.filter((p) => p.type === 'text').map((p) => p.text)).toEqual(['file-1 (a photo):', 'file-2 (a scanned PDF):']);
+  });
+
+  it('refuses a PDF that opens up to more than 50 MB', async () => {
+    const err = await refusal([upload('bomb.pdf', await bombPdf(60), 'application/pdf')]);
+    expect(err).toBeInstanceOf(UploadError);
+    expect(err.message).toBe('This PDF is too big to read once opened. Try a smaller PDF or a photo of the page.');
+  });
+
+  it('logs why a file could not be read, without its name or contents', async () => {
+    const warn = jest.spyOn(logger, 'warn');
+    await refusal([upload('secret-staff-list.pdf', corruptPdf(), 'application/pdf')]);
+    await refusal([upload('my-photo.png', (await png()).subarray(0, 40), 'image/png')]);
+    const lines = warn.mock.calls.filter(([obj]) => obj && obj.kind);
+    expect(lines.map(([obj]) => obj.kind)).toEqual(['pdf', 'png']);
+    for (const [obj] of lines) expect(typeof obj.err).toBe('string');
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/secret-staff-list|my-photo|this is not really a pdf/);
+    warn.mockRestore();
+  });
+
+  it('refuses a photo when it cannot be re-encoded here, rather than send it with its metadata', async () => {
+    let isolated;
+    jest.isolateModules(() => {
+      jest.doMock('sharp', () => {
+        throw new Error('sharp is not installed');
+      });
+      isolated = require('../../../../services/timetable/files/prepareUploads');
+    });
+    let err = null;
+    try {
+      await isolated.prepareUploads([upload('week.jpg', await jpeg(), 'image/jpeg')]);
+    } catch (e) {
+      err = e;
+    }
+    jest.dontMock('sharp');
+    expect(err && err.message).toBe("This photo can't be read. Try a JPEG or PNG.");
+    expect(err.status).toBe(400);
   });
 
   it('refuses a file over 10 MB', async () => {

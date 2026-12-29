@@ -40,21 +40,31 @@ const uses = (setup, list) => {
   return out;
 };
 
-/** The patch that makes `drop` the same as `keep` everywhere, then removes `drop`. */
+/**
+ * The patch that makes `drop` the same as `keep` everywhere, then removes
+ * `drop`. One element at a time, never a whole list, so it still applies
+ * (rebasePatch) after other answers changed the same lists: `keep` is added
+ * at the end of a list that lacks it, then each `drop` is removed. Removals
+ * come last, highest index first, and the items themselves last of all.
+ */
 function mergePatch(setup, list, keep, drop) {
   const gone = new Set(drop);
-  const patch = [];
+  const adds = [];
+  const removes = [];
   for (const use of uses(setup, list)) {
     if (use.single) {
-      if (gone.has(use.value)) patch.push({ op: 'replace', path: use.path, value: keep });
+      if (gone.has(use.value)) adds.push({ op: 'replace', path: use.path, value: keep });
       continue;
     }
     if (!use.value.some((id) => gone.has(id))) continue;
-    patch.push({ op: 'replace', path: use.path, value: [...new Set(use.value.map((id) => (gone.has(id) ? keep : id)))] });
+    if (!use.value.includes(keep)) adds.push({ op: 'add', path: `${use.path}/-`, value: keep });
+    for (let k = use.value.length - 1; k >= 0; k -= 1) {
+      if (gone.has(use.value[k])) removes.push({ op: 'remove', path: `${use.path}/${k}` });
+    }
   }
   const indexes = drop.map((id) => setup[list].findIndex((x) => x.id === id)).filter((i) => i >= 0).sort((a, b) => b - a);
-  for (const i of indexes) patch.push({ op: 'remove', path: `/${list}/${i}` });
-  return patch;
+  const items = indexes.map((i) => ({ op: 'remove', path: `/${list}/${i}` }));
+  return [...adds, ...removes, ...items];
 }
 
 function duplicateQuestions(setup) {

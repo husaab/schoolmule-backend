@@ -4,7 +4,7 @@
 // "at most once a day" can't be judged on a count nobody gave. Pure.
 //
 //   addDefaultRules(setup, unsized) -> assumptions [{ ruleId, text }]  (appends to setup.rules)
-//   defaultRuleOps(setup, next, unsized, ruleIds) -> patch ops that bring those rules in line with `next`
+//   defaultRuleAdds(setup, next, unsized, ruleIds) -> patch ops adding the lessons those rules now cover
 
 const { TEMPLATES } = require('../templates');
 const { slugId, takenIds } = require('../names');
@@ -31,30 +31,24 @@ function addDefaultRules(setup, unsized) {
 }
 
 /**
- * After an answer changes counts, the template's rules may no longer match
- * (a subject now more often than there are days can't be "once a day").
- * The ops that bring each of `ruleIds` in line with `next`: a new target and
- * wording, or removing it when it no longer applies to anything.
+ * After an answer gives counts to lessons that had none, they can join the
+ * template's rules ("at most once a day"). The ops that add each lesson now
+ * covered to the rule's target, one element at a time, so answers about
+ * other classes add theirs too. Nothing is ever taken out of a target: an
+ * empty target means every lesson, and one answer can't see another's.
  */
-function defaultRuleOps(setup, next, unsized, ruleIds) {
+function defaultRuleAdds(setup, next, unsized, ruleIds) {
   const ops = [];
   const fresh = computeDefaults(next, unsized);
-  // Highest index first, so a remove never moves a rule still to come.
-  const indexes = ruleIds
-    .map((id) => setup.rules.findIndex((r) => r.id === id))
-    .filter((i) => i >= 0)
-    .sort((a, b) => b - a);
-  for (const i of indexes) {
-    const rule = setup.rules[i];
+  setup.rules.forEach((rule, i) => {
+    if (!ruleIds.includes(rule.id) || !Array.isArray(rule.target.activityIds)) return;
     const now = fresh.find((r) => r.kind === rule.kind && sameJson(r.params, rule.params));
-    if (!now) {
-      ops.push({ op: 'remove', path: `/rules/${i}` });
-      continue;
+    if (!now || !Array.isArray(now.target.activityIds)) return;
+    for (const id of now.target.activityIds) {
+      if (!rule.target.activityIds.includes(id)) ops.push({ op: 'add', path: `/rules/${i}/target/activityIds/-`, value: id });
     }
-    if (!sameJson(now.target, rule.target)) ops.push({ op: 'replace', path: `/rules/${i}/target`, value: now.target });
-    if (now.text !== rule.text) ops.push({ op: 'replace', path: `/rules/${i}/text`, value: now.text });
-  }
+  });
   return ops;
 }
 
-module.exports = { addDefaultRules, defaultRuleOps };
+module.exports = { addDefaultRules, defaultRuleAdds };

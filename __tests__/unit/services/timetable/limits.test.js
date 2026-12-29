@@ -100,8 +100,14 @@ describe('LIMITS', () => {
       { scope: 'user', limit: 20, windowSeconds: 600 },
     ]);
     expect(LIMITS.appExport).toEqual([{ scope: 'school', limit: 120, windowSeconds: 3600 }]);
+    // Revise asks the model: capped for everyone a day too (spec 9). Check is code only, with its own budget.
+    expect(LIMITS.revise).toEqual([
+      { scope: 'ip', limit: 30, windowSeconds: 3600 },
+      { scope: 'global', limit: 3000, windowSeconds: 86400 },
+    ]);
+    expect(LIMITS.check).toEqual([{ scope: 'ip', limit: 120, windowSeconds: 3600 }]);
     expect(Object.keys(LIMITS).sort()).toEqual([
-      'appCheckSwap', 'appExport', 'appGenerate', 'appRead', 'build', 'checkSwap',
+      'appCheckSwap', 'appExport', 'appGenerate', 'appRead', 'build', 'check', 'checkSwap',
       'codeRequest', 'codeVerify', 'export', 'read', 'revise', 'workspaceCreate',
     ]);
   });

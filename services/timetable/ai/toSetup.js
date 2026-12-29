@@ -241,10 +241,17 @@ function toSetup(reply, { template }) {
   for (const day of setup.days) day.breaks.sort((a, b) => a.startMin - b.startMin);
 
   // ── Activities: one per group unless together; unknown counts are 1 for now.
+  // Kept within the caps on lessons and lessons a week, saying what was left out.
   const unsized = new Set();
   const groupName = new Map(setup.groups.map((g) => [g.id, g.name]));
   const splits = new Map(); // parallelGroup -> { label, members }
   let full = false;
+  let lessons = 0;
+  let overWeek = false;
+  const weekFull = () => {
+    if (!overWeek) note('', `Up to ${LIMITS.MAX_SESSIONS_PER_WEEK} ${w.lesson.many} a week for now, so we left out the rest.`);
+    overWeek = true;
+  };
   for (const a of list(r.activities)) {
     if (!isObj(a)) continue;
     const name = str(a.name, 80);
@@ -275,6 +282,11 @@ function toSetup(reply, { template }) {
         full = true;
         break;
       }
+      if (lessons + (perWeek || 1) > LIMITS.MAX_SESSIONS_PER_WEEK) {
+        weekFull();
+        continue;
+      }
+      lessons += perWeek || 1;
       const id = newId(`${gids.map((g) => groupName.get(g)).join(' ')} ${name}`, 'lesson');
       const activity = { id, name, groupIds: [...gids], peopleIds: [...peopleIds], perWeek: perWeek || 1 };
       if (placeId) activity.placeId = placeId;
@@ -298,15 +310,40 @@ function toSetup(reply, { template }) {
     if (members.length > 1) note(label, `We couldn't tell how ${label} lines up, so those ${w.lesson.many} don't run at the same time.`);
   }
 
-  // "teaches": a person named for a subject that has nobody yet.
+  // "teaches": a person named for a subject that has nobody yet. When one
+  // person claims the subject, it's theirs in every class. When several do,
+  // a lesson goes to the one tied to its class by name or role ("Grade 4
+  // teacher", "Homeroom, Grade 4"), and otherwise stays empty, said plainly.
+  const claims = new Map(); // subject key -> [person]
   for (const p of peopleIn) {
-    const pid = resolve('people', str(p.name));
+    const person = setup.people.find((x) => x.id === resolve('people', str(p.name)));
     for (const subject of names(p.teaches)) {
       const k = nameKey(subject);
-      for (const a of setup.activities) {
-        if (nameKey(a.name) === k && a.peopleIds.length === 0) a.peopleIds.push(pid);
-      }
+      if (!k) continue;
+      if (!claims.has(k)) claims.set(k, []);
+      if (!claims.get(k).includes(person)) claims.get(k).push(person);
     }
+  }
+  const words = (v) => ` ${nameKey(v)} `;
+  const tiedTo = (person, gids) =>
+    gids.some((g) => {
+      const key = words(groupName.get(g));
+      return words(person.name).includes(key) || (person.role ? words(person.role).includes(key) : false);
+    });
+  const unsureWho = new Map(); // subject name -> class names
+  for (const a of setup.activities) {
+    const claimants = claims.get(nameKey(a.name));
+    if (!claimants || a.peopleIds.length) continue;
+    const tied = claimants.length === 1 ? claimants : claimants.filter((person) => tiedTo(person, a.groupIds));
+    if (tied.length === 1) {
+      a.peopleIds.push(tied[0].id);
+      continue;
+    }
+    if (!unsureWho.has(a.name)) unsureWho.set(a.name, []);
+    unsureWho.get(a.name).push(...a.groupIds.map((g) => groupName.get(g)));
+  }
+  for (const [subject, classes] of unsureWho) {
+    note(subject, `We weren't sure who teaches ${subject} in ${listText(unique(classes))}.`);
   }
 
   // ── The round robin (leagues): code makes every game, not the model.
@@ -314,7 +351,10 @@ function toSetup(reply, { template }) {
     const rr = r.roundRobin;
     const wanted = names(rr.groups);
     const groupIds = wanted.length ? resolveAll('groups', wanted, w.one.groups) : setup.groups.map((g) => g.id);
-    if (groupIds.length >= 2) {
+    const games = (n, perPair) => (n * (n - 1) * perPair) / 2;
+    if (groupIds.length >= 2 && lessons + games(groupIds.length, int(rr.perPair, 1, 10) || 1) > LIMITS.MAX_SESSIONS_PER_WEEK) {
+      weekFull();
+    } else if (groupIds.length >= 2) {
       setup.pairings = {
         mode: 'round_robin',
         groupIds,
@@ -425,8 +465,17 @@ function toSetup(reply, { template }) {
   const unsure = new Set();
   const TARGETS = [['activities', 'activityIds'], ['people', 'peopleIds'], ['groups', 'groupIds'], ['places', 'placeIds']];
   const ruleIn = list(r.rules).filter(isObj);
-  if (ruleIn.length > MAX_READ_RULES) note('', `Up to ${MAX_READ_RULES} rules for now.`);
-  for (const rule of ruleIn.slice(0, MAX_READ_RULES)) {
+  // MAX_READ_RULES leaves room for the template's own rules. Every rule read
+  // here, the people's days included, stays within it.
+  let rulesFull = false;
+  const roomForRule = () => {
+    if (setup.rules.length < MAX_READ_RULES) return true;
+    if (!rulesFull) note('', `Up to ${MAX_READ_RULES} rules for now, so we left out the rest.`);
+    rulesFull = true;
+    return false;
+  };
+  for (const rule of ruleIn) {
+    if (!roomForRule()) break;
     const quote = str(rule.quote, 500);
     const text = str(rule.text, 160) || quote.slice(0, 160) || 'A rule from your description';
     const about = quote || text;
@@ -490,6 +539,7 @@ function toSetup(reply, { template }) {
     const days = daysFor(wanted, str(p.name)).filter((d) => d.ranges.length);
     const open = setup.days.filter((d) => d.ranges.length);
     if (!days.length || days.length >= open.length) continue;
+    if (!roomForRule()) break;
     const person = setup.people.find((x) => x.id === pid);
     const id = newId(`${person.name} days`, 'rule');
     setup.rules.push({

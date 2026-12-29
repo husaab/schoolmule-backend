@@ -61,7 +61,8 @@ function readInput(req) {
   if (typeof template !== 'string' || !Object.prototype.hasOwnProperty.call(TEMPLATES, template)) {
     throw new ReaderError(`Pick a kind of schedule: ${listText(TEMPLATE_ORDER.map((id) => TEMPLATES[id].title.toLowerCase()))}.`, 400);
   }
-  const setup = parseSetup(body.setup);
+  // The current setup is only a spelling guide for names, but it is checked and capped like any other.
+  const setup = body.setup === undefined || body.setup === null || body.setup === '' ? null : validSetup(body.setup);
   const files = Array.isArray(req.files) ? req.files : [];
   return { text, template, setup, files };
 }

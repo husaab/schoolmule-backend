@@ -16,7 +16,13 @@ const LIMITS = {
     { scope: 'ip', limit: 30, windowSeconds: DAY },
     { scope: 'global', limit: 2000, windowSeconds: DAY },
   ],
-  revise: [{ scope: 'ip', limit: 30, windowSeconds: HOUR }],
+  // "Change anything" asks the model too, so it has a cap for everyone (spec 9).
+  revise: [
+    { scope: 'ip', limit: 30, windowSeconds: HOUR },
+    { scope: 'global', limit: 3000, windowSeconds: DAY },
+  ],
+  // The quick check is code only; its own budget, so checking never uses up changes.
+  check: [{ scope: 'ip', limit: 120, windowSeconds: HOUR }],
   codeRequest: [
     { scope: 'email', limit: 5, windowSeconds: HOUR },
     { scope: 'ip', limit: 20, windowSeconds: DAY },
@@ -61,6 +67,8 @@ module.exports = {
   READ_TIMEOUT_MS: 60000, // one model call
   REVISE_TIMEOUT_MS: 30000,
   PDF_TIMEOUT_MS: 15000, // reading one PDF's text
+  PDF_MAX_DECODED_BYTES: 50 * 1024 * 1024, // all of a PDF's compressed streams, opened
+  PDF_READER_MEMORY_MB: 512, // the process that reads a PDF is stopped past this
   PUBLIC_BUDGET_MS: 20000,
   FIX_CHECK_BUDGET_MS: 5000,
   // Size caps on a setup

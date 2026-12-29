@@ -4,10 +4,13 @@
 // code, in this order:
 //
 //   1. prepareUploads: PDFs read here, scans and photos as content parts.
-//   2. One model call (readPrompt.js), retried once.
-//   3. toSetup: code makes the ids and resolves the names; validateSetup.
-//      A reply that doesn't make a valid setup is retried once, then the
-//      answer is an empty setup that says so.
+//   2. One model call (readPrompt.js), retried once only when the model is
+//      at fault: no JSON, or JSON that isn't shaped like a reading. A setup
+//      our own code can't make valid is never sent back to the model.
+//   3. toSetup: code makes the ids and resolves the names, within the caps;
+//      validateSetup. An item that still doesn't validate moves to
+//      `unhandled` (repair.js) and the rest of the read is kept. When that
+//      can't be done, the answer is an empty setup that says so.
 //   4. quotes.js: every rule's quote checked against what the person gave.
 //   5. defaults.js: the template's own rules, marked as assumed.
 //   6. Questions: the same name twice, a rule's strength, periods left over.
@@ -28,7 +31,7 @@ const LIMITS = require('../../../config/timetableLimits');
 const logger = require('../../../logger');
 const { TEMPLATES, wordsFor, listText } = require('../templates');
 const { validateSetup } = require('../setupSchema');
-const { takenIds } = require('../names');
+const { takenIds, findDuplicateNames } = require('../names');
 const { quickCheck } = require('../quickCheck');
 const { blankSetup } = require('../blank');
 const { prepareUploads } = require('../files/prepareUploads');
@@ -42,6 +45,7 @@ const { findCycle, CYCLE_REASON } = require('./cycles');
 const { addDefaultRules } = require('./defaults');
 const { leftoverQuestions, notAskedText } = require('./leftovers');
 const { duplicateQuestions, strengthQuestions } = require('./questions');
+const { repairSetup } = require('./repair');
 
 const MAX_QUESTIONS = 3;
 const READ_MAX_TOKENS = 8000;
@@ -53,6 +57,10 @@ const NOT_A_READING =
 const TRUNCATED = `Your files have more text than we can read at once, so we read the first ${LIMITS.MAX_FILE_TEXT_CHARS.toLocaleString('en-US')} characters.`;
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+// What a reading may hold (readPrompt.js). A reply with none of these is the model's fault.
+const REPLY_KEYS = ['lessonMinutes', 'days', 'dayRanges', 'breaks', 'groups', 'people', 'places', 'activities', 'rules', 'roundRobin', 'cycle', 'unhandled', 'summary'];
+const isReading = (reply) => isObj(reply) && REPLY_KEYS.some((k) => k in reply);
 const nonSpace = (s) => s.replace(/\s/g, '').length;
 
 function emptyResult(template, unhandled) {
@@ -99,11 +107,11 @@ function uniqueLines(items) {
   });
 }
 
-/** A model reply made into a ReadResult, or null when it doesn't make a valid setup. */
+/** A model reply (a reading) made into a ReadResult. */
 function build(reply, { template, text, fileTexts, fromPictures, notes }) {
-  if (!isObj(reply)) return null;
   const read = toSetup(reply, { template });
-  const { setup, unsized, unsure } = read;
+  let { setup } = read;
+  const { unsized, unsure } = read;
   const school = TEMPLATES[template].dayMode === 'weekday';
 
   // Rotating cycles: once, from the words themselves or on the model's word.
@@ -117,17 +125,27 @@ function build(reply, { template, text, fileTexts, fromPictures, notes }) {
     return emptyResult(template, uniqueLines([...notes, ...cycleNotes, ...read.unhandled]));
   }
 
-  const assumptions = [...read.assumptions];
+  let assumptions = [...read.assumptions];
   assumptions.push(...checkQuotes(setup, { text, fileTexts, fromPictures }));
   const before = new Set(setup.rules.map((r) => r.id));
   assumptions.push(...addDefaultRules(setup, unsized));
-  const defaultRuleIds = setup.rules.filter((r) => !before.has(r.id)).map((r) => r.id);
+  let defaultRuleIds = setup.rules.filter((r) => !before.has(r.id)).map((r) => r.id);
 
+  const repaired = [];
   const valid = validateSetup(setup);
   if (!valid.ok) {
     // Paths only: the messages carry the person's names.
     logger.warn({ event: 'timetable_read_invalid', paths: valid.errors.slice(0, 10).map((e) => e.path) }, 'The timetable reader made a setup that does not validate');
-    return null;
+    const fixed = repairSetup(setup);
+    if (!fixed) return emptyResult(template, [...notes, { quote: '', reason: NOT_A_READING }]);
+    ({ setup } = fixed);
+    repaired.push(...fixed.unhandled);
+    const rules = new Set(setup.rules.map((r) => r.id));
+    const lessons = new Set(setup.activities.map((a) => a.id));
+    assumptions = assumptions.filter((a) => !a.ruleId || rules.has(a.ruleId));
+    defaultRuleIds = defaultRuleIds.filter((id) => rules.has(id));
+    for (const id of [...unsure]) if (!rules.has(id)) unsure.delete(id);
+    for (const id of [...unsized]) if (!lessons.has(id)) unsized.delete(id);
   }
 
   // Questions: the same name twice first, then strengths, then periods left over; three at most.
@@ -135,10 +153,13 @@ function build(reply, { template, text, fileTexts, fromPictures, notes }) {
   const asked = [...duplicateQuestions(setup), ...strengthQuestions(setup, unsure)];
   for (const q of asked.slice(MAX_QUESTIONS)) assumptions.push(q.notAsked);
   const questions = asked.slice(0, MAX_QUESTIONS).map((q) => q.question);
+  // A class that may be the same as another isn't asked about its periods: merging would change them.
+  const maybeSame = new Set(findDuplicateNames(setup).filter((d) => d.list === 'groups').flatMap((d) => d.ids));
   const left = leftoverQuestions(setup, {
     unsized,
     taken: takenIds(setup),
     defaultRuleIds,
+    skipGroupIds: maybeSame,
     max: MAX_QUESTIONS - questions.length,
   });
   questions.push(...left.questions);
@@ -148,7 +169,7 @@ function build(reply, { template, text, fileTexts, fromPictures, notes }) {
     setup,
     questions,
     assumptions,
-    unhandled: uniqueLines([...notes, ...cycleNotes, ...read.unhandled]),
+    unhandled: uniqueLines([...notes, ...cycleNotes, ...read.unhandled, ...repaired]),
     quickCheck: quickCheck(setup),
     summary: summarise(setup),
   };
@@ -158,7 +179,7 @@ async function readSchool({ text = '', files = [], template = 'school', setup: c
   const tpl = TEMPLATES[template] ? template : 'school';
   const pasted = stripFences(typeof text === 'string' ? text : '');
   const uploads = await prepareUploads(files);
-  const fileTexts = uploads.texts.map((t) => ({ file: t.file, page: t.page, text: stripFences(t.text) }));
+  const fileTexts = uploads.texts.map((t) => ({ file: t.file, label: t.label, page: t.page, text: stripFences(t.text) }));
   const fromPictures = uploads.parts.some((p) => p.type !== 'text');
   const notes = uploads.truncated ? [{ quote: '', reason: TRUNCATED }] : [];
 
@@ -183,8 +204,8 @@ async function readSchool({ text = '', files = [], template = 'school', setup: c
     if (answer.reason === 'no_key') throw new ReaderUnavailable();
     if (!answer.ok) continue;
     answeredJson = true;
-    const result = build(answer.json, { template: tpl, text: pasted, fileTexts, fromPictures, notes });
-    if (result) return result;
+    // Asked again only when the model is at fault; what our code makes of a reading is final.
+    if (isReading(answer.json)) return build(answer.json, { template: tpl, text: pasted, fileTexts, fromPictures, notes });
   }
   if (answeredJson) return emptyResult(tpl, [...notes, { quote: '', reason: NOT_A_READING }]);
   throw new ReaderUnavailable();

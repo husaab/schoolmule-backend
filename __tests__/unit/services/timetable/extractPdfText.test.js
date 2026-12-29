@@ -1,8 +1,9 @@
-// Unit: reading the text of an uploaded PDF on the server (unpdf, in a worker
-// thread so a heavy or hostile file can't hold up the server).
+// Unit: reading the text of an uploaded PDF on the server (unpdf, in a child
+// process with a memory cap, so a heavy or hostile file can't hold up or
+// exhaust the server).
 
-const { extractPdfText, PdfReadError } = require('../../../../services/timetable/files/extractPdfText');
-const { textPdf, pagesPdf, scannedPdf, corruptPdf } = require('./fileFixtures');
+const { extractPdfText, PdfReadError, PdfTooBigError } = require('../../../../services/timetable/files/extractPdfText');
+const { textPdf, pagesPdf, scannedPdf, corruptPdf, bombPdf } = require('./fileFixtures');
 
 describe('extractPdfText', () => {
   it('reads the text of every page, page by page', async () => {
@@ -38,5 +39,35 @@ describe('extractPdfText', () => {
   it('gives up on a PDF that takes too long', async () => {
     const pdf = await textPdf(['Some text']);
     await expect(extractPdfText(pdf, { timeoutMs: 1 })).rejects.toBeInstanceOf(PdfReadError);
+  });
+
+  it('refuses a PDF whose streams open up past 50 MB, before PDF.js reads it, and quickly', async () => {
+    const pdf = await bombPdf(60);
+    expect(pdf.length).toBeLessThan(200 * 1024);
+    const started = Date.now();
+    const err = await extractPdfText(pdf, { maxPages: 10 }).catch((e) => e);
+    expect(err).toBeInstanceOf(PdfTooBigError);
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+
+  it('finds the end of a compressed stream from the data itself, not the word "endstream"', async () => {
+    const pdf = await bombPdf(60, { hideEnd: true });
+    const err = await extractPdfText(pdf, { maxPages: 10 }).catch((e) => e);
+    expect(err).toBeInstanceOf(PdfTooBigError);
+    // Refused by the count before any reader started, not by the reader's memory cap.
+    expect(err.message).toBe('The PDF opens up to more than the server will read');
+  });
+
+  it('still reads a PDF whose streams open up to less than the cap', async () => {
+    const out = await extractPdfText(await bombPdf(2), { maxPages: 10 });
+    expect(out.pages).toBe(1);
+  });
+
+  it('stops the reader when it uses more memory than its cap, without harming this process', async () => {
+    // A cap below what any Node process uses: the reader's watchdog stops it at once.
+    const pdf = await textPdf(['Some text']);
+    await expect(extractPdfText(pdf, { memoryMb: 1 })).rejects.toBeInstanceOf(PdfTooBigError);
+    // The next PDF is read as usual.
+    expect((await extractPdfText(pdf)).pages).toBe(1);
   });
 });
