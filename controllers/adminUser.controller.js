@@ -17,6 +17,7 @@ const adminUserQueries = require("../queries/adminUser.queries");
 const schoolYearQueries = require("../queries/schoolYear.queries");
 const { getActiveTermForSchool, getSchoolYearContext, getRolesForUser } = require("../utils/sessionContext");
 const invites = require("../services/invites/sendInvite");
+const { takeInvite, INVITES_FULL } = require("../services/invites/inviteCap");
 const { toUser } = require("../utils/userMapper");
 const { withPhotoUrls, photoUrlFor } = require("../services/profile/photos");
 const { assertStudentCanSignIn } = require("../services/classroom/studentLogin");
@@ -252,6 +253,7 @@ const inviteUser = async (req, res) => {
   try {
     const accessRole = await readAccessRole(req.body, role, req.user.school);
     if (accessRole.error) return res.status(400).json({ status: "failed", message: accessRole.error });
+    if (!(await takeInvite(req.user.school))) return res.status(429).json(INVITES_FULL);
     const { rows } = await db.query(adminUserQueries.insertInvitedUser, [
       email, `${firstName} ${lastName}`, firstName, lastName, req.user.school, role, accessRole.id ?? null,
       honorific.value ?? null,
@@ -304,6 +306,8 @@ const resendInvite = async (req, res) => {
     if (!rows[0].invite_pending) {
       return res.status(400).json({ status: "failed", message: "This user has already set a password" });
     }
+
+    if (!(await takeInvite(req.user.school))) return res.status(429).json(INVITES_FULL);
 
     // Only the newest link should work.
     await db.query(adminUserQueries.deleteTokensForUser, [id]);

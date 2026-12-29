@@ -75,9 +75,10 @@ CREATE INDEX school_signups_created_idx ON school_signups (created_at);
 ALTER TABLE school_signups ENABLE ROW LEVEL SECURITY;
 
 CREATE TABLE school_email_daily (
-  school TEXT NOT NULL,
-  day    DATE NOT NULL,
-  sent   INT NOT NULL DEFAULT 0,
+  school  TEXT NOT NULL,
+  day     DATE NOT NULL,
+  sent    INT NOT NULL DEFAULT 0,
+  invites INT NOT NULL DEFAULT 0,
   PRIMARY KEY (school, day)
 );
 ALTER TABLE school_email_daily ENABLE ROW LEVEL SECURITY;
