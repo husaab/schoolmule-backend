@@ -250,6 +250,76 @@ describe('Integration: Assessment Routes', () => {
     });
   });
 
+  // 2026-12-11: a project out of 20 was edited to 10 with its marks of 17 to 20
+  // still there, and the class average went over 100%.
+  describe('Lowering the maximum score below marks already given', () => {
+    const giveScores = async (classId, assessmentId, scores) => {
+      for (const [i, score] of scores.entries()) {
+        const { rows } = await pool.query(
+          `INSERT INTO students_all (name, school, grade) VALUES ($1, 'ALHAADIACADEMY', '5') RETURNING student_id`, [`Student ${i + 1}`]);
+        await pool.query('INSERT INTO class_students (class_id, student_id) VALUES ($1, $2)', [classId, rows[0].student_id]);
+        await pool.query('INSERT INTO student_assessments (student_id, assessment_id, score) VALUES ($1, $2, $3)', [rows[0].student_id, assessmentId, score]);
+      }
+    };
+    const maxOf = async (id) => Number((await pool.query('SELECT max_score FROM assessments WHERE assessment_id = $1', [id])).rows[0].max_score);
+    const patch = (id, body) => authenticatedRequest('patch', `/api/assessments/${id}`).send(body);
+
+    it('refuses it, says which marks are in the way, and changes nothing', async () => {
+      const classId = await seedClass();
+      const project = await seedAssessment(classId, { name: 'Project', maxScore: 20, weightPoints: 20 });
+      await giveScores(classId, project.assessment_id, [19, 8, 17.5, null]);
+
+      const res = await patch(project.assessment_id, { name: 'Project', maxScore: 10, weightPoints: 10 });
+
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('SCORES_ABOVE_MAX');
+      expect(res.body.message).toBe('2 scores on "Project" are above 10 (the highest is 19). Set the maximum score to 19 or more, or change those scores first. To change how much it counts, change only its points.');
+      const { rows } = await pool.query('SELECT max_score, weight_points FROM assessments WHERE assessment_id = $1', [project.assessment_id]);
+      expect([Number(rows[0].max_score), Number(rows[0].weight_points)]).toEqual([20, 20]);
+    });
+
+    it('still changes the points, and a maximum every mark fits', async () => {
+      const classId = await seedClass();
+      const project = await seedAssessment(classId, { maxScore: 20, weightPoints: 20 });
+      await giveScores(classId, project.assessment_id, [19]);
+
+      expect((await patch(project.assessment_id, { maxScore: 20, weightPoints: 10 })).status).toBe(200);
+      expect((await patch(project.assessment_id, { maxScore: 19 })).status).toBe(200);
+      expect(await maxOf(project.assessment_id)).toBe(19);
+    });
+
+    it('lets one that is already wrong be renamed, and put right', async () => {
+      const classId = await seedClass();
+      const project = await seedAssessment(classId, { maxScore: 10 });
+      await giveScores(classId, project.assessment_id, [19]);
+
+      expect((await patch(project.assessment_id, { name: 'Renamed', maxScore: 10 })).status).toBe(200);
+      expect((await patch(project.assessment_id, { maxScore: 15 })).status).toBe(409);
+      expect((await patch(project.assessment_id, { maxScore: 20 })).status).toBe(200);
+    });
+
+    it('refuses it inside a category too, and saves none of the batch', async () => {
+      const classId = await seedClass();
+      const parent = await seedAssessment(classId, { name: 'Tests', isParent: true, maxScore: null });
+      const quiz = await seedAssessment(classId, { name: 'Quiz A', parentAssessmentId: parent.assessment_id, maxScore: 30 });
+      const other = await seedAssessment(classId, { name: 'Quiz B', parentAssessmentId: parent.assessment_id, maxScore: 30 });
+      await giveScores(classId, quiz.assessment_id, [25]);
+
+      const res = await authenticatedRequest('patch', '/api/assessments/batch').send({
+        deleteIds: [other.assessment_id],
+        updates: [
+          { assessmentId: parent.assessment_id, name: 'Tests', weightPoints: 10 },
+          { assessmentId: quiz.assessment_id, name: 'Quiz A', maxScore: 20, weightPoints: 10 },
+        ],
+      });
+
+      expect(res.status).toBe(409);
+      expect(res.body.message).toMatch(/^1 score on "Quiz A" is above 20 \(it is 25\)\. Set the maximum score to 25 or more/);
+      expect(await maxOf(quiz.assessment_id)).toBe(30);
+      expect((await pool.query('SELECT 1 FROM assessments WHERE assessment_id = $1', [other.assessment_id])).rowCount).toBe(1);
+    });
+  });
+
   describe('Authentication', () => {
     it('returns 401 when no token is provided', async () => {
       const res = await request(app).get('/api/assessments/00000000-0000-0000-0000-000000000000');

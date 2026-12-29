@@ -3,6 +3,7 @@
 const db = require('../config/database')
 const assessmentQueries = require('../queries/assessment.queries')
 const logger = require('../logger')
+const { scoresAboveNewMax } = require('../services/assessmentMax')
 
 //
 // 1) GET /assessments/:id
@@ -350,6 +351,9 @@ const updateAssessment = async (req, res) => {
   ]
 
   try {
+    const blocked = await scoresAboveNewMax(db, [{ assessmentId: id, maxScore }])
+    if (blocked) return res.status(409).json({ status: 'failed', ...blocked })
+
     const { rows, rowCount } = await db.query(
       assessmentQueries.updateAssessmentById,
       vals
@@ -531,6 +535,12 @@ const batchUpdateAssessments = async (req, res) => {
 
   try {
     await client.query('BEGIN')
+
+    const blocked = await scoresAboveNewMax(client, updateList)
+    if (blocked) {
+      await client.query('ROLLBACK')
+      return res.status(409).json({ status: 'failed', ...blocked })
+    }
 
     // 1) Removals first, so freed-up points are gone before the rest is reweighted.
     for (const assessmentId of deleteList) {
