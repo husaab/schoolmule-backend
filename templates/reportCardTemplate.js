@@ -547,8 +547,8 @@ function getReportCardHTML({
       <div class="container">
         <!-- Header -->
         <div class="header">
-          <div class="school-name">${schoolName}</div>
-          ${contactLine ? `<div class="school-contact">${contactLine}</div>` : ''}
+          <div class="school-name">${escapeHtml(schoolName)}</div>
+          ${contactLine ? `<div class="school-contact">${escapeHtml(contactLine)}</div>` : ''}
           <div class="report-title">${termDisplay} REPORT CARD ${academicYear}</div>
         </div>
 

@@ -5,6 +5,7 @@
 
 const { buildScoreLookup, formatCoverage } = require('../services/gradeEngine');
 const { getLetterGrade, renderLeafCell, renderParentCell, modifiedLine } = require('./studentSummaryCells');
+const { escapeHtml } = require('./emailLayout');
 
 /**
  * Format assessment date to "Feb 7, 2026" format (shorter for horizontal layout)
@@ -597,10 +598,10 @@ function getStudentSummaryHTMLHorizontal({
         <!-- Header -->
         <div class="header">
           <div class="header-left">
-            <div class="school-name">${schoolName}</div>
+            <div class="school-name">${escapeHtml(schoolName)}</div>
             <div class="school-details">
-              ${address}<br>
-              ${phone} | ${email}
+              ${escapeHtml(address)}<br>
+              ${escapeHtml(phone)} | ${escapeHtml(email)}
             </div>
           </div>
           <div class="report-title">Student Summary Report</div>
