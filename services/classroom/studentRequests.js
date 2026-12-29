@@ -30,6 +30,7 @@ const {
 } = require('./studentRequestRules');
 const { getResend, sendSafely } = require('../../utils/emailUtils');
 const { platformSender } = require('../email/senderIdentity');
+const { isSuspended, SCHOOL_SUSPENDED } = require('../schools/standing');
 const { getStudentRequestNotifyEmailHTML } = require('../../templates/emailTemplate');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -55,6 +56,7 @@ async function submitRequest(body) {
 
   const { rows: [found] } = await db.query(q.selectSchool, [school]);
   if (!found) throw refuse(404, "We couldn't find that school.", 'UNKNOWN_SCHOOL');
+  if (await isSuspended(school)) throw refuse(SCHOOL_SUSPENDED.status, SCHOOL_SUSPENDED.message, SCHOOL_SUSPENDED.code);
 
   const settings = await getSettings(school);
   const domains = settings.studentEmailDomains;
