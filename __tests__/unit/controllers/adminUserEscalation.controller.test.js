@@ -49,6 +49,7 @@ describe('Users page escalation guards', () => {
 
     it('lets a full admin invite with an access role', async () => {
       mockQueryResponse([{ role_id: ROLE_ID, name: 'Office Staff' }]); // role in school
+      mockQueryResponse([]); // no account has the address
       mockQueryResponse([target({ user_id: 'new-user', staff_role_id: ROLE_ID, staff_role_name: 'Office Staff', invite_pending: true })]);
       mockQueryResponse([{ token: 'tok' }]);
       mockQueryResponse([{ name: 'Test School' }]);
@@ -66,6 +67,22 @@ describe('Users page escalation guards', () => {
         .send({ firstName: 'A', lastName: 'B', email: 'new@test.com', role: 'TEACHER', accessRoleId: ROLE_ID });
       expect(res.status).toBe(400);
       expect(res.body.message).toBe('Unknown access role');
+    });
+
+    it("refuses another account's address in other capitals, and the platform owner's", async () => {
+      const invite = (email) => authenticatedRequest('post', '/api/admin/users').send({ firstName: 'A', lastName: 'B', email, role: 'TEACHER' });
+      const taken = { status: 'failed', message: 'An account with this email already exists' };
+      mockQueryResponse([target({ email: 'Pat.Example@example.test' })]);
+      const other = await invite('pat.example@example.test');
+      expect(other.status).toBe(409);
+      expect(other.body).toEqual(taken);
+
+      process.env.PLATFORM_OWNER_EMAILS = 'owner@example.test';
+      const owner = await invite('Owner@Example.test');
+      delete process.env.PLATFORM_OWNER_EMAILS;
+      expect(owner.status).toBe(409);
+      expect(owner.body).toEqual(taken);
+      expect(userCalls().some(([sql]) => /INSERT INTO users/.test(sql))).toBe(false);
     });
 
     it('refuses an access role on a parent', async () => {
@@ -179,6 +196,7 @@ describe('Users page escalation guards', () => {
     });
 
     it('saves the title on an invite', async () => {
+      mockQueryResponse([]); // no account has the address
       mockQueryResponse([target({ user_id: 'new-user', honorific: 'Mr.', invite_pending: true })]);
       mockQueryResponse([{ token: 'tok' }]);
       mockQueryResponse([{ name: 'Test School' }]);

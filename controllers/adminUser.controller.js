@@ -24,6 +24,7 @@ const { assertStudentCanSignIn } = require("../services/classroom/studentLogin")
 const escalation = require("../services/access/escalation");
 const { sessionAccess } = require("../services/access/access");
 const { sessionExtras } = require("../services/account/sessionExtras");
+const { addressTaken } = require("../services/account/addressTaken");
 const { invalidateUser } = require("../services/access/accessStore");
 const { isTeachingStaffRow } = require("../services/access/teaching");
 const staffRoleQueries = require("../queries/staffRole.queries");
@@ -254,6 +255,9 @@ const inviteUser = async (req, res) => {
   try {
     const accessRole = await readAccessRole(req.body, role, req.user.school);
     if (accessRole.error) return res.status(400).json({ status: "failed", message: accessRole.error });
+    if (await addressTaken(email)) {
+      return res.status(409).json({ status: "failed", message: "An account with this email already exists" });
+    }
     if (!(await takeInvite(req.user.school))) return res.status(429).json(INVITES_FULL);
     const { rows } = await db.query(adminUserQueries.insertInvitedUser, [
       email, `${firstName} ${lastName}`, firstName, lastName, req.user.school, role, accessRole.id ?? null,

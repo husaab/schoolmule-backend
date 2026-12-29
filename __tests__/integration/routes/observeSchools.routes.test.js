@@ -258,6 +258,16 @@ describe('Integration: schools onboarding', () => {
       expect(taken.body.code).toBe('EMAIL_TAKEN');
     });
 
+    it("refuses an address another account holds in other capitals", async () => {
+      await createSchool({ name: 'Testwood Islamic School' });
+      await pool.query("UPDATE users SET email = 'School.Admin@Test.com' WHERE user_id = $1", [ADMIN_ID]);
+      const taken = await as(owner, 'post', '/api/observe/schools/TESTWOODISLAMICSCHOOL/admins')
+        .send({ firstName: 'Sch', lastName: 'Admin', email: 'school.admin@test.com' });
+      expect(taken.status).toBe(409);
+      expect(taken.body.code).toBe('EMAIL_TAKEN');
+      expect((await pool.query("SELECT 1 FROM users WHERE LOWER(email) = 'school.admin@test.com'")).rows).toHaveLength(1);
+    });
+
     it('withdrawing an invite deletes a bare account, but archives one the school already gave a class (and keeps the class)', async () => {
       await createSchool({ name: 'Testwood Islamic School' });
       const invite = (email) => as(owner, 'post', '/api/observe/schools/TESTWOODISLAMICSCHOOL/admins').send({ firstName: 'Pat', lastName: 'Principal', email });

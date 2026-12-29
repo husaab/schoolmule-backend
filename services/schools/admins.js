@@ -12,6 +12,7 @@ const db = require('../../config/database');
 const adminUserQueries = require('../../queries/adminUser.queries');
 const { ownerEmails } = require('../../middleware/requirePlatformOwner');
 const { sendInvite } = require('../invites/sendInvite');
+const { addressTaken } = require('../account/addressTaken');
 const { SchoolError, getSchoolRow } = require('./schools');
 const { assertNotLastAdmin } = require('./lastAdmin');
 
@@ -77,6 +78,8 @@ function readAdminInput(body) {
 async function inviteAdmin(code, body) {
   await requireSchool(code);
   const input = readAdminInput(body);
+  const taken = () => new SchoolError(409, 'EMAIL_TAKEN', 'An account with this email already exists. Each email belongs to one school.');
+  if (await addressTaken(input.email)) throw taken();
   let created;
   try {
     const { rows } = await db.query(adminUserQueries.insertInvitedUser, [
@@ -84,9 +87,7 @@ async function inviteAdmin(code, body) {
     ]);
     created = rows[0];
   } catch (error) {
-    if (error.code === '23505') {
-      throw new SchoolError(409, 'EMAIL_TAKEN', 'An account with this email already exists. Each email belongs to one school.');
-    }
+    if (error.code === '23505') throw taken();
     throw error;
   }
   let inviteSent = true;

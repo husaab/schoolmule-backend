@@ -6,6 +6,7 @@ const { can, isFullAdmin } = require("../services/access/access");
 const { checkTouch } = require("../services/access/escalation");
 const { invalidateUser } = require("../services/access/accessStore");
 const { keepingAnAdmin, refusedLastAdmin } = require("../services/schools/lastAdmin");
+const { addressTaken } = require("../services/account/addressTaken");
 
 // email_token is a secret (it verifies the account) and is never sent out.
 const toUser = (user) => ({
@@ -169,6 +170,12 @@ const updateUser = async (req, res) => {
     // roles here (the Users page applies the finer escalation rules).
     if (school !== target.school || (role !== target.role && (!isFullAdmin(req) || !LEGACY_ROLES.includes(role)))) {
       return forbidden(res);
+    }
+
+    // The form sends the address back even when only the name changed, so an
+    // address that isn't changing is left alone.
+    if (email !== target.email && await addressTaken(email, { account: target, editorId: req.user.userId })) {
+      return res.status(409).json({ status: "failed", message: "An account with this email already exists" });
     }
 
     const save = (client) => client.query(userQueries.updateUserById, [email, username, firstName, lastName, school, role, id]);
