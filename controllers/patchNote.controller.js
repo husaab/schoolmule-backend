@@ -3,8 +3,13 @@ const patchNoteQueries = require("../queries/patchNote.queries");
 const supabase = require("../config/supabaseClient");
 const logger = require("../logger");
 // Patch notes are platform-wide, so publishing them is full-admin only (RBAC
-// D5): a restricted admin never can.
+// D5): a restricted admin never can. Nor can an admin of a school that made
+// itself on the website: anyone can make one, and a note is shown to every
+// school's staff and parents. The platform owner always may.
 const { isFullAdmin } = require("../services/access/access");
+const standing = require("../services/schools/standing");
+const mayPublish = async (req) => isFullAdmin(req)
+  && (standing.isExempt(req.user) || (await standing.standingOf(req.user.school)).origin !== "self_serve");
 
 // A guided tour the note can start ("Take the tour"): a tour id from the
 // client's catalog, or nothing.
@@ -75,7 +80,7 @@ const dismissPatchNotes = async (req, res) => {
 
 const createPatchNote = async (req, res) => {
   try {
-    if (!isFullAdmin(req)) {
+    if (!(await mayPublish(req))) {
       return res.status(403).json({ status: "failed", message: "Admin access required" });
     }
     const { title, body, version, category, targetRoles, publishedAt, imageUrl } = req.body;
@@ -97,7 +102,7 @@ const createPatchNote = async (req, res) => {
 
 const updatePatchNote = async (req, res) => {
   try {
-    if (!isFullAdmin(req)) {
+    if (!(await mayPublish(req))) {
       return res.status(403).json({ status: "failed", message: "Admin access required" });
     }
     const { id } = req.params;
@@ -121,7 +126,7 @@ const updatePatchNote = async (req, res) => {
 
 const deletePatchNote = async (req, res) => {
   try {
-    if (!isFullAdmin(req)) {
+    if (!(await mayPublish(req))) {
       return res.status(403).json({ status: "failed", message: "Admin access required" });
     }
     await db.query(patchNoteQueries.delete, [req.params.id]);
@@ -134,7 +139,7 @@ const deletePatchNote = async (req, res) => {
 
 const uploadPatchNoteImage = async (req, res) => {
   try {
-    if (!isFullAdmin(req)) {
+    if (!(await mayPublish(req))) {
       return res.status(403).json({ status: "failed", message: "Admin access required" });
     }
     if (!req.file) {
@@ -163,7 +168,7 @@ const uploadPatchNoteImage = async (req, res) => {
 
 const getAllPatchNotes = async (req, res) => {
   try {
-    if (!isFullAdmin(req)) {
+    if (!(await mayPublish(req))) {
       return res.status(403).json({ status: "failed", message: "Admin access required" });
     }
     const { rows } = await db.query(patchNoteQueries.selectAll);

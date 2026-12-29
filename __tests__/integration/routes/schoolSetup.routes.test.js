@@ -277,6 +277,18 @@ describe('Integration: setting up a school from the inside', () => {
     expect(qr).toEqual({ svg: expect.stringMatching(/^<svg/), url: 'http://localhost:3000/signup/maplegrove' });
   });
 
+  it("What's New goes to every school: this one's admin can't write it, an owner-made school's still can", async () => {
+    const note = { title: 'Hello', body: 'Text', version: '1.0.0', category: 'feature', targetRoles: ['admin', 'teacher', 'parent'] };
+    const old = await as('admin.old@example.test', { school: OLD, role: 'ADMIN' });
+    const written = await call('post', '/api/patch-notes/create', old, note);
+    expect(written.status).toBe(201);
+    const id = written.body.data.patchNoteId;
+    for (const [method, path, body] of [['get', '/all'], ['post', '/create', note], ['patch', `/${id}`, { title: 'Changed' }], ['delete', `/${id}`], ['post', `/${id}/image`]]) {
+      expect((await call(method, `/api/patch-notes${path}`, founder.token, body)).status).toBe(403);
+    }
+    expect((await ok(call('get', '/api/patch-notes', founder.token))).map((n) => n.title)).toEqual(['Hello']);
+  });
+
   describe('who may, and for which school', () => {
     const refused = (res) => ({ status: res.status, status2: res.body.status, code: res.body.code });
     const DENIED = { status: 403, status2: 'failed', code: 'PERMISSION_DENIED' };
