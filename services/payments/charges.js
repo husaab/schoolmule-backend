@@ -265,12 +265,14 @@ function checkoutLines(charge, lines) {
 
 const sourceTag = (charge) => sources.of(charge.source_type).tag;
 
+/** What a family is told when their school can't take cards now, whatever the reason. */
+const notTakingCards = () =>
+  new ChargeError('This school isn’t taking card payments right now. Please contact the school.', 409, 'PAYMENTS_UNAVAILABLE');
+
 async function accountForCharge(charge, client) {
   const { rows } = await db.query(accountQueries.selectAccount, [charge.school, client.livemode]);
   const account = rows[0];
-  if (!account || account.status !== 'active') {
-    throw new ChargeError('This school isn’t taking card payments right now. Please contact the school.', 409, 'PAYMENTS_UNAVAILABLE');
-  }
+  if (!account || account.status !== 'active') throw notTakingCards();
   return account;
 }
 
@@ -880,6 +882,7 @@ module.exports = {
   clientOrNull,
   createForSubmission,
   openCheckout,
+  notTakingCards,
   fulfillSession,
   maybeSendReminder,
   afterPayment,

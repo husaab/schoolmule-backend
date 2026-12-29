@@ -17,8 +17,7 @@
 const perms = require('../../config/permissions');
 const store = require('./accessStore');
 const { isTeachingStaffRow } = require('./teaching');
-const { SCHOOL_SUSPENDED } = require('../schools/standing');
-const { isPlatformOwner } = require('../../middleware/requirePlatformOwner');
+const { SCHOOL_SUSPENDED, isExempt } = require('../schools/standing');
 const logger = require('../../logger');
 
 const STAFF_BASES = new Set(['ADMIN', 'TEACHER']);
@@ -41,7 +40,7 @@ const MESSAGES = {
 
 /** A suspended school's sessions stop, except the platform owner's own. */
 const refuseSuspended = (row, user) => {
-  if (row?.school_status === 'suspended' && !isPlatformOwner(user.email)) throw new AccessRevokedError(SCHOOL_SUSPENDED.code);
+  if (row?.school_status === 'suspended' && !isExempt(user)) throw new AccessRevokedError(SCHOOL_SUSPENDED.code);
 };
 
 const make = (fields) => Object.freeze({

@@ -9,6 +9,7 @@ const shopOrderView = require('../services/shop/orderView');
 const shopLifecycle = require('../services/shop/lifecycle');
 const { priceSelection, summaryAnswer, publicPaymentConfig, PaymentFieldError } = require('../services/payments/paymentField');
 const taxSettings = require('../services/payments/taxSettings');
+const { isSuspended } = require('../services/schools/standing');
 const formFileQueries = require('../queries/formFiles.queries');
 const { hashSecret } = require('./registrationFiles.controller');
 const fileStore = require('../services/forms/fileStore');
@@ -509,7 +510,8 @@ const getPayment = async (req, res) => {
  * POST /api/registration/public/payments/:token/checkout: a Stripe payment for
  * what is still owed. { ui: 'embedded' } answers with what Stripe.js needs to
  * show the form inside our page (the client secret, on the school's account);
- * otherwise a link to Stripe's own page.
+ * otherwise a link to Stripe's own page. A suspended school takes no new
+ * payment; the page above still reads, and one paid already is still recorded.
  */
 const startPayment = async (req, res) => {
   try {
@@ -521,6 +523,7 @@ const startPayment = async (req, res) => {
       }
       return res.status(404).json({ status: 'failed', message: 'Payment not found' });
     }
+    if (await isSuspended(found.row.school)) throw charges.notTakingCards();
     const ui = req.body?.ui === 'embedded' ? 'embedded' : 'hosted';
     const opened = await charges.openCheckout(found.row.charge_id, { ui });
     return res.status(200).json({

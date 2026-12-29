@@ -120,6 +120,11 @@ describe('ensureAccess', () => {
       expect((await ensureAccess(reqFor({ email: 'Owner@Example.test' }))).isFullAdmin).toBe(true);
     });
 
+    it("stops someone previewing the site as the owner", async () => {
+      setRow('u1', { school_status: 'suspended' });
+      await expect(ensureAccess(reqFor({ email: 'owner@example.test', impersonator: { userId: 'u2' } }))).rejects.toMatchObject({ code: 'SCHOOL_SUSPENDED' });
+    });
+
     it('still ends an archived account with a sign-out, not the pause', async () => {
       setRow('u1', { school_status: 'suspended', is_archived: true });
       await expect(ensureAccess(reqFor({}))).rejects.toMatchObject({ code: 'SESSION_REVOKED' });

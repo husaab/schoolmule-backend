@@ -5,8 +5,9 @@
 // schoolSignup/rules.js) apply. Read from the schools table and kept 30 seconds
 // per process; suspending or resuming drops the entry at once.
 //
-// A read that fails answers "an ordinary active school": the schools that were
-// here before sign-up opened must never be stopped by a check made for new ones.
+// A read that fails answers what the school was when it was last read, however
+// long ago, and "an ordinary active school" when it never was: the schools that
+// were here before sign-up opened must never be stopped by a check made for new ones.
 
 const db = require('../../config/database');
 const logger = require('../../logger');
@@ -39,8 +40,8 @@ async function standingOf(code) {
     cache.set(code, { standing, at: Date.now() });
     return standing;
   } catch (err) {
-    logger.warn({ err, school: code }, "A school's standing could not be read; treating it as an ordinary one");
-    return ORDINARY;
+    logger.warn({ err, school: code, known: Boolean(hit) }, "A school's standing could not be read; using the last known one, or an ordinary school's");
+    return hit ? hit.standing : ORDINARY;
   }
 }
 
@@ -56,8 +57,13 @@ const SCHOOL_SUSPENDED = Object.freeze({
   message: "This school's account is paused. Contact SchoolMule to restore it.",
 });
 
-/** Is this person kept out because their school is suspended? Never the platform owner. */
-const isShutOut = async ({ school, email }) =>
-  (await standingOf(school)).status === 'suspended' && !isPlatformOwner(email);
+/** @param {string} code */
+const isSuspended = async (code) => (await standingOf(code)).status === 'suspended';
 
-module.exports = { standingOf, refresh, isShutOut, SCHOOL_SUSPENDED, ON_TRIAL, TTL_MS };
+/** The platform owner is never kept out of a suspended school. Someone previewing the site as them ("View as") is. */
+const isExempt = ({ email, impersonator }) => !impersonator && isPlatformOwner(email);
+
+/** Is this person (a session's user) kept out because their school is suspended? */
+const isShutOut = async (user) => (await isSuspended(user.school)) && !isExempt(user);
+
+module.exports = { standingOf, refresh, isSuspended, isExempt, isShutOut, SCHOOL_SUSPENDED, ON_TRIAL, TTL_MS };

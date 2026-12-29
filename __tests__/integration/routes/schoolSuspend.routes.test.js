@@ -7,11 +7,17 @@ jest.mock('../../../services/google/googleSignIn', () => ({
   ...jest.requireActual('../../../services/google/googleSignIn'), verifySignInCode: jest.fn(),
 }));
 
+jest.mock('../../../services/apple/appleSignIn', () => ({
+  ...jest.requireActual('../../../services/apple/appleSignIn'), verifyIdentityToken: jest.fn(),
+}));
+
 const request = require('supertest');
 const bcrypt = require('bcrypt');
+const jwt = require('jsonwebtoken');
 const { getApp } = require('../setup/integrationApp');
 const { getTestPool } = require('../setup/setupTestDB');
 const { verifySignInCode } = require('../../../services/google/googleSignIn');
+const { verifyIdentityToken } = require('../../../services/apple/appleSignIn');
 const { setSchoolStatus } = require('../../../services/schools/schools');
 
 const OWNER = 'owner@example.test';
@@ -122,6 +128,26 @@ describe('Integration: suspending a school', () => {
     expect((await signIn('admin@example.test')).status).toBe(200);
   });
 
+  it('takes no new accounts, by any way of signing up, and sends nothing; the other school still does', async () => {
+    await suspend(await tokenFor(OWNER));
+    mockSend.mockClear();
+    const google = (n) => verifySignInCode.mockResolvedValue({ sub: `google-${n}`, email: `new${n}@example.test`, emailVerified: true, givenName: 'New', familyName: 'Person' });
+    const apple = (n) => verifyIdentityToken.mockResolvedValue({ sub: `apple-${n}`, email: `new${n}@example.test`, emailVerified: true, privateEmail: false });
+    const WAYS = {
+      password: (school, n) => call('post', '/api/auth/register', null, { username: 'New Person', email: `new${n}@example.test`, password: PASSWORD, school, role: 'PARENT' }),
+      google: (school, n) => { google(n); return call('post', '/api/auth/google', null, { code: 'popup-code', intent: 'signup', school, role: 'PARENT' }); },
+      apple: (school, n) => { apple(n); return call('post', '/api/auth/apple', null, { identityToken: 'x', nonce: 'y', intent: 'signup', school, role: 'PARENT' }); },
+    };
+    const people = async () => (await pool.query("SELECT email, school::text AS school FROM users WHERE email LIKE 'new%' ORDER BY email")).rows;
+    for (const [n, way] of Object.keys(WAYS).entries()) expect([way, answerOf(await WAYS[way](SUSPENDED, n))]).toEqual([way, { status: 403, ...PAUSED }]);
+    expect(await people()).toEqual([]);
+    expect(mockSend).not.toHaveBeenCalled();
+
+    for (const [n, way] of Object.keys(WAYS).entries()) expect([way, (await WAYS[way](OTHER, n)).status]).toEqual([way, 200]);
+    expect(await people()).toEqual([0, 1, 2].map((n) => ({ email: `new${n}@example.test`, school: OTHER })));
+    expect(mockSend).toHaveBeenCalled();
+  });
+
   it('takes the school off the public directory until it is resumed', async () => {
     const owner = await tokenFor(OWNER);
     expect(await directory()).toEqual([OTHER, SUSPENDED]);
@@ -168,6 +194,12 @@ describe('Integration: suspending a school', () => {
     expect(list.body.data.find((s) => s.code === OTHER).status).toBe('suspended');
     expect((await call('get', '/api/auth/me', again)).status).toBe(200);
     expect((await call('post', '/api/auth/view', again, { view: 'ADMIN' })).status).toBe(200);
+
+    // Someone looking at the site as the owner is not the owner.
+    const { iat: _iat, exp: _exp, ...claims } = jwt.decode(again);
+    const preview = jwt.sign({ ...claims, impersonator: { userId: claims.userId } }, process.env.JWT_SECRET, { expiresIn: '1h' });
+    for (const path of ['/api/profile', '/api/auth/me']) expect([path, answerOf(await call('get', path, preview))]).toEqual([path, { status: 403, ...PAUSED }]);
+
     expect((await resume(again, OTHER)).status).toBe(200);
   });
 
@@ -193,15 +225,19 @@ describe('Integration: suspending a school', () => {
       expect(edited.status).toBe(200);
       expect(edited.body.data).toMatchObject({ status: 'suspended', suspendedReason: 'Sends spam', suspendedAt: first.body.data.suspendedAt });
 
+      // Pressed again without a word about the reason: it is kept. An empty one clears it.
+      expect((await suspend(owner, SUSPENDED, {})).body.data.suspendedReason).toBe('Sends spam');
+      expect((await suspend(owner, SUSPENDED, { reason: '' })).body.data.suspendedReason).toBeNull();
+
       const back = await resume(owner);
       expect(back.status).toBe(200);
       expect(back.body.data).toMatchObject({ status: 'active', suspendedReason: null, suspendedAt: null });
       expect((await resume(owner)).status).toBe(200); // already active: nothing to do, nothing to record
 
       const rows = await audits();
-      expect(rows.map((r) => r.action)).toEqual(['school.suspend', 'school.suspend_reason', 'school.resume']);
+      expect(rows.map((r) => r.action)).toEqual(['school.suspend', 'school.suspend_reason', 'school.suspend_reason', 'school.resume']);
       expect(rows[0].changes).toEqual([{ key: 'status', label: 'Status', before: 'active', after: 'suspended' }]);
-      expect(rows[2].changes).toEqual([{ key: 'status', label: 'Status', before: 'suspended', after: 'active' }]);
+      expect(rows[3].changes).toEqual([{ key: 'status', label: 'Status', before: 'suspended', after: 'active' }]);
       // The owner's note is for the owner: this log belongs to the school.
       expect(JSON.stringify(rows)).not.toMatch(/real school|spam/);
     });

@@ -130,13 +130,14 @@ const moveSchool = async (req, res) => {
 // owner's own note, and this log belongs to the school.
 const changeStatus = (status, what) => async (req, res) => {
   const { code } = req.params;
-  const reason = req.body?.reason ?? null;
-  if (reason !== null && typeof reason !== 'string') {
+  const reason = req.body?.reason;
+  if (reason !== undefined && reason !== null && typeof reason !== 'string') {
     return res.status(400).json({ status: 'failed', code: 'BAD_INPUT', message: 'The reason must be text.' });
   }
   try {
     const before = await schools.getSchool(code);
-    const after = await schools.setSchoolStatus(code, { status, reason });
+    // Nothing said about the reason keeps the one there is.
+    const after = await schools.setSchoolStatus(code, { status, reason: reason === undefined ? before.suspendedReason : reason });
     if (before.status !== after.status) {
       const [action, summary] = status === 'suspended' ? ['school.suspend', 'School suspended from Observe'] : ['school.resume', 'School resumed from Observe'];
       await record(req, code, action, summary, { changes: [{ key: 'status', label: 'Status', before: before.status, after: after.status }] });

@@ -41,6 +41,19 @@ describe('standing', () => {
     expect(asked()).toHaveLength(4);
   });
 
+  it('goes on being what it was when a later read fails, and asks again each time', async () => {
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const TRIAL = { status: 'active', origin: 'self_serve', onTrial: true };
+    answer({ status: 'active', origin: 'self_serve', on_trial: true });
+    await standing.standingOf('MAPLEGROVE');
+    now.mockReturnValue(1_000_000 + 10 * 60_000);
+    db.query.mockImplementation(async () => { throw new Error('connection refused'); });
+    expect(await standing.standingOf('MAPLEGROVE')).toEqual(TRIAL);
+    expect(await standing.standingOf('BIRCHHILL')).toEqual(ORDINARY); // never read
+    answer({ status: 'suspended', origin: 'self_serve', on_trial: true });
+    expect((await standing.standingOf('MAPLEGROVE')).status).toBe('suspended');
+  });
+
   it('is an ordinary school when the read fails, and asks again next time', async () => {
     db.query.mockImplementation(async () => { throw new Error('connection refused'); });
     expect(await standing.standingOf('MAPLEGROVE')).toEqual(ORDINARY);
@@ -60,6 +73,7 @@ describe('standing', () => {
     answer({ status: 'suspended', origin: 'founder', on_trial: false });
     expect(await standing.isShutOut({ school: 'BIRCHHILL', email: 'staff@example.test' })).toBe(true);
     expect(await standing.isShutOut({ school: 'BIRCHHILL', email: 'Owner@Example.test' })).toBe(false);
+    expect(await standing.isShutOut({ school: 'BIRCHHILL', email: 'owner@example.test', impersonator: { userId: 'u2' } })).toBe(true);
     standing.refresh();
     answer({ status: 'active', origin: 'founder', on_trial: false });
     expect(await standing.isShutOut({ school: 'BIRCHHILL', email: 'staff@example.test' })).toBe(false);
