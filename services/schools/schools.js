@@ -151,7 +151,7 @@ async function uniqueSlug(client, name, code) {
   const kebab = slugFromName(name);
   const base = kebab && !RESERVED_CODES.has(kebab.replace(/-/g, '').toUpperCase()) ? kebab : linkName;
   const { rows } = await client.query('SELECT 1 FROM schools WHERE slug = $1', [base]);
-  return rows.length === 0 ? base : `${base.slice(0, SLUG_MAX - linkName.length - 1)}-${linkName}`;
+  return rows.length === 0 ? base : `${base.slice(0, SLUG_MAX - linkName.length - 1).replace(/-+$/, '')}-${linkName}`;
 }
 
 /**
@@ -192,9 +192,10 @@ async function createSchool({
   const terms = defaultTerms(year, now);
   const { trialEndsAt = null, sizeBand = null, gradesOffered = null } = extras;
   let callerFailed = false;
+  let created;
 
   try {
-    await withTransaction(async (client) => {
+    created = await withTransaction(async (client) => {
       await lockDirectory(client);
       let pos = null;
       if (showOnSignup) {
@@ -234,6 +235,9 @@ async function createSchool({
           throw error;
         }
       }
+      // Read before the commit: once the school exists nothing may fail, or
+      // the caller would be told it doesn't.
+      return toSchool(await getSchoolRow(code, client));
     });
   } catch (error) {
     // A duplicate in the caller's own work is the caller's to explain.
@@ -241,7 +245,7 @@ async function createSchool({
     throw error;
   }
   nameCache.set(code, name);
-  return getSchool(code);
+  return created;
 }
 
 /** Rename a school, or show/hide it on /signup (a newly shown one goes last). */
@@ -364,6 +368,7 @@ async function deleteSchool(code) {
     }
     throw error;
   }
+  nameCache.remove(code);
   return row;
 }
 

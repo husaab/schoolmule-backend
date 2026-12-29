@@ -76,6 +76,15 @@ describe('createSchool for a self-serve school', () => {
     expect(getSchoolName('MAPLEGROVE')).toBe('Maple Grove Academy');
   });
 
+  it('answers with the school even when the database goes away right after it is made', async () => {
+    let away;
+    const school = await selfServe({
+      inTransaction: async () => { away = jest.spyOn(db, 'query').mockRejectedValue(new Error('connection refused')); },
+    }).finally(() => away.mockRestore());
+    expect(school).toMatchObject({ code: 'MAPLEGROVE', name: 'Maple Grove Academy' });
+    expect((await rowsFor('MAPLEGROVE')).schools).toBe(1);
+  });
+
   it('as Observe calls it: code from the name, listed, founder, no trial, statuses seeded', async () => {
     const school = await createSchool({ name: 'Birch Hill School', now: NOW });
     expect(school).toMatchObject({
@@ -168,12 +177,16 @@ describe('createSchool for a self-serve school', () => {
       const long = 'Maple '.repeat(19).trim();
       for (const code of ['LONGMAPLETESTONE', 'LONGMAPLETESTTWO', 'LONGMAPLETESTTHREE']) await selfServe({ name: long, code });
       expect(await slugOf('LONGMAPLETESTTHREE')).toMatch(/^maple-.*-longmapletestthree$/);
+      // Cut right after a hyphen: still one hyphen, not two.
+      await selfServe({ name: long, code: 'LONGMAPLETESTAB' });
+      expect(await slugOf('LONGMAPLETESTAB')).toMatch(/maple-longmapletestab$/);
     });
   });
 
   it('deleting an empty school takes its statuses with it', async () => {
     await selfServe();
     await deleteSchool('MAPLEGROVE');
+    expect(nameCache.lookup('MAPLEGROVE')).toBeUndefined();
     expect(await rowsFor('MAPLEGROVE')).toEqual({ schools: 0, years: 0, terms: 0, statuses: 0 });
   });
 

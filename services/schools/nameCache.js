@@ -3,7 +3,7 @@
 // Every school's name, held in memory so utils/schoolUtils.getSchoolName can
 // stay synchronous: about 20 email senders call it while they build a message.
 // Read from the schools table when the process starts and every minute after;
-// creating or renaming a school sets its name here at once. Another server
+// creating, renaming or deleting a school changes it here at once. Another server
 // catches up within the minute. While it is empty (tests, a script, a database
 // that is away) getSchoolName falls back to its built-in names.
 
@@ -11,7 +11,7 @@ const logger = require('../../logger');
 
 const REFRESH_MS = 60_000;
 let names = new Map(); // code -> name
-let changes = 0; // counts set() and clear()
+let changes = 0; // counts set(), remove() and clear()
 let timer = null;
 
 /** The school's name, or undefined when it isn't known here. */
@@ -19,6 +19,11 @@ const lookup = (code) => names.get(code);
 
 function set(code, name) {
   names.set(code, name);
+  changes += 1;
+}
+
+function remove(code) {
+  names.delete(code);
   changes += 1;
 }
 
@@ -35,7 +40,7 @@ async function warm() {
   const before = changes;
   try {
     const { rows } = await db.query('SELECT school_code::text AS code, name FROM schools');
-    // A school made or renamed while this ran is newer than what was read. The next read has it.
+    // A school made, renamed or deleted while this ran is newer than what was read. The next read has it.
     if (changes === before) names = new Map(rows.map((r) => [r.code, r.name]));
   } catch (err) {
     logger.warn({ err }, 'School names could not be read; keeping the ones in memory');
@@ -50,4 +55,4 @@ function start() {
   warm();
 }
 
-module.exports = { warm, start, lookup, set, clear };
+module.exports = { warm, start, lookup, set, remove, clear };

@@ -18,6 +18,7 @@
 -- Safe to run again. Entirely additive. Apply BEFORE the backend that reads it.
 
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 ALTER TABLE schools
   ADD COLUMN IF NOT EXISTS origin                TEXT NOT NULL DEFAULT 'founder',

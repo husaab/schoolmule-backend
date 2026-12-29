@@ -27,6 +27,17 @@ describe('school names', () => {
     expect(getSchoolName('PLAYGROUND')).toBe('Birch Hill School');
   });
 
+  it('a deleted school is forgotten, even by a refresh that had already read it', async () => {
+    let answer;
+    nameCache.set('MAPLEGROVE', 'Maple Grove Academy');
+    db.query.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    const reading = nameCache.warm();
+    nameCache.remove('MAPLEGROVE');
+    answer(rows(['MAPLEGROVE', 'Maple Grove Academy']));
+    await reading;
+    expect(nameCache.lookup('MAPLEGROVE')).toBeUndefined();
+  });
+
   describe('warm', () => {
     it('loads every school, and forgets one that is gone', async () => {
       nameCache.set('OLDSCHOOL', 'Old School');

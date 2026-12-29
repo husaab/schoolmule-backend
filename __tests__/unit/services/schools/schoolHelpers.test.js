@@ -22,6 +22,26 @@ describe('school code and slug', () => {
     expect(cleanSchoolName('x')).toBeNull();
     expect(cleanSchoolName(42)).toBeNull();
   });
+
+  it('refuses a name with a control character, but not a pasted tab or line break', () => {
+    expect(cleanSchoolName('Maple Grove\u0000 Academy')).toBeNull();
+    expect(cleanSchoolName('Maple\u001b Grove')).toBeNull();
+    expect(cleanSchoolName('Maple\tGrove\n')).toBe('Maple Grove');
+  });
+
+  it('drops characters that hide or turn the text around', () => {
+    expect(cleanSchoolName('\u202EMaple\u200B Grove\u2066')).toBe('Maple Grove');
+    expect(cleanSchoolName('\uFEFFMaple Grove')).toBe('Maple Grove');
+  });
+
+  it('keeps the joiners Arabic and Persian names are written with, which are not a name on their own', () => {
+    expect(cleanSchoolName('دبستان کتاب\u200Cخانه')).toBe('دبستان کتاب\u200Cخانه');
+    expect(cleanSchoolName('\u200C\u200D\u200C')).toBeNull();
+  });
+
+  it('a forms slug cut short never ends in a hyphen', () => {
+    expect(slugFromName(`${'a'.repeat(89)} School`)).toBe('a'.repeat(89));
+  });
 });
 
 describe('default school year and terms (Al Haadi dates)', () => {

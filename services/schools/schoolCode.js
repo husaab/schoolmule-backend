@@ -30,14 +30,28 @@ function codeFromName(name) {
 
 /** "Greenhill Islamic School" -> "greenhill-islamic-school" (registration-forms slug). */
 function slugFromName(name) {
-  return fold(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 90);
+  return fold(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+/, '').slice(0, 90).replace(/-+$/, '');
 }
 
-/** The trimmed name, or null when it is too short or too long to be a school's name. */
-function cleanSchoolName(raw) {
+// Invisible characters: zero-width spaces, and the marks that turn text around.
+// Not the zero-width non-joiner and joiner: Arabic and Persian names use them.
+const INVISIBLE = /(?![\u200C\u200D])\p{Cf}/gu;
+const JOINERS = /[\u200C\u200D]/g;
+
+/**
+ * A typed name on one line, without invisible characters. Null when it isn't
+ * text or holds a control character (a pasted tab or line break is only a space).
+ */
+function tidyName(raw) {
   if (typeof raw !== 'string') return null;
-  const name = raw.replace(/\s+/g, ' ').trim();
-  return name.length >= NAME_MIN && name.length <= NAME_MAX ? name : null;
+  const name = raw.replace(INVISIBLE, '').replace(/\s+/g, ' ').trim();
+  return /\p{Cc}/u.test(name) ? null : name;
+}
+
+/** The tidied name, or null when it isn't one a school can have (2 to 120 characters). */
+function cleanSchoolName(raw) {
+  const name = tidyName(raw) ?? '';
+  return name.replace(JOINERS, '').length >= NAME_MIN && name.length <= NAME_MAX ? name : null;
 }
 
 const isSchoolCode = (code) => typeof code === 'string' && CODE_RE.test(code);
@@ -90,6 +104,7 @@ module.exports = {
   NAME_MAX,
   codeFromName,
   slugFromName,
+  tidyName,
   cleanSchoolName,
   isSchoolCode,
   LINK_NAME_RE,

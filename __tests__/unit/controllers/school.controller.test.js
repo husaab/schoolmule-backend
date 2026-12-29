@@ -9,6 +9,7 @@ const { mockQueryResponse, mockQueryError, mockPgError } = require('../../helper
 const { buildSchoolRow } = require('../../helpers/factories');
 const { v4: uuidv4 } = require('uuid');
 const db = require('../../__mocks__/config/database');
+const nameCache = require('../../../services/schools/nameCache');
 
 const app = getApp();
 
@@ -132,6 +133,7 @@ describe('School Controller', () => {
       expect(res.status).toBe(201);
       expect(res.body.status).toBe('success');
       expect(res.body.data.schoolCode).toBe('NEWSCHOOL');
+      expect(nameCache.lookup('NEWSCHOOL')).toBe('New School');
     });
 
     it('should return 400 when schoolCode is missing', async () => {
@@ -216,11 +218,13 @@ describe('School Controller', () => {
   describe('DELETE /api/schools/:id', () => {
     it('should return 200 on successful deletion', async () => {
       const row = buildSchoolRow();
+      nameCache.set(row.school_code, row.name);
       mockQueryResponse([row]);
       const res = await authDelete(`/api/schools/${row.school_id}`);
       expect(res.status).toBe(200);
       expect(res.body.status).toBe('success');
       expect(res.body.message).toMatch(/deleted/i);
+      expect(nameCache.lookup(row.school_code)).toBeUndefined();
     });
 
     it('should return 404 when school not found', async () => {

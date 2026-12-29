@@ -209,6 +209,7 @@ const createSchool = async (req, res) => {
     ]);
 
     const school = rows[0];
+    nameCache.set(school.school_code, school.name);
     return res.status(201).json({
       status: 'success',
       data: toSchoolPayload(school)
@@ -351,6 +352,7 @@ const deleteSchool = async (req, res) => {
     }
 
     const school = rows[0];
+    nameCache.remove(school.school_code);
     return res.status(200).json({
       status: 'success',
       message: 'School deleted successfully',
