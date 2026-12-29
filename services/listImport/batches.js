@@ -10,13 +10,13 @@
 
 const db = require('../../config/database');
 const { inTransaction } = require('../../utils/transaction');
-const { MAX_ROWS, MAX_OPEN_DRAFTS, KINDS, BATCHES_LISTED, KEEP_ROWS_DAYS, UNDO_DAYS } = require('./rules');
-const { ImportError, readUpload, tooManyRows } = require('./readFiles');
-const { describeSheet, findHeadingRow, dataRows } = require('./headings');
+const { MAX_OPEN_DRAFTS, KINDS, BATCHES_LISTED, KEEP_ROWS_DAYS, UNDO_DAYS } = require('./rules');
+const { ImportError, readUploads } = require('./readFiles');
+const { describeGently } = require('./headings');
 const { FIELDS, fieldOf } = require('./fields');
 const { remapSheet, IMPORTED_KINDS } = require('./mapper');
 const { flat, maskLabel } = require('./profile');
-const { inVocabulary } = require('./vocabulary');
+const { VALUES, alsoAName } = require('./vocabulary');
 const { ALLOWED } = require('./values');
 const { understand } = require('./understand');
 
@@ -63,8 +63,13 @@ async function batchRow(client, school, batchId, { lock = false } = {}) {
  */
 async function loadBatch(school, batchId, { client = db, lock = false } = {}) {
   const batch = await batchRow(client, school, batchId, { lock });
-  const { rows } = await client.query(`SELECT ${SHEET}, s.rows FROM import_sheets s WHERE s.batch_id = $1 ORDER BY s.position`, [batchId]);
-  return { ...batch, sheets: rows.map((row) => ({ ...toSheet(row), rows: row.rows })) };
+  const { rows } = await client.query(`SELECT ${SHEET} FROM import_sheets s WHERE s.batch_id = $1 ORDER BY s.position`, [batchId]);
+  const sheets = [];
+  for (const row of rows) { // one full sheet at a time: each is read on its own, with other requests in between
+    const { rows: [held] } = await client.query('SELECT rows FROM import_sheets WHERE sheet_id = $1', [row.sheet_id]);
+    sheets.push({ ...toSheet(row), rows: held.rows });
+  }
+  return { ...batch, sheets };
 }
 
 /** A sheet as the admin sees it. */
@@ -140,14 +145,7 @@ const lockImports = (client, school) => client.query('SELECT pg_advisory_xact_lo
  */
 async function createBatch({ school, schoolYearId, userId, files }) {
   await assertRoomForDraft(school);
-  const sheets = [];
-  for (const file of files) {
-    for (const sheet of await readUpload({ buffer: file.buffer, fileName: file.originalname })) {
-      const headerRow = findHeadingRow(sheet.rows); // looked for once, here
-      if (dataRows(sheet.rows, headerRow).length > MAX_ROWS) throw tooManyRows(sheet.fileName);
-      sheets.push({ ...sheet, headerRow });
-    }
-  }
+  const sheets = await readUploads(files.map((file) => ({ buffer: file.buffer, fileName: file.originalname })));
 
   const understood = await understand(sheets, { school, userId });
   const batchId = await inTransaction(async (client) => {
@@ -206,8 +204,8 @@ function withValues(current, changes) {
   return Object.fromEntries(Object.entries(maps).map(([name, map]) => [name, Object.fromEntries(map)]));
 }
 
-/** A sheet with the admin's changes put on it. Pure; `sheet` has its rows. */
-function changeSheet(sheet, { kind, headerRow, mapping, valueMaps }) {
+/** A sheet with the admin's changes put on it. `sheet` has its rows. */
+async function changeSheet(sheet, { kind, headerRow, mapping, valueMaps }) {
   if ([kind, headerRow, mapping, valueMaps].every((change) => change === undefined)) throw bad('NOTHING_TO_CHANGE', 'Say what to change.');
   if (kind !== undefined && !KINDS.includes(kind)) throw bad('BAD_KIND', 'Choose Students, Staff, Classes or Skip.');
   if (headerRow !== undefined && !(Number.isInteger(headerRow) && headerRow >= 0 && headerRow <= sheet.rows.length)) throw bad('BAD_HEADING_ROW', "That row isn't on this sheet.");
@@ -215,7 +213,7 @@ function changeSheet(sheet, { kind, headerRow, mapping, valueMaps }) {
   const next = { ...sheet };
   if (headerRow !== undefined && headerRow !== sheet.headerRow) {
     const had = new Map(sheet.columns.map((c) => [c.index, c.confidence ?? null]));
-    const described = describeSheet(sheet.rows, headerRow);
+    const { headingsAreSure, ...described } = await describeGently(sheet.rows, headerRow);
     Object.assign(next, described, { columns: described.columns.map((c) => ({ ...c, confidence: had.get(c.index) ?? null })) });
     const there = new Set(next.columns.map((c) => String(c.index)));
     next.mapping = Object.fromEntries(Object.entries(next.mapping).filter(([index]) => there.has(index)));
@@ -249,7 +247,7 @@ async function updateSheet(school, batchId, sheetId, changes) {
     if (batch.status !== 'draft') throw notADraft();
     if (!row.rows) throw expired();
 
-    const next = changeSheet({ ...toSheet(row), rows: row.rows }, isObject(changes) ? changes : {});
+    const next = await changeSheet({ ...toSheet(row), rows: row.rows }, isObject(changes) ? changes : {});
     await client.query(
       `UPDATE import_sheets SET kind = $2, kind_source = $3, header_row = $4, columns = $5, mapping = $6, value_maps = $7, row_count = $8, skipped_above = $9 WHERE sheet_id = $1`,
       [sheetId, next.kind, next.kindSource, next.headerRow, JSON.stringify(next.columns), JSON.stringify(next.mapping), JSON.stringify(next.valueMaps), next.rowCount, next.skippedAbove]);
@@ -281,9 +279,9 @@ const plainFile = (name) => (/\.csv$/i.test(name) ? 'list.csv' : 'list.xlsx');
  */
 const withoutDetails = (sheet) => ({
   fileName: plainFile(sheet.file_name),
-  sheetName: sheet.sheet_name === null ? null : maskLabel(sheet.sheet_name),
-  columns: sheet.columns.map(({ values, shapes, heading, ...column }) => ({ ...column, heading: heading === null ? null : maskLabel(heading) })),
-  valueMaps: Object.fromEntries(Object.entries(sheet.value_maps).map(([name, map]) => [name, Object.fromEntries(Object.entries(map).filter(([text]) => inVocabulary(text)))])),
+  sheetName: sheet.sheet_name === null ? null : maskLabel(sheet.sheet_name, { strict: true }),
+  columns: sheet.columns.map(({ values, shapes, heading, ...column }) => ({ ...column, heading: heading === null ? null : maskLabel(heading, { strict: true }) })),
+  valueMaps: Object.fromEntries(Object.entries(sheet.value_maps).map(([name, map]) => [name, Object.fromEntries(Object.entries(map).filter(([text]) => VALUES[name](text) && !alsoAName(text)))])),
 });
 
 /**

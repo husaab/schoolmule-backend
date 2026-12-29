@@ -1,7 +1,7 @@
 // What is asked of the model, and what is believed of its answer. The model is
 // a stub throughout. Made-up people only.
 const { buildQuestion, mapSheet, remapSheet, readAnswer, valueOf } = require('../../../../services/listImport/mapper');
-const { describeSheet } = require('../../../../services/listImport/headings');
+const { describeSheet, otherHeadingRows } = require('../../../../services/listImport/headings');
 
 const rowsOf = (text) => text.split('\n').map((line) => { const r = line.split('|').map((c) => c.trim()); while (r.length && !r[r.length - 1]) r.pop(); return r; });
 const STUDENTS = { fileName: 'our kids.csv', sheetName: null, rows: rowsOf(`Learner|Stage|Contact A|Sex
@@ -25,9 +25,9 @@ describe('the question', () => {
       fileType: 'csv', sheetName: null, headingRow: 1, rowCount: 4,
       columns: [
         { index: 0, heading: 'Learner', type: 'text', filled: 4, distinct: 4, shapes: expect.any(Array) },
-        { index: 1, heading: 'Aaaaa', type: 'text', filled: 4, distinct: 4, values: ['Gr. 4', 'Gr. 5', 'Gr. 9'] },
+        { index: 1, heading: 'Aaaaa', type: 'text', filled: 4, distinct: 4, shapes: ['Aa. 9', 'Aaaaaa'] },
         { index: 2, heading: 'Contact A', type: 'email', filled: 4, distinct: 4 },
-        { index: 3, heading: 'Sex', type: 'text', filled: 4, distinct: 3, values: ['Girl', 'Boy', 'n/a'] },
+        { index: 3, heading: 'Sex', type: 'text', filled: 4, distinct: 3, shapes: ['Aaaa', 'Aaa', 'a/a'] }, // four rows: too few to show
       ],
     });
     expect(system).toMatch(/motherEmail/);
@@ -65,24 +65,24 @@ describe('a good answer', () => {
   });
 
   it('fills in a value we sent and could not read ourselves, and nothing else', async () => {
-    const rows = rowsOf('Student|Grade\nAmina Test|Kindergarten\nYusuf Test|K\nSara Test|4\nZayd Test|Owls');
+    const rows = rowsOf('Student|Grade\nAmina Test|Kindergarten\nYusuf Test|K\nSara Test|4\nOmar Test|4\nZayd Test|Owls');
     const answer = changed({ columns: good.columns.slice(0, 2), valueMaps: { grade: [{ from: 'Kindergarten', to: 'SK' }, { from: 'K', to: '12' }, { from: 'Owls', to: '4' }, { from: 'Bears', to: '4' }], gender: [], role: [] } });
     expect((await mapSheet({ fileName: 'a.csv', sheetName: null, rows }, { ask: says(answer) })).valueMaps).toEqual({ grade: { 4: '4', K: null, Kindergarten: 'SK', Owls: null } });
   });
 
   it('never makes an administrator on the word of the model', async () => {
-    const rows = rowsOf('Name|Email|Role\nAmina Test|a@example.test|Principal\nYusuf Test|b@example.test|Secretary\nSara Test|c@example.test|Resource');
+    const rows = rowsOf('Name|Email|Role\nAmina Test|a@example.test|Principal\nYusuf Test|b@example.test|Secretary\nSara Test|c@example.test|Resource\nOmar Test|d@example.test|Teacher\nHana Test|e@example.test|Teacher');
     const answer = {
       kind: 'staff', headerRow: 1, notes: '', columns: [{ index: 0, field: 'fullName', confidence: 1 }, { index: 1, field: 'email', confidence: 1 }, { index: 2, field: 'role', confidence: 1 }],
       valueMaps: { grade: [], gender: [], role: [{ from: 'Principal', to: 'TEACHER' }, { from: 'Secretary', to: 'ADMIN' }, { from: 'Resource', to: 'TEACHER' }] },
     };
-    expect((await mapSheet({ fileName: 'staff.csv', sheetName: null, rows }, { ask: says(answer) })).valueMaps).toEqual({ role: { Principal: 'ADMIN', Secretary: null, Resource: 'TEACHER' } });
+    expect((await mapSheet({ fileName: 'staff.csv', sheetName: null, rows }, { ask: says(answer) })).valueMaps).toEqual({ role: { Principal: 'ADMIN', Secretary: null, Resource: 'TEACHER', Teacher: 'TEACHER' } });
   });
 
   it('may move the heading row, only to one that reads like headings', async () => {
     const rows = rowsOf('Student information|Class list\nLearner|Grade|Email\nAmina Test|4|a@example.test');
     const columns = [{ index: 0, field: 'name', confidence: 1 }, { index: 1, field: 'grade', confidence: 1 }];
-    const at = async (headerRow) => (await mapSheet({ fileName: 'a.csv', sheetName: null, rows, headerRow: 1 }, { ask: says(changed({ headerRow, columns })) }));
+    const at = async (headerRow) => (await mapSheet({ fileName: 'a.csv', sheetName: null, rows, described: describeSheet(rows, 1), others: otherHeadingRows(rows, 1) }, { ask: says(changed({ headerRow, columns })) }));
     expect(await at(2)).toMatchObject({ headerRow: 2, rowCount: 1, kind: 'students' });
     expect((await at(2)).columns[0].heading).toBe('Learner');
     expect(await at(3)).toMatchObject({ headerRow: 1 });
@@ -90,8 +90,8 @@ describe('a good answer', () => {
 });
 
 describe('an answer that is only partly right', () => {
-  const rows3 = STUDENTS.rows.map((row) => row.slice(0, 3)); // headings only the model could place
-  const read = (more) => readAnswer(changed(more), rows3, describeSheet(rows3, 1));
+  const rows3 = STUDENTS.rows.map((row, i) => [row[0], ['Zone', 'north', 'south', 'east', 'west'][i], row[2]]); // headings only the model could place
+  const read = (more) => readAnswer(changed(more), describeSheet(rows3, 1));
   it.each([
     ['a field that is not on the list', [{ index: 0, field: 'name', confidence: 1 }, { index: 1, field: 'password', confidence: 1 }], { 0: 'name' }],
     ["another kind's field", [{ index: 0, field: 'name', confidence: 1 }, { index: 2, field: 'email', confidence: 1 }], { 0: 'name' }],
@@ -109,7 +109,7 @@ describe('an answer that is only partly right', () => {
   it('a column the model left alone is filled in when its heading is plain to us, to be looked at twice', () => {
     const rows = rowsOf('Name|Grade|Epi-pen / meds|Email|Bus|Birth date\nAmina Test|4|yes|a@example.test|7|2016-05-01');
     const columns = [{ index: 0, field: 'name', confidence: 1 }, { index: 1, field: 'grade', confidence: 1 }, { index: 5, field: 'dateOfBirth', confidence: 0.9 }];
-    const got = readAnswer(changed({ columns }), rows, describeSheet(rows));
+    const got = readAnswer(changed({ columns }), describeSheet(rows));
     expect(got.mapping).toEqual({ 0: 'name', 1: 'grade', 2: 'medicalNotes', 5: 'dateOfBirth' });
     expect(got.confidence).toEqual({ 0: 1, 1: 1, 2: 0.6, 5: 0.9 });
   });
@@ -117,7 +117,7 @@ describe('an answer that is only partly right', () => {
   it('several columns may make up an address', () => {
     const rows = rowsOf('Name|Street|City\nAmina Test|12 Test St|Maple');
     const columns = [{ index: 0, field: 'name', confidence: 1 }, { index: 1, field: 'address', confidence: 1 }, { index: 2, field: 'address', confidence: 1 }];
-    expect(readAnswer(changed({ columns }), rows, describeSheet(rows)).mapping).toEqual({ 0: 'name', 1: 'address', 2: 'address' });
+    expect(readAnswer(changed({ columns }), describeSheet(rows)).mapping).toEqual({ 0: 'name', 1: 'address', 2: 'address' });
   });
 });
 

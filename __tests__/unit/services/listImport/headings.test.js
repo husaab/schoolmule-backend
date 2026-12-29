@@ -1,6 +1,6 @@
 // Finding the row that holds the headings, and never taking a person for one.
 // Made-up people only.
-const { findHeadingRow, headingsOf, describeSheet, couldBeHeadingRow, readsLikeHeading } = require('../../../../services/listImport/headings');
+const { findHeadingRow, headingsOf, describeSheet, describeGently, otherHeadingRows, headingsAreSure, readsLikeHeading } = require('../../../../services/listImport/headings');
 const { FIELDS, missingFields } = require('../../../../services/listImport/fields');
 
 const rows = (text) => text.split('\n').map((line) => { const r = line.split('|').map((c) => c.trim()); while (r.length && !r[r.length - 1]) r.pop(); return r; });
@@ -36,10 +36,17 @@ describe('findHeadingRow', () => {
   });
 });
 
-it('a row the model points at has to read like headings too', () => {
+it('the rows the model may choose instead have to read like headings too', () => {
   const sheet = rows('Maple Grove\nStudent|Grade|Phone\nAmina Test|4|416-555-0100\nYusuf Test|5|416-555-0101');
-  expect(couldBeHeadingRow(sheet, 2)).toBe(true);
-  for (const row of [0, 1, 3, 4, 99, -1, '2', null]) expect(couldBeHeadingRow(sheet, row)).toBe(false);
+  expect(otherHeadingRows(sheet, 1)).toEqual([2]);
+  expect(otherHeadingRows(sheet, 2)).toEqual([]);
+});
+
+it('a row is only sure to be headings when half of it is what columns are called', () => {
+  expect(headingsAreSure(rows('Name|Grade|Bus route|Lunch'), 1)).toBe(true);
+  expect(headingsAreSure(rows('Name|Bus route|Lunch|Locker'), 1)).toBe(false);
+  expect(headingsAreSure(rows('Sara Malik|Lives with father|No contact with mother'), 1)).toBe(false);
+  expect(headingsAreSure(rows('Name|Grade'), 0)).toBe(false);
 });
 
 describe('rows are never skipped without a word', () => {
@@ -47,14 +54,30 @@ describe('rows are never skipped without a word', () => {
   const two = rows('Name|Grade|Email\nSara Test|4|a@example.test\nOmar Test|3|b@example.test\nStudent name|Class|Contact|Phone\nLina Test|2|c@example.test|416-555-0100');
   it('neither we nor the model take a lower row past records', () => {
     expect(findHeadingRow(two)).toBe(1);
-    expect(couldBeHeadingRow(two, 4, 1)).toBe(false);
-    expect(couldBeHeadingRow(rows('Student list|Class\nLearner|Grade|Email\nSara Test|4|a@example.test'), 2, 1)).toBe(true);
+    expect(otherHeadingRows(two, 1)).toEqual([]);
+    expect(otherHeadingRows(rows('Student list|Class\nLearner|Grade|Email\nSara Test|4|a@example.test'), 1)).toEqual([2]);
+    // A row with one cell may be somebody too.
+    const alone = rows('Student name|Phone number\nSara Test\nOmar Test\nName|Grade\nLina Test|2');
+    expect(findHeadingRow(alone)).toBe(1);
+    expect(otherHeadingRows(alone, 1)).toEqual([]);
+    expect(describeSheet(alone, 4).skippedAbove).toBe(3);
   });
   it('and how many stand above the headings is told', () => {
     expect(describeSheet(rows('Maple Grove\n\nTeacher|Ms. Test\nName|Grade|Email\nSara Test|4|a@example.test'))).toMatchObject({ headerRow: 4, rowCount: 1, skippedAbove: 2 });
     expect(describeSheet(two, 4)).toMatchObject({ rowCount: 1, skippedAbove: 3 });
     expect(describeSheet(two, 0)).toMatchObject({ rowCount: 5, skippedAbove: 0 });
   });
+});
+
+it('a column at a time gives the same as all at once, and lets others in', async () => {
+  const sheet = [Array.from({ length: 60 }, (_, c) => `Name ${String.fromCharCode(97 + (c % 26))}`), ...Array.from({ length: 1000 }, (_, r) => Array.from({ length: 60 }, (_c, c) => `${'lorem ipsum '.repeat(4)}${r}x${c}`))];
+  let last = Date.now();
+  let longest = 0;
+  const watch = setInterval(() => { longest = Math.max(longest, Date.now() - last); last = Date.now(); }, 1);
+  const gently = await describeGently(sheet, 1);
+  clearInterval(watch);
+  expect(gently).toEqual(describeSheet(sheet, 1));
+  expect(longest).toBeLessThan(100);
 });
 
 it('20 rows of 100 headings over 20,000 rows are read at once', () => {

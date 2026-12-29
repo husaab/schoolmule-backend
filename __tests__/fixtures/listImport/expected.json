@@ -10,7 +10,7 @@
       { "sheet": null, "kind": "students", "headerRow": 4, "rowCount": 25,
         "mapping": { "1": "name", "2": "grade", "3": "gender", "4": "motherName", "5": "motherPhone", "6": "motherEmail", "7": "fatherName", "8": "fatherPhone", "9": "fatherEmail", "10": "medicalNotes", "11": "homeroomTeacher" },
         "gradeValues": { "JK": "JK", "Sr. K": "SK", "Gr. 4": "4", "Gr 3": "3", "Grade Five": "5", "Gr. 6A": "6" }, "genderValues": { "B": "male", "G": "female" },
-        "rules": { "kind": "students", "mapping": { "1": "name", "2": "grade", "4": "motherName", "5": "motherPhone", "6": "motherEmail", "7": "fatherName", "8": "fatherPhone", "9": "fatherEmail", "10": "medicalNotes" } } }
+        "rules": { "kind": "students", "mapping": { "1": "name", "2": "grade", "3": "gender", "4": "motherName", "5": "motherPhone", "6": "motherEmail", "7": "fatherName", "8": "fatherPhone", "9": "fatherEmail", "10": "medicalNotes" } } }
     ],
     "staff.csv": [
       { "sheet": null, "kind": "staff", "headerRow": 1, "rowCount": 8,
@@ -53,7 +53,7 @@
       { "sheet": null, "kind": "staff", "headerRow": 2, "rowCount": 10,
         "mapping": { "0": "lastName", "1": "firstName", "2": "email", "3": "role" },
         "roleValues": { "Principal": "ADMIN", "Teacher": "TEACHER" },
-        "rules": { "kind": "staff", "mapping": { "0": "lastName", "1": "firstName", "2": "email" } } }
+        "rules": { "kind": "staff", "mapping": { "0": "lastName", "1": "firstName", "2": "email", "3": "role" } } }
     ],
     "marks-term-1.csv": [
       { "sheet": null, "kind": "unknown", "headerRow": 1, "rowCount": 20, "mapping": {},
@@ -63,7 +63,7 @@
       { "sheet": null, "kind": "classes", "headerRow": 1, "rowCount": 20,
         "mapping": { "0": "teacher", "1": "grade", "2": "subject" },
         "gradeValues": { "3A": "3", "JK": "JK" },
-        "rules": { "kind": "unknown", "mapping": {} } }
+        "rules": { "kind": "classes", "mapping": { "0": "teacher", "1": "grade", "2": "subject" } } }
     ],
     "enrolment-with-buses.csv": [
       { "sheet": null, "kind": "students", "headerRow": 3, "rowCount": 16,
@@ -74,7 +74,7 @@
     "personnel.csv": [
       { "sheet": null, "kind": "staff", "headerRow": 1, "rowCount": 9, "mapping": { "0": "fullName", "1": "role", "2": "email" },
         "roleValues": { "Principal": "ADMIN", "Grade 3 Teacher": "TEACHER" },
-        "rules": { "kind": "staff", "mapping": { "0": "fullName", "2": "email" } } }
+        "rules": { "kind": "staff", "mapping": { "0": "fullName", "1": "role", "2": "email" } } }
     ],
     "sections.csv": [
       { "sheet": null, "kind": "classes", "headerRow": 1, "rowCount": 15, "mapping": { "1": "subject", "2": "grade", "3": "teacher" },
@@ -86,7 +86,7 @@
         "mapping": { "0": "name", "1": "grade", "2": "dateOfBirth", "3": "healthCardNumber", "4": "motherName", "5": "motherPhone", "6": "motherEmail", "7": "fatherName", "8": "fatherPhone", "9": "fatherEmail", "10": "emergencyContact", "11": "emergencyContact" } },
       { "sheet": "Teachers", "kind": "staff", "headerRow": 1, "rowCount": 8,
         "mapping": { "1": "firstName", "2": "lastName", "3": "email", "4": "role" },
-        "rules": { "kind": "staff", "mapping": { "1": "firstName", "2": "lastName", "3": "email" } } },
+        "rules": { "kind": "staff", "mapping": { "1": "firstName", "2": "lastName", "3": "email", "4": "role" } } },
       { "sheet": "Who teaches what", "kind": "classes", "headerRow": 1, "rowCount": 16,
         "mapping": { "0": "grade", "1": "subject", "2": "teacher" } }
     ]

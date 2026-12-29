@@ -7,9 +7,11 @@
 //
 // So nothing uploaded reaches ExcelJS as it came. JSZip, which ExcelJS itself
 // unzips with, says what is in the file; the few parts a list needs are
-// unfolded within a budget, rid of everything that isn't cells, and packed
-// again; ExcelJS opens that. Run it in the child process (isolated.js): what
-// this misses may then cost the child, never the server.
+// unfolded within a budget and written out again tag by tag, with only what a
+// list is made of: the cells, and merges cut to size. Written out, not cut out:
+// taking a piece away can put together another one. ExcelJS opens the result.
+// Run it in the child process (isolated.js): what this misses may then cost
+// the child, never the server.
 
 const zlib = require('zlib');
 const JSZip = require('jszip');
@@ -18,6 +20,9 @@ const MAX_UNZIPPED_BYTES = 25 * 1024 * 1024; // all the parts we unfold, togethe
 const MAX_TAGS = 800_000; // in all of them: each becomes an object while it is read
 const MAX_MERGES = 5000;
 const MAX_MERGED_CELLS = 200_000;
+const MAX_ROW = 1_048_576;
+const MAX_TAG_CHARS = 20_000;
+const TIME_MS = 2000; // for all of it
 
 class WorkbookError extends Error {
   /** @param {'UNREADABLE'|'TOO_BIG'} reason */
@@ -65,49 +70,143 @@ function unfold(entry, budget) {
   }
 }
 
-const countTags = (part) => { let n = 0; for (let i = part.indexOf(0x3c); i >= 0; i = part.indexOf(0x3c, i + 1)) n += 1; return n; };
+/** What is spent on one workbook: throws once it is over. */
+function budgetOf({ timeMs = TIME_MS } = {}) {
+  const until = Date.now() + timeMs;
+  let tags = 0;
+  return { spend() { tags += 1; if (tags > MAX_TAGS || (tags % 1024 === 0 && Date.now() > until)) throw tooBig(); } };
+}
+
+/**
+ * The tags of a piece of XML in one pass: { kind: 'open'|'close'|'single', name,
+ * source, before }, `before` being the text in front of the tag. Quotes in a
+ * tag are respected, comments are skipped, and CDATA becomes ordinary text. A
+ * "<" inside a tag, or a tag that never ends, is not XML anyone writes.
+ */
+function* tagsOf(xml, budget) {
+  let at = 0;
+  let text = '';
+  for (;;) {
+    const open = xml.indexOf('<', at);
+    if (open < 0) return;
+    budget.spend();
+    text += xml.slice(at, open);
+    if (xml.startsWith('<!--', open)) {
+      const end = xml.indexOf('-->', open + 4);
+      if (end < 0) throw unreadable();
+      at = end + 3;
+      continue;
+    }
+    if (xml.startsWith('<![CDATA[', open)) {
+      const end = xml.indexOf(']]>', open + 9);
+      if (end < 0) throw unreadable();
+      text += xml.slice(open + 9, end).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+      at = end + 3;
+      continue;
+    }
+    if (xml[open + 1] === '!') throw unreadable(); // a document type
+    let end = open + 1;
+    let quote = '';
+    for (; end < xml.length; end += 1) {
+      const ch = xml[end];
+      if (quote) { if (ch === quote) quote = ''; } else if (ch === '"' || ch === "'") quote = ch; else if (ch === '>') break; else if (ch === '<') throw unreadable();
+      if (end - open > MAX_TAG_CHARS) throw unreadable();
+    }
+    if (end >= xml.length) throw unreadable();
+    const source = xml.slice(open, end + 1);
+    at = end + 1;
+    if (source[1] === '?') continue;
+    const name = /^<\/?([\w.:-]+)/.exec(source)?.[1];
+    if (!name) throw unreadable();
+    yield { kind: source[1] === '/' ? 'close' : source.endsWith('/>') ? 'single' : 'open', name, plainName: name.replace(/^.*:/, ''), source, before: text };
+    text = '';
+  }
+}
+
+/** An attribute of a tag, or undefined. */
+function attribute(source, wanted) {
+  for (const [, name, double, single] of source.matchAll(/([\w.:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) if (name === wanted) return double ?? single;
+  return undefined;
+}
 
 const columnNumber = (letters) => [...letters].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0);
 const columnLetters = (n) => (n > 26 ? columnLetters(Math.floor((n - 1) / 26)) : '') + String.fromCharCode(65 + ((n - 1) % 26));
 
-/** The merged ranges of a sheet, cut to the rows and columns that are read. */
-function merges(xml, { maxColumns }) {
-  let lastRow = 0;
-  for (const [, r] of xml.matchAll(/<row\b[^>]*?\br\s*=\s*["'](\d{1,7})["']/g)) lastRow = Math.max(lastRow, Number(r));
+/** One merged range, cut to the rows and columns that are read. null when nothing of it is left. */
+function cutMerge(ref, { maxColumns, lastRow }) {
+  const range = /^\$?([A-Z]{1,3})\$?(\d{1,7})(?::\$?([A-Z]{1,3})\$?(\d{1,7}))?$/.exec(ref || '');
+  if (!range) throw unreadable();
+  const [left, right] = [columnNumber(range[1]), Math.min(columnNumber(range[3] || range[1]), maxColumns)];
+  const [top, bottom] = [Number(range[2]), Math.min(Number(range[4] || range[2]), lastRow)];
+  if (left > right || top > bottom || (left === right && top === bottom)) return null;
+  return { ref: `${columnLetters(left)}${top}:${columnLetters(right)}${bottom}`, cells: (right - left + 1) * (bottom - top + 1) };
+}
+
+/** A sheet written out again with its cells and its merges, and nothing else: no dropdowns, colour rules, links or drawings. */
+function cellsOnly(xml, { maxColumns }, budget) {
   const out = [];
-  let cells = 0;
-  for (const [, ref] of xml.matchAll(/<(?:\w+:)?mergeCell\b[^>]*?\bref\s*=\s*["']([^"']*)["']/g)) {
-    const range = /^\$?([A-Z]{1,3})\$?(\d{1,7}):\$?([A-Z]{1,3})\$?(\d{1,7})$/.exec(ref);
-    if (!range) throw unreadable();
-    const [left, right] = [columnNumber(range[1]), Math.min(columnNumber(range[3]), maxColumns)];
-    const [top, bottom] = [Number(range[2]), Math.min(Number(range[4]), lastRow)];
-    if (left > right || top > bottom || (left === right && top === bottom)) continue;
-    cells += (right - left + 1) * (bottom - top + 1);
-    out.push(`${columnLetters(left)}${top}:${columnLetters(right)}${bottom}`);
-    if (out.length > MAX_MERGES || cells > MAX_MERGED_CELLS) throw tooBig();
+  const refs = [];
+  let root = null;
+  let inData = false;
+  let dataSeen = false;
+  let lastRow = 0;
+  for (const tag of tagsOf(xml, budget)) {
+    if (root === null) {
+      if (tag.kind === 'close' || tag.plainName !== 'worksheet') throw unreadable();
+      root = tag.kind === 'single' ? tag.source.replace(/\/>$/, '>') : tag.source;
+    } else if (inData) {
+      out.push(tag.before, tag.source);
+      if (tag.name === 'row' && tag.kind !== 'close') {
+        const row = Number(attribute(tag.source, 'r') ?? lastRow + 1);
+        if (!Number.isInteger(row) || row < 1 || row > MAX_ROW) throw unreadable();
+        lastRow = Math.max(lastRow, row);
+      }
+      if (tag.name === 'sheetData') { if (tag.kind !== 'close') throw unreadable(); inData = false; }
+    } else if (tag.name === 'sheetData' && tag.kind !== 'close') {
+      if (dataSeen) throw unreadable(); // one sheet has one set of cells
+      dataSeen = true;
+      out.push('<sheetData>');
+      if (tag.kind === 'single') out.push('</sheetData>'); else inData = true;
+    } else if (tag.plainName === 'mergeCell' && tag.kind !== 'close') refs.push(attribute(tag.source, 'ref'));
   }
-  return out;
+  if (root === null || inData) throw unreadable();
+  const merged = refs.map((ref) => cutMerge(ref, { maxColumns, lastRow })).filter(Boolean);
+  if (merged.length > MAX_MERGES || merged.reduce((sum, m) => sum + m.cells, 0) > MAX_MERGED_CELLS) throw tooBig();
+  const mergeCells = merged.length ? `<mergeCells>${merged.map((m) => `<mergeCell ref="${m.ref}"/>`).join('')}</mergeCells>` : '';
+  return `${root}${out.join('')}${mergeCells}</${/^<([\w.:-]+)/.exec(root)[1]}>`;
 }
 
-const ROOT = /<(?:\w+:)?worksheet\b[^>]*>/;
-const NAMES = /<(\w+:)?definedNames\b[\s\S]*?(?:<\/\1definedNames\s*>|$)/g;
-
-/** A sheet's cells and its merges, and nothing else: no dropdowns, colour rules, links or drawings. */
-function cellsOnly(xml, limits) {
-  const root = ROOT.exec(xml)?.[0];
-  if (!root) throw unreadable();
-  const data = /<sheetData\b[^>]*?(?:\/>|>[\s\S]*?<\/sheetData\s*>)/.exec(xml)?.[0] || '<sheetData/>';
-  const merged = merges(xml, limits);
-  return `${root}${data}${merged.length ? `<mergeCells>${merged.map((ref) => `<mergeCell ref="${ref}"/>`).join('')}</mergeCells>` : ''}</worksheet>`;
+/** The workbook written out again without its named ranges. */
+function withoutNames(xml, budget) {
+  const out = [];
+  let inside = 0;
+  for (const tag of tagsOf(xml, budget)) {
+    if (!inside) out.push(tag.before);
+    if (/^definedNames?$/.test(tag.plainName)) { if (tag.kind === 'open') inside += 1; else if (tag.kind === 'close') { if (!inside) throw unreadable(); inside -= 1; } continue; }
+    if (!inside) out.push(tag.source);
+  }
+  if (inside) throw unreadable();
+  return out.join('');
 }
+
+/** Counts a part's tags against the budget; it goes on as it is. */
+function wellFormed(xml, budget) {
+  const tags = tagsOf(xml, budget);
+  while (!tags.next().done);
+  return xml;
+}
+
+// Looked for once more in what we wrote. In cell text "<" is always &lt;, so this only finds tags.
+const RANGES = /<\s*(?:[\w.-]+:)?(?:definedNames?|dataValidations?|conditionalFormatting)\b/;
 
 /**
  * @param {Buffer} buffer the .xlsx as uploaded
- * @param {{ maxColumns?: number }} [limits]
+ * @param {{ maxColumns?: number, timeMs?: number }} [limits]
  * @returns {Promise<Buffer>} an .xlsx of the same cells, safe to open
  * @throws {WorkbookError}
  */
-async function cleanWorkbook(buffer, { maxColumns = 100 } = {}) {
+async function cleanWorkbook(buffer, { maxColumns = 100, timeMs } = {}) {
+  const work = budgetOf({ timeMs });
   const entries = assertPlainZip(buffer);
   let zip;
   try {
@@ -120,18 +219,17 @@ async function cleanWorkbook(buffer, { maxColumns = 100 } = {}) {
 
   const clean = new JSZip();
   let budget = MAX_UNZIPPED_BYTES;
-  let tags = 0;
   for (const entry of files) {
     const name = entry.name.replace(/^\/+/, '');
     if (!NEEDED.test(name)) continue;
     const part = unfold(entry, budget);
     budget -= part.length;
-    tags += countTags(part);
-    if (budget <= 0 || tags > MAX_TAGS) throw tooBig();
-    let xml = part.toString('utf8');
-    if (/<!(?:DOCTYPE|ENTITY)/i.test(xml)) throw unreadable();
-    if (name === 'xl/workbook.xml') xml = xml.replace(NAMES, '');
-    if (SHEET.test(name)) xml = cellsOnly(xml, { maxColumns });
+    if (budget <= 0) throw tooBig();
+    let xml = part.toString('utf8').replace(/^\ufeff/, '');
+    if (name === 'xl/workbook.xml') xml = withoutNames(xml, work);
+    else if (SHEET.test(name)) xml = cellsOnly(xml, { maxColumns }, work);
+    else xml = wellFormed(xml, work);
+    if (RANGES.test(xml)) throw unreadable();
     clean.file(name, xml);
   }
   if (!clean.file('xl/workbook.xml')) throw unreadable();

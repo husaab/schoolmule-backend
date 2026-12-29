@@ -9,8 +9,6 @@
 
 const { FIELDS, fieldOf } = require('./fields');
 const { headingWords } = require('./headings');
-const { READERS } = require('./values');
-const { isGradeForm } = require('./vocabulary');
 
 const SURE = 0.9; // the heading says so
 const LIKELY = 0.6; // its place in the list says so
@@ -34,14 +32,14 @@ function fits(kind, name, column) {
   if (ID_NUMBERS.has(name)) return !['email', 'date', 'postal_code'].includes(column.type);
   if (CANT_BE[field.type].includes(column.type)) return false;
   if (NAMES.has(name) && column.type === 'number') return false;
-  // Nothing in it may be shown, so nothing in it is a grade, a gender or a role.
+  // Long numbers, emails and the like have no shape to show: whatever this is, it isn't a grade, a gender or a role.
   return field.type !== 'enum' || Boolean(column.values || column.shapes);
 }
 
 const FIRST = /\b(?:mothers?|moms?|mums?|mere|maman)\b|\b(?:parents?|guardians?|caregivers?|adult|contact) ?(?:1|one)\b|\b(?:1st|first|primary) (?:parent|guardian|caregiver|contact)\b/;
 const SECOND = /\b(?:fathers?|dads?|pere|papa)\b|\b(?:parents?|guardians?|caregivers?|adult|contact) ?(?:2|two)\b|\b(?:2nd|second|secondary) (?:parent|guardian|caregiver|contact)\b/;
 const PARENT = /\b(?:parents?|guardians?|caregivers?|family)\b/;
-const isGrades = (column) => (column.values || []).filter((v) => READERS.grade(v)).length * 2 > (column.values || []).length;
+const isGrades = (column) => column.holds === 'grade'; // profile.js: most of its rows read as one
 
 /** email | phone | firstName | lastName | name, from what is left of a heading once its person is known. */
 function detailOf(text) {
@@ -97,11 +95,19 @@ function studentFields(columns) {
     else if (says(/^(?:students?|child|pupil|learner|kid)$|\b(?:student|child|pupil|learner|full|legal)\b.*\bname\b|^names?$|\bname of (?:the )?(?:student|child)\b/)) { own(); give(column, 'name', SURE); }
     // An email or phone that belongs to nobody in particular is left for the admin.
   }
-  // No heading says "grade", but one column holds nothing else ("Going into": Gr 1, Gr 2).
-  if (!taken.has('grade') && taken.size) {
-    const free = columns.filter((c) => c.type === 'text' && c.values?.length > 1 && !out.some((o) => o.index === c.index));
-    const grades = free.filter((c) => c.values.every(isGradeForm));
-    if (grades.length === 1) give(grades[0], 'grade', LIKELY);
+  return out;
+}
+
+// What a list needs that its cells give away under any heading ("Going into": Gr 1, Gr 2; "What they do": Teacher).
+const BY_CONTENT = Object.freeze({ students: ['grade', 'gender'], staff: ['role'], classes: ['subject', 'grade'] });
+/** Adds the fields no heading named, where exactly one column left holds such things. */
+function withContent(kind, picks, columns) {
+  if (!picks.length) return picks; // nothing says what this list is
+  const out = [...picks];
+  for (const field of BY_CONTENT[kind]) {
+    if (out.some((o) => o.field === field)) continue;
+    const holding = columns.filter((c) => c.holds === field && c.distinct > 1 && !(field === 'grade' && c.type === 'number') && !out.some((o) => o.index === c.index) && fits(kind, field, c));
+    if (holding.length === 1) out.push({ index: holding[0].index, field, confidence: LIKELY });
   }
   return out;
 }
@@ -116,13 +122,13 @@ const STAFF_RULES = [
 ];
 const CLASS_RULES = [
   ['teacher', /\bteacher\b|\binstructor\b|\benseignante?\b|\btaught by\b/],
+  ['grade', /\bgrades?\b|\bgr\b/, isGrades], // "Gr/Section" over 4A, 4B is the grade
   ['section', /\bsection\b/],
   ['subject', /\bsubjects?\b|\bcourses?\b|\bmatiere\b|^class name$|^cours$/],
   ['grade', /\bgrades?\b|\bgr\b|\bniveau\b|\blevel\b/],
   ['grade', /^(?:class|classe)$/, isGrades],
   ['subject', /^(?:class|classe)$/],
 ];
-const HONORIFICS = /^(?:mr|mrs|ms|miss|dr|mx|mme|m)\.?$/i;
 
 /** The first column each rule finds, one field a column. */
 function byRules(kind, rules, columns) {
@@ -130,7 +136,7 @@ function byRules(kind, rules, columns) {
   for (const [field, pattern, also] of rules) {
     if (out.some((o) => o.field === field)) continue;
     const column = columns.find((c) => pattern.test(headingWords(c.heading)) && !out.some((o) => o.index === c.index)
-      && fits(kind, field, c) && (!also || also(c)) && !(field === 'title' && (c.values || []).some((v) => HONORIFICS.test(v))));
+      && fits(kind, field, c) && (!also || also(c)) && !(field === 'title' && c.holds === 'salutation'));
     if (column) out.push({ index: column.index, field, confidence: SURE });
   }
   // "Job title" with no role column: that is where the principal is told from the teachers.
@@ -142,8 +148,8 @@ function byRules(kind, rules, columns) {
 function suggestFields(kind, columns) {
   if (!FIELDS[kind]?.length) return [];
   const headed = columns.filter((c) => c.heading);
-  if (kind === 'students') return studentFields(columns);
-  return byRules(kind, kind === 'staff' ? STAFF_RULES : CLASS_RULES, headed);
+  const picks = kind === 'students' ? studentFields(columns) : byRules(kind, kind === 'staff' ? STAFF_RULES : CLASS_RULES, headed);
+  return withContent(kind, picks, columns);
 }
 
 const STUDENT_ONLY = /^(?:oen|dateOfBirth|healthCardNumber|medicalNotes|emergencyContact|studentEmail|mother|father|homeroomTeacher)/;
@@ -166,4 +172,4 @@ function suggestKind(columns, names = '') {
   return 'unknown';
 }
 
-module.exports = { SURE, LIKELY, fits, suggestFields, suggestKind };
+module.exports = { SURE, LIKELY, BY_CONTENT, fits, withContent, suggestFields, suggestKind };

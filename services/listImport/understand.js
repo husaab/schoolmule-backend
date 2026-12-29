@@ -30,13 +30,19 @@ async function understandOne(sheet, refused, who) {
 }
 
 /**
- * @param {Array<{ fileName: string, sheetName: string|null, rows: string[][] }>} sheets
+ * @param {Array<{ fileName, sheetName, rows, described, others }>} sheets  readFiles.js readUploads
  * @param {{ school: string, userId: string }} who
  */
 async function understand(sheets, who) {
   const refusals = [];
   for (let i = 0; i < sheets.length; i += 1) refusals.push(await refusalFor(who)); // one at a time, so the caps count each
-  return Promise.all(sheets.map((sheet, i) => understandOne(sheet, refusals[i], who)));
+  const breath = () => new Promise((resolve) => { setImmediate(resolve); });
+  const asked = [];
+  for (let i = 0; i < sheets.length; i += 1) {
+    asked.push(understandOne(sheets[i], refusals[i], who));
+    await breath(); // other requests are answered between two sheets
+  }
+  return Promise.all(asked);
 }
 
 module.exports = { understand };

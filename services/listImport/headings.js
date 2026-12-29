@@ -8,7 +8,8 @@
 // when there are records between them, and how many rows were skipped is told.
 
 const { plain } = require('./values');
-const { isPrivate, flat, profileColumn } = require('./profile');
+const { isPrivate, flat, isColumnLabel, withoutSchoolYear, profileColumn } = require('./profile');
+const { categoryOf, fold, SAYS_SOMETHING } = require('./vocabulary');
 
 const LOOK_AT = 20; // non-blank rows from the top
 const MAX_HEADING_CHARS = 80;
@@ -24,10 +25,6 @@ const FILLERS = words("s the of and or a an in for to at no yes if any their you
 // "Parent 1 Name", "2nd Contact", "Phone 2". Not "Grade 4" or "Room 4", which are what a cell says.
 const NUMBERED = /\b(?:parents?|guardians?|contacts?|caregivers?|address|phones?|tel|telephone|cell|emails?|line|names?|emergency|adult) ?[1-4]\b|\b[1-4](?:st|nd|rd|th)? (?:parent|guardian|contact|emergency|phone|email)/g;
 
-// "2026-2027" and "26/27" beside a heading name the school year.
-const SCHOOL_YEAR = /(?<![\d/.-]\s?)(?:20)?(\d\d)\s?[-/]\s?(?:20)?(\d\d)(?!\s?[\d/.-]\s?\d|\d)/g;
-const withoutSchoolYear = (text) => text.replace(SCHOOL_YEAR, (all, from, to) => (Number(to) === Number(from) + 1 ? ' ' : all));
-
 /** A heading as plain words: "studentFirstName", "guardian_email", "D.O.B." -> "student first name", "guardian email", "dob". */
 const headingWords = (heading) => plain(flat(heading).replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2'))
   .replace(/\bd\.? ?o\.? ?b\b\.?/, 'dob').replace(/\be-?mails?\b/g, 'email').replace(/['’]s\b/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -39,6 +36,8 @@ function readsLikeHeading(cell) {
   const text = headingWords(typed).replace(NUMBERED, (hit) => hit.replace(/[1-4](?:st|nd|rd|th)?/, '').trim() || hit);
   if (/\d/.test(text)) return false;
   const all = text.split(/\s+/).filter(Boolean);
+  // "Lives with father", "No contact with mother": something about a child. ("Phone No." is a number.)
+  if (all.some((w, i) => SAYS_SOMETHING.has(w) && !(w === 'no' && i === all.length - 1 && i > 0))) return false;
   const keys = all.filter((w) => KEYS.has(w)).length;
   return keys > 0 && all.filter((w) => !KEYS.has(w) && !FILLERS.has(w)).length <= 2;
 }
@@ -74,9 +73,8 @@ function scoreRows(rows, upTo) {
   }));
 }
 
-/** Two cells or more that aren't headings: something on the list, not a title above it. */
-const looksLikeRecord = (row) => row.filled >= 2 && row.score < 2;
-const recordsBetween = (scored, above, below) => scored.some((row) => row.at > above && row.at < below && looksLikeRecord(row));
+/** Anything at all between two rows may be somebody on the list, so a lower row is never taken over it. */
+const rowsBetween = (scored, above, below) => scored.some((row) => row.at > above && row.at < below);
 
 /** The 1-based row of the headings, or 0 when the list has none. */
 function findHeadingRow(rows) {
@@ -85,17 +83,19 @@ function findHeadingRow(rows) {
   let best = null;
   for (const row of scored) {
     if (row.score < 2 && !(row.score === 1 && oneColumn)) continue;
-    if (!best || (row.score > best.score && !recordsBetween(scored, best.at, row.at))) best = row;
+    if (!best || (row.score > best.score && !rowsBetween(scored, best.at, row.at))) best = row;
   }
   return best ? best.at + 1 : 0;
 }
 
-/** Could the row the model points at be the headings, rather than the one we took (`current`)? Never past a record. */
-function couldBeHeadingRow(rows, headerRow, current = 0) {
-  if (!Number.isInteger(headerRow) || headerRow < 1 || headerRow > rows.length) return false;
-  const scored = scoreRows(rows, LOOK_AT * 2);
+const couldBe = (scored, headerRow, current) => {
   const row = scored.find((r) => r.at === headerRow - 1);
-  return Boolean(row) && row.score >= 2 && !recordsBetween(scored, current - 1, row.at);
+  return Boolean(row) && row.score >= 2 && !rowsBetween(scored, current - 1, row.at);
+};
+/** Rows the model may choose for the headings instead of ours (`current`): never with a filled row in between. */
+function otherHeadingRows(rows, current = 0) {
+  const scored = scoreRows(rows, LOOK_AT * 2);
+  return scored.map((row) => row.at + 1).filter((headerRow) => headerRow !== current && couldBe(scored, headerRow, current));
 }
 
 const sameWords = (a, b) => plain(a) === plain(b);
@@ -121,28 +121,57 @@ function headingsOf(rows, headerRow) {
 /** The rows under the headings that hold something. */
 const dataRows = (rows, headerRow) => rows.slice(headerRow).filter((row) => row.length > 0);
 
-/** The columns that hold anything: [{ index, heading, type, filled, distinct, values?, shapes? }] (profile.js). */
-function columnsOf(rows, headerRow) {
+/** Were these really headings? When fewer than half of the row's cells are what a column can be called, none of them is trusted. */
+function headingsAreSure(rows, headerRow) {
+  const cells = headerRow ? (rows[headerRow - 1] || []).filter(Boolean) : [];
+  return cells.length > 0 && cells.filter(isColumnLabel).length * 2 >= cells.length;
+}
+
+/** What a heading says its column is about (vocabulary.js), and so whether its cells may ever be shown. */
+const columnCategory = (heading) => (heading ? categoryOf(fold(headingWords(withoutSchoolYear(flat(heading)))), /\?\s*$/.test(flat(heading))) : null);
+
+/** Everything known about a sheet but its columns, and a function that makes each column, or null for an empty one. */
+function sheetParts(rows, headerRow) {
   const headings = headingsOf(rows, headerRow);
+  const sure = headingsAreSure(rows, headerRow);
   const body = dataRows(rows, headerRow);
   const width = body.reduce((most, row) => Math.max(most, row.length), headings.length);
-  const columns = [];
-  for (let index = 0; index < width; index += 1) {
+  const columnAt = (index) => {
     const heading = headings[index] || null;
-    const profile = profileColumn(body.map((row) => row[index] ?? ''));
-    if (heading || profile.filled) columns.push({ index, heading, ...profile });
-  }
-  return columns;
-}
-
-/** Rows of text -> what is known about them before anyone maps them. `headerRow` when it has been chosen. */
-function describeSheet(rows, headerRow = findHeadingRow(rows)) {
-  return {
-    headerRow,
-    columns: columnsOf(rows, headerRow),
-    rowCount: dataRows(rows, headerRow).length,
+    const profile = profileColumn(body.map((row) => row[index] ?? ''), sure ? columnCategory(heading) : null);
+    return heading || profile.filled ? { index, heading, ...profile } : null;
+  };
+  const facts = {
+    headerRow, headingsAreSure: sure, rowCount: body.length,
+    // Every filled row above the headings: none of them is brought in.
     skippedAbove: headerRow ? rows.slice(0, headerRow - 1).filter((row) => row.some(Boolean)).length : 0,
   };
+  return { facts, width, columnAt };
 }
 
-module.exports = { headingWords, readsLikeHeading, findHeadingRow, couldBeHeadingRow, headingsOf, dataRows, describeSheet };
+/**
+ * Rows of text -> what is known about them before anyone maps them:
+ * { headerRow, headingsAreSure, columns: [{ index, heading, type, filled, distinct, holds?, values?, shapes? }], rowCount, skippedAbove }
+ * All at once, a fifth of a second for a full sheet: for the child process
+ * (readFiles.js) and tests. The server uses describeGently.
+ */
+function describeSheet(rows, headerRow = findHeadingRow(rows)) {
+  const { facts, width, columnAt } = sheetParts(rows, headerRow);
+  return { ...facts, columns: Array.from({ length: width }, (_, index) => columnAt(index)).filter(Boolean) };
+}
+
+/** The same, a column at a time, so that other requests are answered in between. The heading row has been chosen. */
+async function describeGently(rows, headerRow) {
+  const { facts, width, columnAt } = sheetParts(rows, headerRow);
+  const columns = [];
+  for (let index = 0; index < width; index += 1) {
+    const column = columnAt(index);
+    if (column) columns.push(column);
+    await new Promise((resolve) => { setImmediate(resolve); });
+  }
+  return { ...facts, columns };
+}
+
+module.exports = {
+  headingWords, readsLikeHeading, findHeadingRow, otherHeadingRows, headingsOf, headingsAreSure, columnCategory, dataRows, describeSheet, describeGently,
+};

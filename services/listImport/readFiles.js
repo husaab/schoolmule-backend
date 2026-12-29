@@ -10,7 +10,8 @@
 
 const ExcelJS = require('exceljs');
 const { cleanWorkbook, WorkbookError } = require('../spreadsheets/workbook');
-const { readIsolated, IsolatedError } = require('../spreadsheets/isolated');
+const { inTurn, IsolatedError } = require('../spreadsheets/isolated');
+const { describeSheet, otherHeadingRows } = require('./headings');
 const { MAX_SHEETS, MAX_ROWS, MAX_COLUMNS, MAX_FILLED_CELLS, MAX_CELL_CHARS, MAX_SHEET_CHARS } = require('./rules');
 
 const MAX_ROW_NUMBER = MAX_ROWS * 20; // blank rows and titles included
@@ -201,8 +202,8 @@ async function readWorkbook(buffer, name) {
 }
 
 /**
- * Reads the file here and now. Only for the child process (spreadsheets/child.js)
- * and for files we made ourselves: see readUpload.
+ * Reads the file here and now. Only for the child process (readAndDescribe) and
+ * for files we made ourselves: see readUploads.
  * @param {{ buffer: Buffer, fileName: string }} file  the name decides the format and the content has to agree
  * @returns {Promise<Array<{ fileName: string, sheetName: string|null, rows: string[][] }>>} one or more sheets
  * @throws {ImportError}
@@ -217,17 +218,47 @@ async function readFile({ buffer, fileName }) {
   return sheets;
 }
 
-/** The same for a file somebody uploaded, in a process of its own: whatever is in it, the server goes on. */
-async function readUpload({ buffer, fileName }) {
-  const name = cleanFileName(fileName);
+/**
+ * What the child process does with a file (spreadsheets/child.js): its sheets,
+ * each with everything the server needs to know about it already worked out.
+ */
+async function readAndDescribe(file) {
+  return (await readFile(file)).map((sheet) => {
+    const described = describeSheet(sheet.rows);
+    if (described.rowCount > MAX_ROWS) throw tooManyRows(sheet.fileName);
+    return { ...sheet, described, others: otherHeadingRows(sheet.rows, described.headerRow) };
+  });
+}
+
+/** What went wrong with one file, in words for the person who dropped it. */
+function refusalOf(err, name) {
+  if (!(err instanceof IsolatedError)) return err;
+  if (err.refusal) return new ImportError(err.refusal.status, err.refusal.code, err.refusal.message);
+  if (err.reason === 'BUSY') return new ImportError(503, 'BUSY', "We're reading other lists right now. Try again in a minute.");
+  return err.reason === 'UNREADABLE' ? unreadable(name) : tooBig(name);
+}
+
+/**
+ * All the files of one drop, each read in a process of its own: whatever is in
+ * them, the server goes on. Either every file is read or the drop is refused,
+ * and it is refused as busy before the first one is opened.
+ * @param {Array<{ buffer: Buffer, fileName: string }>} files
+ * @returns {Promise<Array<{ fileName, sheetName, rows, described, others }>>}
+ * @throws {ImportError}
+ */
+async function readUploads(files, limits) {
   try {
-    return await readIsolated('list', { buffer, fileName: name });
+    return await inTurn('list', async (read) => {
+      const sheets = [];
+      for (const { buffer, fileName } of files) {
+        const name = cleanFileName(fileName);
+        try { sheets.push(...await read({ buffer, fileName: name }, limits)); } catch (err) { throw refusalOf(err, name); }
+      }
+      return sheets;
+    });
   } catch (err) {
-    if (!(err instanceof IsolatedError)) throw err;
-    if (err.refusal) throw new ImportError(err.refusal.status, err.refusal.code, err.refusal.message);
-    if (err.reason === 'BUSY') throw new ImportError(503, 'BUSY', "We're reading other schools' lists right now. Try again in a minute.");
-    throw err.reason === 'UNREADABLE' ? unreadable(name) : tooBig(name);
+    throw refusalOf(err, '');
   }
 }
 
-module.exports = { ImportError, readFile, readUpload, cleanFileName, extensionOf, badType, tooManyRows };
+module.exports = { ImportError, readFile, readAndDescribe, readUploads, cleanFileName, extensionOf, badType, tooManyRows };

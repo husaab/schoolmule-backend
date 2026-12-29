@@ -138,35 +138,44 @@ describe('people', () => {
   });
 });
 
+// Which headings are about a category is in leaks.test.js; here the category is given.
 describe('our own words are sent as typed', () => {
   it('a column of 8 distinct subjects', () => {
     const subjects = ['Math', 'Science', 'English', 'French', 'Arabic', 'Art', 'Music', 'Physical Education'];
     for (const cells of [subjects, repeated(64, subjects)]) {
-      const sent = profileColumn(cells);
+      const sent = profileColumn(cells, 'subject');
       expect(sent).toMatchObject({ type: 'text', distinct: 8 });
       expect([...sent.values].sort()).toEqual([...subjects].sort());
+      expect(profileColumn(cells).values).toBeUndefined(); // no category, nothing shown
     }
   });
 
   it.each([
-    [['Gr. 4', 'Grade Four', '4A', 'JK', 'Sr. K', '10', '3e année', 'JK/SK', 'Gr. 6-B', 'Kindergarten']], [['M', 'F']], [['Garçon', 'Fille']], [['Boy', 'Girl']], [['Yes', 'No']], [['Term 1', 'Full year']], [['Monday', 'Tuesday']],
-    [['Teacher', 'Vice Principal', 'Admin', 'Grade 4 Teacher', 'French Teacher', 'Special Education Teacher', 'Principal / Teacher', 'Office Administrator']], [['Qur’an', 'Islamic Studies', 'Health & Physical Education', 'Math 4A', 'Grade 4 Science', 'Core French']],
-  ])('%s', (list) => expect([...profileColumn(repeated(60, list)).values].sort()).toEqual([...list.map(flat)].sort()));
+    ['grade', ['Gr. 4', 'Grade Four', '4A', 'JK', 'Sr. K', '10', '3e année', 'JK/SK', 'Gr. 6-B', 'Kindergarten']], ['gender', ['M', 'F']], ['gender', ['Garçon', 'Fille']], ['answer', ['Yes', 'No']], ['term', ['Term 1', 'Full year']], ['day', ['Monday', 'Thursday']],
+    ['role', ['Teacher', 'Vice Principal', 'Admin', 'Grade 4 Teacher', 'Special Education Teacher', 'Vice Principal / Teacher', 'Office Administrator', 'Ms.']], ['subject', ['Qur’an', 'Islamic Studies', 'Health & Physical Education', 'Math 4A', 'Grade 4 Science', 'Core French', 'Math & Science']],
+  ])('%s: %s', (category, list) => expect([...profileColumn(repeated(60, list), category).values].sort()).toEqual([...list.map(flat)].sort()));
 
-  it('only when they are most of the column', () => {
-    expect(profileColumn(repeated(60, ['4', '5', '6', 'Owls'])).values).toHaveLength(3); // 3 of 4: the one that isn't ours stays behind
-    expect(profileColumn(repeated(60, ['4', '5', 'Owls'])).values).toBeUndefined(); // 2 of 3
-    expect(profileColumn([...repeated(30, ['4', '5', '6', '7']), 'ask amina@example.test'])).toEqual({ type: 'number', filled: 31, distinct: 5, values: ['4', '5', '6', '7'] });
+  it('only when they are in most of the rows, and there are rows enough', () => {
+    expect(profileColumn(repeated(60, ['4', '5', '6', 'Owls']), 'grade').values).toEqual(['4', '5', '6']); // the one that isn't ours stays behind
+    expect(profileColumn(repeated(60, ['4', '5', 'Owls']), 'grade').values).toBeUndefined();
+    expect(profileColumn(['4', '5', '6', '7'], 'grade').values).toBeUndefined();
+    expect(profileColumn(['4', '5', '6', '7', '8', ''], 'grade').values).toHaveLength(5);
   });
 
   it('not past 12 different ones', () => {
     const codes = Array.from({ length: 13 }, (_, i) => `${1 + (i % 7)}${i < 7 ? 'A' : 'B'}`);
-    expect(profileColumn(repeated(39, codes)).values).toBeUndefined();
-    expect(profileColumn(repeated(36, codes.slice(0, 12))).values).toHaveLength(12);
+    expect(profileColumn(repeated(39, codes), 'grade').values).toBeUndefined();
+    expect(profileColumn(repeated(36, codes.slice(0, 12)), 'grade').values).toHaveLength(12);
   });
 
   it("not in the order of the rows, so two columns can't be lined up", () => {
-    expect(profileColumn(['5', '4', 'JK']).values).toEqual(profileColumn(['JK', '5', '4']).values);
+    expect(profileColumn(['5', '4', 'JK', '5', '4', 'JK'], 'grade').values).toEqual(profileColumn(['JK', '5', '4', '4', '5', 'JK'], 'grade').values);
+  });
+
+  it('what a column holds is known here whatever its heading, and is not part of the question', () => {
+    expect(profileColumn(['4', '5', '6']).holds).toBe('grade');
+    expect(profileColumn(['Ms.', 'Mr.']).holds).toBe('salutation');
+    expect(profileColumn(['Amina', 'Yusuf']).holds).toBeUndefined();
   });
 });
 
@@ -203,5 +212,5 @@ it('a label keeps our words, 1 and 2, and is short', () => {
   expect(maskLabel('Parent 2 Name (required)')).toBe('Parent 2 Name (aaaaaaaa)');
   expect(maskLabel('Contact 3')).toBe('Contact 9');
   expect(maskLabel('DOB (yyyy-mm-dd)')).toBe('DOB (aaaa-aa-aa)');
-  expect(maskLabel('a '.repeat(400)).length).toBeLessThanOrEqual(120);
+  expect(maskLabel('a '.repeat(400)).length).toBeLessThanOrEqual(80);
 });

@@ -8,7 +8,7 @@
 const { Readable } = require('stream');
 const ExcelJS = require('exceljs');
 const { cleanWorkbook } = require('../spreadsheets/workbook');
-const { readIsolated, IsolatedError } = require('../spreadsheets/isolated');
+const { inTurn, IsolatedError } = require('../spreadsheets/isolated');
 
 const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
 /** Rows of students in one import (a header row may come on top). */
@@ -82,7 +82,8 @@ async function readSpreadsheet(buffer, filename, sheetName) {
 async function parseSpreadsheet(buffer, filename, sheetName) {
   if (!buffer || buffer.length === 0) throw { ...EMPTY };
   try {
-    return await readIsolated('emails', { buffer, fileName: filename, sheetName });
+    const [parsed] = await inTurn('emails', (read) => read({ buffer, fileName: filename, sheetName }));
+    return parsed;
   } catch (err) {
     if (!(err instanceof IsolatedError)) throw err;
     throw err.refusal || { ...(err.reason === 'BUSY' ? BUSY : UNREADABLE) };
