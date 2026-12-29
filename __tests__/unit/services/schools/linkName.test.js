@@ -1,5 +1,5 @@
 const {
-  CODE_RE, LINK_NAME_RE, RESERVED_CODES, isReservedCode, linkNameFromName, nameMentionsPlatform, suggestLinkNames,
+  CODE_RE, LINK_NAME_RE, RESERVED_CODES, isReservedCode, linkNameFromName, nameMentionsPlatform, selfServeNameProblem, suggestLinkNames,
 } = require('../../../../services/schools/schoolCode');
 
 describe('link names', () => {
@@ -58,10 +58,41 @@ describe('nameMentionsPlatform', () => {
     }
   });
 
+  it('sees it through letters that only look Latin', () => {
+    for (const name of [
+      'Sch\u043eolMule', // Cyrillic о
+      'S\u0441ho\u043elMul\u0435', // Cyrillic с, о, е
+      'Sch\u03bfolMule', // Greek ο
+      '\u0405\u0421\u041d\u041e\u041eL\u041cUL\u0415', // capitals: ЅСНООLМULЕ
+      '\u039cule Schoo\u04cf \u041cule', // Μule Schooӏ Мule
+      'SchooIMule', // a capital i
+      'Sch00lMule',
+    ]) expect([name, nameMentionsPlatform(name)]).toEqual([name, true]);
+  });
+
   it("leaves a school's own name alone", () => {
     for (const name of ['Maple Grove Academy', 'Mule Creek School', 'مدرسة النور', '', undefined]) {
       expect(nameMentionsPlatform(name)).toBe(false);
     }
+  });
+});
+
+describe('selfServeNameProblem', () => {
+  it('lets a name be all in one alphabet, whichever it is, or in several words of different ones', () => {
+    for (const name of [
+      'Maple Grove Academy', 'École Sainte-Test', 'مدرسة النور', '楓樹學校', 'Школа Клён', 'Σχολείο Ελιά', 'Клён School', 'Школа-School No. 5', "St. Test's 2nd School",
+    ]) expect([name, selfServeNameProblem(name)]).toEqual([name, null]);
+  });
+
+  it('refuses a word that mixes Latin letters with Cyrillic or Greek ones, joined or not', () => {
+    for (const name of ['M\u0430ple Grove', 'Maple Gr\u03bfve', 'Ma\u200d\u0440le Grove']) {
+      expect([name, selfServeNameProblem(name)]).toEqual([name, 'Use one alphabet in each word.']);
+    }
+  });
+
+  it("refuses SchoolMule's name", () => {
+    expect(selfServeNameProblem('The School Mule Academy')).toBe("Use your school's own name.");
+    expect(selfServeNameProblem('Sch\u043eolMule')).toBe("Use your school's own name.");
   });
 });
 

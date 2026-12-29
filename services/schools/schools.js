@@ -20,7 +20,7 @@ const termQueries = require('../../queries/term.queries');
 const statusQueries = require('../../queries/registrationStatus.queries');
 const {
   codeFromName, slugFromName, cleanSchoolName, isSchoolCode,
-  LINK_NAME_RE, RESERVED_CODES, isReservedCode, nameMentionsPlatform, suggestLinkNames,
+  LINK_NAME_RE, RESERVED_CODES, isReservedCode, selfServeNameProblem, suggestLinkNames,
 } = require('./schoolCode');
 const { defaultYear, defaultTerms } = require('./defaults');
 const { logoUrlsFor } = require('./brand');
@@ -144,14 +144,21 @@ async function withTransaction(fn) {
 
 // The public forms slug (the first part of a form's address): the name in kebab
 // case, or the link name when the name has no Latin letters or is a word the
-// website uses. A second school of the same name gets its link name added.
+// website uses. A second school of the same name gets its link name added, and
+// a number when even that is another school's. The directory lock is held, so
+// what is free here stays free.
 const SLUG_MAX = 100;
+const withEnding = (slug, ending) => `${slug.slice(0, SLUG_MAX - ending.length - 1).replace(/-+$/, '')}-${ending}`;
 async function uniqueSlug(client, name, code) {
   const linkName = code.toLowerCase();
   const kebab = slugFromName(name);
   const base = kebab && !RESERVED_CODES.has(kebab.replace(/-/g, '').toUpperCase()) ? kebab : linkName;
-  const { rows } = await client.query('SELECT 1 FROM schools WHERE slug = $1', [base]);
-  return rows.length === 0 ? base : `${base.slice(0, SLUG_MAX - linkName.length - 1).replace(/-+$/, '')}-${linkName}`;
+  const isFree = async (slug) => (await client.query('SELECT 1 FROM schools WHERE slug = $1', [slug])).rows.length === 0;
+  if (await isFree(base)) return base;
+  const named = withEnding(base, linkName);
+  let slug = named;
+  for (let n = 2; !(await isFree(slug)); n += 1) slug = withEnding(named, String(n));
+  return slug;
 }
 
 /**
@@ -174,7 +181,8 @@ async function createSchool({
 }) {
   const name = cleanSchoolName(rawName);
   if (!name) throw new SchoolError(400, 'BAD_NAME', "Enter the school's name (2 to 120 characters).");
-  if (origin === 'self_serve' && nameMentionsPlatform(name)) throw new SchoolError(400, 'BAD_NAME', "Use your school's own name.");
+  const problem = origin === 'self_serve' ? selfServeNameProblem(name) : null;
+  if (problem) throw new SchoolError(400, 'BAD_NAME', problem);
   let code = chosenCode;
   if (code === undefined || code === null) {
     code = codeFromName(name);
@@ -196,6 +204,8 @@ async function createSchool({
 
   try {
     created = await withTransaction(async (client) => {
+      // A stalled statement or lock gives up instead of holding every other creation back.
+      await client.query("SET LOCAL statement_timeout = '10s'; SET LOCAL lock_timeout = '5s'");
       await lockDirectory(client);
       let pos = null;
       if (showOnSignup) {
@@ -240,8 +250,11 @@ async function createSchool({
       return toSchool(await getSchoolRow(code, client));
     });
   } catch (error) {
-    // A duplicate in the caller's own work is the caller's to explain.
-    if (error.code === '23505' && !callerFailed) throw new SchoolError(409, 'CODE_TAKEN', `There's already a school with the code ${code}.`);
+    // A duplicate in the caller's own work is the caller's to explain, and any
+    // other one is only a taken code when a school has it.
+    if (error.code === '23505' && !callerFailed && (await getSchoolRow(code))) {
+      throw new SchoolError(409, 'CODE_TAKEN', `There's already a school with the code ${code}.`);
+    }
     throw error;
   }
   nameCache.set(code, name);

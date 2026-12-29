@@ -192,6 +192,9 @@ describe('Integration: schools onboarding', () => {
       const res = await rename('SchoolMule Official');
       expect(res.status).toBe(400);
       expect(res.body).toMatchObject({ status: 'failed', code: 'BAD_NAME', message: "Use your school's own name." });
+      const mixed = await rename('M\u0430ple Grove'); // a Cyrillic а
+      expect(mixed.status).toBe(400);
+      expect(mixed.body).toMatchObject({ code: 'BAD_NAME', message: 'Use one alphabet in each word.' });
       expect(await stored()).toBe(before);
       expect(nameCache.lookup('ALHAADIACADEMY')).toBeUndefined();
     });

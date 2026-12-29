@@ -10,7 +10,7 @@ const ownsSchool = (req, schoolCode) =>
   String(schoolCode) === String(req.user.school) || (!req.user.impersonator && isPlatformOwner(req.user.email));
 const { cleanEmailArray } = require('../utils/emailUtils');
 const { schoolSender, senderAddress } = require('../services/email/senderIdentity');
-const { cleanSchoolName, nameMentionsPlatform } = require('../services/schools/schoolCode');
+const { cleanSchoolName, selfServeNameProblem } = require('../services/schools/schoolCode');
 const nameCache = require('../services/schools/nameCache');
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -288,8 +288,9 @@ const updateSchool = async (req, res) => {
     if (!newName) {
       return res.status(400).json({ status: 'failed', code: 'BAD_NAME', message: "Enter the school's name (2 to 120 characters)." });
     }
-    if (renamed && nameMentionsPlatform(newName)) {
-      return res.status(400).json({ status: 'failed', code: 'BAD_NAME', message: "Use your school's own name." });
+    const problem = renamed ? selfServeNameProblem(newName) : null;
+    if (problem) {
+      return res.status(400).json({ status: 'failed', code: 'BAD_NAME', message: problem });
     }
     const { rows } = await db.query(schoolQueries.updateSchool, [
       newName,

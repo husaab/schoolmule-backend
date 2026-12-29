@@ -83,8 +83,34 @@ function isReservedCode(code) {
  */
 const linkNameFromName = (name) => codeFromName(name).toLowerCase();
 
-/** Whether a school's name passes itself off as SchoolMule, however it is spaced or capitalized. */
-const nameMentionsPlatform = (name) => fold(name).toUpperCase().replace(/[^A-Z]/g, '').includes('SCHOOLMULE');
+// Letters that look like the ones in "SchoolMule": Cyrillic, then Greek, then
+// the Latin and digits people swap in ("SchooIMule" with a capital i).
+const LOOKALIKES = Object.fromEntries(Object.entries({
+  S: '\u0405\u0455', C: '\u0421\u0441\u03F9\u03F2', H: '\u041D\u043D\u04BA\u04BB\u0397', O: '\u041E\u043E\u039F\u03BF\u03C30', L: '\u04C0\u04CF\u0406\u0399I1|', M: '\u041C\u043C\u039C\u03FA\u03FB', U: '\u03C5\u03BC', E: '\u0415\u0435\u0404\u0454\u0395\u03B5',
+}).flatMap(([latin, others]) => [...others].map((letter) => [letter, latin])));
+const unmask = (text) => String(text ?? '').replace(/./gsu, (letter) => LOOKALIKES[letter] ?? letter);
+
+/**
+ * Whether a school's name passes itself off as SchoolMule, however it is
+ * spaced, capitalized or spelled with letters that only look like its own.
+ */
+const nameMentionsPlatform = (name) =>
+  unmask(fold(unmask(name))).toUpperCase().replace(/[^A-Z]/g, '').includes('SCHOOLMULE');
+
+// One word with Latin letters and Cyrillic or Greek ones is a disguise, not a
+// name. A name all in one of them, or with a word in each, is fine.
+const mixesAlphabets = (name) => name.replace(JOINERS, '').split(/[^\p{L}\p{M}]+/u)
+  .some((word) => /\p{Script=Latin}/u.test(word) && /[\p{Script=Cyrillic}\p{Script=Greek}]/u.test(word));
+
+/**
+ * What is wrong with a cleaned name that a school gives itself, or null. The
+ * platform owner names schools freely in Observe.
+ */
+function selfServeNameProblem(name) {
+  if (nameMentionsPlatform(name)) return "Use your school's own name.";
+  if (mixesAlphabets(name)) return 'Use one alphabet in each word.';
+  return null;
+}
 
 /** Other link names to try when `base` is taken: base2 to base9, then two random two-digit endings. */
 function suggestLinkNames(base) {
@@ -112,5 +138,6 @@ module.exports = {
   isReservedCode,
   linkNameFromName,
   nameMentionsPlatform,
+  selfServeNameProblem,
   suggestLinkNames,
 };
