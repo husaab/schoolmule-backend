@@ -5,13 +5,15 @@
 // it. Each guard also resolves access itself, so a route that runs verifyUser
 // inline ahead of the global mount is covered too.
 //
+//   requireActiveSchool              the school isn't suspended; for routes ahead of attachAccess
 //   requirePermission(...keys)       any one of the keys
 //   requireStaffAccess               an ADMIN or TEACHER view (any permissions)
 //   requireStaffRead(...keys)        GET for any staff, writes need a key
 //   requireFullAdmin                 roles, View as staff, making admins
 //   classAccessGranted(req, cls, keys)  the class rule (see below)
 
-const { ensureAccess, accessErrorResponse, assertKey, can, isFullAdmin } = require('../services/access/access');
+const { ensureAccess, accessErrorResponse, assertKey, can, isFullAdmin, AccessRevokedError } = require('../services/access/access');
+const { isShutOut } = require('../services/schools/standing');
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
@@ -34,6 +36,14 @@ const withAccess = (check) => async (req, res, next) => {
 
 /** Global, right after verifyUser: a dead session (archived account) stops here. */
 const attachAccess = withAccess((req, res, next) => next());
+
+/**
+ * For a route that runs verifyUser inline and resolves no access: attachAccess
+ * never sees it, so it stops a suspended school's session itself.
+ */
+const requireActiveSchool = async (req, res, next) => (
+  (await isShutOut(req.user)) ? accessErrorResponse(res, new AccessRevokedError('SCHOOL_SUSPENDED')) : next()
+);
 
 const requirePermission = (...keys) => {
   keys.forEach(assertKey); // a typo fails at startup, not in production
@@ -90,6 +100,7 @@ const classAccessGranted = (req, cls, extraKeys = []) => {
 
 module.exports = {
   attachAccess,
+  requireActiveSchool,
   requirePermission,
   requireStaffAccess,
   requireStaffRead,

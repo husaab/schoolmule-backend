@@ -71,6 +71,12 @@ function defaultCommentRules(sql, params) {
   return { rows, rowCount: rows.length };
 }
 
+// A school's standing (services/schools/standing.js) and the email queues' gate
+// (services/email/sendingGate.js) are looked up on the way to almost
+// everything: answered "an ordinary school, nothing held" without consuming a
+// slot, like the lookups above.
+const isStandingQuery = (sql) => typeof sql === 'string' && /^\/\* (school:standing|email:held-schools|email:count-sent) \*\//.test(sql);
+
 const mockClient = {
   query: jest.fn(),
   release: jest.fn(),
@@ -106,6 +112,7 @@ function baseImplementation(sql, params) {
     }
     return Promise.resolve(defaultCommentRules(sql, params));
   }
+  if (isStandingQuery(sql)) return Promise.resolve({ rows: [], rowCount: 0 });
   if (responseQueue.length > 0) {
     return runNext(responseQueue.shift(), sql, params);
   }

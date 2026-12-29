@@ -8,9 +8,12 @@ const LOGO_MAX_BYTES = 5 * 1024 * 1024;
 
 router.get('/', c.listSchools);
 router.post('/', c.createSchool);
+router.get('/signups', c.listSignups);
 router.patch('/:code', c.updateSchool);
 router.delete('/:code', c.deleteSchool);
 router.post('/:code/move', c.moveSchool);
+router.post('/:code/suspend', c.suspendSchool);
+router.post('/:code/resume', c.resumeSchool);
 router.put('/:code/logo', singleImage({ field: 'logo', maxBytes: LOGO_MAX_BYTES }), c.setLogo);
 router.delete('/:code/logo', c.removeLogo);
 router.patch('/:code/media-library', c.setMediaLibrary);

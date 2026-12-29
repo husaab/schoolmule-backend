@@ -25,6 +25,8 @@ const {
 const { defaultYear, defaultTerms } = require('./defaults');
 const { logoUrlsFor } = require('./brand');
 const nameCache = require('./nameCache');
+const standing = require('./standing');
+const accessStore = require('../access/accessStore');
 
 class SchoolError extends Error {
   constructor(status, code, message) {
@@ -317,7 +319,9 @@ async function checkLinkName(client, linkName) {
 
 /**
  * Suspend a school, or make it active again. Suspending one that already is
- * keeps the time it began and takes the new reason (the owner's note).
+ * keeps the time it began and takes the new reason (the owner's note). It
+ * applies to the school's open sessions at once on this server; another one
+ * follows within its caches' seconds.
  */
 async function setSchoolStatus(code, { status, reason } = {}) {
   if (status !== 'active' && status !== 'suspended') throw new SchoolError(400, 'BAD_INPUT', "The status is 'active' or 'suspended'.");
@@ -332,6 +336,8 @@ async function setSchoolStatus(code, { status, reason } = {}) {
               suspended_at = CASE WHEN status = 'suspended' THEN suspended_at ELSE NOW() END
         WHERE school_code::text = $1`, [code, note]);
   }
+  standing.refresh(code);
+  accessStore.invalidateAll();
   return getSchool(code);
 }
 
@@ -389,11 +395,11 @@ async function deleteSchool(code) {
   return row;
 }
 
-/** The public /signup directory: listed schools in order, name and logo only. */
+/** The public /signup directory: listed schools in order, name and logo only. A suspended one keeps its place but isn't shown. */
 async function listDirectory() {
   const { rows } = await db.query(`
     SELECT school_code::text AS code, name, signup_position, logo_path, logo_email_path, last_updated_at
-    FROM schools WHERE signup_listed
+    FROM schools WHERE signup_listed AND status = 'active'
     ORDER BY signup_position NULLS LAST, name
   `);
   return rows.map((r) => ({

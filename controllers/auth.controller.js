@@ -31,6 +31,7 @@ const {
 } = require('../services/classroom/studentLogin');
 const { photoUrlFor } = require('../services/profile/photos');
 const { sessionExtras } = require('../services/account/sessionExtras');
+const { isShutOut, SCHOOL_SUSPENDED } = require('../services/schools/standing');
 const { logoUrlsFor } = require('../services/schools/brand');
 const { getSchoolName } = require('../utils/schoolUtils');
 const studentAccountQueries = require('../queries/studentAccount.queries');
@@ -161,15 +162,20 @@ const recordLogin = (req, { email, user, outcome }) => {
 
 // Everything after "this person proved who they are", shared by the password,
 // Google and QR-card sign-ins so all apply the same rules: the archive gate,
-// the student gate, the admin flag repair, the login_events row and the
-// session payload. Throws a { status, message, code? } verdict for an
-// archived account or a student who may not sign in now. `via` is 'qr' for a
-// QR card (only the youngest grades may use one).
+// the suspended school, the student gate, the admin flag repair, the
+// login_events row and the session payload. Throws a { status, message, code? }
+// verdict for an archived account, a suspended school or a student who may not
+// sign in now. `via` is 'qr' for a QR card (only the youngest grades may use one).
 const openSession = async (req, user, { email, message, via = 'password', qrCard = null }) => {
   // Archived accounts keep their history but can't sign in.
   if (user.is_archived) {
     recordLogin(req, { email, user, outcome: 'archived' });
     throw { status: 403, message: ARCHIVED_MESSAGE };
+  }
+
+  if (await isShutOut(user)) {
+    recordLogin(req, { email, user, outcome: 'school_suspended' });
+    throw { ...SCHOOL_SUSPENDED };
   }
 
   // Students also need classrooms on, a link to this year's row, consent and
@@ -1314,6 +1320,12 @@ const validateSession = async (req, res) => {
         success: false,
         message: 'This account has been archived'
       });
+    }
+
+    // Suspended mid-session: the client signs out and says why.
+    if (await isShutOut(user)) {
+      const { status, code, message } = SCHOOL_SUSPENDED;
+      return res.status(status).json({ success: false, code, message });
     }
 
     // The sign-in gate again: a school that turns classrooms off, an

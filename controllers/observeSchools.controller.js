@@ -7,6 +7,7 @@ const audit = require('../services/audit/auditLog');
 const schools = require('../services/schools/schools');
 const logos = require('../services/schools/logo');
 const admins = require('../services/schools/admins');
+const { signupActivity } = require('../services/schools/signupActivity');
 
 const mediaSettings = require('../services/media/settings');
 const { MediaError } = require('../services/media/common');
@@ -125,6 +126,43 @@ const moveSchool = async (req, res) => {
   }
 };
 
+// The school's log records that it was suspended, never why: the reason is the
+// owner's own note, and this log belongs to the school.
+const changeStatus = (status, what) => async (req, res) => {
+  const { code } = req.params;
+  const reason = req.body?.reason ?? null;
+  if (reason !== null && typeof reason !== 'string') {
+    return res.status(400).json({ status: 'failed', code: 'BAD_INPUT', message: 'The reason must be text.' });
+  }
+  try {
+    const before = await schools.getSchool(code);
+    const after = await schools.setSchoolStatus(code, { status, reason });
+    if (before.status !== after.status) {
+      const [action, summary] = status === 'suspended' ? ['school.suspend', 'School suspended from Observe'] : ['school.resume', 'School resumed from Observe'];
+      await record(req, code, action, summary, { changes: [{ key: 'status', label: 'Status', before: before.status, after: after.status }] });
+    } else if (before.suspendedReason !== after.suspendedReason) {
+      await record(req, code, 'school.suspend_reason', 'Reason for the suspension changed from Observe');
+    }
+    return res.json({ status: 'success', data: after });
+  } catch (err) {
+    return fail(res, err, what);
+  }
+};
+
+// POST /api/observe/schools/:code/suspend { reason? } (again, to change the reason)
+const suspendSchool = changeStatus('suspended', 'suspend the school');
+// POST /api/observe/schools/:code/resume
+const resumeSchool = changeStatus('active', 'resume the school');
+
+// GET /api/observe/schools/signups
+const listSignups = async (req, res) => {
+  try {
+    return res.json({ status: 'success', data: await signupActivity() });
+  } catch (err) {
+    return fail(res, err, 'load the sign-ups');
+  }
+};
+
 // DELETE /api/observe/schools/:code (an empty school only)
 const deleteSchool = async (req, res) => {
   try {
@@ -223,6 +261,9 @@ module.exports = {
   createSchool,
   updateSchool,
   moveSchool,
+  suspendSchool,
+  resumeSchool,
+  listSignups,
   deleteSchool,
   setLogo,
   removeLogo,

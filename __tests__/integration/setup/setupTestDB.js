@@ -242,6 +242,7 @@ beforeEach(async () => {
   // RBAC: the access resolver caches users rows in-process for a few
   // seconds; a truncated table must not keep answering from that cache.
   require('../../../services/access/accessStore').invalidateAll();
+  require('../../../services/schools/standing').refresh();
 
   // Baseline schools for both enum values, present before any individual
   // test's own setup runs. The resolveSchoolYear middleware (mounted
