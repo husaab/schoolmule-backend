@@ -6,7 +6,7 @@ const db = require('../config/database');
 const q = require('../queries/schedulePlanner.queries');
 const calendarQ = require('../queries/schoolCalendar.queries');
 const logger = require('../logger');
-const { runSolverInWorker, BUSY_MESSAGE } = require('../services/scheduleSolver/run');
+const { runSolverInWorker, BUSY_MESSAGE, UNAVAILABLE_MESSAGE } = require('../services/scheduleSolver/run');
 const { screenCandidates } = require('../services/scheduleSolver/validator');
 const { sendScheduleExport } = require('../services/scheduleExport');
 const { DAY_LABELS } = require('../templates/scheduleTemplate');
@@ -922,6 +922,10 @@ const generateSchedule = async (req, res) => {
     if (result.phase === 'busy') {
       res.set('Retry-After', '60');
       return fail(res, 503, BUSY_MESSAGE);
+    }
+    if (result.phase === 'unavailable') {
+      res.set('Retry-After', '180');
+      return fail(res, 503, UNAVAILABLE_MESSAGE);
     }
     if (result.ok && result.engine === 'cpsat') {
       return sendCheckedServiceAnswer(res, input, result);

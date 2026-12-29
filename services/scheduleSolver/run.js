@@ -22,6 +22,7 @@ const HTTP_GRACE_MS = 5000;
 // Weyl-sequence increment: spreads derived seeds across the 32-bit space.
 const SEED_STRIDE = 0x9e3779b9;
 const BUSY_MESSAGE = 'The scheduler is busy. Try again in a minute.';
+const UNAVAILABLE_MESSAGE = "The new scheduler isn't reachable right now. Try again in a few minutes.";
 
 // Capped low — each worker saturates one core, and the API server needs
 // headroom. SOLVER_PARALLEL=1 restores the old single-worker behavior.
@@ -131,17 +132,23 @@ function runSolverInWorker(input) {
   const budgetMs = Math.min(Math.max(Number(requested) || DEFAULT_BUDGET_MS, 500), 180000);
 
   // The JS portfolio stays the fallback: any transport or service failure drops
-  // straight back to it rather than failing the request. The one exception is
-  // a busy service for an input only CP-SAT can build (rules, combined or
-  // split lessons): the JS engine would only refuse it, so say "busy".
+  // straight back to it rather than failing the request. The exception is an
+  // input only CP-SAT can build (rules, combined or split lessons): the JS
+  // engine would only refuse it, so say the service is busy or unreachable.
   if (process.env.SOLVER_URL) {
     return solveViaService(input, serviceBudget(budgetMs)).catch((err) => {
-      if (err.code === 'SOLVER_BUSY' && usesNewFeatures(input)) {
-        logger.warn('CP-SAT solver service is busy');
+      if (usesNewFeatures(input)) {
+        const busy = err.code === 'SOLVER_BUSY';
+        if (busy) logger.warn('CP-SAT solver service is busy');
+        else logger.error({ err }, 'CP-SAT solver service unavailable for an input only it can build');
         return {
           ok: false,
-          phase: 'busy',
-          diagnostics: [{ code: 'SOLVER_BUSY', message: BUSY_MESSAGE }],
+          phase: busy ? 'busy' : 'unavailable',
+          diagnostics: [
+            busy
+              ? { code: 'SOLVER_BUSY', message: BUSY_MESSAGE }
+              : { code: 'SOLVER_UNAVAILABLE', message: UNAVAILABLE_MESSAGE },
+          ],
           partial: null,
           meta: null,
         };
@@ -202,4 +209,4 @@ function runJsPortfolio(input, budgetMs) {
   });
 }
 
-module.exports = { runSolverInWorker, BUSY_MESSAGE };
+module.exports = { runSolverInWorker, BUSY_MESSAGE, UNAVAILABLE_MESSAGE };

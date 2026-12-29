@@ -264,10 +264,31 @@ describe('runSolverInWorker — CP-SAT token and busy answers', () => {
     expect(result.engine).toBeUndefined();
   });
 
-  it('falls back to the JS engine, which refuses new features, when the service is down', async () => {
+  const unavailable = {
+    code: 'SOLVER_UNAVAILABLE',
+    message: "The new scheduler isn't reachable right now. Try again in a few minutes.",
+  };
+
+  it('says the new scheduler is unreachable, without the JS fallback, when the service is down', async () => {
     fetchSpy = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('ECONNREFUSED'));
     const result = await runSolverInWorker(quick(withRules()));
     expect(result.ok).toBe(false);
+    expect(result.phase).toBe('unavailable');
+    expect(result.diagnostics).toEqual([unavailable]);
+  });
+
+  it('says the same when the service answers an error status for a new-feature input', async () => {
+    fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 500, json: async () => ({}) });
+    const result = await runSolverInWorker(quick(withRules()));
+    expect(result.phase).toBe('unavailable');
+    expect(result.diagnostics).toEqual([unavailable]);
+  });
+
+  it('still answers NEEDS_CPSAT from the JS engine when SOLVER_URL is unset', async () => {
+    delete process.env.SOLVER_URL;
+    fetchSpy = jest.spyOn(global, 'fetch');
+    const result = await runSolverInWorker(quick(withRules()));
+    expect(fetchSpy).not.toHaveBeenCalled();
     expect(result.phase).toBe('input');
     expect(result.diagnostics[0].code).toBe('NEEDS_CPSAT');
   });

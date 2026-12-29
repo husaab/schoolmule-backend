@@ -291,6 +291,10 @@ function validateAndNormalize(rawInput) {
       id: c.courseId,
       name: c.name,
       classIdx,
+      // Every group the course occupies (a combined lesson lists several);
+      // only the CP-SAT path schedules more than one.
+      classIdxs: c.classGroupIds != null ? c.classGroupIds.map((id) => classGroupIndex.get(id)) : [classIdx],
+      parallelGroup: c.parallelGroup != null ? c.parallelGroup : null,
       sessionsPerWeek: c.sessionsPerWeek,
       durMin,
       durSlots: durMin / snap,
@@ -303,17 +307,18 @@ function validateAndNormalize(rawInput) {
   const courseIndex = indexById(normCourses, 'id', 'course');
   checkParallelGroups(courses, config.defaultDur);
 
-  // startDomain: bit set = legal start slot. Shared per (classIdx, durSlots).
+  // startDomain: bit set = legal start slot, free in every group the course
+  // occupies. Shared per (groups, durSlots).
   const domainCache = new Map();
-  const startDomainFor = (classIdx, durSlots) => {
-    const key = `${classIdx}:${durSlots}`;
+  const startDomainFor = (classIdxs, durSlots) => {
+    const key = `${classIdxs.join(',')}:${durSlots}`;
     let dom = domainCache.get(key);
     if (dom) return dom;
     dom = new Uint32Array(totalWords);
     for (let d = 0; d < numDays; d++) {
       const last = slotsPerDay[d] - durSlots;
       for (let s = 0; s <= last; s++) {
-        if (grid.rangeIsFree(classBase[classIdx], d * W, s, durSlots)) {
+        if (classIdxs.every((g) => grid.rangeIsFree(classBase[g], d * W, s, durSlots))) {
           grid.setRange(dom, d * W, s, 1);
         }
       }
@@ -334,7 +339,7 @@ function validateAndNormalize(rawInput) {
         durMin: course.durMin,
         teacherCands: course.teacherCands,
         roomIdx: course.roomIdx,
-        startDomain: startDomainFor(course.classIdx, course.durSlots),
+        startDomain: startDomainFor(course.classIdxs, course.durSlots),
         pin: null,
       });
     }

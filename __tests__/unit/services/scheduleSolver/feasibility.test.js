@@ -269,3 +269,92 @@ describe('preSolveCheck — maxRepeatDays arithmetic', () => {
     expect(check(9, 2, null)).toHaveLength(0);
   });
 });
+
+// Combined lessons load every group they list. Split lessons (one
+// parallelGroup) run together, so they load a shared group once; their
+// teachers and rooms are still counted per lesson.
+describe('preSolveCheck — combined and split lessons', () => {
+  const twoGroups = (overrides = {}) =>
+    baseInput({
+      teachers: [teacher(), teacher({ teacherId: 't-2', name: 'Test Teacher Two' })],
+      classGroups: [
+        { classGroupId: 'cg-1', name: 'Grade 1' },
+        { classGroupId: 'cg-2', name: 'Grade 2' },
+      ],
+      ...overrides,
+    });
+
+  it('a combined lesson loads both of its groups', () => {
+    // Monday 08:00-10:00 is 120 min. Grade 2: 80 min combined + 80 min own.
+    const input = twoGroups({
+      courses: [
+        course({ courseId: 'c-ab', classGroupId: 'cg-1', classGroupIds: ['cg-1', 'cg-2'] }),
+        course({ courseId: 'c-b', classGroupId: 'cg-2', teacherId: 't-2', name: 'Art' }),
+      ],
+    });
+    const overflow = check(input).errors.filter((e) => e.code === 'CLASS_GROUP_OVERFLOW');
+    expect(overflow).toHaveLength(1);
+    expect(overflow[0].details).toEqual({ classGroupId: 'cg-2', needMin: 160, freeMin: 120 });
+  });
+
+  it('two split lessons in one group count as one lesson for that group', () => {
+    // Art and Music, 3 x 40 each, side by side: 120 min of Grade 1's 120.
+    const input = twoGroups({
+      courses: [
+        course({ courseId: 'art', name: 'Art', sessionsPerWeek: 3, maxPerDay: 3, parallelGroup: 's' }),
+        course({ courseId: 'music', name: 'Music', teacherId: 't-2', sessionsPerWeek: 3, maxPerDay: 3, parallelGroup: 's' }),
+      ],
+    });
+    const result = check(input);
+    expect(result.errors).toEqual([]);
+    expect(result.feasible).toBe(true);
+  });
+
+  it("split lessons still count each teacher's own time", () => {
+    const input = twoGroups({
+      courses: [
+        course({ courseId: 'art', name: 'Art', sessionsPerWeek: 2, parallelGroup: 's' }),
+        course({ courseId: 'music', name: 'Music', sessionsPerWeek: 2, parallelGroup: 's' }), // same teacher t-1
+      ],
+    });
+    const found = codes(check(input));
+    expect(found).toContain('TEACHER_INSUFFICIENT_AVAILABILITY'); // 160 min of t-1 in a 120-min day
+    expect(found).not.toContain('CLASS_GROUP_OVERFLOW');
+  });
+
+  it("a combined lesson can't start where a break blocks its second group", () => {
+    const input = twoGroups({
+      fixedBlocks: [{ label: 'Recess', day: 1, startMin: 500, endMin: 600, classGroupIds: ['cg-2'] }],
+      courses: [course({ courseId: 'c-ab', sessionsPerWeek: 1, classGroupIds: ['cg-1', 'cg-2'] })],
+    });
+    expect(codes(check(input))).toContain('SESSION_DOES_NOT_FIT');
+  });
+
+  it('pinned split lessons at the same time are not a pin conflict', () => {
+    const input = twoGroups({
+      courses: [
+        course({ courseId: 'art', name: 'Art', sessionsPerWeek: 1, parallelGroup: 's' }),
+        course({ courseId: 'music', name: 'Music', teacherId: 't-2', sessionsPerWeek: 1, parallelGroup: 's' }),
+      ],
+      pins: [
+        { courseId: 'art', sessionIndex: 0, day: 1, startMin: 480, teacherId: 't-1', roomId: null },
+        { courseId: 'music', sessionIndex: 0, day: 1, startMin: 480, teacherId: 't-2', roomId: null },
+      ],
+    });
+    expect(codes(check(input))).not.toContain('PIN_CONFLICT');
+  });
+
+  it("a pinned combined lesson clashes with a pin in its second group", () => {
+    const input = twoGroups({
+      courses: [
+        course({ courseId: 'c-ab', sessionsPerWeek: 1, classGroupIds: ['cg-1', 'cg-2'] }),
+        course({ courseId: 'c-b', classGroupId: 'cg-2', teacherId: 't-2', name: 'Art', sessionsPerWeek: 1 }),
+      ],
+      pins: [
+        { courseId: 'c-ab', sessionIndex: 0, day: 1, startMin: 480, teacherId: 't-1', roomId: null },
+        { courseId: 'c-b', sessionIndex: 0, day: 1, startMin: 480, teacherId: 't-2', roomId: null },
+      ],
+    });
+    expect(codes(check(input))).toContain('PIN_CONFLICT');
+  });
+});

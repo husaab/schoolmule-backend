@@ -17,6 +17,21 @@ function violation(code, message) {
   return { code, message };
 }
 
+function clamp(value, min, max, fallback) {
+  const n = Number.isFinite(value) ? value : fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+// The length a course's sessions must run: exactly what normalize computes.
+// An off-grid length is rounded up to the snap grid (DURATION_SNAPPED) and
+// both engines place that rounded length; an on-grid length is unchanged.
+function expectedDuration(rawInput, course) {
+  const snap = clamp(rawInput.config?.snapMinutes, 1, 60, 5);
+  const defaultDur = clamp(rawInput.config?.defaultCourseDurationMinutes, snap, 480, 40);
+  const raw = Number.isFinite(course.durationMinutes) ? course.durationMinutes : defaultDur;
+  return Math.ceil(raw / snap) * snap;
+}
+
 function overlapTotal(intervals, from, to) {
   const clipped = intervals
     .map(([a, b]) => [Math.max(a, from), Math.min(b, to)])
@@ -243,7 +258,7 @@ function validateCandidate(rawInput, candidate) {
       );
     }
 
-    const expectedDur = course.durationMinutes ?? defaultDur;
+    const expectedDur = expectedDuration(rawInput, course);
     if (s.endMin - s.startMin !== expectedDur) {
       violations.push(
         violation(

@@ -137,4 +137,21 @@ describe('generateSchedule: the CP-SAT answer is checked', () => {
     expect(body).toEqual({ status: 'failed', message: 'The scheduler is busy. Try again in a minute.' });
     expect(res.set).toHaveBeenCalledWith('Retry-After', '60');
   });
+
+  it('returns 503 with a plain message when the new scheduler is unreachable', async () => {
+    runSolverInWorker.mockResolvedValue({
+      ok: false,
+      phase: 'unavailable',
+      diagnostics: [{ code: 'SOLVER_UNAVAILABLE', message: 'unreachable' }],
+      partial: null,
+      meta: null,
+    });
+    const { status, body } = await generate();
+
+    expect(status).toBe(503);
+    expect(body).toEqual({
+      status: 'failed',
+      message: "The new scheduler isn't reachable right now. Try again in a few minutes.",
+    });
+  });
 });
