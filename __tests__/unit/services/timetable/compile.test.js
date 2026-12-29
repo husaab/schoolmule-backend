@@ -5,6 +5,7 @@ const { compileSetup } = require('../../../../services/timetable/compile');
 const { TEMPLATES } = require('../../../../services/timetable/templates');
 const { validateSetup } = require('../../../../services/timetable/setupSchema');
 const { validateAndNormalize } = require('../../../../services/scheduleSolver/normalize');
+const { checkRules } = require('../../../../services/scheduleSolver/rules');
 const { at, k8Setup, mapleSetup, leagueSetup, MATH_IDS, QURAN_IDS } = require('./setupFixtures');
 
 const ruleById = (input, id) => input.rules.find((r) => r.ruleId === id);
@@ -114,7 +115,7 @@ describe('compileSetup: the K-8 example', () => {
       excludedWindows: [],
     });
     expect(ruleById(input, 'patel-wednesdays')).toBeUndefined();
-    expect(idMap.setupRules['patel-wednesdays']).toEqual({ solverRuleId: null, teacherIds: ['mr-patel'] });
+    expect(idMap.setupRules['patel-wednesdays']).toEqual({ solverRuleId: null, solverRuleIds: [], teacherIds: ['mr-patel'] });
     expect(idMap.teachers['mr-patel'].ruleIds).toEqual(['patel-wednesdays']);
   });
 
@@ -132,7 +133,7 @@ describe('compileSetup: the K-8 example', () => {
     expect(idMap.teachers['ms-chen']).toEqual({ id: 'ms-chen', name: 'Ms. Chen', ruleIds: [] });
     expect(idMap.courses['g7-g8-gym']).toEqual({ id: 'g7-g8-gym', name: 'Gym', groupIds: ['g7', 'g8'], pairing: false });
     expect(idMap.rules['math-after-lunch']).toEqual({ id: 'math-after-lunch', text: "Math isn't right after lunch" });
-    expect(idMap.setupRules['math-after-lunch']).toEqual({ solverRuleId: 'math-after-lunch', teacherIds: [] });
+    expect(idMap.setupRules['math-after-lunch']).toEqual({ solverRuleId: 'math-after-lunch', solverRuleIds: ['math-after-lunch'], teacherIds: [] });
   });
 
   it('never changes the setup', () => {
@@ -287,6 +288,73 @@ describe('compileSetup: rules', () => {
     });
   });
 
+  describe('avoid_after a break for some classes', () => {
+    const K3 = ['jk', 'sk', 'g1', 'g2', 'g3'];
+    const MON_TO_THU = ['mon', 'tue', 'wed', 'thu'];
+    // K-8 with an early lunch, 11:30 to 12:00, for JK to Grade 3 only.
+    const earlyLunch = (rule, groupsByDay = {}) => {
+      const setup = k8Setup();
+      for (const day of setup.days) {
+        if (!MON_TO_THU.includes(day.id)) continue;
+        const groupIds = groupsByDay[day.id] === undefined ? K3 : groupsByDay[day.id];
+        const b = { id: 'early-lunch', label: 'Early lunch', startMin: at(11, 30), endMin: at(12) };
+        if (groupIds !== null) b.groupIds = groupIds;
+        day.breaks.push(b);
+      }
+      setup.rules = [base({ id: 'early-math', kind: 'avoid_after', params: { breakId: 'early-lunch' }, ...rule })];
+      return setup;
+    };
+    const mathAtNoon = (input, groupId) => {
+      const c = course(input, `${groupId}-math`);
+      return { courseId: c.courseId, classGroupId: groupId, teacherId: c.teacherId, day: 1, startMin: at(12), endMin: at(12, 40) };
+    };
+
+    it("blocks only those classes: Grade 2's Math at 12:00 breaks the rule, Grade 7's doesn't", () => {
+      // Thursday lists the same classes in another order: still one rule.
+      const { input, idMap } = compiled(earlyLunch({ target: { activityIds: MATH_IDS } }, { thu: [...K3].reverse() }));
+      expect(input.rules.filter((r) => idMap.rules[r.ruleId] && idMap.rules[r.ruleId].id === 'early-math')).toEqual([
+        {
+          ruleId: 'early-math',
+          kind: 'window',
+          strength: 'must',
+          target: { courseIds: MATH_IDS, classGroupIds: K3 },
+          params: { mode: 'never', windows: [1, 2, 3, 4].map((day) => ({ day, startMin: at(12), endMin: at(12, 5) })) },
+        },
+      ]);
+      const ruleOnly = { ...input, rules: input.rules.filter((r) => r.ruleId === 'early-math') };
+      expect(checkRules(ruleOnly, [mathAtNoon(input, 'g7')]).violations).toEqual([]);
+      expect(checkRules(ruleOnly, [mathAtNoon(input, 'g2')]).violations).toHaveLength(1);
+    });
+
+    it("narrows to the classes the rule and the break share, and makes no rule when they share none", () => {
+      const shared = compiled(earlyLunch({ target: { groupIds: ['g2', 'g7'] } })).input;
+      expect(ruleById(shared, 'early-math').target).toEqual({ classGroupIds: ['g2'] });
+      const none = compiled(earlyLunch({ target: { groupIds: ['g7', 'g8'] } }));
+      expect(ruleById(none.input, 'early-math')).toBeUndefined();
+      expect(none.idMap.setupRules['early-math']).toEqual({ solverRuleId: null, solverRuleIds: [], teacherIds: [] });
+    });
+
+    it('makes one rule for each set of classes the break is for, day by day, and skips a day with none in common', () => {
+      const setup = earlyLunch(
+        { target: { groupIds: ['g1', 'g2', 'g7'] } },
+        { mon: K3, tue: null, wed: ['g7', 'g1', 'g2'], thu: ['jk'] }
+      );
+      const { input, idMap } = compiled(setup);
+      const window = (day) => ({ day, startMin: at(12), endMin: at(12, 5) });
+      expect(input.rules.filter((r) => r.ruleId.startsWith('early-math'))).toEqual([
+        { ruleId: 'early-math', kind: 'window', strength: 'must', target: { classGroupIds: ['g1', 'g2'] }, params: { mode: 'never', windows: [window(1)] } },
+        { ruleId: 'early-math-2', kind: 'window', strength: 'must', target: { classGroupIds: ['g1', 'g2', 'g7'] }, params: { mode: 'never', windows: [window(2), window(3)] } },
+      ]);
+      expect(idMap.setupRules['early-math']).toEqual({ solverRuleId: 'early-math', solverRuleIds: ['early-math', 'early-math-2'], teacherIds: [] });
+      expect(idMap.rules['early-math-2']).toEqual({ id: 'early-math', text: '' });
+    });
+
+    it('keeps a break for everyone as it was: the rule applies to its own target', () => {
+      const { input } = compiled(earlyLunch({ target: { activityIds: MATH_IDS } }, { mon: null, tue: null, wed: null, thu: null }));
+      expect(ruleById(input, 'early-math').target).toEqual({ courseIds: MATH_IDS });
+    });
+  });
+
   it('reads an empty target as every lesson, or everyone', () => {
     const setup = mapleSetup();
     setup.rules = [
@@ -336,15 +404,19 @@ describe('compileSetup: rules', () => {
     expect(teacher(input, 't1').excludedWindows).toBeUndefined();
     expect(ruleById(input, 'mixed').target).toEqual({ classGroupIds: ['g5'] });
     expect(teacher(input, 't2')).toMatchObject({ allowedDays: [1, 2], excludedWindows: [{ day: 2, startMin: 820, endMin: 900 }] });
-    expect(idMap.setupRules.mixed).toEqual({ solverRuleId: 'mixed', teacherIds: ['t2'] });
+    expect(idMap.setupRules.mixed).toEqual({ solverRuleId: 'mixed', solverRuleIds: ['mixed'], teacherIds: ['t2'] });
   });
 
-  it("moves a spares limit onto the teacher's own field, always kept", () => {
+  // The Check screen locks a rule with spares as "Always kept", so the whole
+  // rule is Must, whatever strength it was stored with.
+  it("moves a spares limit onto the teacher's own field, and keeps the whole rule as Must", () => {
     const setup = mapleSetup();
     setup.rules = [
-      base({ id: 'spares', kind: 'load', target: { peopleIds: ['t1'] }, params: { maxSparesPerDay: 1 } }),
-      base({ id: 'week', kind: 'load', strength: 'prefer', target: { peopleIds: ['t2'], groupIds: ['g4'] }, params: { maxPerWeek: 6, maxSparesPerDay: 2 } }),
+      base({ id: 'spares', kind: 'load', strength: 'prefer', target: { peopleIds: ['t1'] }, params: { maxSparesPerDay: 1 } }),
+      base({ id: 'week', kind: 'load', strength: 'prefer', weight: 30, target: { peopleIds: ['t2'], groupIds: ['g4'] }, params: { maxPerWeek: 6, maxSparesPerDay: 2 } }),
+      base({ id: 'day', kind: 'load', strength: 'prefer', target: { peopleIds: ['t2'] }, params: { maxPerDay: 4 } }),
     ];
+    expect(validateSetup(setup).ok).toBe(true);
     const { input, idMap } = compiled(setup);
     expect(ruleById(input, 'spares')).toBeUndefined();
     expect(teacher(input, 't1').maxSparesPerDay).toBe(1);
@@ -352,12 +424,13 @@ describe('compileSetup: rules', () => {
     expect(ruleById(input, 'week')).toEqual({
       ruleId: 'week',
       kind: 'load',
-      strength: 'prefer',
-      weight: 10,
+      strength: 'must',
       target: { teacherIds: ['t2'], classGroupIds: ['g4'] },
       params: { maxPerWeek: 6 },
     });
-    expect(idMap.setupRules.spares).toEqual({ solverRuleId: null, teacherIds: ['t1'] });
+    // A load rule without spares keeps its own strength.
+    expect(ruleById(input, 'day')).toMatchObject({ strength: 'prefer', weight: 10 });
+    expect(idMap.setupRules.spares).toEqual({ solverRuleId: null, solverRuleIds: [], teacherIds: ['t1'] });
     expect(idMap.teachers.t2.ruleIds).toEqual(['week']);
   });
 
@@ -389,7 +462,7 @@ describe('compileSetup: rules', () => {
     setup.rules = [base({ id: 'after-assembly', kind: 'avoid_after', target: { activityIds: ['math'] }, params: { breakId: 'assembly' } })];
     const { input, idMap } = compiled(setup);
     expect(input.rules).toEqual([]);
-    expect(idMap.setupRules['after-assembly']).toEqual({ solverRuleId: null, teacherIds: [] });
+    expect(idMap.setupRules['after-assembly']).toEqual({ solverRuleId: null, solverRuleIds: [], teacherIds: [] });
   });
 });
 

@@ -60,6 +60,11 @@ function quickCheck(setup) {
   const check = preSolveCheck(model);
   const ctx = context(model, idMap, setup, w, check);
   const items = [...groupItems(ctx), ...peopleItems(ctx), ...placeItems(ctx), ...lessonItems(ctx)];
+  // Fail closed: if the pre-check found a problem that no line explains (one
+  // that only stand-ins showed, say), still say the week doesn't fit.
+  if (!check.feasible && items.every((i) => i.ok)) {
+    items.push({ ok: false, text: `Not everything fits in the week yet. Try fewer or shorter ${w.lesson.many}.` });
+  }
   return { fits: items.every((i) => i.ok), items };
 }
 
@@ -159,6 +164,10 @@ function peopleItems(ctx) {
     }
   }
   const people = all.filter((x) => x.info && x.info.id !== null);
+  const standIn = new Set(all.filter((x) => !x.info || x.info.id === null).map((x) => x.ti));
+  // The pre-check's whole-staff total counts stand-ins on both sides; the
+  // line below counts real people only.
+  const totalPre = ctx.take([CODES.TOTAL_TEACHER_CAPACITY], () => true);
   if (!people.length) return [];
   const capacity = new Map(); // teacher index -> periods on their best days
 
@@ -213,8 +222,18 @@ function peopleItems(ctx) {
     }
   }
 
+  // All real people together. Each person and each pair can fit while the
+  // whole staff can't, when pools overlap. Stand-ins' free time would hide
+  // that from the pre-check, so this counts it without them as well.
+  const staffCourses = model.courses.filter((c) => ![...c.teacherCands].some((ti) => standIn.has(ti)));
+  const staffLessons = sum(staffCourses.map((c) => c.sessionsPerWeek));
+  const staffRoom = sum(people.map(({ ti }) => capacity.get(ti)));
+  const staffUniform = staffCourses.every((c) => c.durMin === unit);
+  const staffShort = staffUniform ? staffLessons > staffRoom : totalPre;
+  const staffFail = staffShort ? [{ ok: false, text: `All ${w.many.people} together: ${ctx.lessons(staffLessons)}, room for ${staffRoom}` }] : [];
+
   const failing = rows.filter((r) => r.text);
-  if (!failing.length && !poolFails.length) {
+  if (!failing.length && !poolFails.length && !staffFail.length) {
     let busiest = null;
     for (const r of rows) {
       if (r.lessons === 0 || r.periods === 0) continue;
@@ -230,6 +249,7 @@ function peopleItems(ctx) {
     { ok: false, text: `Not every ${w.one.people} has time for their ${w.lesson.many}` },
     ...listed(each, (n) => `And ${n} more ${n === 1 ? w.one.people : w.many.people}`),
     ...listed(poolFails, (n) => `And ${n} more shared ${w.lesson.many}`),
+    ...staffFail,
   ];
 }
 
@@ -295,10 +315,6 @@ function lessonItems(ctx) {
     } else if (e.code === CODES.SESSIONS_EXCEED_DAYS && course) {
       const days = d.daysWithLegal;
       text = `${label(d.courseId)}: ${ctx.lessons(course.sessionsPerWeek)} a week, at most ${course.maxPerDay} a day, on ${days} ${days === 1 ? w.one.days : w.many.days}`;
-    } else if (e.code === CODES.TOTAL_TEACHER_CAPACITY) {
-      const lessons = sum(model.courses.map((c) => c.sessionsPerWeek));
-      const room = sum(model.teachers.map((t, ti) => bestDays(ctx.periodsByDay(model.teacherBase[ti]), t.maxDays)));
-      text = `All ${w.many.people} together: ${ctx.lessons(lessons)}, room for ${room}`;
     }
     items.push({ ok: false, text });
   }

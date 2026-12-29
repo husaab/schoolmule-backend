@@ -65,6 +65,24 @@ describe('findDuplicateNames', () => {
     expect(findDuplicateNames(setup)).toEqual([{ list: 'people', name: 'Ms. Khan', ids: ['a', 'b', 'c'] }]);
   });
 
+  it('finds two people with the same Arabic name, with or without vowel marks', () => {
+    const setup = mapleSetup();
+    setup.people.push({ id: 'p1', name: 'محمد' }, { id: 'p2', name: 'مُحَمَّد' }, { id: 'p3', name: 'أحمد' });
+    expect(findDuplicateNames(setup)).toEqual([{ list: 'people', name: 'محمد', ids: ['p1', 'p2'] }]);
+  });
+
+  it('finds two people with the same Chinese name, and keeps different ones apart', () => {
+    const setup = mapleSetup();
+    setup.people.push({ id: 'p1', name: '王老师' }, { id: 'p2', name: '李老师' }, { id: 'p3', name: ' 王老师。' });
+    expect(findDuplicateNames(setup)).toEqual([{ list: 'people', name: '王老师', ids: ['p1', 'p3'] }]);
+  });
+
+  it('still ignores punctuation, so a name made of it is no name', () => {
+    const setup = mapleSetup();
+    setup.people.push({ id: 'p1', name: '...' }, { id: 'p2', name: '(-)' });
+    expect(findDuplicateNames(setup)).toEqual([]);
+  });
+
   it('checks groups and places too', () => {
     const setup = mapleSetup();
     setup.groups.push({ id: 'g4b', name: 'Grade 4' });

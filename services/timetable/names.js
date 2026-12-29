@@ -37,13 +37,16 @@ function takenIds(setup) {
   ]);
 }
 
-// Two names are the same when they differ only in case, accents, dots or spacing.
+// Two names are the same when they differ only in case, accents or vowel
+// marks, punctuation or spacing. Letters and digits of every script count,
+// so two people called "محمد" or "王老师" are found too. (slugId stays ASCII,
+// to match the web's ids.)
 const nameKey = (name) =>
   String(name == null ? '' : name)
     .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\p{M}+/gu, '')
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim();
 
 // Activities are left out: "Math" for every grade is many lessons, not a duplicate.

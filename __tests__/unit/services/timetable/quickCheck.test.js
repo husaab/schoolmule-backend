@@ -107,6 +107,58 @@ describe('quickCheck', () => {
     expect(failing(check)).toContain('Test Teacher: 3 lessons, 2 periods');
   });
 
+  describe('all the staff together', () => {
+    // Three teachers with 16 periods each, in two overlapping pairs. Each pair
+    // has exactly enough time for its 32 lessons, but all three together have
+    // 48 periods for 64 lessons. Grade 8's lessons have no one named, so they
+    // get stand-ins, which must not count on either side.
+    const overlapping = (standIns) => {
+      const setup = mapleSetup();
+      setup.groups = ['g4', 'g5', 'g6', 'g7', 'g8'].map((id) => ({ id, name: `Grade ${id.slice(1)}` }));
+      setup.people = [
+        { id: 't1', name: 'Test Teacher' },
+        { id: 't2', name: 'Other Teacher' },
+        { id: 't3', name: 'Third Teacher' },
+      ];
+      setup.activities = [
+        { id: 'x4', name: 'Reading', groupIds: ['g4'], peopleIds: ['t1', 't2'], perWeek: 16 },
+        { id: 'x5', name: 'Reading', groupIds: ['g5'], peopleIds: ['t1', 't2'], perWeek: 16 },
+        { id: 'y6', name: 'Writing', groupIds: ['g6'], peopleIds: ['t2', 't3'], perWeek: 16 },
+        { id: 'y7', name: 'Writing', groupIds: ['g7'], peopleIds: ['t2', 't3'], perWeek: 16 },
+        ...Array.from({ length: standIns }, (_, i) => ({ id: `free-${i + 1}`, name: 'Free play', groupIds: ['g8'], peopleIds: [], perWeek: 1 })),
+      ];
+      return setup;
+    };
+
+    it('counts only real people when the pre-check says the staff is short', () => {
+      const check = quickCheck(overlapping(1));
+      expect(check.fits).toBe(false);
+      expect(failing(check)).toEqual(['Not every teacher has time for their lessons', 'All teachers together: 64 lessons, room for 48']);
+    });
+
+    it("finds the shortage even when stand-ins' free time would hide it from the pre-check", () => {
+      const check = quickCheck(overlapping(2));
+      expect(check.fits).toBe(false);
+      expect(failing(check)).toEqual(['Not every teacher has time for their lessons', 'All teachers together: 64 lessons, room for 48']);
+    });
+  });
+
+  it('still says the week does not fit when the pre-check finds a problem no line explains', () => {
+    jest.isolateModules(() => {
+      jest.doMock('../../../../services/scheduleSolver/feasibility', () => ({
+        // A stand-in short of time: its line is left out, and nothing else fails.
+        preSolveCheck: () => ({ feasible: false, errors: [{ code: 'TEACHER_INSUFFICIENT_AVAILABILITY', message: 'x', details: { teacherId: 'nobody:free' } }], warnings: [] }),
+      }));
+      const { quickCheck: mocked } = require('../../../../services/timetable/quickCheck');
+      const setup = mapleSetup();
+      setup.activities.push({ id: 'free', name: 'Free play', groupIds: ['g5'], peopleIds: [], perWeek: 1 });
+      const check = mocked(setup);
+      expect(check.fits).toBe(false);
+      expect(failing(check)).toEqual(['Not everything fits in the week yet. Try fewer or shorter lessons.']);
+    });
+    jest.dontMock('../../../../services/scheduleSolver/feasibility');
+  });
+
   it('says nothing about the stand-in of a lesson with nobody named; the class line covers it', () => {
     const setup = mapleSetup();
     setup.activities.push({ id: 'free', name: 'Free play', groupIds: ['g5'], peopleIds: [], perWeek: 20 });

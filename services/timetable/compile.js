@@ -26,17 +26,22 @@
 //     the break, keeping its target. `end` is where the break ends, or where
 //     the breaks that touch it end ("right after lunch" with Dhuhr straight
 //     after lunch means after Dhuhr). Only a break for everyone, or for the
-//     same classes, carries the chain on.
+//     same classes, carries the chain on. A break for some classes narrows
+//     the rule to those classes; days whose break is for a different set get
+//     their own solver rule ("<id>-2"), and a day with no class in common
+//     gets none.
 //   - a Must availability on people goes into those teachers' allowedDays
 //     and excludedWindows, so the pre-check and the explainer see it. Only
 //     its groups and places, if any, stay a solver rule.
 //   - a load's maxSparesPerDay goes onto each person's own maxSparesPerDay,
-//     always kept. The other load limits stay a solver rule with the rule's
-//     strength; with none left there is no solver rule.
+//     always kept, and the rest of that rule is Must too (the Check screen
+//     shows it as "Always kept"). The other load limits stay a solver rule;
+//     with none left there is no solver rule.
 //   - a person's own maxDaysPerWeek is the teacher's maxDaysPerWeek; their
 //     maxPerDay and maxPerWeek become one Must load rule.
-// idMap.setupRules says, for every setup rule, which solver rule (if any)
-// and which teachers' fields now carry it.
+// idMap.setupRules says, for every setup rule, which solver rules (if any:
+// solverRuleId is the first of solverRuleIds) and which teachers' fields
+// now carry it.
 
 const { TEMPLATES } = require('./templates');
 const { expandPairings } = require('./roundRobin');
@@ -205,7 +210,7 @@ function compileSetup(setup, { budgetMs, candidateCount } = {}) {
   };
 
   for (const rule of setup.rules) {
-    const entry = { solverRuleId: null, teacherIds: [] };
+    const entry = { solverRuleId: null, solverRuleIds: [], teacherIds: [] };
     idMap.setupRules[rule.id] = entry;
     const params = rule.params || {};
     const target = solverTarget(rule.target);
@@ -214,7 +219,8 @@ function compileSetup(setup, { budgetMs, candidateCount } = {}) {
       if (allGroupIds.length) target.classGroupIds = [...allGroupIds];
     }
 
-    let solver = null;
+    let solver = null; // or a list of them, each with its own target
+    let strength = rule.strength;
     switch (rule.kind) {
       case 'window':
         solver = { kind: 'window', params: { mode: params.mode, windows: compileWindows(params.windows) } };
@@ -240,6 +246,9 @@ function compileSetup(setup, { budgetMs, candidateCount } = {}) {
         break;
       case 'load': {
         if (isSet(params.maxSparesPerDay)) {
+          // The Check screen locks a rule with spares as "Always kept", so
+          // all of it is Must, whatever strength it was stored with.
+          strength = 'must';
           for (const id of target.teacherIds || []) {
             const t = teacherById.get(id);
             t.maxSparesPerDay = isSet(t.maxSparesPerDay) ? Math.min(t.maxSparesPerDay, params.maxSparesPerDay) : params.maxSparesPerDay;
@@ -257,28 +266,48 @@ function compileSetup(setup, { budgetMs, candidateCount } = {}) {
         solver = { kind: 'order', params: { beforeActivityIds: unique(params.beforeActivityIds) } };
         break;
       case 'avoid_after': {
-        const windows = [];
+        // A break for some classes only blocks those classes (and only the
+        // ones the rule names, if it names any). Days whose break is for a
+        // different set of classes get a rule of their own.
+        const scopes = new Map(); // sorted classes -> { classGroupIds, windows }
         for (const o of open) {
           for (const b of o.day.breaks || []) {
             if (b.id !== params.breakId) continue;
+            const breakGroups = unique(b.groupIds);
+            let classGroupIds = target.classGroupIds || null;
+            if (breakGroups.length) {
+              classGroupIds = classGroupIds ? classGroupIds.filter((id) => breakGroups.includes(id)) : breakGroups;
+              if (!classGroupIds.length) continue;
+            }
+            const key = classGroupIds ? [...classGroupIds].sort().join('\n') : '';
+            if (!scopes.has(key)) scopes.set(key, { classGroupIds, windows: [] });
             const end = chainEnd(b, o.day.breaks);
-            windows.push({ day: o.iso, startMin: end, endMin: end + snap });
+            scopes.get(key).windows.push({ day: o.iso, startMin: end, endMin: end + snap });
           }
         }
-        if (windows.length) solver = { kind: 'window', params: { mode: 'never', windows } };
+        solver = [...scopes.values()].map(({ classGroupIds, windows }) => ({
+          kind: 'window',
+          target: classGroupIds ? { ...target, classGroupIds } : target,
+          params: { mode: 'never', windows },
+        }));
         break;
       }
       default:
         break;
     }
-    if (!solver) continue;
-    const out = { ruleId: rule.id, kind: solver.kind, strength: rule.strength };
-    if (rule.strength === 'prefer') out.weight = isSet(rule.weight) ? rule.weight : DEFAULT_WEIGHT;
-    out.target = target;
-    out.params = solver.params;
-    rules.push(out);
-    entry.solverRuleId = rule.id;
-    idMap.rules[rule.id] = { id: rule.id, text: rule.text || '' };
+    const parts = Array.isArray(solver) ? solver : solver ? [solver] : [];
+    parts.forEach((part, i) => {
+      // The first keeps the setup rule's id; more get "<id>-2", "<id>-3".
+      const ruleId = i === 0 ? rule.id : freeId(rule.id, ruleIdsUsed);
+      const out = { ruleId, kind: part.kind, strength };
+      if (strength === 'prefer') out.weight = isSet(rule.weight) ? rule.weight : DEFAULT_WEIGHT;
+      out.target = part.target || target;
+      out.params = part.params;
+      rules.push(out);
+      entry.solverRuleIds.push(ruleId);
+      idMap.rules[ruleId] = { id: rule.id, text: rule.text || '' };
+    });
+    entry.solverRuleId = entry.solverRuleIds[0] || null;
   }
 
   // Must availability, folded into each teacher's allowed days and excluded
