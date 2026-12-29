@@ -202,7 +202,12 @@ const userQueries = {
       FROM users
     `,
   
+    // A new address ends every invite and reset link: they were sent to the old one.
     updateUserById: `
+      WITH old_links AS (
+        DELETE FROM password_reset_tokens t USING users u
+        WHERE t.user_id = $7 AND u.user_id = t.user_id AND u.email <> $1::text
+      )
       UPDATE users 
       SET email = $1,
           username = $2,
