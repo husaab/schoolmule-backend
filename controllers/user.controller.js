@@ -6,6 +6,7 @@ const { can, isFullAdmin } = require("../services/access/access");
 const { checkTouch } = require("../services/access/escalation");
 const { invalidateUser } = require("../services/access/accessStore");
 const { addressTaken } = require("../services/account/addressTaken");
+const { isPlatformOwner } = require("../middleware/requirePlatformOwner");
 
 // email_token is a secret (it verifies the account) and is never sent out.
 const toUser = (user) => ({
@@ -141,9 +142,14 @@ const deleteUser = async (req, res) => {
   }
 };
 
+const emailTaken = (res) =>
+  res.status(409).json({ status: "failed", message: "An account with this email already exists" });
+
 const updateUser = async (req, res) => {
   const { id } = req.params;
-  const { email, username, school, role } = req.body;
+  const { username, school, role } = req.body;
+  // Checked and saved the same way: without the spaces around it.
+  const email = typeof req.body.email === "string" ? req.body.email.trim() : "";
 
   if (!email || !username || !school || !role) {
     return res.status(400).json({ status: "failed", message: "Missing required fields" });
@@ -155,7 +161,9 @@ const updateUser = async (req, res) => {
     const { rows } = await db.query(userQueries.selectById, [id]);
     const target = rows[0];
 
-    if (!target) {
+    // Student logins are managed on Student accounts (as on the Users page):
+    // edited here, one could be turned into staff with its session still open.
+    if (!target || target.role === "STUDENT") {
       return res.status(404).json({ status: "failed", message: "User not found or not updated" });
     }
     if (!canAccess(req, target)) return forbidden(res);
@@ -172,8 +180,10 @@ const updateUser = async (req, res) => {
 
     // The form sends the address back even when only the name changed, so an
     // address that isn't changing is left alone.
-    if (email !== target.email && await addressTaken(email, { account: target, editorId: req.user.userId })) {
-      return res.status(409).json({ status: "failed", message: "An account with this email already exists" });
+    if (email !== target.email) {
+      // Ownership goes by the address: only the owner may take it off their account.
+      if (isPlatformOwner(target.email) && target.user_id !== req.user.userId) return forbidden(res);
+      if (await addressTaken(email, { account: target, editorId: req.user.userId })) return emailTaken(res);
     }
 
     await db.query(userQueries.updateUserById, [email, username, firstName, lastName, school, role, id]);
@@ -182,6 +192,8 @@ const updateUser = async (req, res) => {
     logger.info({ status: "success", message: "User updated" });
     return res.status(200).json({ status: "success", message: "User updated successfully" });
   } catch (error) {
+    // Another save took the address after it was checked.
+    if (error.code === "23505") return emailTaken(res);
     logger.error(error);
     return res.status(500).json({ status: "failed", message: "Internal Server Error" });
   }
