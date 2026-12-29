@@ -1,0 +1,72 @@
+// controllers/listImport.controller.js: /api/list-import
+//
+// "Bring in your lists": the drop, what was understood, and the admin's
+// corrections. The school is always the signed-in admin's own, from their
+// session, and a new batch belongs to the school year they have selected.
+const multer = require('multer');
+const logger = require('../logger');
+const batches = require('../services/listImport/batches');
+const { ImportError, cleanFileName, extensionOf, badType } = require('../services/listImport/readFiles');
+const { MAX_FILES, MAX_FILE_BYTES, listImportOn } = require('../services/listImport/rules');
+
+const refuse = (res, { status, code, message }) => res.status(status).json({ status: 'failed', code, message });
+
+/** Where LIST_IMPORT isn't on there is no such tool. */
+const requireListImport = (req, res, next) => (listImportOn() ? next() : refuse(res, { status: 404, code: 'NOT_FOUND', message: 'Not found.' }));
+
+const answer = (what, fn, status = 200) => async (req, res) => {
+  try {
+    return res.status(status).json({ status: 'success', data: await fn(req) });
+  } catch (err) {
+    if (err instanceof ImportError) return refuse(res, err);
+    logger.error({ err, school: req.user.school }, `List import: could not ${what}`);
+    return refuse(res, { status: 500, code: 'SERVER_ERROR', message: `Could not ${what}. Try again.` });
+  }
+};
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  // busboy flags a file that reaches the limit exactly, so allow one more byte.
+  limits: { fileSize: MAX_FILE_BYTES + 1, files: MAX_FILES, fields: 5, fieldSize: 1024 },
+  // By name here; readFiles.js then checks that the content agrees.
+  fileFilter: (req, file, cb) => {
+    const name = cleanFileName(file.originalname);
+    return ['csv', 'xlsx'].includes(extensionOf(name)) ? cb(null, true) : cb(badType(name));
+  },
+}).array('files', MAX_FILES);
+
+const UPLOAD_ERRORS = {
+  LIMIT_FILE_SIZE: ['FILE_TOO_BIG', 'Each file has to be 2 MB or smaller.'],
+  LIMIT_FILE_COUNT: ['TOO_MANY_FILES', `Bring in up to ${MAX_FILES} files at a time.`],
+  LIMIT_UNEXPECTED_FILE: ['TOO_MANY_FILES', `Bring in up to ${MAX_FILES} files at a time.`],
+};
+
+/** The drop's files on req.files, every refusal in the API's envelope. */
+const receiveFiles = (req, res, next) => upload(req, res, (err) => {
+  if (err instanceof ImportError) return refuse(res, err);
+  if (err) {
+    const [code, message] = UPLOAD_ERRORS[err.code] || ['UNREADABLE_FILE', "We couldn't read this upload. Try again."];
+    return refuse(res, { status: 400, code, message });
+  }
+  if (!req.files || !req.files.length) return refuse(res, { status: 400, code: 'NO_FILES', message: 'Choose a file to bring in.' });
+  return next();
+});
+
+// GET /
+const list = answer('load your imports', async (req) => ({ enabled: true, batches: await batches.listBatches(req.user.school) }));
+
+// POST /batches (after receiveFiles)
+const create = answer('read these files', (req) => batches.createBatch({
+  school: req.user.school, schoolYearId: req.schoolYear.schoolYearId, userId: req.user.userId, files: req.files,
+}), 201);
+
+// GET /batches/:id
+const get = answer('load this import', (req) => batches.getBatch(req.user.school, req.params.id));
+
+// PATCH /batches/:id/sheets/:sheetId { kind?, mapping?, valueMaps?, headerRow? }
+const updateSheet = answer('save that change', (req) => batches.updateSheet(req.user.school, req.params.id, req.params.sheetId, req.body));
+
+// DELETE /batches/:id
+const remove = answer('delete this import', (req) => batches.deleteDraft(req.user.school, req.params.id));
+
+module.exports = { requireListImport, receiveFiles, list, create, get, updateSheet, remove };

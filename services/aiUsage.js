@@ -43,6 +43,7 @@ const FEATURES = Object.freeze([
   'assistant',
   'assistant_voice',
   'certificate_design',
+  'list_import',
 ]);
 const isFeature = (feature) => FEATURES.includes(feature);
 

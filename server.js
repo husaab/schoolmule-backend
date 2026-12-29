@@ -30,6 +30,7 @@ const progressReportsRoutes = require("./routes/progressReports.routes")
 const commentBankRoutes = require("./routes/commentBank.routes")
 const excludedAssessmentRoutes = require("./routes/excludedAssessment.routes")
 const reportCommentsRoutes = require("./routes/reportComments.routes");
+const listImportRoutes = require("./routes/listImport.routes");
 const schoolAssetRoutes = require("./routes/schoolAssets.routes")
 const reportEmailRoutes = require("./routes/reportEmails.routes")
 const reportGenerationRoutes = require("./routes/reportGeneration.routes");
@@ -229,6 +230,10 @@ app.use("/api/media-library", mediaLibraryRoutes);
 app.use("/api/assistant", assistantRoutes);
 app.use(resolveSchoolYear);
 
+// Bring in your lists: a batch belongs to the school year it was dropped in.
+// Open only where LIST_IMPORT=on.
+app.use("/api/list-import", listImportRoutes);
+
 app.use("/api/users", userRoutes);
 app.use("/api/admin/roles", staffRoleRoutes);
 app.use("/api/admin/users", adminUserRoutes);
@@ -314,6 +319,8 @@ if (require.main === module) {
   require("./services/observe/retentionWorker").startWorker();
   // Muley conversations past their school's retention period.
   require("./services/assistant/retentionWorker").startWorker();
+  // The rows of lists brought in more than 30 days ago.
+  require("./services/listImport/retentionWorker").startWorker();
   // Emails and pushes the owner when production misbehaves. Only where
   // ALERTS_ENABLED=true (Railway): a local backend uses the prod database.
   require("./services/observe/alerts/worker").startWorker();
