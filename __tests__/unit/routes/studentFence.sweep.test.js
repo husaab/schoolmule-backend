@@ -65,6 +65,10 @@ const UNFENCED_ROUTES = [
   'GET /api/registration/google/callback',                        // Google OAuth redirect (signed state)
   'GET /api/finance/qbo/callback',                                // Intuit OAuth redirect (signed state)
   'GET /api/schedule/public/:schoolSlug/:shareToken',             // shared schedule link
+  'GET /api/timetable/templates',                                 // the free timetable generator: the four templates' words, no data
+  'POST /api/timetable/read',                                     // the free timetable generator: read a description, rate limited per address
+  'POST /api/timetable/revise',                                   // the free timetable generator: change a setup in words, rate limited
+  'POST /api/timetable/check',                                    // the free timetable generator: check a setup, rate limited
 ];
 
 // server.js mounts on an /api path that are not routers.

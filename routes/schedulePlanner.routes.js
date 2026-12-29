@@ -3,7 +3,9 @@ const router = express.Router();
 const { requirePermission } = require('../middleware/access');
 const requireStaff = require('../middleware/requireStaff');
 const controller = require('../controllers/schedulePlanner.controller');
+const aiController = require('../controllers/schedulePlannerAi.controller');
 const { timetableLimit } = require('../middleware/timetableLimit');
+const { readBody, jsonBody } = require('../middleware/timetableBodies');
 
 // Postgres counters (they survive a restart) guard the routes that cost CPU or
 // money. In-app, so a limiter outage fails open and never blocks a school.
@@ -14,6 +16,16 @@ const limitGenerate = timetableLimit('appGenerate', {
 const limitExport = timetableLimit('appExport', {
   school: (req) => req.user && req.user.school,
 }, { failOpen: true });
+// The timetable reader (read, "Change anything"): per person and per school,
+// on top of the AI limits every AI feature has (services/aiUsage.js).
+const limitAppRead = timetableLimit('appRead', {
+  school: (req) => req.user && req.user.school,
+  user: (req) => req.user && req.user.userId,
+}, { failOpen: true });
+// Their bodies (uploads, a whole setup) are read after sign-in and the limit.
+const fail = (res, status, message) => res.status(status).json({ status: 'failed', message });
+const readerBody = readBody(fail);
+const setupBody = jsonBody(fail);
 
 // Any verified user (teacher dashboard widget, /my-schedule page, exports).
 // These read only the published snapshot tables, never the planner config.
@@ -67,6 +79,11 @@ router.patch('/period-rules/:ruleId', controller.updatePeriodRule);
 router.delete('/period-rules/:ruleId', controller.deletePeriodRule);
 
 router.post('/generate', limitGenerate, controller.generateSchedule);
+
+// Read a description (words, PDFs, photos) into a timetable setup, and change
+// one in words. Nothing is written to the planner.
+router.post('/read', limitAppRead, readerBody, aiController.read);
+router.post('/revise', limitAppRead, setupBody, aiController.reviseSetup);
 
 router.get('/schedules', controller.listSchedules);
 router.post('/schedules', controller.createSchedule);

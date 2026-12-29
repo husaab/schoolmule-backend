@@ -119,22 +119,66 @@ function listed(items, more) {
   return [...items.slice(0, MAX_LISTED), { ok: false, text: more(items.length - MAX_LISTED) }];
 }
 
-function groupItems(ctx) {
-  const { model, idMap, w, unit } = ctx;
-  const rows = model.classGroups.map((g, gi) => {
+// Each group's lessons, the periods they use (a lesson longer than a period
+// uses as many periods as it covers) and the periods in its week. A combined
+// lesson counts in each of its groups; split lessons count once.
+function groupRows(ctx) {
+  const { model, idMap, unit } = ctx;
+  return model.classGroups.map((g, gi) => {
     let lessons = 0;
+    let used = 0;
     let uniform = true;
     const split = new Map();
     for (const c of model.courses) {
       if (!c.classIdxs.includes(gi)) continue;
       if (c.durMin !== unit) uniform = false;
-      if (c.parallelGroup === null) lessons += c.sessionsPerWeek;
-      else split.set(c.parallelGroup, Math.max(split.get(c.parallelGroup) || 0, c.sessionsPerWeek));
+      const periodsEach = Math.ceil(c.durMin / unit);
+      if (c.parallelGroup === null) {
+        lessons += c.sessionsPerWeek;
+        used += c.sessionsPerWeek * periodsEach;
+      } else {
+        const prev = split.get(c.parallelGroup) || { lessons: 0, used: 0 };
+        split.set(c.parallelGroup, {
+          lessons: Math.max(prev.lessons, c.sessionsPerWeek),
+          used: Math.max(prev.used, c.sessionsPerWeek * periodsEach),
+        });
+      }
     }
-    lessons += sum([...split.values()]);
+    for (const s of split.values()) {
+      lessons += s.lessons;
+      used += s.used;
+    }
     const periods = sum(ctx.periodsByDay(model.classBase[gi]));
-    const over = ctx.take([CODES.CLASS_GROUP_OVERFLOW], (d) => d.classGroupId === g.id);
-    return { name: idMap.classGroups[g.id].name, lessons, periods, uniform, fail: over || (uniform && lessons > periods) };
+    return { id: g.id, name: idMap.classGroups[g.id].name, lessons, used, periods, uniform };
+  });
+}
+
+/**
+ * For each group: the periods in its week and the periods its lessons use,
+ * by the quick check's own arithmetic. [] when the setup isn't valid or has
+ * no week or groups yet.
+ *   -> [{ groupId, name, periods, used }]
+ */
+function classLoads(setup) {
+  if (!validateSetup(setup).ok) return [];
+  if (!setup.groups.length || !setup.days.some((d) => d.ranges.length > 0)) return [];
+  const { input, idMap } = compileSetup(setup);
+  let model;
+  try {
+    model = validateAndNormalize(input);
+  } catch (err) {
+    if (err instanceof SolverInputError) return [];
+    throw err;
+  }
+  const ctx = context(model, idMap, setup, wordsFor(setup.template), { errors: [] });
+  return groupRows(ctx).map((r) => ({ groupId: r.id, name: r.name, periods: r.periods, used: r.used }));
+}
+
+function groupItems(ctx) {
+  const { w } = ctx;
+  const rows = groupRows(ctx).map((r) => {
+    const over = ctx.take([CODES.CLASS_GROUP_OVERFLOW], (d) => d.classGroupId === r.id);
+    return { ...r, fail: over || (r.uniform && r.lessons > r.periods) };
   });
   const failing = rows.filter((r) => r.fail);
   if (!failing.length) {
@@ -321,4 +365,4 @@ function lessonItems(ctx) {
   return items;
 }
 
-module.exports = { quickCheck };
+module.exports = { quickCheck, classLoads };

@@ -73,4 +73,4 @@ function findDuplicateNames(setup) {
   return out;
 }
 
-module.exports = { slugId, takenIds, findDuplicateNames };
+module.exports = { slugId, takenIds, findDuplicateNames, nameKey };

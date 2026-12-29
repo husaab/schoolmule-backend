@@ -1,7 +1,7 @@
 // Unit: the quick check, the arithmetic shown on the Check screen. It runs the
 // solver's own pre-check on the compiled input and words it with names.
 
-const { quickCheck } = require('../../../../services/timetable/quickCheck');
+const { quickCheck, classLoads } = require('../../../../services/timetable/quickCheck');
 const { at, k8Setup, mapleSetup, leagueSetup } = require('./setupFixtures');
 
 const texts = (check) => check.items.map((i) => i.text);
@@ -217,5 +217,32 @@ describe('quickCheck', () => {
     const setup = k8Setup();
     setup.rules.push(chenMornings);
     for (const text of texts(quickCheck(setup))) expect(text).not.toMatch(/\u2014/);
+  });
+});
+
+describe('classLoads', () => {
+  it('counts the periods of each class and the periods its lessons use, with the quick check\'s arithmetic', () => {
+    const loads = classLoads(k8Setup());
+    expect(loads).toHaveLength(10);
+    expect(loads[0]).toEqual({ groupId: 'jk', name: 'JK', periods: 37, used: 37 });
+    expect(loads.every((l) => l.periods === 37 && l.used === 37)).toBe(true);
+  });
+
+  it('counts a double as two periods and a combined lesson in each class', () => {
+    const setup = mapleSetup();
+    setup.activities[0].minutes = 80;
+    const loads = classLoads(setup);
+    // Maple Grove: 8 periods a day on 2 days. Grade 4: 2 doubles (4) plus PE (1); Grade 5: PE (1).
+    expect(loads).toEqual([
+      { groupId: 'g4', name: 'Grade 4', periods: 16, used: 5 },
+      { groupId: 'g5', name: 'Grade 5', periods: 16, used: 1 },
+    ]);
+  });
+
+  it('gives nothing for a setup that is not valid or has no week', () => {
+    expect(classLoads({})).toEqual([]);
+    const setup = mapleSetup();
+    setup.days = [];
+    expect(classLoads(setup)).toEqual([]);
   });
 });

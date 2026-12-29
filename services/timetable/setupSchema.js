@@ -452,4 +452,4 @@ function sourceOk(s) {
   return typeof s.quote === 'string';
 }
 
-module.exports = { validateSetup, RULE_KINDS, TARGET_KEYS, pairingGames };
+module.exports = { validateSetup, RULE_KINDS, TARGET_KEYS, KEYS, PARAM_KEYS, pairingGames };

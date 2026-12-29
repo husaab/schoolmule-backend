@@ -52,6 +52,15 @@ module.exports = {
   MAX_FILES: 3,
   MAX_FILE_BYTES: 10485760,
   MAX_PDF_PAGES: 10,
+  // The reader (services/timetable/ai).
+  MAX_FILE_TEXT_CHARS: 30000, // text read from all PDFs together, sent to the model
+  SCANNED_PDF_MAX_CHARS: 200, // a PDF with less text than this is a scan: it goes to the model as a file
+  MIN_TEXT_CHARS: 20, // pasted text shorter than this (spaces aside) isn't worth a model call
+  MAX_INSTRUCTION_CHARS: 1000, // a "Change anything" instruction
+  MAX_REVISE_SETUP_CHARS: 200000, // a setup sent to revise or check, as JSON characters
+  READ_TIMEOUT_MS: 60000, // one model call
+  REVISE_TIMEOUT_MS: 30000,
+  PDF_TIMEOUT_MS: 15000, // reading one PDF's text
   PUBLIC_BUDGET_MS: 20000,
   FIX_CHECK_BUDGET_MS: 5000,
   // Size caps on a setup

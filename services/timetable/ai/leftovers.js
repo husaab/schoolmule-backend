@@ -1,0 +1,117 @@
+// "Grade 4 has 26 periods left. How should they split?" When a class's
+// lessons don't fill its week, the reader asks what the rest should be. The
+// arithmetic is the quick check's own (quickCheck.classLoads), never the
+// model's. Schools only: elsewhere free blocks are normal. Pure.
+//
+//   leftoverQuestions(setup, { unsized, taken, defaultRuleIds, max }) ->
+//     { questions: [question], notAsked: [{ groupId, name, left }] }
+//
+// Most left over first, at most `max`. The answers, as patches that apply to
+// `setup`:
+//   - "Spread them over the core subjects: English 13, Math 13": more of the
+//     class's own subjects, in turn, until the week is full. Offered when the
+//     class has 2 or more; first when they have no counts yet (`unsized`).
+//   - "Make them study periods": one Study subject with the rest, nobody teaching it.
+//   - "Leave them free": nothing.
+
+const { classLoads } = require('../quickCheck');
+const { slugId } = require('../names');
+const { applyPatch } = require('../patch');
+const { defaultRuleOps } = require('./defaults');
+
+const leftText = (name, left) => `${name} has ${left} ${left === 1 ? 'period' : 'periods'} left. How should they split?`;
+const QUESTION_COPY = '{group} has {count} periods left. How should they split?';
+
+// Periods one lesson uses: a double uses two.
+const periodsOf = (setup, a) => Math.max(1, Math.ceil((a.minutes || setup.defaultMinutes) / setup.defaultMinutes));
+
+/** Add lessons in turn, one each round, while they fit. -> Map(index -> lessons added) */
+function roundRobin(setup, indexes, left) {
+  const added = new Map(indexes.map((i) => [i, 0]));
+  let room = left;
+  let placed = true;
+  while (room > 0 && placed) {
+    placed = false;
+    for (const i of indexes) {
+      const need = periodsOf(setup, setup.activities[i]);
+      if (need > room) continue;
+      added.set(i, added.get(i) + 1);
+      room -= need;
+      placed = true;
+      if (room === 0) break;
+    }
+  }
+  return added;
+}
+
+function spreadOption(setup, groupId, left, unsized, defaultRuleIds) {
+  const own = setup.activities
+    .map((a, i) => ({ a, i }))
+    .filter(({ a }) => a.groupIds.length === 1 && a.groupIds[0] === groupId && !a.parallelGroup);
+  const unsizedOwn = own.filter(({ a }) => unsized.has(a.id));
+  const core = unsizedOwn.length >= 2 ? unsizedOwn : own;
+  if (core.length < 2) return null;
+  const added = roundRobin(setup, core.map(({ i }) => i), left);
+  const changed = core.filter(({ i }) => added.get(i) > 0);
+  if (!changed.length) return null;
+
+  const patch = changed.map(({ a, i }) => ({
+    op: 'replace',
+    path: `/activities/${i}/perWeek`,
+    value: a.perWeek + added.get(i),
+  }));
+  // The subjects counted now are no longer unknown; the template's rules follow the new counts.
+  const stillUnsized = new Set([...unsized].filter((id) => !core.some(({ a }) => a.id === id)));
+  patch.push(...defaultRuleOps(setup, applyPatch(setup, patch), stillUnsized, defaultRuleIds));
+  const counts = core.map(({ a, i }) => `${a.name} ${a.perWeek + added.get(i)}`).join(', ');
+  return {
+    label: `Spread them over the core subjects: ${counts}`,
+    patch,
+    first: core === unsizedOwn,
+  };
+}
+
+function leftoverQuestions(setup, { unsized = new Set(), taken = new Set(), defaultRuleIds = [], max = 3 } = {}) {
+  if (setup.template !== 'school') return { questions: [], notAsked: [] };
+  const loads = classLoads(setup)
+    .map((l, order) => ({ ...l, left: l.periods - l.used, order }))
+    .filter((l) => l.left > 0)
+    .sort((a, b) => b.left - a.left || a.order - b.order);
+
+  const questions = [];
+  const notAsked = [];
+  for (const load of loads) {
+    if (questions.length >= max) {
+      notAsked.push({ groupId: load.groupId, name: load.name, left: load.left });
+      continue;
+    }
+    const studyId = slugId(`${load.groupId}-study`, taken, 'study');
+    taken.add(studyId);
+    const study = {
+      label: 'Make them study periods',
+      patch: [{
+        op: 'add',
+        path: '/activities/-',
+        value: { id: studyId, name: 'Study', groupIds: [load.groupId], peopleIds: [], perWeek: load.left },
+      }],
+    };
+    const free = { label: 'Leave them free', patch: [] };
+    const spread = spreadOption(setup, load.groupId, load.left, unsized, defaultRuleIds);
+    let options;
+    if (!spread) options = [study, free];
+    else if (spread.first) options = [{ label: spread.label, patch: spread.patch }, study, free];
+    else options = [study, free, { label: spread.label, patch: spread.patch }];
+    questions.push({
+      id: slugId(`leftover-${load.groupId}`, taken, 'leftover'),
+      text: leftText(load.name, load.left),
+      options,
+      activityIds: setup.activities.filter((a) => a.groupIds.includes(load.groupId)).map((a) => a.id),
+    });
+  }
+  return { questions, notAsked };
+}
+
+/** "Grade 2 has 22 periods left. We left them free for now." */
+const notAskedText = (n) => `${n.name} has ${n.left} ${n.left === 1 ? 'period' : 'periods'} left. We left them free for now.`;
+
+module.exports = { leftoverQuestions, notAskedText, QUESTION_COPY };
