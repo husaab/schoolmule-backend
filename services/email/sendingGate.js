@@ -24,6 +24,7 @@ const { dailyEmailCap } = require('../schoolSignup/rules');
 const { torontoDay } = require('../schools/defaults');
 const { ON_TRIAL, standingOf, SCHOOL_SUSPENDED } = require('../schools/standing');
 const { noticeEmailCap } = require('./capNotice');
+const { ONE_ADDRESS_RE } = require('../../utils/emailUtils');
 
 const TODAY = "(NOW() AT TIME ZONE 'America/Toronto')::date";
 
@@ -106,6 +107,8 @@ async function takeEmails(school, n) {
 
 // Addresses a trial school may type into one request.
 const MAX_TYPED = 10;
+const isBlank = (entry) => typeof entry === 'string' && entry.trim() === '';
+const isOneAddress = (entry) => typeof entry === 'string' && ONE_ADDRESS_RE.test(entry.trim());
 
 const refusal = (status, code, message) => ({ status, body: { status: 'failed', code, message } });
 
@@ -113,13 +116,16 @@ const refusal = (status, code, message) => ({ status, body: { status: 'failed', 
  * Why a request may not send its emails, as { status, body } to answer with, or
  * null: they are counted and may go. Ask before making or sending anything.
  * @param {string} school
- * @param {{ emails: number, typed?: number }} what every address an email goes to
- *   (to and cc, once for each email), and how many of them the person typed
+ * @param {{ emails: number, typed?: unknown[] }} what how many addresses the emails go
+ *   to (to and cc, once for each email), and the entries the person typed, as they
+ *   were sent: several addresses in one entry would count as one
  */
-async function refuseDirect(school, { emails, typed = 0 }) {
+async function refuseDirect(school, { emails, typed = [] }) {
   const { status, onTrial } = await standingOf(school);
   if (status === 'suspended') return refusal(SCHOOL_SUSPENDED.status, SCHOOL_SUSPENDED.code, SCHOOL_SUSPENDED.message);
-  if (onTrial && typed > MAX_TYPED) return refusal(400, 'TOO_MANY_RECIPIENTS', `Send to at most ${MAX_TYPED} addresses at a time.`);
+  const entries = typed.filter((entry) => !isBlank(entry));
+  if (onTrial && !entries.every(isOneAddress)) return refusal(400, 'BAD_INPUT', 'Enter one email address in each box.');
+  if (onTrial && entries.length > MAX_TYPED) return refusal(400, 'TOO_MANY_RECIPIENTS', `Send to at most ${MAX_TYPED} addresses at a time.`);
   if (await takeEmails(school, emails)) return null;
   return refusal(429, 'EMAILS_FULL', "Your school has reached today's email limit. Try again tomorrow.");
 }

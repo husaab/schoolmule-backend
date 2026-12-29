@@ -19,6 +19,11 @@ const { cleanEmailArray, getResend } = require('../utils/emailUtils');
 const { schoolSender } = require('../services/email/senderIdentity');
 const { refuseDirect } = require('../services/email/sendingGate');
 
+/** The entries of the lists someone typed, before any cleaning. */
+const typedIn = (...lists) => lists.filter(Array.isArray).flat();
+/** How many addresses these are: a box on a student's file can hold several. */
+const countAddresses = (list) => list.join().split('@').length - 1;
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // ────────────────────────────────────────────────────────────────────
@@ -502,8 +507,8 @@ const sendStudentViewCertificateEmails = async (req, res) => {
     }
 
     // Every email goes to the cc addresses too.
-    const emails = tasks.reduce((n, t) => n + t.parentEmails.length + ccAddresses.length, 0);
-    const refused = await refuseDirect(view.school, { emails, typed: ccAddresses.length });
+    const emails = tasks.reduce((n, t) => n + countAddresses(t.parentEmails) + ccAddresses.length, 0);
+    const refused = await refuseDirect(view.school, { emails, typed: typedIn(rawCcAddresses) });
     if (refused) return res.status(refused.status).json(refused.body);
 
     // Render every certificate PDF in a SINGLE browser launch (one page per
@@ -658,8 +663,9 @@ const sendSingleStudentViewCertificateEmail = async (req, res) => {
     const resend = getResend();
     const ccAddresses = cleanEmailArray(rawCcAddresses);
 
-    const typed = emailAddresses.length + ccAddresses.length;
-    const refused = await refuseDirect(view.school, { emails: typed, typed });
+    const refused = await refuseDirect(view.school, {
+      emails: emailAddresses.length + ccAddresses.length, typed: typedIn(rawEmailAddresses, rawCcAddresses),
+    });
     if (refused) return res.status(refused.status).json(refused.body);
 
     const setup = await certificateSetup(view, { schoolInfo, paper, templateId });

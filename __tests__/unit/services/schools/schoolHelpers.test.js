@@ -1,4 +1,4 @@
-const { codeFromName, slugFromName, cleanSchoolName, isSchoolCode } = require('../../../../services/schools/schoolCode');
+const { codeFromName, slugFromName, cleanSchoolName, nameKey, isSchoolCode } = require('../../../../services/schools/schoolCode');
 const { defaultYear, defaultTerms } = require('../../../../services/schools/defaults');
 
 describe('school code and slug', () => {
@@ -32,6 +32,22 @@ describe('school code and slug', () => {
   it('drops characters that hide or turn the text around', () => {
     expect(cleanSchoolName('\u202EMaple\u200B Grove\u2066')).toBe('Maple Grove');
     expect(cleanSchoolName('\uFEFFMaple Grove')).toBe('Maple Grove');
+  });
+
+  // Letters to Unicode, nothing on the screen: Hangul fillers, and the like.
+  const FILLERS = ['\u3164', '\uFFA0', '\u115F', '\u1160', '\u034F', '\u00AD', '\uFE0F', '\u{E0101}'];
+
+  it.each(FILLERS)('takes out a filler that prints as nothing (%j)', (filler) => {
+    expect(cleanSchoolName(`${filler}Maple${filler} Grove${filler}`)).toBe('Maple Grove');
+    expect(cleanSchoolName(filler.repeat(5))).toBeNull();
+    // A name stored before this rule is compared without it too.
+    expect(nameKey(`Maple Grove${filler}`)).toBe(nameKey('Maple Grove'));
+  });
+
+  it('compares names without joiners, and still tells names in other scripts apart', () => {
+    expect(nameKey('کتاب\u200Cخانه')).toBe(nameKey('کتابخانه'));
+    expect(nameKey('مدرسة النور')).not.toBe(nameKey('مدرسة الهدى'));
+    expect(nameKey('서울 학교')).not.toBe(nameKey('부산 학교'));
   });
 
   it('keeps the joiners Arabic and Persian names are written with, which are not a name on their own', () => {

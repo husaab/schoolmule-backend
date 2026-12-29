@@ -134,8 +134,9 @@ async function createPDFBuffer(html, options = {}) {
   const ownBrowser = !sharedBrowser;
   const browser = sharedBrowser || await launch();
 
-  const page = await openPage(browser);
+  let page;
   try {
+    page = await openPage(browser);
     await fill(page, html);
 
     const base = { format, landscape, printBackground: true, margin, preferCSSPageSize };
@@ -144,8 +145,12 @@ async function createPDFBuffer(html, options = {}) {
     }
     return await page.pdf({ ...base, ...chromeFor(headerTemplate, footerTemplate) });
   } finally {
-    await page.close();
-    if (ownBrowser) await browser.close();
+    // Whatever failed above, a browser started here never stays behind.
+    try {
+      await page?.close();
+    } finally {
+      if (ownBrowser) await browser.close();
+    }
   }
 }
 

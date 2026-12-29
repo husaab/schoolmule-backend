@@ -114,6 +114,38 @@ describe('Integration: emails sent at once', () => {
     expect((await single(TRIAL, { emailAddresses: addresses(8), ccAddresses: addresses(2, 'cc') })).status).toBe(200);
   });
 
+  it('a trial school types one address in each box: several in one string are not one', async () => {
+    const ONE_EACH = { status: 400, body: { status: 'failed', code: 'BAD_INPUT', message: 'Enter one email address in each box.' } };
+    for (const box of ['a@x.example.test, b@x.example.test', 'a@x.example.test,b@x.example.test', 'a@x.example.test;b@x.example.test', 'a@x.example.test b@x.example.test', 'nobody', 'nobody@', 42, ['a@x.example.test', 'b@x.example.test']]) {
+      expect([box, await single(TRIAL, { emailAddresses: ['to@example.test', box] })]).toEqual([box, ONE_EACH]);
+      expect([box, await single(TRIAL, { emailAddresses: ['to@example.test'], ccAddresses: [box] })]).toEqual([box, ONE_EACH]);
+      expect([box, await bulk(TRIAL, { ccAddresses: [box] })]).toEqual([box, ONE_EACH]);
+    }
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(await counted()).toEqual([]);
+    // Spaces around an address and an empty box are no mistake.
+    expect((await single(TRIAL, { emailAddresses: [' to@example.test ', ''], ccAddresses: ['  '] })).status).toBe(200);
+    expect(await counted()).toEqual([{ school: TRIAL, sent: 1 }]);
+  });
+
+  it("several addresses in one box of a student's file count as several", async () => {
+    process.env.SELF_SERVE_DAILY_EMAIL_CAP = '5';
+    await pool.query("UPDATE students SET mother_email = 'a@example.test, b@example.test, c@example.test', father_email = NULL WHERE school = $1", [TRIAL]);
+    expect(await bulk(TRIAL)).toEqual(FULL); // two students, three addresses each
+    expect(mockSend).not.toHaveBeenCalled();
+    process.env.SELF_SERVE_DAILY_EMAIL_CAP = '6';
+    expect((await bulk(TRIAL)).status).toBe(200);
+    expect(await counted()).toEqual([{ school: TRIAL, sent: 6 }]);
+  });
+
+  it('a founder school types what it always could', async () => {
+    const box = 'a@x.example.test, b@x.example.test';
+    expect((await single(FOUNDER, { emailAddresses: [box, 'nobody'], ccAddresses: [box] })).status).toBe(200);
+    expect(mockSend.mock.calls[0][0]).toMatchObject({ to: [box], cc: [box] });
+    expect((await bulk(FOUNDER, { ccAddresses: [box, 'nobody'] })).body.summary).toMatchObject({ sent: 2, failed: 0 });
+    expect(await counted()).toEqual([]);
+  });
+
   it('a founder school sends as before: any number, never counted', async () => {
     process.env.SELF_SERVE_DAILY_EMAIL_CAP = '0';
     expect((await single(FOUNDER, { emailAddresses: addresses(12), ccAddresses: addresses(3, 'cc') })).status).toBe(200);

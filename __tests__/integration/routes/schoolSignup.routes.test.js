@@ -299,13 +299,22 @@ describe('Integration: starting a school from the website', () => {
     it("can't be another school's, however it is written, and the page hears it while the name is typed", async () => {
       const ticket = await prove();
       const before = await labels();
-      for (const name of ['Al Haadi Academy', 'AL-HAADI  ACADEMY!', 'al haadi academy.', 'Al Ha\u00e1di Academy']) {
+      for (const name of ['Al Haadi Academy', 'AL-HAADI  ACADEMY!', 'al haadi academy.', 'Al Ha\u00e1di Academy', 'Al Haadi Academy\u3164', 'Al\uFFA0 Haadi\u115F Academy']) {
         expect([name, answered(await post('/check', { ticket, name, linkName: 'freelink' }))]).toEqual([name, TAKEN]);
         expect([name, answered(await post('/school', { ...SCHOOL, schoolName: name, linkName: 'freelink', ticket }))]).toEqual([name, TAKEN]);
       }
       expect(await labels()).toEqual(before);
       expect((await post('/check', { ticket, name: 'Al Haadi Academy Ottawa', linkName: 'freelink' })).body.data.available).toBe(true);
       expect((await post('/school', { ...SCHOOL, schoolName: 'Al Haadi Academy Ottawa', linkName: 'freelink', ticket })).status).toBe(200);
+    });
+
+    it('a Persian name keeps its non-joiner, and is the same name without it', async () => {
+      const name = 'دبستان کتاب\u200Cخانه';
+      const made = await post('/school', { ...SCHOOL, schoolName: name, linkName: 'persianone', ticket: await prove() });
+      expect(made.body.data.schoolName).toBe(name);
+      expect(await rowsOf("SELECT name FROM schools WHERE school_code::text = 'PERSIANONE'")).toEqual([{ name }]);
+      const ticket = await prove('second@example.test');
+      expect(answered(await post('/check', { ticket, name: name.replace('\u200C', ''), linkName: 'persiantwo' }))).toEqual(TAKEN);
     });
 
     it('two founders with one name at once: one school', async () => {

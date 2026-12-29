@@ -33,9 +33,10 @@ function slugFromName(name) {
   return fold(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+/, '').slice(0, 90).replace(/-+$/, '');
 }
 
-// Invisible characters: zero-width spaces, and the marks that turn text around.
-// Not the zero-width non-joiner and joiner: Arabic and Persian names use them.
-const INVISIBLE = /(?![\u200C\u200D])\p{Cf}/gu;
+// Invisible characters: zero-width spaces, the marks that turn text around, and
+// fillers that count as letters but print as nothing (U+3164). Not the
+// zero-width non-joiner and joiner: Arabic and Persian names use them.
+const INVISIBLE = /(?![\u200C\u200D])[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
 const JOINERS = /[\u200C\u200D]/g;
 
 /**
@@ -54,8 +55,8 @@ function cleanSchoolName(raw) {
   return name.replace(JOINERS, '').length >= NAME_MIN && name.length <= NAME_MAX ? name : null;
 }
 
-/** What is left of a name when its capitals, accents, spaces and punctuation don't count. '' when nothing is. */
-const nameKey = (name) => fold(name).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+/** What is left of a name when its capitals, accents, spaces, punctuation and anything invisible don't count. '' when nothing is. */
+const nameKey = (name) => fold(name).toLowerCase().replace(/[^\p{L}\p{N}]|\p{Default_Ignorable_Code_Point}/gu, '');
 
 const isSchoolCode = (code) => typeof code === 'string' && CODE_RE.test(code);
 
