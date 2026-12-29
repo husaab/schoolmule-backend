@@ -136,6 +136,21 @@ describe('POST /api/auth/register', () => {
     expect(res.body.code).toBe('EMAIL_TAKEN');
   });
 
+  it("refuses a platform owner's address no account holds yet, in any spelling (nothing has proved the mailbox)", async () => {
+    const ownerBefore = process.env.PLATFORM_OWNER_EMAILS;
+    process.env.PLATFORM_OWNER_EMAILS = 'owner@example.test';
+    try {
+      mockTransactionSequence([{ rows: [] }]);
+      const res = await request(app).post(url).send(buildRegisterBody({ email: 'Owner@Example.test' }));
+      expect(res.status).toBe(400);
+      expect(res.body).toMatchObject({ success: false, code: 'EMAIL_TAKEN' });
+      expect(db._mockClient.query.mock.calls.some(([sql]) => /INSERT INTO users/.test(sql))).toBe(false);
+    } finally {
+      if (ownerBefore === undefined) delete process.env.PLATFORM_OWNER_EMAILS;
+      else process.env.PLATFORM_OWNER_EMAILS = ownerBefore;
+    }
+  });
+
   it('refuses an address that already has an account in another spelling, before inserting', async () => {
     const body = buildRegisterBody({ email: 'Pat.Kareem@Example.com' });
     const client = db._mockClient;

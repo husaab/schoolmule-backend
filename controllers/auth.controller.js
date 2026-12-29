@@ -310,6 +310,13 @@ const passwordNotSetMessage = (user) => {
         await client.query('ROLLBACK');
         return { ...signupRefusalFor(existing.rows, typed) };
       }
+      // A listed owner address with no account yet: a password sign-up proves
+      // nothing about the mailbox, and a school admin can vouch for it, so it
+      // is refused like any taken address. (Google and Apple prove it.)
+      if (isPlatformOwner(typed)) {
+        await client.query('ROLLBACK');
+        return { ...EMAIL_TAKEN };
+      }
 
       const hashedPassword = await bcrypt.hash(password, saltRounds);
       const [firstName = '', lastName = ''] = username.split(" ");
