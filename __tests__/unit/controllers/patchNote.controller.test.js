@@ -32,7 +32,8 @@ describe('Patch Note Controller', () => {
 
     it.each(calls)('is refused: %s %s', async (method, path, body) => {
       const res = await request(app)[method](`${url}${path}`).set('Authorization', `Bearer ${mockAdminUser()}`).send(body);
-      expect({ status: res.status, message: res.body.message }).toEqual({ status: 403, message: 'Admin access required' });
+      expect({ status: res.status, message: res.body.message })
+        .toEqual({ status: 403, message: "What's New goes to every school, so only SchoolMule can write it." });
     });
 
     it("still reads what's new", async () => {

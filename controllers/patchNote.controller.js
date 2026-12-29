@@ -8,8 +8,12 @@ const logger = require("../logger");
 // school's staff and parents. The platform owner always may.
 const { isFullAdmin } = require("../services/access/access");
 const standing = require("../services/schools/standing");
-const mayPublish = async (req) => isFullAdmin(req)
-  && ((await standing.isExempt(req.user)) || (await standing.standingOf(req.user.school)).origin !== "self_serve");
+/** Why this person may not write them, or null when they may. */
+const refusal = async (req) => {
+  if (!isFullAdmin(req)) return "Admin access required";
+  if ((await standing.isExempt(req.user)) || (await standing.standingOf(req.user.school)).origin !== "self_serve") return null;
+  return "What's New goes to every school, so only SchoolMule can write it.";
+};
 
 // A guided tour the note can start ("Take the tour"): a tour id from the
 // client's catalog, or nothing.
@@ -80,9 +84,8 @@ const dismissPatchNotes = async (req, res) => {
 
 const createPatchNote = async (req, res) => {
   try {
-    if (!(await mayPublish(req))) {
-      return res.status(403).json({ status: "failed", message: "Admin access required" });
-    }
+    const refused = await refusal(req);
+    if (refused) return res.status(403).json({ status: "failed", message: refused });
     const { title, body, version, category, targetRoles, publishedAt, imageUrl } = req.body;
     if (!title || !body || !version || !category || !targetRoles || targetRoles.length === 0) {
       return res.status(400).json({ status: "failed", message: "Missing required fields" });
@@ -102,9 +105,8 @@ const createPatchNote = async (req, res) => {
 
 const updatePatchNote = async (req, res) => {
   try {
-    if (!(await mayPublish(req))) {
-      return res.status(403).json({ status: "failed", message: "Admin access required" });
-    }
+    const refused = await refusal(req);
+    if (refused) return res.status(403).json({ status: "failed", message: refused });
     const { id } = req.params;
     const { title, body, version, category, targetRoles, imageUrl, publishedAt } = req.body;
     const tour = readTourId(req.body.tourId);
@@ -126,9 +128,8 @@ const updatePatchNote = async (req, res) => {
 
 const deletePatchNote = async (req, res) => {
   try {
-    if (!(await mayPublish(req))) {
-      return res.status(403).json({ status: "failed", message: "Admin access required" });
-    }
+    const refused = await refusal(req);
+    if (refused) return res.status(403).json({ status: "failed", message: refused });
     await db.query(patchNoteQueries.delete, [req.params.id]);
     return res.status(200).json({ status: "success", message: "Deleted" });
   } catch (error) {
@@ -139,9 +140,8 @@ const deletePatchNote = async (req, res) => {
 
 const uploadPatchNoteImage = async (req, res) => {
   try {
-    if (!(await mayPublish(req))) {
-      return res.status(403).json({ status: "failed", message: "Admin access required" });
-    }
+    const refused = await refusal(req);
+    if (refused) return res.status(403).json({ status: "failed", message: refused });
     if (!req.file) {
       return res.status(400).json({ status: "failed", message: "No image file provided" });
     }
@@ -168,9 +168,8 @@ const uploadPatchNoteImage = async (req, res) => {
 
 const getAllPatchNotes = async (req, res) => {
   try {
-    if (!(await mayPublish(req))) {
-      return res.status(403).json({ status: "failed", message: "Admin access required" });
-    }
+    const refused = await refusal(req);
+    if (refused) return res.status(403).json({ status: "failed", message: refused });
     const { rows } = await db.query(patchNoteQueries.selectAll);
     return res.status(200).json({ status: "success", data: rows.map(toCamel) });
   } catch (error) {
