@@ -123,9 +123,14 @@ describe('LIMITS', () => {
       { scope: 'ip', limit: 20, windowSeconds: 86400 },
       { scope: 'global', limit: 3000, windowSeconds: 86400 },
     ]);
+    // Downloads: per workspace an hour. A share link: viewing per address, and a
+    // download per address plus the owning workspace's own download limit.
+    expect(LIMITS.export).toEqual([{ scope: 'workspace', limit: 60, windowSeconds: 3600 }]);
+    expect(LIMITS.shareView).toEqual([{ scope: 'ip', limit: 300, windowSeconds: 3600 }]);
+    expect(LIMITS.shareExport).toEqual([{ scope: 'ip', limit: 30, windowSeconds: 3600 }]);
     expect(Object.keys(LIMITS).sort()).toEqual([
       'appCheckSwap', 'appExport', 'appGenerate', 'appRead', 'build', 'check', 'checkSwap',
-      'codeRequest', 'codeVerify', 'export', 'read', 'revise', 'workspace', 'workspaceCreate',
+      'codeRequest', 'codeVerify', 'export', 'read', 'revise', 'shareExport', 'shareView', 'workspace', 'workspaceCreate',
     ]);
   });
 });

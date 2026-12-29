@@ -2,6 +2,12 @@ const pinoHttp = require("pino-http");
 const crypto = require("crypto");
 const logger = require("../logger");
 
+// A free timetable's share link is the only key to it (only its hash is
+// stored), so its token never goes into the log. The path may be the full
+// one or the one inside the timetable router.
+const SHARE_TOKEN = /^((?:\/api\/timetable)?\/share\/)[^/?#]+/;
+const redactUrl = (url) => (typeof url === "string" ? url.replace(SHARE_TOKEN, "$1[token]") : url);
+
 const httpLogger = pinoHttp({
   logger,
 
@@ -19,7 +25,7 @@ const httpLogger = pinoHttp({
     req(req) {
       return {
         method: req.method,
-        url: req.url,
+        url: redactUrl(req.url),
         headers: {
           "user-agent": req.headers["user-agent"],
           "content-type": req.headers["content-type"],
@@ -44,11 +50,11 @@ const httpLogger = pinoHttp({
   },
 
   customSuccessMessage: (req, res) => {
-    return `${req.method} ${req.url} completed ${res.statusCode}`;
+    return `${req.method} ${redactUrl(req.url)} completed ${res.statusCode}`;
   },
 
   customErrorMessage: (req, _res, error) => {
-    return `${req.method} ${req.url} errored: ${error.message}`;
+    return `${req.method} ${redactUrl(req.url)} errored: ${error.message}`;
   },
 
   customAttributeKeys: {
@@ -61,3 +67,4 @@ const httpLogger = pinoHttp({
 });
 
 module.exports = httpLogger;
+module.exports.redactUrl = redactUrl;

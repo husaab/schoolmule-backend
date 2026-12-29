@@ -11,7 +11,9 @@ const { screenCandidates } = require('../services/scheduleSolver/validator');
 const { usableCore, describeCore } = require('../services/timetable/causes');
 const { naming } = require('../services/timetable/naming');
 const { checkSwapInput, SwapError } = require('../services/timetable/swap');
-const { sendScheduleExport } = require('../services/scheduleExport');
+const {
+  sendScheduleExport, scheduleDoc, renderSchedulePdf, sendFile, pdfFile, ScheduleExportError,
+} = require('../services/scheduleExport');
 const { DAY_LABELS } = require('../templates/scheduleTemplate');
 const { publishScheduleTx, PublishError } = require('../services/schedulePlanner/publishTx');
 const { bellTimesOf } = require('../services/schedulePlanner/bellTimes');
@@ -1232,10 +1234,6 @@ const getSchedulePdf = async (req, res) => {
       db.query(q.selectDayTemplatesBySchool, [school, yearId]),
       db.query('SELECT name FROM schools WHERE school_code = $1', [school]),
     ]);
-    const teacherById = new Map(teachersQ.rows.map((r) => [r.planner_teacher_id, r]));
-    const groupById = new Map(groupsQ.rows.map((r) => [r.class_group_id, r]));
-    const roomById = new Map(roomsQ.rows.map((r) => [r.room_id, r]));
-
     // Vertical time window: from day templates when set, else from sessions.
     const allRanges = daysQ.rows.flatMap((r) => r.fillable_ranges || []);
     const rangeStartMin = allRanges.length
@@ -1244,87 +1242,30 @@ const getSchedulePdf = async (req, res) => {
     const rangeEndMin = allRanges.length
       ? Math.max(...allRanges.map((r) => r.endMin))
       : Math.max(...sessions.map((s) => s.endMin));
-    const days = [...new Set(sessions.map((s) => s.day))].sort((a, b) => a - b);
 
-    const teacherName = (id) => teacherById.get(id)?.display_name || 'Unknown teacher';
-    const groupName = (id) => groupById.get(id)?.name || 'Unknown class';
-    const roomName = (id) => (id ? roomById.get(id)?.name || null : null);
-
-    // secondary: what to print under the course name (teacher on class/day
-    // pages, class on teacher pages).
-    const cell = (s, secondary) => ({
-      startMin: s.startMin,
-      endMin: s.endMin,
-      primaryLabel: s.courseName,
-      secondaryLabel: secondary,
-      roomName: roomName(s.roomId),
-    });
-    const dayColumns = (subset, secondaryOf) =>
-      days.map((day) => ({
-        label: DAY_LABELS[day - 1],
-        sessions: subset.filter((s) => s.day === day).map((s) => cell(s, secondaryOf(s))),
-      }));
-
-    let pages;
-    if (view === 'teacher') {
-      const byTeacher = new Map();
-      for (const s of sessions) {
-        if (!byTeacher.has(s.teacherId)) byTeacher.set(s.teacherId, []);
-        byTeacher.get(s.teacherId).push(s);
-      }
-      pages = [...byTeacher.entries()]
-        .filter(([id]) => !teacherId || id === teacherId)
-        .map(([id, own]) => ({
-          title: teacherName(id),
-          columns: dayColumns(own, (s) => groupName(s.classGroupId)),
-        }))
-        .sort((a, b) => a.title.localeCompare(b.title));
-      if (pages.length === 0) return fail(res, 404, 'Teacher not in this schedule');
-    } else if (view === 'day') {
-      // One page per weekday; columns are the class groups in grade order —
-      // the printable master grid.
-      const present = new Set(sessions.map((s) => s.classGroupId));
-      const orderedGroups = groupsQ.rows
-        .filter((g) => present.has(g.class_group_id))
-        .map((g) => g.class_group_id);
-      pages = days.map((day) => ({
-        title: DAY_LABELS[day - 1],
-        columns: orderedGroups.map((gid) => ({
-          label: groupName(gid),
-          sessions: sessions
-            .filter((s) => s.day === day && s.classGroupId === gid)
-            .map((s) => cell(s, teacherName(s.teacherId))),
-        })),
-      }));
-    } else {
-      const groupsInSchedule = [...new Set(sessions.map((s) => s.classGroupId))].filter(
-        (id) => !classGroupId || id === classGroupId
-      );
-      if (groupsInSchedule.length === 0) return fail(res, 404, 'Class group not in this schedule');
-      pages = groupsInSchedule
-        .map((id) => ({
-          title: groupName(id),
-          columns: dayColumns(
-            sessions.filter((s) => s.classGroupId === id),
-            (s) => teacherName(s.teacherId)
-          ),
-        }))
-        .sort((a, b) => a.title.localeCompare(b.title));
-    }
-
-    return await sendScheduleExport(
-      res,
-      {
-        schoolName: schoolQ.rows[0]?.name || school,
-        scheduleName: schedule.name,
-        pages,
-        rangeStartMin,
-        rangeEndMin,
+    // The pages come from the lessons and these names alone
+    // (services/scheduleExport scheduleDoc), the same as the free
+    // timetable generator's downloads. Classes keep their grade order for
+    // the by-day view; class and teacher pages are sorted by name.
+    const args = {
+      sessions,
+      names: {
+        groups: groupsQ.rows.map((r) => ({ id: r.class_group_id, name: r.name })),
+        people: teachersQ.rows.map((r) => ({ id: r.planner_teacher_id, name: r.display_name })),
+        places: roomsQ.rows.map((r) => ({ id: r.room_id, name: r.name })),
       },
-      format,
-      schedule.name
-    );
+      view: view === 'teacher' || view === 'day' ? view : 'class',
+      filter: { classGroupId, teacherId },
+      title: schedule.name,
+      schoolName: schoolQ.rows[0]?.name || school,
+      range: { startMin: rangeStartMin, endMin: rangeEndMin },
+    };
+    if (format === undefined || format === 'pdf') {
+      return sendFile(res, pdfFile(await renderSchedulePdf(args), schedule.name));
+    }
+    return await sendScheduleExport(res, scheduleDoc(args), format, schedule.name);
   } catch (error) {
+    if (error instanceof ScheduleExportError) return fail(res, error.status, error.message);
     return handleError(res, error, 'exporting schedule');
   }
 };

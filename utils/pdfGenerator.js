@@ -17,6 +17,23 @@ async function launchPDFBrowser() {
 // Chrome needs some element in a header/footer template, even an empty one.
 const EMPTY_TEMPLATE = '<span></span>';
 
+// For HTML built from names someone else typed (a schedule's classes,
+// teachers and rooms): the page runs no JavaScript, and every request that
+// isn't data: or about: is refused, so nothing in it can make the server's
+// browser fetch anything, inside our network or out. Call before setContent.
+// The names are HTML-escaped as well; this is the second wall.
+const ALLOWED_REQUEST = /^(data|about):/i;
+
+async function lockDown(page) {
+  await page.setJavaScriptEnabled(false);
+  await page.setRequestInterception(true);
+  page.on('request', (req) => {
+    const done = ALLOWED_REQUEST.test(req.url()) ? req.continue() : req.abort('blockedbyclient');
+    // A request the page dropped meanwhile can't be answered; that's fine.
+    Promise.resolve(done).catch(() => {});
+  });
+}
+
 // Page furniture (repeating headers/footers). Chrome prints `headerTemplate`
 // and `footerTemplate` inside the top/bottom margins of every page; inside
 // them `<span class="pageNumber">` and `<span class="totalPages">` are filled
@@ -75,6 +92,8 @@ async function createPDFBuffer(html, options = {}) {
     headerTemplate = null,
     footerTemplate = null,
     firstPage = null,
+    // true: no JavaScript and no requests but data: and about: (see lockDown).
+    lockDown: locked = false,
   } = options;
 
   // Without a shared browser this launches (and closes) its own —
@@ -85,6 +104,7 @@ async function createPDFBuffer(html, options = {}) {
 
   const page = await browser.newPage();
   try {
+    if (locked) await lockDown(page);
     await page.setContent(html, { waitUntil: 'networkidle0' });
     // A document with its own (data URI) fonts: wait for them to be decoded
     // too, so the first print never lays out with a fallback font.
@@ -158,4 +178,4 @@ async function createPNGBuffer(html, { width, height, scale = 1 } = {}) {
   }
 }
 
-module.exports = { createPDFBuffer, createPDFBuffers, createPNGBuffer, launchPDFBrowser };
+module.exports = { createPDFBuffer, createPDFBuffers, createPNGBuffer, launchPDFBrowser, lockDown };

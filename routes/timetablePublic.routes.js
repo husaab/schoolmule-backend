@@ -1,13 +1,16 @@
 // The free timetable generator (no sign-in), mounted at /api/timetable ahead
 // of verifyUser. Each route that costs CPU or money has a Postgres-backed
 // limit (config/timetableLimits.js), checked before the body is read, so a
-// refused caller never makes the server buffer an upload. Later routes
-// (export, share) are added below the same way.
+// refused caller never makes the server buffer an upload.
 //
 // Free workspaces: /auth/* emails and checks a 6-digit code; /workspace/*
 // needs the workspace's own token (X-Workspace-Token, requireWorkspace),
 // checked before the limit and the body. request-code reads its small body
 // first, because one of its limits is per email.
+//
+// Share links: /share/:token needs no sign-in. The token is checked (by its
+// hash) after the per-address limit; a download from it then also counts
+// against the owning workspace's own download limit.
 
 const express = require('express');
 const router = express.Router();
@@ -19,6 +22,8 @@ const builds = require('../controllers/timetableBuild.controller');
 const { alertDailyCap } = require('../services/timetable/build');
 const { requireWorkspace } = require('../middleware/requireWorkspace');
 const { emailKey } = require('../services/timetable/emailCode');
+const exportsCtl = require('../controllers/timetableExport.controller');
+const { GONE } = require('../services/timetable/share');
 
 const fail = (res, status, message) => res.status(status).json({ ok: false, message });
 
@@ -45,6 +50,13 @@ const smallJson = jsonBody(fail, { limit: '4kb' });
 // A build with a change in words asks the model, so "Change anything"'s limit applies too.
 const hasInstruction = (req) => Boolean(req.body && typeof req.body.instruction === 'string' && req.body.instruction.trim());
 const onlyWhen = (test, middleware) => (req, res, next) => (test(req) ? middleware(req, res, next) : next());
+// Downloads run Puppeteer or build a workbook: per workspace an hour. A share
+// link: views per address; downloads per address and, once the link is
+// known, against the owning workspace's own download limit.
+const limitExport = timetableLimit('export', ownWorkspace);
+const limitShareView = timetableLimit('shareView');
+const limitShareExport = timetableLimit('shareExport');
+const limitSharedExport = timetableLimit('export', { workspace: (req) => req.shared && req.shared.workspaceId });
 
 router.get('/templates', controller.templates);
 router.post('/read', limitRead, reads, controller.read);
@@ -68,12 +80,24 @@ router.get('/workspace/schedules/:id', requireWorkspace, limitWorkspace, builds.
 router.patch('/workspace/schedules/:id', requireWorkspace, limitWorkspace, smallJson, builds.renameSchedule);
 router.put('/workspace/schedules/:id', requireWorkspace, limitWorkspace, json, builds.saveSchedule);
 router.delete('/workspace/schedules/:id', requireWorkspace, limitWorkspace, builds.deleteSchedule);
-// Task 11 adds the exports and share links here, above the catch-all.
+
+// Downloads (PDF or Excel) and share links. They work after the free timetables are used up.
+router.get('/workspace/schedules/:id/export', requireWorkspace, limitExport, exportsCtl.exportSchedule);
+router.post('/workspace/schedules/:id/share', requireWorkspace, limitWorkspace, exportsCtl.shareSchedule);
+router.delete('/workspace/schedules/:id/share', requireWorkspace, limitWorkspace, exportsCtl.unshareSchedule);
+router.get('/share/:token', limitShareView, exportsCtl.findShare, exportsCtl.getShared);
+router.get('/share/:token/export', limitShareExport, exportsCtl.findShare, limitSharedExport, exportsCtl.exportShared);
 
 // Keep this last: a /workspace path no route above answers (one a later task
-// adds, or a typo) is a plain 404, never verifyUser's sign-in 401.
+// adds, or a typo) is a plain 404, never verifyUser's sign-in 401, and so is
+// any other /share path.
 const NOT_YET = "That isn't available yet.";
 const isWorkspacePath = (p) => p === '/workspace' || p.startsWith('/workspace/');
-router.use((req, res, next) => (isWorkspacePath(req.path) ? fail(res, 404, NOT_YET) : next()));
+const isSharePath = (p) => p === '/share' || p.startsWith('/share/');
+router.use((req, res, next) => {
+  if (isWorkspacePath(req.path)) return fail(res, 404, NOT_YET);
+  if (isSharePath(req.path)) return fail(res, 404, GONE);
+  return next();
+});
 
 module.exports = router;

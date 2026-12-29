@@ -83,6 +83,11 @@ const UNFENCED_ROUTES = [
   'PATCH /api/timetable/workspace/schedules/:id',                 // requireWorkspace: scoped to the workspace, else 404
   'PUT /api/timetable/workspace/schedules/:id',                   // requireWorkspace: scoped to the workspace, else 404
   'DELETE /api/timetable/workspace/schedules/:id',                // requireWorkspace: scoped to the workspace, else 404
+  'GET /api/timetable/workspace/schedules/:id/export',            // requireWorkspace: the workspace's own timetable as PDF or Excel
+  'POST /api/timetable/workspace/schedules/:id/share',            // requireWorkspace: a read-only link to the workspace's own timetable
+  'DELETE /api/timetable/workspace/schedules/:id/share',          // requireWorkspace: ends that link
+  'GET /api/timetable/share/:token',                              // a share link: an unguessable token (only its hash is stored), names and lessons only
+  'GET /api/timetable/share/:token/export',                       // a share link's PDF or Excel, rate limited per address and per owning workspace
 ];
 
 // server.js mounts on an /api path that are not routers.
