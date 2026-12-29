@@ -164,6 +164,16 @@ describe('Integration: setting up a school from the inside', () => {
       expect(done.school.logoUrl).toMatch(/\/MAPLEGROVE\/brand\/logo\.webp\?v=\d+$/);
     });
 
+    it('"Invite your staff" is about staff: families and students who sign up leave it as it is', async () => {
+      const staff = async () => (await ok(setup('get', '', founder.token))).steps.staff;
+      await addUser('parent@example.test', { role: 'PARENT' });
+      await addUser('student@example.test', { role: 'STUDENT' });
+      expect(await staff()).toBe(0);
+      await addUser('teacher@example.test');
+      await addUser('second.admin@example.test', { role: 'ADMIN' });
+      expect(await staff()).toBe(2);
+    });
+
     it('counts only this school, each child once, and nobody deleted or archived', async () => {
       const first = await addStudent(MAPLE);
       await addStudent(MAPLE, { previous: first }); // the same child, next year

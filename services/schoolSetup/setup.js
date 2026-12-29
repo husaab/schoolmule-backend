@@ -28,7 +28,7 @@ const selectSetup = `
          (SELECT count(*) FROM students st
            WHERE st.school::text = s.school_code::text AND st.previous_student_id IS NULL)::int AS students,
          (SELECT count(*) FROM users u
-           WHERE u.school = s.school_code AND u.user_id <> $2 AND NOT u.is_archived)::int AS others
+           WHERE u.school = s.school_code AND u.role IN ('ADMIN', 'TEACHER') AND u.user_id <> $2 AND NOT u.is_archived)::int AS staff
   FROM schools s
   WHERE s.school_code::text = $1`;
 
@@ -50,7 +50,7 @@ async function getSetup(school, userId) {
     steps: {
       password: Boolean(row.has_password),
       students: row.students,
-      staff: row.others,
+      staff: row.staff,
       shared: row.shared,
       logo: Boolean(row.logo_path),
     },
