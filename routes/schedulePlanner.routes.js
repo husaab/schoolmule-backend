@@ -18,6 +18,10 @@ const limitExport = timetableLimit('appExport', {
 }, { failOpen: true });
 // The timetable reader (read, "Change anything"): per person and per school,
 // on top of the AI limits every AI feature has (services/aiUsage.js).
+// Checking a hand swap: per person (the grid asks on every swap).
+const limitAppCheckSwap = timetableLimit('appCheckSwap', {
+  user: (req) => req.user && req.user.userId,
+}, { failOpen: true });
 const limitAppRead = timetableLimit('appRead', {
   school: (req) => req.user && req.user.school,
   user: (req) => req.user && req.user.userId,
@@ -79,6 +83,8 @@ router.patch('/period-rules/:ruleId', controller.updatePeriodRule);
 router.delete('/period-rules/:ruleId', controller.deletePeriodRule);
 
 router.post('/generate', limitGenerate, controller.generateSchedule);
+// A swap of two lessons, checked against the planner's rules (a whole week of lessons, up to 1 MB).
+router.post('/check-swap', limitAppCheckSwap, setupBody, controller.checkSwap);
 
 // Read a description (words, PDFs, photos) into a timetable setup, and change
 // one in words. Nothing is written to the planner.

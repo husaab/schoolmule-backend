@@ -109,6 +109,14 @@ describe('LIMITS', () => {
     // Reading, saving and deleting a free workspace, per workspace token.
     expect(LIMITS.workspace).toEqual([{ scope: 'workspace', limit: 600, windowSeconds: 3600 }]);
     // Codes: per email an hour and a day, per address a day, and for everyone a day.
+    // Builds: per workspace and address a day, and for everyone a day (the owner hears when it's hit).
+    expect(LIMITS.build).toEqual([
+      { scope: 'workspace', limit: 20, windowSeconds: 86400 },
+      { scope: 'ip', limit: 40, windowSeconds: 86400 },
+      { scope: 'global', limit: 1500, windowSeconds: 86400 },
+    ]);
+    expect(LIMITS.checkSwap).toEqual([{ scope: 'workspace', limit: 600, windowSeconds: 3600 }]);
+    expect(LIMITS.appCheckSwap).toEqual([{ scope: 'user', limit: 600, windowSeconds: 3600 }]);
     expect(LIMITS.codeRequest).toEqual([
       { scope: 'email', limit: 5, windowSeconds: 3600 },
       { scope: 'email', limit: 10, windowSeconds: 86400 },
@@ -201,6 +209,30 @@ describe('timetableLimit middleware', () => {
     });
     const refunds = db.query.mock.calls.filter(([sql]) => /UPDATE timetable_limit_counters/.test(sql));
     expect(refunds.map(([, p]) => p[0]).sort()).toEqual(['read:global:all', 'read:ip:203.0.113.7']);
+  });
+
+  it('tells onRefused which limits refused, in the background, and never on a pass', async () => {
+    db.query.mockImplementation(async (sql, params) => {
+      if (/INSERT INTO timetable_limit_counters/.test(sql)) return params[0].startsWith('build:global') ? { rows: [] } : okRow(1);
+      if (/SELECT GREATEST/.test(sql)) return { rows: [{ retry_after: 3600 }] };
+      return { rows: [] };
+    });
+    const onRefused = jest.fn(() => { throw new Error('ignored'); });
+    const res = makeRes();
+    const req = reqWith({ workspace: { id: 'w1' } });
+    await timetableLimit('build', { workspace: (r) => r.workspace.id }, { onRefused })(req, res, jest.fn());
+    await new Promise((r) => setImmediate(r));
+    expect(res.status).toHaveBeenCalledWith(429);
+    expect(onRefused).toHaveBeenCalledWith([{ scope: 'global', limit: 1500, windowSeconds: 86400 }], req);
+
+    db.query.mockReset();
+    db.query.mockResolvedValue(okRow(1));
+    onRefused.mockClear();
+    const next = jest.fn();
+    await timetableLimit('build', { workspace: (r) => r.workspace.id }, { onRefused })(req, makeRes(), next);
+    await new Promise((r) => setImmediate(r));
+    expect(next).toHaveBeenCalledWith();
+    expect(onRefused).not.toHaveBeenCalled();
   });
 
   it('fails open when the database is down and failOpen is true', async () => {

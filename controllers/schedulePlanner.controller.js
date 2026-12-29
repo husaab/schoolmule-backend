@@ -8,6 +8,9 @@ const calendarQ = require('../queries/schoolCalendar.queries');
 const logger = require('../logger');
 const { runSolverInWorker, BUSY_MESSAGE, UNAVAILABLE_MESSAGE } = require('../services/scheduleSolver/run');
 const { screenCandidates } = require('../services/scheduleSolver/validator');
+const { usableCore, describeCore } = require('../services/timetable/causes');
+const { naming } = require('../services/timetable/naming');
+const { checkSwapInput, SwapError } = require('../services/timetable/swap');
 const { sendScheduleExport } = require('../services/scheduleExport');
 const { DAY_LABELS } = require('../templates/scheduleTemplate');
 const { publishScheduleTx, PublishError } = require('../services/schedulePlanner/publishTx');
@@ -936,6 +939,9 @@ const generateSchedule = async (req, res) => {
     if (result.phase === 'input') {
       return fail(res, 400, result.diagnostics[0]?.message || 'Invalid planner configuration');
     }
+    // CP-SAT says why, as a small set of restrictions: worded with the
+    // planner's names. Fixes need the setup form of the planner (Task 13).
+    const explanation = explainFailure(input, result);
     return res.status(422).json({
       status: 'failed',
       message: result.diagnostics[0]?.message || 'No valid schedule exists for these constraints',
@@ -944,11 +950,42 @@ const generateSchedule = async (req, res) => {
         diagnostics: result.diagnostics,
         partial: result.partial,
         meta: result.meta,
+        ...(explanation ? { explanation } : {}),
       },
     });
   } catch (error) {
     logger.error({ err: error }, 'Error generating schedules');
     return fail(res, 500, 'Error generating schedules');
+  }
+};
+
+// { causes, fixes: [] } when CP-SAT ran and named a core that could be
+// worded; null otherwise (no explanation, an empty core, or an explain error).
+function explainFailure(input, result) {
+  if (result.engine !== 'cpsat') return null;
+  const core = usableCore(result.explanation);
+  if (!core) return null;
+  try {
+    const causes = describeCore(core, { input, n: naming({ input }) });
+    return causes.length ? { causes, fixes: [] } : null;
+  } catch (err) {
+    logger.warn({ err }, 'Wording why nothing fits failed');
+    return null;
+  }
+}
+
+// POST /check-swap {sessions, a, b}: a hand swap of two lessons, checked
+// against the planner as it is now. Same answer as the free generator's:
+// { tone: 'ok' | 'warn' | 'error', message, sessions }.
+const checkSwap = async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const input = await assembleSolverInput(req.user.school, {}, req.schoolYear?.schoolYearId || null);
+    return ok(res, checkSwapInput(input, body.sessions, body.a, body.b, naming({ input })));
+  } catch (error) {
+    if (error instanceof SwapError) return fail(res, error.status, error.message);
+    logger.error({ err: error }, 'Error checking a schedule swap');
+    return fail(res, 500, 'Error checking the swap');
   }
 };
 
@@ -1617,6 +1654,7 @@ module.exports = {
   updatePeriodRule,
   deletePeriodRule,
   generateSchedule,
+  checkSwap,
   listSchedules,
   getSchedule,
   createSchedule,

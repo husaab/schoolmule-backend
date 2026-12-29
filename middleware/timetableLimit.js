@@ -8,6 +8,9 @@
 // the entries already counted for this request are refunded and the request
 // gets a 429 with the longest wait among the refusals.
 //
+// onRefused(entries, req), when given, hears about each refusal (the entries
+// that refused), in the background: the daily cap alert uses it.
+//
 // If the counter query fails: failOpen true lets the request through (in-app
 // routes, so a limiter outage never blocks a paying school); false answers 503
 // (public routes).
@@ -21,7 +24,7 @@ const DEFAULT_KEYS = {
   global: () => 'all',
 };
 
-function timetableLimit(name, keyFns = {}, { failOpen = false } = {}) {
+function timetableLimit(name, keyFns = {}, { failOpen = false, onRefused = null } = {}) {
   const entries = LIMITS[name];
   if (!Array.isArray(entries)) throw new Error(`Unknown timetable limit: ${name}`);
   const fns = { ...DEFAULT_KEYS, ...keyFns };
@@ -43,6 +46,7 @@ function timetableLimit(name, keyFns = {}, { failOpen = false } = {}) {
 
   return async function timetableLimitMiddleware(req, res, next) {
     const counted = [];
+    const refused = [];
     try {
       let worst = 0;
       for (const [i, e] of entries.entries()) {
@@ -51,9 +55,17 @@ function timetableLimit(name, keyFns = {}, { failOpen = false } = {}) {
         const key = `${prefixes[i]}:${id}`;
         const r = await consume(key, e);
         if (r.ok) counted.push({ key, windowStart: r.windowStart });
-        else worst = Math.max(worst, r.retryAfterSeconds);
+        else {
+          worst = Math.max(worst, r.retryAfterSeconds);
+          refused.push(e);
+        }
       }
       if (worst > 0) {
+        if (onRefused) {
+          Promise.resolve()
+            .then(() => onRefused(refused, req))
+            .catch((err) => logger.warn({ err, limit: name }, 'Timetable limit onRefused failed'));
+        }
         await Promise.all(counted.map((c) => refund(c.key, c.windowStart).catch((err) =>
           logger.warn({ err, key: c.key }, 'Timetable limit refund failed'))));
         res.set('Retry-After', String(worst));

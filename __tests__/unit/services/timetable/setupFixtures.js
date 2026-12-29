@@ -198,4 +198,71 @@ const leagueSetup = () => ({
   },
 });
 
-module.exports = { at, k8Setup, mapleSetup, leagueSetup, K8_GROUPS, MATH_IDS, QURAN_IDS, TEAMS };
+// ── Birch Lane School: one class, small enough to write a whole week by hand ──
+// Monday to Wednesday 8:30 to 1:10 with lunch 11:10 to 11:50: 6 periods a
+// day. Mr. Patel never teaches on Wednesdays (a Must); Math is better not
+// right after lunch (a Prefer).
+
+const birchDay = (id, label, iso) => ({
+  id, label, iso,
+  ranges: [{ startMin: at(8, 30), endMin: at(13, 10) }],
+  breaks: [{ id: 'lunch', label: 'Lunch', startMin: at(11, 10), endMin: at(11, 50) }],
+});
+
+const birchSetup = () => ({
+  version: 1,
+  template: 'school',
+  defaultMinutes: 40,
+  days: [birchDay('mon', 'Monday', 1), birchDay('tue', 'Tuesday', 2), birchDay('wed', 'Wednesday', 3)],
+  groups: [{ id: 'g4', name: 'Grade 4' }],
+  people: [
+    { id: 'mr-patel', name: 'Mr. Patel' },
+    { id: 'test-teacher', name: 'Test Teacher' },
+  ],
+  places: [{ id: 'gym', name: 'Gym' }],
+  activities: [
+    { id: 'g4-gym', name: 'Gym', groupIds: ['g4'], peopleIds: ['mr-patel'], placeId: 'gym', perWeek: 2 },
+    { id: 'g4-math', name: 'Math', groupIds: ['g4'], peopleIds: ['test-teacher'], perWeek: 3 },
+    { id: 'g4-english', name: 'English', groupIds: ['g4'], peopleIds: ['test-teacher'], perWeek: 3 },
+  ],
+  rules: [
+    {
+      id: 'patel-wednesdays',
+      kind: 'availability',
+      strength: 'must',
+      target: { peopleIds: ['mr-patel'] },
+      params: { mode: 'never', windows: [{ dayId: 'wed', startMin: at(8, 30), endMin: at(13, 10) }] },
+      source: { quote: "Mr. Patel doesn't work Wednesdays." },
+      text: "Mr. Patel doesn't teach on Wednesdays",
+    },
+    {
+      id: 'math-after-lunch',
+      kind: 'avoid_after',
+      strength: 'prefer',
+      target: { activityIds: ['g4-math'] },
+      params: { breakId: 'lunch' },
+      source: { quote: 'Try not to put Math right after lunch.' },
+      text: "Math isn't right after lunch",
+    },
+  ],
+});
+
+/** A week that keeps every rule: English last on Wednesday sits right after lunch. */
+function birchWeek() {
+  const s = (courseId, sessionIndex, day, h, m, teacherId, roomId = null) => ({
+    courseId, sessionIndex, classGroupId: 'g4', courseName: { 'g4-gym': 'Gym', 'g4-math': 'Math', 'g4-english': 'English' }[courseId],
+    day, startMin: at(h, m), endMin: at(h, m) + 40, teacherId, roomId,
+  });
+  return [
+    s('g4-math', 0, 1, 8, 30, 'test-teacher'),
+    s('g4-english', 0, 1, 9, 10, 'test-teacher'),
+    s('g4-gym', 0, 1, 9, 50, 'mr-patel', 'gym'),
+    s('g4-math', 1, 2, 8, 30, 'test-teacher'),
+    s('g4-english', 1, 2, 9, 10, 'test-teacher'),
+    s('g4-gym', 1, 2, 9, 50, 'mr-patel', 'gym'),
+    s('g4-math', 2, 3, 8, 30, 'test-teacher'),
+    s('g4-english', 2, 3, 11, 50, 'test-teacher'),
+  ];
+}
+
+module.exports = { at, k8Setup, mapleSetup, leagueSetup, birchSetup, birchWeek, K8_GROUPS, MATH_IDS, QURAN_IDS, TEAMS };

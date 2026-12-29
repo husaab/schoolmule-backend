@@ -155,3 +155,89 @@ describe('generateSchedule: the CP-SAT answer is checked', () => {
     });
   });
 });
+
+describe('generateSchedule: why nothing fits', () => {
+  const failed = (explanation) => ({
+    ok: false, engine: 'cpsat', phase: 'search', partial: null, meta,
+    diagnostics: [{ code: 'INFEASIBLE', message: 'No schedule exists for these constraints.' }],
+    ...(explanation === undefined ? {} : { explanation }),
+  });
+
+  it('adds the causes in words, with no fixes, when CP-SAT named a core', async () => {
+    runSolverInWorker.mockResolvedValue(failed({ core: [{ type: 'teacher_days', teacherId: 't-1' }, { type: 'course_demand', courseId: 'c-1' }], minimal: true }));
+    const { status, body } = await generate();
+    expect(status).toBe(422);
+    expect(body.data.explanation).toEqual({ causes: [{ text: "Test Teacher isn't free when Math for Grade 1 can happen." }], fixes: [] });
+    expect(body.data).toMatchObject({ phase: 'search', diagnostics: [{ code: 'INFEASIBLE' }], partial: null, meta });
+  });
+
+  it('leaves explanation out for an explain error, an empty core, or no core', async () => {
+    for (const explanation of [{ core: [], minimal: false, error: 'EXPLAIN_MODEL_INVALID' }, { core: [], minimal: true }, undefined, { core: [{ type: 'mystery' }] }]) {
+      runSolverInWorker.mockResolvedValue(failed(explanation));
+      const { status, body } = await generate();
+      expect(status).toBe(422);
+      expect(body.data).not.toHaveProperty('explanation');
+    }
+  });
+
+  it('leaves explanation out for the old engine', async () => {
+    runSolverInWorker.mockResolvedValue({ ...failed({ core: [{ type: 'teacher_days', teacherId: 't-1' }], minimal: true }), engine: undefined });
+    const { body } = await generate();
+    expect(body.data).not.toHaveProperty('explanation');
+  });
+});
+
+describe('checkSwap (in-app)', () => {
+  const { checkSwap } = require('../../../controllers/schedulePlanner.controller');
+  // Monday and Tuesday 8:00 to 10:00. Test Teacher (Math) works Mondays only; Ms. Rivera (Art) both days.
+  function queueTwoDays() {
+    const teacher = (id, name, days) => ({
+      planner_teacher_id: id, display_name: name, is_full_time: true, max_weekly_minutes: null, daily_spare_minutes: null,
+      max_days_per_week: null, max_spares_per_day: null, avoid_adjacent_spares: false, allowed_days: days, excluded_windows: [],
+    });
+    const course = (id, name, perWeek, teacherId) => ({
+      course_id: id, class_group_id: 'g-1', name, sessions_per_week: perWeek, duration_minutes: 40, assigned_teacher_id: teacherId,
+      candidate_teacher_ids: [], required_room_id: null, max_per_day: perWeek, max_repeat_days: null,
+    });
+    mockQueryResponse([]);
+    mockQueryResponse([teacher('t-1', 'Test Teacher', [1]), teacher('t-2', 'Ms. Rivera', [1, 2])]);
+    mockQueryResponse([]);
+    mockQueryResponse([{ class_group_id: 'g-1', name: 'Grade 1' }]);
+    mockQueryResponse([course('c-1', 'Math', 2, 't-1'), course('c-2', 'Art', 1, 't-2')]);
+    mockQueryResponse([1, 2].map((d) => ({ day_of_week: d, fillable_ranges: [{ startMin: 480, endMin: 600 }] })));
+    mockQueryResponse([]);
+    mockQueryResponse([]);
+  }
+  const lesson = (courseId, sessionIndex, day, startMin, teacherId, courseName) => ({
+    courseId, sessionIndex, classGroupId: 'g-1', courseName, day, startMin, endMin: startMin + 40, teacherId, roomId: null, pinned: false,
+  });
+  const week = () => [lesson('c-1', 0, 1, 480, 't-1', 'Math'), lesson('c-1', 1, 1, 520, 't-1', 'Math'), lesson('c-2', 0, 2, 480, 't-2', 'Art')];
+  const ask = async (body) => {
+    queueTwoDays();
+    const res = fakeRes();
+    await checkSwap({ body, user: { school: 'MAPLEGROVE', userId: 'u-1' }, schoolYear: { schoolYearId: 'year-1' } }, res);
+    return { status: res.status.mock.calls.length ? res.status.mock.calls[0][0] : 200, body: res.json.mock.calls[0][0] };
+  };
+
+  it("refuses Math on Tuesday, naming the teacher, with the week before", async () => {
+    const after = week().map((s) => (s.courseId === 'c-1' && s.sessionIndex === 0 ? { ...s, day: 2 } : s.courseId === 'c-2' ? { ...s, day: 1 } : s));
+    const { status, body } = await ask({ sessions: after, a: 'c-1:0', b: 'c-2:0' });
+    expect(status).toBe(200);
+    expect(body.status).toBe('success');
+    expect(body.data.tone).toBe('error');
+    expect(body.data.message).toBe("Can't move Math to Tuesday: Test Teacher doesn't teach on Tuesdays.");
+    expect(body.data.sessions.find((s) => s.courseId === 'c-1' && s.sessionIndex === 0).day).toBe(1);
+  });
+
+  it('says ok for a clean swap', async () => {
+    const after = week().map((s) => (s.courseId === 'c-1' ? { ...s, startMin: s.sessionIndex === 0 ? 520 : 480, endMin: s.sessionIndex === 0 ? 560 : 520 } : s));
+    const { body } = await ask({ sessions: after, a: 'c-1:0', b: 'c-1:1' });
+    expect(body.data).toMatchObject({ tone: 'ok', message: 'Swapped. Everything still fits.' });
+  });
+
+  it('answers 400 for lessons it cannot read', async () => {
+    const { status, body } = await ask({ sessions: 'x', a: 'c-1:0', b: 'c-1:1' });
+    expect(status).toBe(400);
+    expect(body.status).toBe('failed');
+  });
+});

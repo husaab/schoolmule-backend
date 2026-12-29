@@ -84,6 +84,7 @@ module.exports = {
   PDF_READER_MEMORY_MB: 384, // the PDF reader process's RSS cap: past it, the process is killed
   PUBLIC_BUDGET_MS: 20000,
   FIX_CHECK_BUDGET_MS: 5000,
+  EXPLAIN_BUDGET_MS: 8000, // asking why nothing fits, when the build's answer didn't say
   // Size caps on a setup
   MAX_GROUPS: 80,
   MAX_PEOPLE: 150,

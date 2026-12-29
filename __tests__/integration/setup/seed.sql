@@ -2932,6 +2932,39 @@ CREATE INDEX IF NOT EXISTS timetable_email_codes_expires_at
 ALTER TABLE timetable_workspaces ENABLE ROW LEVEL SECURITY;
 ALTER TABLE timetable_email_codes ENABLE ROW LEVEL SECURITY;
 
+-- Timetable generator builds and the timetables they made
+-- (timetable_runs_migration.sql).
+CREATE TABLE IF NOT EXISTS timetable_runs (
+  id             UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  workspace_id   UUID        NOT NULL REFERENCES timetable_workspaces(id) ON DELETE CASCADE,
+  status         TEXT        NOT NULL CHECK (status IN ('ok', 'infeasible', 'error', 'busy', 'timeout', 'limit')),
+  counted        BOOLEAN     NOT NULL DEFAULT false,
+  setup_snapshot JSONB,
+  options        JSONB,
+  explanation    JSONB,
+  elapsed_ms     INTEGER,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS timetable_runs_workspace
+  ON timetable_runs (workspace_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS timetable_schedules (
+  id               UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  workspace_id     UUID        NOT NULL REFERENCES timetable_workspaces(id) ON DELETE CASCADE,
+  run_id           UUID        NOT NULL REFERENCES timetable_runs(id) ON DELETE CASCADE,
+  option_index     INTEGER     NOT NULL,
+  title            TEXT        NOT NULL,
+  sessions         JSONB       NOT NULL,
+  share_token_hash TEXT        UNIQUE,
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS timetable_schedules_workspace
+  ON timetable_schedules (workspace_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS timetable_schedules_run
+  ON timetable_schedules (run_id);
+ALTER TABLE timetable_runs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE timetable_schedules ENABLE ROW LEVEL SECURITY;
+
 -- School asset history (school_asset_versions_migration.sql). The private
 -- storage bucket is not mirrored here: storage is mocked in tests.
 CREATE TABLE IF NOT EXISTS school_asset_versions (

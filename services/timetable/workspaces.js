@@ -281,10 +281,10 @@ async function markRequest(id, which) {
 
 /** The owner's leads, newest first, without the setup. */
 async function listLeads() {
-  // Task 10 counts each workspace's timetables here; until then there are none.
   const { rows } = await db.query(
     `SELECT id, email, school_name, person_name, role, template, runs_used, marketing_consent,
-            move_requested_at, wants_more_at, created_at, last_active_at, 0 AS schedule_count
+            move_requested_at, wants_more_at, created_at, last_active_at,
+            (SELECT count(*)::int FROM timetable_schedules s WHERE s.workspace_id = timetable_workspaces.id) AS schedule_count
        FROM timetable_workspaces
       ORDER BY created_at DESC, id DESC
       LIMIT ${LEADS_LIMIT}`,

@@ -25,6 +25,7 @@ const { wordsFor, listText } = require('./templates');
 const { validateAndNormalize, SolverInputError } = require('../scheduleSolver/normalize');
 const { preSolveCheck } = require('../scheduleSolver/feasibility');
 const grid = require('../scheduleSolver/timeGrid');
+const periodMath = require('./capacity');
 const { CODES } = require('../scheduleSolver/diagnostics');
 
 const MAX_LISTED = 5;
@@ -81,23 +82,7 @@ function context(model, idMap, setup, w, check) {
     lessons: (n) => `${n} ${n === 1 ? w.lesson.one : w.lesson.many}`,
     slots: (n) => `${n} ${n === 1 ? w.slot.one : w.slot.many}`,
     // Periods of the default length in each day's free stretches.
-    periodsByDay(occ) {
-      const out = [];
-      for (let d = 0; d < model.numDays; d++) {
-        let run = 0;
-        let periods = 0;
-        for (let s = 0; s < model.slotsPerDay[d]; s++) {
-          if (grid.rangeIsFree(occ, d * model.W, s, 1)) {
-            run++;
-          } else {
-            periods += Math.floor((run * snap) / unit);
-            run = 0;
-          }
-        }
-        out.push(periods + Math.floor((run * snap) / unit));
-      }
-      return out;
-    },
+    periodsByDay: (occ) => periodMath.periodsByDay(model, occ, unit),
     // True when the pre-check has an error with this code that matches; each error is used once.
     take(codes, match) {
       let found = false;
@@ -123,34 +108,8 @@ function listed(items, more) {
 // uses as many periods as it covers) and the periods in its week. A combined
 // lesson counts in each of its groups; split lessons count once.
 function groupRows(ctx) {
-  const { model, idMap, unit } = ctx;
-  return model.classGroups.map((g, gi) => {
-    let lessons = 0;
-    let used = 0;
-    let uniform = true;
-    const split = new Map();
-    for (const c of model.courses) {
-      if (!c.classIdxs.includes(gi)) continue;
-      if (c.durMin !== unit) uniform = false;
-      const periodsEach = Math.ceil(c.durMin / unit);
-      if (c.parallelGroup === null) {
-        lessons += c.sessionsPerWeek;
-        used += c.sessionsPerWeek * periodsEach;
-      } else {
-        const prev = split.get(c.parallelGroup) || { lessons: 0, used: 0 };
-        split.set(c.parallelGroup, {
-          lessons: Math.max(prev.lessons, c.sessionsPerWeek),
-          used: Math.max(prev.used, c.sessionsPerWeek * periodsEach),
-        });
-      }
-    }
-    for (const s of split.values()) {
-      lessons += s.lessons;
-      used += s.used;
-    }
-    const periods = sum(ctx.periodsByDay(model.classBase[gi]));
-    return { id: g.id, name: idMap.classGroups[g.id].name, lessons, used, periods, uniform };
-  });
+  const { model, idMap } = ctx;
+  return model.classGroups.map((g, gi) => ({ id: g.id, name: idMap.classGroups[g.id].name, ...periodMath.groupLoad(model, gi) }));
 }
 
 /**

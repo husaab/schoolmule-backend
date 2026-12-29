@@ -2,7 +2,7 @@
 // of verifyUser. Each route that costs CPU or money has a Postgres-backed
 // limit (config/timetableLimits.js), checked before the body is read, so a
 // refused caller never makes the server buffer an upload. Later routes
-// (generate, export) are added below the same way.
+// (export, share) are added below the same way.
 //
 // Free workspaces: /auth/* emails and checks a 6-digit code; /workspace/*
 // needs the workspace's own token (X-Workspace-Token, requireWorkspace),
@@ -15,6 +15,8 @@ const controller = require('../controllers/timetablePublic.controller');
 const { timetableLimit } = require('../middleware/timetableLimit');
 const { readBody, jsonBody } = require('../middleware/timetableBodies');
 const workspaces = require('../controllers/timetableWorkspaces.controller');
+const builds = require('../controllers/timetableBuild.controller');
+const { alertDailyCap } = require('../services/timetable/build');
 const { requireWorkspace } = require('../middleware/requireWorkspace');
 const { emailKey } = require('../services/timetable/emailCode');
 
@@ -34,7 +36,14 @@ const limitCodeRequest = timetableLimit('codeRequest', { email: (req) => emailKe
 const limitCodeVerify = timetableLimit('codeVerify');
 const limitWorkspaceCreate = timetableLimit('workspaceCreate');
 const limitWorkspace = timetableLimit('workspace', { workspace: (req) => req.workspace && req.workspace.id });
+// Builds: per workspace, per address and for everyone a day; the first time
+// in a day the everyone-cap refuses, the owner is told (once).
+const ownWorkspace = { workspace: (req) => req.workspace && req.workspace.id };
+const limitBuild = timetableLimit('build', ownWorkspace, { onRefused: alertDailyCap });
+const limitCheckSwap = timetableLimit('checkSwap', ownWorkspace);
 const smallJson = jsonBody(fail, { limit: '4kb' });
+// A build with a change in words asks the model, so "Change anything"'s limit applies too.
+const hasInstruction = (req) => Boolean(req.body && typeof req.body.instruction === 'string' && req.body.instruction.trim());
 const onlyWhen = (test, middleware) => (req, res, next) => (test(req) ? middleware(req, res, next) : next());
 
 router.get('/templates', controller.templates);
@@ -50,6 +59,16 @@ router.put('/workspace/setup', requireWorkspace, limitWorkspace, json, workspace
 router.delete('/workspace', requireWorkspace, limitWorkspace, workspaces.deleteWorkspace);
 router.post('/workspace/move-request', requireWorkspace, limitWorkspace, workspaces.moveRequest);
 router.post('/workspace/want-more', requireWorkspace, limitWorkspace, workspaces.wantMore);
+
+// Builds (3 free), hand swaps and the timetables they made.
+router.post('/workspace/build', requireWorkspace, limitBuild, json, onlyWhen(hasInstruction, limitRevise), builds.build);
+router.post('/workspace/check-swap', requireWorkspace, limitCheckSwap, json, builds.checkSwap);
+router.get('/workspace/schedules', requireWorkspace, limitWorkspace, builds.listSchedules);
+router.get('/workspace/schedules/:id', requireWorkspace, limitWorkspace, builds.getSchedule);
+router.patch('/workspace/schedules/:id', requireWorkspace, limitWorkspace, smallJson, builds.renameSchedule);
+router.put('/workspace/schedules/:id', requireWorkspace, limitWorkspace, json, builds.saveSchedule);
+router.delete('/workspace/schedules/:id', requireWorkspace, limitWorkspace, builds.deleteSchedule);
+// Task 11 adds the exports and share links here, above the catch-all.
 
 // Keep this last: a /workspace path no route above answers (one a later task
 // adds, or a typo) is a plain 404, never verifyUser's sign-in 401.

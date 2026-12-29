@@ -76,6 +76,13 @@ const UNFENCED_ROUTES = [
   'DELETE /api/timetable/workspace',                              // requireWorkspace
   'POST /api/timetable/workspace/move-request',                   // requireWorkspace
   'POST /api/timetable/workspace/want-more',                      // requireWorkspace
+  'POST /api/timetable/workspace/build',                          // requireWorkspace: builds the workspace's own setup
+  'POST /api/timetable/workspace/check-swap',                     // requireWorkspace: the run must be the workspace's own
+  'GET /api/timetable/workspace/schedules',                       // requireWorkspace: the workspace's own timetables
+  'GET /api/timetable/workspace/schedules/:id',                   // requireWorkspace: scoped to the workspace, else 404
+  'PATCH /api/timetable/workspace/schedules/:id',                 // requireWorkspace: scoped to the workspace, else 404
+  'PUT /api/timetable/workspace/schedules/:id',                   // requireWorkspace: scoped to the workspace, else 404
+  'DELETE /api/timetable/workspace/schedules/:id',                // requireWorkspace: scoped to the workspace, else 404
 ];
 
 // server.js mounts on an /api path that are not routers.
