@@ -15,13 +15,18 @@
 //     Two sessions of one target with the same day, start and end count once
 //     (split lessons share a group's time).
 //
+// Windows (window and availability). On a session's day, the windows that
+// apply are those with that day or without a day. They are sorted by
+// (start, end) and merged wherever the next starts at or before the current
+// end, so touching and overlapping windows join into one before checking.
+//
 // Offences. A Must rule gives one violation per offence. A Prefer rule's
 // `count` in `missed` is its number of offences. The unit per kind:
 //   window        one per target session that breaks the windows. 'only':
-//                 the session must lie inside one window. 'never': it must
-//                 not overlap any window. A window without `day` is every day.
-//   availability  one per (target, session of that target) that breaks the
-//                 windows, judged as for window.
+//                 the session must lie inside one merged window. 'never': it
+//                 must not overlap any window.
+//   availability  one per (target, distinct day/start/end of that target's
+//                 sessions) that breaks the windows, judged as for window.
 //   spread        maxPerDay: one per (course, day) with more sessions than the
 //                 cap. maxDaysWithRepeats: one per course whose days with two
 //                 or more sessions outnumber the cap. notConsecutiveDays: one
@@ -38,6 +43,8 @@
 //   order         one per (group, day) where a session of beforeActivityIds
 //                 ends after a target session starts. Courses in
 //                 beforeActivityIds are never target sessions themselves.
+//                 With target.classGroupIds set, only those groups of a
+//                 target session (a combined lesson has several) are judged.
 //   unknown kind  one offence (fails closed; normalize rejects these first).
 // Only the counts are the contract. The order of violations is not.
 
@@ -164,13 +171,27 @@ function distinctIntervals(items) {
   return [...seen.values()].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
 }
 
-function breaksWindows(s, params) {
-  const windows = listOf(params.windows);
-  const onDay = (w) => w.day == null || w.day === s.day;
-  if (params.mode === 'never') {
-    return windows.some((w) => onDay(w) && s.startMin < w.endMin && w.startMin < s.endMin);
+// The windows that apply on `day`, sorted and merged where they touch or overlap.
+function mergedWindows(windows, day) {
+  const spans = listOf(windows)
+    .filter((w) => w.day == null || w.day === day)
+    .map((w) => [w.startMin, w.endMin])
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged = [];
+  for (const [start, end] of spans) {
+    const last = merged[merged.length - 1];
+    if (last && start <= last[1]) last[1] = Math.max(last[1], end);
+    else merged.push([start, end]);
   }
-  return !windows.some((w) => onDay(w) && s.startMin >= w.startMin && s.endMin <= w.endMin);
+  return merged;
+}
+
+function breaksWindows(s, params) {
+  const spans = mergedWindows(params.windows, s.day);
+  if (params.mode === 'never') {
+    return spans.some(([start, end]) => s.startMin < end && start < s.endMin);
+  }
+  return !spans.some(([start, end]) => s.startMin >= start && s.endMin <= end);
 }
 
 function windowText(params) {
@@ -188,7 +209,9 @@ function availabilityOffences(ctx, rule) {
   const params = rule.params || {};
   const out = [];
   for (const entity of entities(ctx, rule)) {
-    for (const item of entity.items) {
+    // One per distinct time: split lessons in one group share it.
+    const byTime = groupBy(entity.items, (i) => `${i.s.day}|${i.s.startMin}|${i.s.endMin}`);
+    for (const [item] of byTime.values()) {
       if (breaksWindows(item.s, params)) {
         out.push(`${entity.label} is not available for "${item.name}" (${when(ctx, item.s)}).`);
       }
@@ -305,10 +328,12 @@ function orderOffences(ctx, rule) {
   const before = new Set(listOf((rule.params || {}).beforeActivityIds));
   const targets = selected(ctx, rule).filter((i) => !before.has(i.s.courseId));
   const befores = ctx.items.filter((i) => before.has(i.s.courseId));
+  const onlyGroups = listOf((rule.target || {}).classGroupIds);
   const out = [];
   const keyed = new Map(); // "group|day" -> { group, day, targets }
   for (const item of targets) {
     for (const group of item.groups) {
+      if (onlyGroups.length > 0 && !onlyGroups.includes(group)) continue;
       const key = `${group}|${item.s.day}`;
       if (!keyed.has(key)) keyed.set(key, { group, day: item.s.day, targets: [] });
       keyed.get(key).targets.push(item);

@@ -532,8 +532,19 @@ function splitPartners(courseById, a, b) {
   );
 }
 
+// True when a course's sessions carry sessionIndex 0 to sessionsPerWeek - 1,
+// each exactly once.
+function numberedInFull(course, own) {
+  const n = course.sessionsPerWeek;
+  if (!Number.isInteger(n) || own.length !== n) return false;
+  const seen = new Set(own.map((s) => s.sessionIndex));
+  return seen.size === n && [...seen].every((k) => Number.isInteger(k) && k >= 0 && k < n);
+}
+
 // Split lessons run together: for each parallelGroup, the k-th session
-// (by sessionIndex) of every member must share its day and start.
+// (by sessionIndex) of every member must share its day and start. Pairing
+// needs every member numbered 0 to sessionsPerWeek - 1, each exactly once;
+// a member that isn't is a violation of its own and is left out of pairing.
 function parallelViolations(rawInput, sessions) {
   const out = [];
   const members = new Map();
@@ -545,10 +556,24 @@ function parallelViolations(rawInput, sessions) {
   }
   for (const [tag, courses] of members) {
     if (courses.length < 2) continue;
-    const most = Math.max(...courses.map((c) => (Number.isInteger(c.sessionsPerWeek) ? c.sessionsPerWeek : 0)));
+    const numbered = [];
+    for (const c of courses) {
+      const own = sessions.filter((s) => s.courseId === c.courseId);
+      if (numberedInFull(c, own)) {
+        numbered.push({ c, own });
+      } else {
+        out.push(
+          violation(
+            'PARALLEL_MISMATCH',
+            `Split lesson "${c.name}" in "${tag}" can't be paired with its partners: its sessions need sessionIndex 0 to ${c.sessionsPerWeek - 1}, each once.`
+          )
+        );
+      }
+    }
+    const most = Math.max(0, ...numbered.map(({ c }) => c.sessionsPerWeek));
     for (let k = 0; k < most; k++) {
-      const placed = courses
-        .map((c) => ({ c, s: sessions.find((s) => s.courseId === c.courseId && s.sessionIndex === k) }))
+      const placed = numbered
+        .map(({ c, own }) => ({ c, s: own.find((s) => s.sessionIndex === k) }))
         .filter((x) => x.s);
       if (placed.length < 2) continue;
       const first = placed[0];

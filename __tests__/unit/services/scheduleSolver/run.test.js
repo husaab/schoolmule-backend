@@ -1,5 +1,11 @@
 const { runSolverInWorker } = require('../../../../services/scheduleSolver/run');
+const logger = require('../../../../logger');
 const { baseInput } = require('./fixtures');
+
+// The CP-SAT branch logs every fallback and refusal; keep the test output clean.
+function silenceLogger() {
+  return [jest.spyOn(logger, 'warn').mockImplementation(() => {}), jest.spyOn(logger, 'error').mockImplementation(() => {})];
+}
 
 jest.setTimeout(15000);
 
@@ -93,11 +99,15 @@ describe('runSolverInWorker — CP-SAT service branch', () => {
   const originalFloor = process.env.SOLVER_MIN_BUDGET_MS;
   let fetchSpy;
 
+  let logSpies = [];
+
   beforeEach(() => {
     process.env.SOLVER_URL = 'http://solver.internal:8000/';
+    logSpies = silenceLogger();
   });
 
   afterEach(() => {
+    logSpies.forEach((spy) => spy.mockRestore());
     if (originalUrl === undefined) delete process.env.SOLVER_URL;
     else process.env.SOLVER_URL = originalUrl;
     if (originalFloor === undefined) delete process.env.SOLVER_MIN_BUDGET_MS;
@@ -202,11 +212,15 @@ describe('runSolverInWorker — CP-SAT token and busy answers', () => {
   const originalToken = process.env.SOLVER_TOKEN;
   let fetchSpy;
 
+  let logSpies = [];
+
   beforeEach(() => {
     process.env.SOLVER_URL = 'http://solver.internal:8000';
+    logSpies = silenceLogger();
   });
 
   afterEach(() => {
+    logSpies.forEach((spy) => spy.mockRestore());
     if (originalUrl === undefined) delete process.env.SOLVER_URL;
     else process.env.SOLVER_URL = originalUrl;
     if (originalToken === undefined) delete process.env.SOLVER_TOKEN;

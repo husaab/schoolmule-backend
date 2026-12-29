@@ -206,6 +206,46 @@ describe('PARALLEL_MISMATCH', () => {
     expect(validateCandidate(input, { sessions })).toEqual([]);
   });
 
+  describe('sessionIndex must number each member 0 to sessionsPerWeek - 1', () => {
+    const art2 = { ...art, sessionsPerWeek: 2 };
+    const music2 = { ...music, sessionsPerWeek: 2 };
+    const input = () => school({ courses: [art2, music2] });
+
+    it('a member without sessionIndex is a violation, even when its partners are apart', () => {
+      const sessions = [
+        placed(art2, 0, MON, at(8)),
+        placed(art2, 1, TUE, at(8)),
+        placed(music2, 0, WED, at(8)),
+        placed(music2, 1, 4, at(8)),
+      ].map((s) => {
+        const copy = { ...s };
+        delete copy.sessionIndex;
+        return copy;
+      });
+      expect(codes(validateCandidate(input(), { sessions }))).toEqual(['PARALLEL_MISMATCH', 'PARALLEL_MISMATCH']);
+    });
+
+    it('a repeated sessionIndex is a violation', () => {
+      const sessions = [
+        placed(art2, 0, MON, at(8)),
+        placed(art2, 0, TUE, at(8)),
+        placed(music2, 0, MON, at(8)),
+        placed(music2, 1, 4, at(8)),
+      ];
+      expect(codes(validateCandidate(input(), { sessions }))).toEqual(['PARALLEL_MISMATCH']);
+    });
+
+    it('a full numbering that lines up is clean', () => {
+      const sessions = [
+        placed(art2, 0, MON, at(8)),
+        placed(art2, 1, TUE, at(8)),
+        placed(music2, 0, MON, at(8)),
+        placed(music2, 1, TUE, at(8)),
+      ];
+      expect(validateCandidate(input(), { sessions })).toEqual([]);
+    });
+  });
+
   it('members still check their own teacher', () => {
     const sameTeacher = { ...music, teacherId: 't-1' };
     const input = school({ courses: [art, sameTeacher] });

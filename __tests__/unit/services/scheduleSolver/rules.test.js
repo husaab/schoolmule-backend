@@ -1,4 +1,5 @@
 const { checkRules, evaluatePreferences, usesNewFeatures } = require('../../../../services/scheduleSolver/rules');
+const { validateCandidate } = require('../../../../services/scheduleSolver/validator');
 const { generateSchedules } = require('../../../../services/scheduleSolver');
 const { baseInput } = require('./fixtures');
 const { at, school, lesson, placed, rule } = require('./ruleFixtures');
@@ -161,6 +162,35 @@ describe('evaluatePreferences', () => {
       expect(missCount(input, [placed(gym, 0, WED, at(9))])).toEqual([2]);
     });
 
+    it('availability: split lessons at the same time count once for their group', () => {
+      const art = lesson('art', { teacherId: 't-1', parallelGroup: 's' });
+      const music = lesson('music', { teacherId: 't-2', parallelGroup: 's' });
+      const input = school({
+        courses: [art, music],
+        rules: [prefer('availability', { target: { classGroupIds: ['g-a'] }, params: { mode: 'never', windows: [{ day: MON, startMin: at(8), endMin: at(9) }] } })],
+      });
+      expect(evaluatePreferences(input, [placed(art, 0, MON, at(8)), placed(music, 0, MON, at(8))])).toEqual({
+        kept: 0,
+        total: 1,
+        missed: [{ ruleId: 'rule-1', count: 1 }],
+      });
+    });
+
+    it('window: touching and overlapping windows on a day are merged before checking', () => {
+      const q = lesson('q');
+      const only = (windows) => school({ courses: [q], rules: [rule('window', { target: { courseIds: ['q'] }, params: { mode: 'only', windows } })] });
+      const crossing = { sessions: [placed(q, 0, MON, at(9, 40))] }; // 09:40-10:20
+      const touching = only([{ startMin: at(8), endMin: at(10) }, { startMin: at(10), endMin: at(12) }]);
+      expect(validateCandidate(touching, crossing)).toEqual([]);
+      const overlapping = only([{ startMin: at(8), endMin: at(10) }, { day: MON, startMin: at(9), endMin: at(11) }]);
+      expect(validateCandidate(overlapping, crossing)).toEqual([]);
+      const gap = only([{ startMin: at(8), endMin: at(10) }, { startMin: at(10, 5), endMin: at(12) }]);
+      expect(validateCandidate(gap, crossing).map((v) => v.code)).toEqual(['RULE_WINDOW']);
+      // A day-specific window merges only on its own day.
+      const mondayOnly = only([{ startMin: at(8), endMin: at(10) }, { day: TUE, startMin: at(10), endMin: at(12) }]);
+      expect(validateCandidate(mondayOnly, crossing).map((v) => v.code)).toEqual(['RULE_WINDOW']);
+    });
+
     it('spread maxPerDay: one per activity-day over the cap', () => {
       const sci = lesson('sci', { sessionsPerWeek: 5 });
       const input = school({ courses: [sci], rules: [prefer('spread', { target: { courseIds: ['sci'] }, params: { maxPerDay: 1 } })] });
@@ -280,6 +310,16 @@ describe('evaluatePreferences', () => {
         placed(gym, 2, WED, at(8)), // no math on Wednesday
       ];
       expect(missCount(input, sessions)).toEqual([2]);
+    });
+
+    it('order: a rule narrowed to groups judges only those groups of a combined lesson', () => {
+      const mathB = lesson('math-b', { classGroupId: 'g-b', teacherId: 't-2' });
+      const peAB = lesson('pe-ab', { classGroupId: 'g-a', classGroupIds: ['g-a', 'g-b'], teacherId: 't-1' });
+      const sessions = [placed(peAB, 0, MON, at(8)), placed(mathB, 0, MON, at(9))];
+      const order = (target) =>
+        school({ courses: [mathB, peAB], rules: [prefer('order', { target, params: { beforeActivityIds: ['math-b'] } })] });
+      expect(missCount(order({ courseIds: ['pe-ab'] }), sessions)).toEqual([1]); // Grade B: PE before Math
+      expect(missCount(order({ courseIds: ['pe-ab'], classGroupIds: ['g-a'] }), sessions)).toEqual([]);
     });
   });
 });
