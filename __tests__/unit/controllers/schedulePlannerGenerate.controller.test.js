@@ -11,9 +11,10 @@ const { mockQueryResponse } = require('../../helpers/mockDb');
 const logger = require('../../../logger');
 const { generateSchedule } = require('../../../controllers/schedulePlanner.controller');
 
-// The eight planner reads assembleSolverInput makes, in order: settings,
-// teachers, rooms, class groups, courses, day templates, fixed blocks and
-// period rules. One teacher teaches Math twice on Monday 08:00-10:00.
+// The planner reads assembleSolverInput makes, in order: settings,
+// teachers, rooms, class groups, courses, day templates, fixed blocks,
+// period rules and Must and Prefer rules (left unqueued here: none). One
+// teacher teaches Math twice on Monday 08:00-10:00.
 function queuePlannerConfig() {
   mockQueryResponse([]);
   mockQueryResponse([
@@ -66,6 +67,10 @@ const session = (sessionIndex, startMin) => ({
 const good = { candidateIndex: 0, sessions: [session(0, 480), session(1, 520)], metrics: {} };
 const overlapping = { candidateIndex: 1, sessions: [session(0, 480), session(1, 500)], metrics: {} };
 const meta = { requested: 2, returned: 2, elapsedMs: 5, timedOut: false, seed: 1, nodes: 1, warnings: [] };
+// What an option looks like once named: a title, and its preferences counted.
+const named = (candidate, title = 'Option 1') => ({
+  ...candidate, title, metrics: { ...candidate.metrics, preferences: { kept: 0, total: 0, missed: [] } },
+});
 
 function fakeRes() {
   const res = {};
@@ -96,7 +101,7 @@ describe('generateSchedule: the CP-SAT answer is checked', () => {
     const { status, body } = await generate();
 
     expect(status).toBe(200);
-    expect(body.data.candidates).toEqual([good]);
+    expect(body.data.candidates).toEqual([named(good)]);
     expect(body.data.meta.returned).toBe(1);
     expect(errorSpy).toHaveBeenCalledTimes(1);
     const [fields] = errorSpy.mock.calls[0];
@@ -119,8 +124,25 @@ describe('generateSchedule: the CP-SAT answer is checked', () => {
     const { status, body } = await generate();
 
     expect(status).toBe(200);
-    expect(body.data.candidates).toEqual([good]);
+    expect(body.data.candidates).toEqual([named(good)]);
     expect(errorSpy).not.toHaveBeenCalled();
+  });
+
+  it('names the old scheduler\'s options too', async () => {
+    runSolverInWorker.mockResolvedValue({ ok: true, candidates: [good], meta: { ...meta, returned: 1 } });
+    const { status, body } = await generate();
+    expect(status).toBe(200);
+    expect(body.data.candidates).toEqual([named(good)]);
+  });
+
+  it('answers 422 NEEDS_CPSAT when the old scheduler refuses what only the new one builds', async () => {
+    runSolverInWorker.mockResolvedValue({
+      ok: false, phase: 'input', partial: null, meta: null,
+      diagnostics: [{ code: 'NEEDS_CPSAT', message: 'only the new scheduler can build it' }],
+    });
+    const { status, body } = await generate();
+    expect(status).toBe(422);
+    expect(body).toEqual({ status: 'failed', code: 'NEEDS_CPSAT', message: "This timetable needs the new scheduler. It isn't switched on yet." });
   });
 
   it('returns 503 with a plain message when the scheduler is busy', async () => {

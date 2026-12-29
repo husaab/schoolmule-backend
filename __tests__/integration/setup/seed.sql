@@ -1109,6 +1109,35 @@ CREATE INDEX IF NOT EXISTS idx_planner_schedules_go_live
 CREATE UNIQUE INDEX IF NOT EXISTS uniq_planner_go_live_per_school_year
   ON planner_schedules (school, school_year_id) WHERE go_live_status IN ('pending', 'running');
 
+-- ─── Schedule Planner v9 (from schedule_planner_v9_rules_migration.sql) ─
+
+ALTER TABLE planner_courses
+  ADD COLUMN IF NOT EXISTS class_group_ids UUID[],
+  ADD COLUMN IF NOT EXISTS parallel_group VARCHAR(100);
+ALTER TABLE planner_courses ADD CONSTRAINT planner_courses_class_group_ids_owner_first
+  CHECK (class_group_ids IS NULL OR class_group_ids[1] = class_group_id);
+ALTER TABLE planner_courses ADD CONSTRAINT planner_courses_parallel_group_not_blank
+  CHECK (parallel_group IS NULL OR btrim(parallel_group) <> '');
+
+CREATE TABLE IF NOT EXISTS planner_rules (
+  rule_id        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  school         school NOT NULL,
+  school_id      UUID REFERENCES schools(school_id),
+  school_year_id UUID NOT NULL REFERENCES school_years(school_year_id),
+  kind           VARCHAR(32) NOT NULL
+    CHECK (kind IN ('window', 'availability', 'spread', 'consecutive', 'load', 'same_time', 'order', 'avoid_after')),
+  strength       VARCHAR(8) NOT NULL CHECK (strength IN ('must', 'prefer')),
+  weight         SMALLINT CHECK (weight IS NULL OR weight >= 1),
+  target         JSONB NOT NULL DEFAULT '{}'::jsonb,
+  params         JSONB NOT NULL DEFAULT '{}'::jsonb,
+  source         JSONB,
+  text           TEXT,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_planner_rules_school ON planner_rules (school, school_year_id);
+ALTER TABLE planner_rules ENABLE ROW LEVEL SECURITY;
+
 -- ─── Assessment Publishing (from assessment_publish_migration.sql) ─────
 
 ALTER TABLE assessments ADD COLUMN IF NOT EXISTS is_published BOOLEAN NOT NULL DEFAULT FALSE;

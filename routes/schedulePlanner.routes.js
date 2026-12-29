@@ -82,6 +82,13 @@ router.post('/period-rules', controller.createPeriodRule);
 router.patch('/period-rules/:ruleId', controller.updatePeriodRule);
 router.delete('/period-rules/:ruleId', controller.deletePeriodRule);
 
+// Must and Prefer rules (kinds window, availability, spread, consecutive,
+// load, same_time, order), for the school year.
+router.get('/rules', controller.listRules);
+router.post('/rules', controller.createRule);
+router.patch('/rules/:ruleId', controller.updateRule);
+router.delete('/rules/:ruleId', controller.deleteRule);
+
 router.post('/generate', limitGenerate, controller.generateSchedule);
 // A swap of two lessons, checked against the planner's rules (a whole week of lessons, up to 1 MB).
 router.post('/check-swap', limitAppCheckSwap, setupBody, controller.checkSwap);

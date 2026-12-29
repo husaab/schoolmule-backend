@@ -183,22 +183,116 @@ const insertCourse = `
   INSERT INTO planner_courses
     (school, school_id, class_group_id, name, sessions_per_week, duration_minutes,
      max_per_day, assigned_teacher_id, candidate_teacher_ids, required_room_id, school_year_id,
-     max_repeat_days)
-  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12)
+     max_repeat_days, class_group_ids, parallel_group)
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13::uuid[], $14)
   RETURNING *
 `;
 
+// $11 is the owning class, $12 every class the course is for (the owner
+// first), $13 its split group.
 const updateCourse = `
   UPDATE planner_courses
   SET name = $1, sessions_per_week = $2, duration_minutes = $3, max_per_day = $4,
       assigned_teacher_id = $5, candidate_teacher_ids = $6::jsonb,
-      required_room_id = $7, max_repeat_days = $8, updated_at = NOW()
+      required_room_id = $7, max_repeat_days = $8,
+      class_group_id = $11, class_group_ids = $12::uuid[], parallel_group = $13,
+      updated_at = NOW()
   WHERE course_id = $9 AND school = $10
   RETURNING *
 `;
 
 const deleteCourse = `
   DELETE FROM planner_courses WHERE course_id = $1 AND school = $2 RETURNING *
+`;
+
+// Which of these classes are in the school year ($2; NULL matches a course
+// saved before school years).
+const selectClassGroupIdsInYear = `
+  SELECT class_group_id FROM planner_class_groups
+  WHERE school = $1 AND school_year_id IS NOT DISTINCT FROM $2 AND class_group_id = ANY($3::uuid[])
+`;
+
+// The other courses in a split group, the name's case and spaces ignored,
+// oldest first, with their class's name. $4 leaves out the course being edited.
+const selectSplitGroupMembers = `
+  SELECT c.course_id, c.name, c.sessions_per_week, c.duration_minutes, c.parallel_group,
+         g.name AS class_group_name
+  FROM planner_courses c
+  LEFT JOIN planner_class_groups g ON g.class_group_id = c.class_group_id
+  WHERE c.school = $1 AND c.school_year_id IS NOT DISTINCT FROM $2
+    AND c.parallel_group IS NOT NULL
+    AND lower(btrim(c.parallel_group)) = lower(btrim($3))
+    AND ($4::uuid IS NULL OR c.course_id <> $4)
+  ORDER BY c.created_at, c.course_id
+`;
+
+// A deleted class comes off every other course it was combined into.
+const removeClassGroupFromCourses = `
+  UPDATE planner_courses
+  SET class_group_ids = array_remove(class_group_ids, $2::uuid), updated_at = NOW()
+  WHERE school = $1 AND $2::uuid = ANY(class_group_ids)
+`;
+
+const selectCourseIdsOfClassGroup = `
+  SELECT course_id FROM planner_courses WHERE class_group_id = $1 AND school = $2
+`;
+
+// ─── Must and Prefer rules (planner_rules) ───────────────────────────────
+
+const selectPlannerRules = `
+  SELECT * FROM planner_rules
+  WHERE school = $1 AND ($2::uuid IS NULL OR school_year_id = $2)
+  ORDER BY created_at, rule_id
+`;
+
+const selectPlannerRuleById = `
+  SELECT * FROM planner_rules WHERE rule_id = $1 AND school = $2 AND school_year_id = $3
+`;
+
+const insertPlannerRule = `
+  INSERT INTO planner_rules
+    (school, school_id, school_year_id, kind, strength, weight, target, params, source, text)
+  VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, NULL, $9)
+  RETURNING *
+`;
+
+// An edit keeps the rule's source: where it came from doesn't change.
+const updatePlannerRule = `
+  UPDATE planner_rules
+  SET kind = $1, strength = $2, weight = $3, target = $4::jsonb, params = $5::jsonb,
+      text = $6, updated_at = NOW()
+  WHERE rule_id = $7 AND school = $8 AND school_year_id = $9
+  RETURNING *
+`;
+
+const deletePlannerRule = `
+  DELETE FROM planner_rules WHERE rule_id = $1 AND school = $2 AND school_year_id = $3 RETURNING *
+`;
+
+// The rules that name any of these ids, locked for the delete that takes them
+// off: $2 teachers, $3 classes, $4 courses (also an order rule's first
+// lessons), $5 rooms.
+const selectPlannerRulesNaming = `
+  SELECT * FROM planner_rules
+  WHERE school = $1
+    AND (target->'teacherIds' ?| $2::text[]
+      OR target->'classGroupIds' ?| $3::text[]
+      OR target->'courseIds' ?| $4::text[]
+      OR params->'beforeActivityIds' ?| $4::text[]
+      OR target->'roomIds' ?| $5::text[])
+  FOR UPDATE
+`;
+
+// After a delete: the ids come off. The stored words named what went, so the
+// sentence is worded afresh.
+const updatePlannerRuleTargets = `
+  UPDATE planner_rules
+  SET target = $2::jsonb, params = $3::jsonb, text = NULL, updated_at = NOW()
+  WHERE rule_id = $1
+`;
+
+const deletePlannerRulesById = `
+  DELETE FROM planner_rules WHERE rule_id = ANY($1::uuid[])
 `;
 
 // ─── Day templates ───────────────────────────────────────────────────────
@@ -498,6 +592,18 @@ module.exports = {
   insertCourse,
   updateCourse,
   deleteCourse,
+  selectClassGroupIdsInYear,
+  selectSplitGroupMembers,
+  removeClassGroupFromCourses,
+  selectCourseIdsOfClassGroup,
+  selectPlannerRules,
+  selectPlannerRuleById,
+  insertPlannerRule,
+  updatePlannerRule,
+  deletePlannerRule,
+  selectPlannerRulesNaming,
+  updatePlannerRuleTargets,
+  deletePlannerRulesById,
   selectDayTemplatesBySchool,
   deleteDayTemplatesBySchool,
   insertDayTemplate,

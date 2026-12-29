@@ -307,3 +307,53 @@ describe('validateSetup: days, lists and activities', () => {
     }
   });
 });
+
+describe('validateRule: one rule, against the ids it may name', () => {
+  const { validateRule } = require('../../../../services/timetable/setupSchema');
+  const known = () => ({
+    template: 'school',
+    ids: {
+      activities: new Set(['math', 'pe']),
+      people: new Set(['t1']),
+      groups: new Set(['g4']),
+      places: new Set(['gym']),
+    },
+    dayIds: new Set(['mon']),
+    breakIds: new Set(['lunch']),
+  });
+
+  it('says what validateSetup says about the same rule in a setup', () => {
+    const cases = [
+      rule(),
+      rule({ kind: 'nope' }),
+      rule({ target: { activityIds: ['zzz'] } }),
+      rule({ kind: 'availability', target: { activityIds: ['math'] }, params: { mode: 'never', windows: [{ dayId: 'mon', startMin: 510, endMin: 600 }] } }),
+      rule({ kind: 'window', params: { mode: 'only', windows: [{ dayId: 'sun', startMin: 510, endMin: 600 }] } }),
+      rule({ kind: 'avoid_after', params: { breakId: 'nap' } }),
+      rule({ kind: 'order', params: { beforeActivityIds: ['math'] } }),
+    ];
+    const setup = mapleSetup();
+    for (const r of cases) {
+      const inSetup = withRule(r).errors.filter((e) => e.path.startsWith('/rules/0'));
+      const alone = validateRule(r, {
+        template: setup.template,
+        ids: {
+          activities: new Set(setup.activities.map((a) => a.id)),
+          people: new Set(setup.people.map((p) => p.id)),
+          groups: new Set(setup.groups.map((g) => g.id)),
+          places: new Set(setup.places.map((p) => p.id)),
+        },
+        dayIds: new Set(setup.days.map((d) => d.id)),
+        breakIds: new Set(setup.days.flatMap((d) => d.breaks.map((b) => b.id))),
+      });
+      expect(alone).toEqual(inSetup);
+    }
+  });
+
+  it('is empty for a good rule and names the problem for a bad one', () => {
+    expect(validateRule(rule(), known())).toEqual([]);
+    expect(validateRule(rule({ target: { peopleIds: ['t2'] } }), known())).toEqual([
+      { path: '/rules/0/target/peopleIds/0', message: 'The rule "Math at most once a day" names a teacher that isn\'t in your list.' },
+    ]);
+  });
+});

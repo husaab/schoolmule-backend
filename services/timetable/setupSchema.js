@@ -278,143 +278,8 @@ function validateSetup(setup) {
 
   // ── Rules.
   const ruleIds = new Set();
-  setup.rules.forEach((rule, i) => validateRule(rule, i));
-
-  function validateRule(rule, i) {
-    const p = `/rules/${i}`;
-    if (!isObj(rule)) {
-      add(p, 'Each rule needs a kind, a target and a source.');
-      return;
-    }
-    unknownKeys(rule, KEYS.rule, p);
-    if (!isId(rule.id)) add(`${p}/id`, 'Each rule needs an id.');
-    else if (ruleIds.has(rule.id)) add(`${p}/id`, `Two rules share the id "${rule.id}".`);
-    else ruleIds.add(rule.id);
-    const name = isName(rule.text) ? `The rule "${rule.text.trim()}"` : 'A rule';
-    if (rule.strength !== 'must' && rule.strength !== 'prefer') add(`${p}/strength`, `${name} must be Must or Prefer.`);
-    if (!isUnset(rule.weight) && !isInt(rule.weight, 1)) add(`${p}/weight`, `${name} needs a weight of 1 or more.`);
-    if (!sourceOk(rule.source)) add(`${p}/source`, `${name} needs the sentence it came from, or why it was assumed.`);
-    if (!isUnset(rule.text) && typeof rule.text !== 'string') add(`${p}/text`, `${name} needs its sentence in words.`);
-    if (!RULE_KINDS.includes(rule.kind)) {
-      add(`${p}/kind`, `${name} is of a kind we don't know.`);
-      return;
-    }
-
-    // Target: lists of known ids, and the lists the kind allows.
-    const used = {};
-    if (!isObj(rule.target)) {
-      add(`${p}/target`, `${name} needs a target.`);
-    } else {
-      for (const key of Object.keys(rule.target)) {
-        if (!TARGET_KEYS.includes(key)) add(`${p}/target/${pointerKey(key)}`, `${name} has a target we don't know.`);
-      }
-      for (const key of TARGET_KEYS) {
-        const list = rule.target[key];
-        if (isUnset(list)) continue;
-        const kind = LIST_OF_TARGET[key];
-        if (!Array.isArray(list)) {
-          add(`${p}/target/${key}`, `${name} lists its ${w.many[kind]} in a way we can't read.`);
-          continue;
-        }
-        list.forEach((id, k) => {
-          if (!ids[kind].has(id)) add(`${p}/target/${key}/${k}`, `${name} names a ${w.one[kind]} that isn't in your list.`);
-        });
-        used[key] = list.length > 0;
-      }
-    }
-    if (ENTITY_KINDS.has(rule.kind) && used.activityIds) {
-      add(
-        `${p}/target/activityIds`,
-        `${name} is about ${w.many.people}, ${w.many.groups} or ${w.many.places}, so it can't name ${w.many.activities}.`
-      );
-    }
-    if (rule.kind === 'load' && used.placeIds) {
-      add(`${p}/target/placeIds`, `${name} is about ${w.many.people} or ${w.many.groups}, so it can't name ${w.many.places}.`);
-    }
-    if ((rule.kind === 'same_time' || rule.kind === 'order') && !used.activityIds) {
-      add(`${p}/target/activityIds`, `${name} needs at least one ${w.one.activities}.`);
-    }
-
-    // Params, per kind.
-    if (!isUnset(rule.params) && !isObj(rule.params)) {
-      add(`${p}/params`, `${name} has settings we can't read.`);
-      return;
-    }
-    const params = rule.params || {};
-    const pp = `${p}/params`;
-    for (const key of Object.keys(params)) {
-      if (!PARAM_KEYS[rule.kind].includes(key)) add(`${pp}/${pointerKey(key)}`, `${name} has a setting we don't know: ${key}.`);
-    }
-    const count = (key, min, max = Infinity) => {
-      if (isUnset(params[key])) return false;
-      if (!isInt(params[key], min, max)) {
-        const range = max === Infinity ? `, ${min} or more` : ` from ${min} to ${max}`;
-        add(`${pp}/${key}`, `${name}: ${PARAM_WORDS[key]} must be a whole number${range}.`);
-      }
-      return true;
-    };
-    switch (rule.kind) {
-      case 'window':
-      case 'availability': {
-        if (params.mode !== 'only' && params.mode !== 'never') add(`${pp}/mode`, `${name} must say only or never.`);
-        if (!Array.isArray(params.windows) || params.windows.length === 0) {
-          add(`${pp}/windows`, `${name} needs at least one time.`);
-          break;
-        }
-        params.windows.forEach((win, j) => {
-          const wp = `${pp}/windows/${j}`;
-          if (!isObj(win) || Object.keys(win).some((k) => !KEYS.window.includes(k))) {
-            add(wp, `${name} has a time we can't read.`);
-            return;
-          }
-          if (!timeOk(win)) add(wp, `${name} has a time that must end after it starts, within the day.`);
-          if (!isUnset(win.dayId) && !dayIds.has(win.dayId)) add(`${wp}/dayId`, `${name} names a ${w.one.days} that isn't in your list.`);
-        });
-        break;
-      }
-      case 'spread': {
-        const perDay = count('maxPerDay', 1);
-        const repeats = count('maxDaysWithRepeats', 0);
-        if (!isUnset(params.notConsecutiveDays) && typeof params.notConsecutiveDays !== 'boolean') {
-          add(`${pp}/notConsecutiveDays`, `${name}: "not on days in a row" must be yes or no.`);
-        }
-        if (!perDay && !repeats && params.notConsecutiveDays !== true) add(pp, `${name} needs a limit.`);
-        break;
-      }
-      case 'consecutive': {
-        if (!isInt(params.maxInRow, 1)) add(`${pp}/maxInRow`, `${name} needs how many in a row, 1 or more.`);
-        count('breakMinutes', 1);
-        break;
-      }
-      case 'load': {
-        const set = [count('maxPerDay', 1), count('maxPerWeek', 1), count('maxDaysPerWeek', 1, 7), count('maxSparesPerDay', 0)];
-        if (!set.some(Boolean)) add(pp, `${name} needs a limit.`);
-        if (!isUnset(params.maxSparesPerDay) && !used.peopleIds && (used.groupIds || used.placeIds)) {
-          add(`${pp}/maxSparesPerDay`, `${name}: spares are for ${w.many.people}, so it needs to name ${w.many.people}.`);
-        }
-        break;
-      }
-      case 'order': {
-        const before = params.beforeActivityIds;
-        if (!Array.isArray(before) || before.length === 0) {
-          add(`${pp}/beforeActivityIds`, `${name} needs the ${w.one.activities} that comes first.`);
-          break;
-        }
-        const targets = isObj(rule.target) && Array.isArray(rule.target.activityIds) ? rule.target.activityIds : [];
-        before.forEach((id, k) => {
-          if (!ids.activities.has(id)) add(`${pp}/beforeActivityIds/${k}`, `${name} names a ${w.one.activities} that isn't in your list.`);
-          else if (targets.includes(id)) add(`${pp}/beforeActivityIds/${k}`, `${name} can't put a ${w.one.activities} before itself.`);
-        });
-        break;
-      }
-      case 'avoid_after': {
-        if (!breakIds.has(params.breakId)) add(`${pp}/breakId`, `${name} names a break that isn't in your week.`);
-        break;
-      }
-      default:
-        break;
-    }
-  }
+  const ruleContext = { add, w, ids, dayIds, breakIds, ruleIds, unknownKeys };
+  setup.rules.forEach((rule, i) => checkRule(rule, i, ruleContext));
 
   // ── The round robin.
   const pr = setup.pairings;
@@ -437,6 +302,177 @@ function validateSetup(setup) {
   return done();
 }
 
+// One rule's checks, shared by validateSetup and validateRule: `ctx` holds
+// where problems go (add), the template's words and the ids the rule may name.
+function checkRule(rule, i, ctx) {
+  const { add, w, ids, dayIds, breakIds, ruleIds, unknownKeys } = ctx;
+  const p = `/rules/${i}`;
+  if (!isObj(rule)) {
+    add(p, 'Each rule needs a kind, a target and a source.');
+    return;
+  }
+  unknownKeys(rule, KEYS.rule, p);
+  if (!isId(rule.id)) add(`${p}/id`, 'Each rule needs an id.');
+  else if (ruleIds.has(rule.id)) add(`${p}/id`, `Two rules share the id "${rule.id}".`);
+  else ruleIds.add(rule.id);
+  const name = isName(rule.text) ? `The rule "${rule.text.trim()}"` : 'A rule';
+  if (rule.strength !== 'must' && rule.strength !== 'prefer') add(`${p}/strength`, `${name} must be Must or Prefer.`);
+  if (!isUnset(rule.weight) && !isInt(rule.weight, 1)) add(`${p}/weight`, `${name} needs a weight of 1 or more.`);
+  if (!sourceOk(rule.source)) add(`${p}/source`, `${name} needs the sentence it came from, or why it was assumed.`);
+  if (!isUnset(rule.text) && typeof rule.text !== 'string') add(`${p}/text`, `${name} needs its sentence in words.`);
+  if (!RULE_KINDS.includes(rule.kind)) {
+    add(`${p}/kind`, `${name} is of a kind we don't know.`);
+    return;
+  }
+
+  // Target: lists of known ids, and the lists the kind allows.
+  const used = {};
+  if (!isObj(rule.target)) {
+    add(`${p}/target`, `${name} needs a target.`);
+  } else {
+    for (const key of Object.keys(rule.target)) {
+      if (!TARGET_KEYS.includes(key)) add(`${p}/target/${pointerKey(key)}`, `${name} has a target we don't know.`);
+    }
+    for (const key of TARGET_KEYS) {
+      const list = rule.target[key];
+      if (isUnset(list)) continue;
+      const kind = LIST_OF_TARGET[key];
+      if (!Array.isArray(list)) {
+        add(`${p}/target/${key}`, `${name} lists its ${w.many[kind]} in a way we can't read.`);
+        continue;
+      }
+      list.forEach((id, k) => {
+        if (!ids[kind].has(id)) add(`${p}/target/${key}/${k}`, `${name} names a ${w.one[kind]} that isn't in your list.`);
+      });
+      used[key] = list.length > 0;
+    }
+  }
+  if (ENTITY_KINDS.has(rule.kind) && used.activityIds) {
+    add(
+      `${p}/target/activityIds`,
+      `${name} is about ${w.many.people}, ${w.many.groups} or ${w.many.places}, so it can't name ${w.many.activities}.`
+    );
+  }
+  if (rule.kind === 'load' && used.placeIds) {
+    add(`${p}/target/placeIds`, `${name} is about ${w.many.people} or ${w.many.groups}, so it can't name ${w.many.places}.`);
+  }
+  if ((rule.kind === 'same_time' || rule.kind === 'order') && !used.activityIds) {
+    add(`${p}/target/activityIds`, `${name} needs at least one ${w.one.activities}.`);
+  }
+
+  // Params, per kind.
+  if (!isUnset(rule.params) && !isObj(rule.params)) {
+    add(`${p}/params`, `${name} has settings we can't read.`);
+    return;
+  }
+  const params = rule.params || {};
+  const pp = `${p}/params`;
+  for (const key of Object.keys(params)) {
+    if (!PARAM_KEYS[rule.kind].includes(key)) add(`${pp}/${pointerKey(key)}`, `${name} has a setting we don't know: ${key}.`);
+  }
+  const count = (key, min, max = Infinity) => {
+    if (isUnset(params[key])) return false;
+    if (!isInt(params[key], min, max)) {
+      const range = max === Infinity ? `, ${min} or more` : ` from ${min} to ${max}`;
+      add(`${pp}/${key}`, `${name}: ${PARAM_WORDS[key]} must be a whole number${range}.`);
+    }
+    return true;
+  };
+  switch (rule.kind) {
+    case 'window':
+    case 'availability': {
+      if (params.mode !== 'only' && params.mode !== 'never') add(`${pp}/mode`, `${name} must say only or never.`);
+      if (!Array.isArray(params.windows) || params.windows.length === 0) {
+        add(`${pp}/windows`, `${name} needs at least one time.`);
+        break;
+      }
+      params.windows.forEach((win, j) => {
+        const wp = `${pp}/windows/${j}`;
+        if (!isObj(win) || Object.keys(win).some((k) => !KEYS.window.includes(k))) {
+          add(wp, `${name} has a time we can't read.`);
+          return;
+        }
+        if (!timeOk(win)) add(wp, `${name} has a time that must end after it starts, within the day.`);
+        if (!isUnset(win.dayId) && !dayIds.has(win.dayId)) add(`${wp}/dayId`, `${name} names a ${w.one.days} that isn't in your list.`);
+      });
+      break;
+    }
+    case 'spread': {
+      const perDay = count('maxPerDay', 1);
+      const repeats = count('maxDaysWithRepeats', 0);
+      if (!isUnset(params.notConsecutiveDays) && typeof params.notConsecutiveDays !== 'boolean') {
+        add(`${pp}/notConsecutiveDays`, `${name}: "not on days in a row" must be yes or no.`);
+      }
+      if (!perDay && !repeats && params.notConsecutiveDays !== true) add(pp, `${name} needs a limit.`);
+      break;
+    }
+    case 'consecutive': {
+      if (!isInt(params.maxInRow, 1)) add(`${pp}/maxInRow`, `${name} needs how many in a row, 1 or more.`);
+      count('breakMinutes', 1);
+      break;
+    }
+    case 'load': {
+      const set = [count('maxPerDay', 1), count('maxPerWeek', 1), count('maxDaysPerWeek', 1, 7), count('maxSparesPerDay', 0)];
+      if (!set.some(Boolean)) add(pp, `${name} needs a limit.`);
+      if (!isUnset(params.maxSparesPerDay) && !used.peopleIds && (used.groupIds || used.placeIds)) {
+        add(`${pp}/maxSparesPerDay`, `${name}: spares are for ${w.many.people}, so it needs to name ${w.many.people}.`);
+      }
+      break;
+    }
+    case 'order': {
+      const before = params.beforeActivityIds;
+      if (!Array.isArray(before) || before.length === 0) {
+        add(`${pp}/beforeActivityIds`, `${name} needs the ${w.one.activities} that comes first.`);
+        break;
+      }
+      const targets = isObj(rule.target) && Array.isArray(rule.target.activityIds) ? rule.target.activityIds : [];
+      before.forEach((id, k) => {
+        if (!ids.activities.has(id)) add(`${pp}/beforeActivityIds/${k}`, `${name} names a ${w.one.activities} that isn't in your list.`);
+        else if (targets.includes(id)) add(`${pp}/beforeActivityIds/${k}`, `${name} can't put a ${w.one.activities} before itself.`);
+      });
+      break;
+    }
+    case 'avoid_after': {
+      if (!breakIds.has(params.breakId)) add(`${pp}/breakId`, `${name} names a break that isn't in your week.`);
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+/**
+ * One rule on its own, checked the way validateSetup checks it inside a setup.
+ * `known` = { template, ids: { activities, people, groups, places }, dayIds, breakIds },
+ * each list a Set of ids. Returns [{ path, message }], empty when the rule is fine;
+ * paths read as if the rule were the setup's first.
+ */
+function validateRule(rule, known = {}) {
+  const errors = [];
+  const add = (path, message) => {
+    if (errors.length < MAX_ERRORS) errors.push({ path, message });
+  };
+  const unknownKeys = (obj, allowed, path) => {
+    for (const k of Object.keys(obj)) {
+      if (!allowed.includes(k)) add(`${path}/${pointerKey(k)}`, `"${k}" isn't part of a timetable setup.`);
+    }
+  };
+  const given = known.ids || {};
+  const ids = {};
+  for (const key of ['activities', 'people', 'groups', 'places']) ids[key] = given[key] instanceof Set ? given[key] : new Set(given[key] || []);
+  const asSet = (v) => (v instanceof Set ? v : new Set(v || []));
+  checkRule(rule, 0, {
+    add,
+    w: wordsFor(known.template),
+    ids,
+    dayIds: asSet(known.dayIds),
+    breakIds: asSet(known.breakIds),
+    ruleIds: new Set(),
+    unknownKeys,
+  });
+  return errors;
+}
+
 const ITEM_KIND = { groups: 'group', people: 'person', places: 'place', activities: 'activity' };
 
 function listWord(w, key) {
@@ -452,4 +488,4 @@ function sourceOk(s) {
   return typeof s.quote === 'string';
 }
 
-module.exports = { validateSetup, RULE_KINDS, TARGET_KEYS, KEYS, PARAM_KEYS, pairingGames };
+module.exports = { validateSetup, validateRule, RULE_KINDS, TARGET_KEYS, KEYS, PARAM_KEYS, pairingGames };
