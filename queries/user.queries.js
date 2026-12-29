@@ -17,7 +17,7 @@ const userQueries = {
       SELECT user_id, email, username, password, first_name, last_name,
             school, role, email_token, is_verified, is_verified_school, is_archived,
             avatar, photo_path, created_at, last_modified_at,
-            google_sub, apple_sub, password_set_at
+            google_sub, apple_sub, password_set_at, last_login_at
       FROM users
       WHERE LOWER(email) = LOWER($1)
     `,

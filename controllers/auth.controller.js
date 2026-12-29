@@ -273,7 +273,13 @@ const unusablePasswordHash = () => bcrypt.hash(crypto.randomBytes(32).toString('
 // its old one, so the wording never says there is no password. null = the
 // plain answer.
 const passwordNotSetMessage = (user) => {
-  if (user.password === '!') {
+  // The founder of a school that made itself has '!' too, but no invite: they
+  // got in with Google (below) or an emailed code. No invited admin has signed
+  // in with '!': taking the invite up replaces it.
+  if (user.password === '!' && user.role === 'ADMIN' && user.last_login_at && !user.google_sub) {
+    return "You haven't chosen a password yet. Tap Forgot password and we'll email you a link to choose one.";
+  }
+  if (user.password === '!' && !user.google_sub) {
     return "You haven't set a password yet. Use the link in your invite email, or tap Forgot password to get a new one.";
   }
   if (user.password_set_at != null) return null;
