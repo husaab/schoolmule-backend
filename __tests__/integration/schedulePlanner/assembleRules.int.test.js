@@ -203,6 +203,24 @@ describe('Integration: generate with rules, combined and split lessons', () => {
     }
     expect(new Set(options.map((o) => o.title)).size).toBe(options.length);
   });
+
+  it('treats a split group with one course as a plain course, so the old scheduler still builds it', async () => {
+    delete process.env.SOLVER_URL;
+    const s = await school({ combined: false, split: false });
+    // Band alone at "the same time" as nothing: nothing is really split.
+    await post(`/class-groups/${s.g2}/courses`, {
+      name: 'Band', sessionsPerWeek: 1, durationMinutes: 40, assignedTeacherId: s.t3, parallelGroup: 'Options',
+    });
+    const res = await asAdmin('post', `${BASE}/generate`).send({ numCandidates: 1, seed: 7, timeBudgetMs: 2000 });
+    expect(res.status).toBe(200);
+    expect(res.body.data.candidates[0].title).toEqual(expect.any(String));
+
+    process.env.SOLVER_URL = 'http://solver.internal:8000';
+    fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: async () => ({ ok: false, phase: 'search', diagnostics: [], partial: null, meta: null }) });
+    await asAdmin('post', `${BASE}/generate`).send({ numCandidates: 1 });
+    const sent = JSON.parse(fetchSpy.mock.calls[0][1].body);
+    expect(sent.courses.find((c) => c.name === 'Band')).not.toHaveProperty('parallelGroup');
+  });
 });
 
 describe('Integration: the in-app swap check with combined lessons', () => {
@@ -228,14 +246,9 @@ describe('Integration: the in-app swap check with combined lessons', () => {
 });
 
 describe('Integration: a combined lesson in the downloads', () => {
-  it("puts a combined lesson saved without its classes on every class's page", async () => {
+  const docx = async (scheduleId, classGroupId) => {
     const JSZip = require('jszip');
-    const s = await school();
-    const saved = await post('/schedules', {
-      name: 'Combined Test Schedule',
-      sessions: week(s).map(({ classGroupIds, ...rest }) => rest), // eslint-disable-line no-unused-vars
-    });
-    const res = await asAdmin('get', `${BASE}/schedules/${saved.scheduleId}/pdf?format=docx&classGroupId=${s.g2}`)
+    const res = await asAdmin('get', `${BASE}/schedules/${scheduleId}/pdf?format=docx&classGroupId=${classGroupId}`)
       .buffer(true)
       .parse((r, cb) => {
         const chunks = [];
@@ -243,10 +256,31 @@ describe('Integration: a combined lesson in the downloads', () => {
         r.on('end', () => cb(null, Buffer.concat(chunks)));
       });
     expect(res.status).toBe(200);
-    const xml = await (await JSZip.loadAsync(res.body)).file('word/document.xml').async('string');
+    return (await JSZip.loadAsync(res.body)).file('word/document.xml').async('string');
+  };
+
+  it("puts a combined lesson on every one of its classes' pages", async () => {
+    const s = await school();
+    const saved = await post('/schedules', { name: 'Combined Test Schedule', sessions: week(s) });
+    const xml = await docx(saved.scheduleId, s.g2);
     expect(xml).toContain('Grade 2');
     expect(xml).toContain('Band');
     expect(xml).toContain('Gym');
     expect(xml).not.toContain('Math');
+  });
+
+  it('keeps a lesson saved without its classes on its own class, even after the course is combined', async () => {
+    // Saved before Gym was also for Grade 2: the schedule never put it there.
+    const s = await school();
+    const saved = await post('/schedules', {
+      name: 'Older Schedule',
+      sessions: week(s).map(({ classGroupIds, ...rest }) => rest), // eslint-disable-line no-unused-vars
+    });
+    const grade2 = await docx(saved.scheduleId, s.g2);
+    expect(grade2).toContain('Band');
+    expect(grade2).not.toContain('Gym');
+    const grade1 = await docx(saved.scheduleId, s.g1);
+    expect(grade1).toContain('Gym');
+    expect(grade1).toContain('Math');
   });
 });

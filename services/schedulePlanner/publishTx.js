@@ -11,6 +11,20 @@
 const q = require('../../queries/schedulePlanner.queries');
 const { liveBellTimes, applyBellTimes } = require('./bellTimes');
 
+/**
+ * A combined lesson's classes as the schedule saved them (its classGroupIds,
+ * the session's own class first), those still in the planner, with their
+ * names: { ids, names } for two or more, else null (a lesson for one class).
+ * Only what the schedule says counts: a course combined after it was saved
+ * doesn't move the lesson onto more classes.
+ */
+function combinedClasses(session, groupById) {
+  const listed = Array.isArray(session.classGroupIds) ? session.classGroupIds : [];
+  const ids = [...new Set([session.classGroupId, ...listed])].filter((id) => groupById.has(id));
+  if (ids.length < 2) return null;
+  return { ids, names: ids.map((id) => groupById.get(id).name) };
+}
+
 class PublishError extends Error {
   constructor(status, message) {
     super(message);
@@ -67,6 +81,9 @@ async function publishScheduleTx(client, { scheduleId, school }) {
       const teacher = teacherById.get(s.teacherId);
       const group = groupById.get(s.classGroupId);
       const room = s.roomId ? roomById.get(s.roomId) : null;
+      // One row per lesson, so a combined lesson counts once for its
+      // teacher; the class views list it under each class (SESSION_PER_CLASS).
+      const combined = combinedClasses(s, groupById);
       await client.query(q.insertScheduleSession, [
         scheduleId,
         school,
@@ -82,6 +99,8 @@ async function publishScheduleTx(client, { scheduleId, school }) {
         s.startMin,
         s.endMin,
         yearId,
+        combined ? combined.ids : null,
+        combined ? combined.names : null,
       ]);
     }
     // Breaks are snapshotted too: teachers read them from here, not from the
@@ -108,4 +127,4 @@ async function publishScheduleTx(client, { scheduleId, school }) {
   }
 }
 
-module.exports = { publishScheduleTx, PublishError };
+module.exports = { publishScheduleTx, PublishError, combinedClasses };

@@ -101,6 +101,9 @@ describe('Integration: planner rules, create, list, edit and delete', () => {
     expect(listed[0].ruleId).toBe(made.body.data.ruleId);
     expect(listed.map((r) => r.kind)).toEqual(['availability', 'window', 'spread', 'consecutive', 'load', 'same_time', 'order', 'window']);
     expect(listed[1].weight).toBe(25);
+    const heaviest = await create({ ...notAvailableWednesday([s.t2]), strength: 'prefer', weight: 100 });
+    expect(heaviest.status).toBe(201);
+    expect(heaviest.body.data.weight).toBe(100);
     // A Must never carries a weight, and a rule made in the app has no source.
     expect(listed[2]).toMatchObject({ weight: null, source: null, text: null });
   });
@@ -197,6 +200,9 @@ describe('Integration: planner rules that are refused, with a plain 400', () => 
     await refused({ ...notAvailableWednesday([s.t1]), kind: 'sometimes' }, 'A rule is of a kind we don\'t know.');
     await refused({ ...notAvailableWednesday([s.t1]), strength: 'maybe' }, 'A rule must be Must or Prefer.');
     await refused({ ...notAvailableWednesday([s.t1]), strength: 'prefer', weight: 0 }, 'A rule needs a weight of 1 or more.');
+    // The database keeps a weight in a small number: past the most a weight can be is a plain 400, not a 500.
+    await refused({ ...notAvailableWednesday([s.t1]), strength: 'prefer', weight: 40000 }, 'A rule can have a weight of at most 100.');
+    await refused({ ...notAvailableWednesday([s.t1]), strength: 'prefer', weight: 101 }, 'A rule can have a weight of at most 100.');
     await refused({ ...notAvailableWednesday([s.t1]), params: { mode: 'never', windows: [] } }, 'A rule needs at least one time.');
     await refused(
       { ...notAvailableWednesday([s.t1]), params: { mode: 'never', windows: [{ day: 3, startMin: 600, endMin: 510 }] } },
@@ -406,6 +412,7 @@ describe('Integration: schedule_planner_v9_rules_migration.sql', () => {
     const { rows: columns } = await pool.query(
       `SELECT table_name, column_name, data_type FROM information_schema.columns
        WHERE (table_name = 'planner_courses' AND column_name IN ('class_group_ids', 'parallel_group'))
+          OR (table_name = 'planner_schedule_sessions' AND column_name IN ('class_group_ids', 'class_group_names'))
           OR table_name = 'planner_rules'
        ORDER BY table_name, column_name`
     );
@@ -425,8 +432,10 @@ describe('Integration: schedule_planner_v9_rules_migration.sql', () => {
       'planner_rules.text',
       'planner_rules.updated_at',
       'planner_rules.weight',
+      'planner_schedule_sessions.class_group_ids',
+      'planner_schedule_sessions.class_group_names',
     ]);
-    expect(columns.find((c) => c.column_name === 'class_group_ids').data_type).toBe('ARRAY');
+    expect(columns.filter((c) => c.column_name.startsWith('class_group_')).every((c) => c.data_type === 'ARRAY')).toBe(true);
     const { rows: indexes } = await pool.query(`SELECT indexdef FROM pg_indexes WHERE tablename = 'planner_rules'`);
     expect(indexes.some((i) => /\(school, school_year_id\)/.test(i.indexdef))).toBe(true);
     const { rows: rls } = await pool.query(`SELECT relrowsecurity FROM pg_class WHERE relname = 'planner_rules'`);

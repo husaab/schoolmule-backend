@@ -66,6 +66,15 @@ describe('readRule and ruleProblem', () => {
       .toEqual([{ day: 2, startMin: 510, endMin: 600 }]);
   });
 
+  it('refuses a weight past 100, the most the planner keeps', () => {
+    expect(problem(availability({ strength: 'prefer', weight: 100 }))).toBeNull();
+    expect(problem(availability({ strength: 'prefer', weight: 101 }))).toBe('A rule can have a weight of at most 100.');
+    expect(problem(availability({ strength: 'prefer', weight: 1e9, text: 'No Wednesdays' })))
+      .toBe('The rule "No Wednesdays" can have a weight of at most 100.');
+    // A Must keeps no weight, so a big one there is simply dropped.
+    expect(readRule(availability({ weight: 1e9 })).rule.weight).toBeNull();
+  });
+
   it('keeps a weight only on a Prefer, drops empty and repeated ids, and empty words', () => {
     expect(readRule(availability({ weight: 30 })).rule.weight).toBeNull();
     expect(readRule(availability({ strength: 'prefer' })).rule.weight).toBeNull();
@@ -179,6 +188,30 @@ describe('compileRules: the rules generate sends the solver', () => {
     ]);
     expect(out.map((r) => r.ruleId)).toEqual(['r1']);
     expect(out[0].target).toEqual({ teacherIds: ['t1'] });
+  });
+
+  it('says in the log which rule it leaves out, and why, rather than dropping it quietly', () => {
+    const logger = require('../../../../logger');
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      const out = compile([
+        stored({ rule_id: 'r1', kind: 'avoid_after', target: { courseIds: ['math'] }, params: { breakId: 'lunch' } }),
+        stored({ rule_id: 'r2', kind: 'same_time', target: { courseIds: ['gone'] } }),
+        stored({ rule_id: 'r3', kind: 'load', target: { teacherIds: ['t1'] }, params: { maxSparesPerDay: 1 } }),
+        stored({ rule_id: 'r4', kind: 'same_time', target: { courseIds: ['math'] } }),
+      ]);
+      expect(out.map((r) => r.ruleId)).toEqual(['r4']);
+      expect(warn).toHaveBeenCalledTimes(3);
+      expect(warn.mock.calls.map(([fields]) => [fields.ruleId, fields.kind])).toEqual([
+        ['r1', 'avoid_after'], ['r2', 'same_time'], ['r3', 'load'],
+      ]);
+      for (const [fields, message] of warn.mock.calls) {
+        expect(fields.reason).toEqual(expect.any(String));
+        expect(message).toEqual(expect.any(String));
+      }
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('passes only the params each kind takes', () => {

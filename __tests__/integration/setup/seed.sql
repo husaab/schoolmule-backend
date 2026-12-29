@@ -1118,6 +1118,9 @@ ALTER TABLE planner_courses ADD CONSTRAINT planner_courses_class_group_ids_owner
   CHECK (class_group_ids IS NULL OR class_group_ids[1] = class_group_id);
 ALTER TABLE planner_courses ADD CONSTRAINT planner_courses_parallel_group_not_blank
   CHECK (parallel_group IS NULL OR btrim(parallel_group) <> '');
+ALTER TABLE planner_schedule_sessions
+  ADD COLUMN IF NOT EXISTS class_group_ids UUID[],
+  ADD COLUMN IF NOT EXISTS class_group_names TEXT[];
 
 CREATE TABLE IF NOT EXISTS planner_rules (
   rule_id        UUID PRIMARY KEY DEFAULT gen_random_uuid(),

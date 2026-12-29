@@ -17,6 +17,7 @@
 
 const { validateRule } = require('../timetable/setupSchema');
 const { ruleCardText } = require('../timetable/ruleSentence');
+const logger = require('../../logger');
 
 /** What the planner offers. "Right after a break" is said with a time window instead. */
 const PLANNER_RULE_KINDS = ['window', 'availability', 'spread', 'consecutive', 'load', 'same_time', 'order'];
@@ -36,6 +37,8 @@ const SOLVER_PARAMS = {
 const ISO_DAY_IDS = ['1', '2', '3', '4', '5', '6', '7'];
 const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const DEFAULT_WEIGHT = 10;
+// The most a Prefer weighs (the web sets none; the column is a SMALLINT).
+const MAX_WEIGHT = 100;
 const MAX_TEXT = 1000;
 const MAX_IDS = 500;
 
@@ -98,6 +101,9 @@ function readRule(body) {
 
   const text = typeof body.text === 'string' && body.text.trim() ? body.text.trim() : null;
   const weight = body.strength === 'prefer' && !isUnset(body.weight) ? body.weight : null;
+  if (typeof weight === 'number' && weight > MAX_WEIGHT) {
+    return { rule: null, problem: `${nameOf(body.text)} can have a weight of at most ${MAX_WEIGHT}.` };
+  }
   return {
     rule: { kind: body.kind, strength: body.strength, weight, target, params: tidyParams, text },
     problem: null,
@@ -215,8 +221,21 @@ function solverParams(kind, params) {
  */
 function compileRules(rows, ctx) {
   const out = [];
+  // A rule left out is never silent: a Must that vanished would let a
+  // timetable break it. (avoid_after and spares come from a setup; Task 13
+  // translates them.)
+  const skip = (row, reason) => {
+    logger.warn({ ruleId: row.rule_id, kind: row.kind, strength: row.strength, reason }, 'A planner rule was left out of generate');
+  };
   for (const row of rows || []) {
-    if (!PLANNER_RULE_KINDS.includes(row.kind) || (row.strength !== 'must' && row.strength !== 'prefer')) continue;
+    if (!PLANNER_RULE_KINDS.includes(row.kind)) {
+      skip(row, 'kind the planner cannot send the scheduler');
+      continue;
+    }
+    if (row.strength !== 'must' && row.strength !== 'prefer') {
+      skip(row, 'strength is neither must nor prefer');
+      continue;
+    }
     let rule = { kind: row.kind, strength: row.strength, weight: row.weight, target: isObj(row.target) ? row.target : {}, params: isObj(row.params) ? row.params : {}, text: row.text };
 
     const removed = {};
@@ -228,7 +247,10 @@ function compileRules(rows, ctx) {
       removed.courseIds = [...removed.courseIds, ...rule.params.beforeActivityIds.filter((id) => !ctx.known.courseIds.has(id))];
     }
     const pruned = pruneRule(rule, removed);
-    if (pruned && pruned.remove) continue;
+    if (pruned && pruned.remove) {
+      skip(row, 'names a teacher, class, course or room no longer in the planner, and would cover more without it');
+      continue;
+    }
     if (pruned) rule = { ...rule, target: pruned.target, params: pruned.params, text: null };
 
     const text = ruleText(rule, ctx.names);
@@ -240,10 +262,16 @@ function compileRules(rows, ctx) {
       // An empty target is every lesson (lesson rules) or everyone (the others).
       if (!LESSON_KINDS.has(rule.kind) && ctx.teacherIds.length) target.teacherIds = [...ctx.teacherIds];
       if (ctx.classGroupIds.length) target.classGroupIds = [...ctx.classGroupIds];
-      if (Object.keys(target).length === 0) continue;
+      if (Object.keys(target).length === 0) {
+        skip(row, 'no teachers or classes to apply it to');
+        continue;
+      }
     }
     const params = solverParams(rule.kind, rule.params);
-    if (rule.kind === 'load' && Object.keys(params).length === 0) continue;
+    if (rule.kind === 'load' && Object.keys(params).length === 0) {
+      skip(row, 'a load rule with no limit the scheduler takes (spares are set on the teacher)');
+      continue;
+    }
 
     const compiled = { ruleId: row.rule_id, kind: rule.kind, strength: rule.strength };
     if (rule.strength === 'prefer') compiled.weight = Number.isInteger(rule.weight) && rule.weight >= 1 ? rule.weight : DEFAULT_WEIGHT;
@@ -327,5 +355,6 @@ module.exports = {
   PLANNER_RULE_KINDS,
   TARGET_FIELDS,
   DEFAULT_WEIGHT,
+  MAX_WEIGHT,
   SPARES_ON_TEACHER,
 };

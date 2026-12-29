@@ -481,12 +481,38 @@ const deleteSessionsForSchedule = `
   DELETE FROM planner_schedule_sessions WHERE schedule_id = $1
 `;
 
+// $15 / $16: a combined lesson's classes and their names (owner first), NULL otherwise.
 const insertScheduleSession = `
   INSERT INTO planner_schedule_sessions
     (schedule_id, school, school_id, class_group_id, class_group_name, course_name,
      planner_teacher_id, teacher_user_id, teacher_name, room_name,
-     day_of_week, start_min, end_min, school_year_id)
-  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+     day_of_week, start_min, end_min, school_year_id, class_group_ids, class_group_names)
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::uuid[], $16::text[])
+`;
+
+// The class views (the whole school's schedule, the share link) list a
+// combined lesson once per class: the row's class is each of its classes in
+// turn. The first keeps the lesson's own session_id, the others get
+// "<session_id>:<class_group_id>", so each card has its own id; lesson_id is
+// the lesson behind them. A lesson for one class is one row, as before.
+const SESSION_PER_CLASS_COLUMNS = `
+  CASE WHEN g.position = 1 THEN pss.session_id::text ELSE pss.session_id::text || ':' || g.class_group_id::text END AS session_id,
+  pss.session_id AS lesson_id,
+  pss.schedule_id, pss.school, pss.school_id,
+  g.class_group_id, g.class_group_name,
+  pss.class_group_ids, pss.class_group_names,
+  pss.course_name, pss.planner_teacher_id, pss.teacher_user_id, pss.teacher_name, pss.room_name,
+  pss.day_of_week, pss.start_min, pss.end_min, pss.school_year_id
+`;
+const SESSION_PER_CLASS = `
+  CROSS JOIN LATERAL (
+    SELECT pss.class_group_id, pss.class_group_name::text, 1::bigint
+    WHERE COALESCE(cardinality(pss.class_group_ids), 0) < 2
+    UNION ALL
+    SELECT u.id, COALESCE(u.name, pss.class_group_name), u.position
+    FROM unnest(pss.class_group_ids, pss.class_group_names) WITH ORDINALITY AS u(id, name, position)
+    WHERE cardinality(pss.class_group_ids) >= 2
+  ) AS g(class_group_id, class_group_name, position)
 `;
 
 const selectMySessions = `
@@ -498,7 +524,7 @@ const selectMySessions = `
   ORDER BY pss.day_of_week, pss.start_min
 `;
 
-// Every session of the published schedule — the admin's whole-school view.
+// Every session of the published schedule, one row per lesson (bells).
 const selectSchoolSessions = `
   SELECT pss.*
   FROM planner_schedule_sessions pss
@@ -508,6 +534,17 @@ const selectSchoolSessions = `
   ORDER BY pss.day_of_week, pss.start_min, pss.teacher_name
 `;
 
+// The whole school's schedule, a combined lesson once per class (see SESSION_PER_CLASS).
+const selectSchoolSessionsByClass = `
+  SELECT ${SESSION_PER_CLASS_COLUMNS}
+  FROM planner_schedule_sessions pss
+  JOIN planner_schedules ps ON ps.schedule_id = pss.schedule_id
+  ${SESSION_PER_CLASS}
+  WHERE ps.school = $1 AND ps.status = 'published'
+    AND ($2::uuid IS NULL OR pss.school_year_id = $2)
+  ORDER BY pss.day_of_week, pss.start_min, pss.teacher_name, g.position
+`;
+
 const selectPublicSchedule = `
   SELECT ps.schedule_id, ps.name AS schedule_name, ps.published_at, s.name AS school_name
   FROM planner_schedules ps
@@ -515,10 +552,13 @@ const selectPublicSchedule = `
   WHERE s.slug = $1 AND ps.share_token = $2 AND ps.status = 'published'
 `;
 
+// The share link: grouped by class, a combined lesson under each of its classes.
 const selectSessionsForSchedule = `
-  SELECT * FROM planner_schedule_sessions
-  WHERE schedule_id = $1
-  ORDER BY class_group_name, day_of_week, start_min
+  SELECT ${SESSION_PER_CLASS_COLUMNS}
+  FROM planner_schedule_sessions pss
+  ${SESSION_PER_CLASS}
+  WHERE pss.schedule_id = $1
+  ORDER BY g.class_group_name, pss.day_of_week, pss.start_min
 `;
 
 // ─── Published fixed-block snapshots (v6) ────────────────────────────────
@@ -638,6 +678,7 @@ module.exports = {
   insertScheduleSession,
   selectMySessions,
   selectSchoolSessions,
+  selectSchoolSessionsByClass,
   selectPublicSchedule,
   selectSessionsForSchedule,
   deleteFixedBlocksForSchedule,

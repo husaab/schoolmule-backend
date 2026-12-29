@@ -9,6 +9,10 @@
 -- and Choir for one class, say); NULL is a course on its own.
 -- planner_rules: the planner's rules, in the solver's shape: target and params
 -- as JSON with planner ids (teacherIds, classGroupIds, courseIds, roomIds).
+-- planner_schedule_sessions.class_group_ids / class_group_names: a published
+-- combined lesson's classes (owner first), with their names as they were at
+-- publish; NULL for a lesson for one class. Still one row per lesson, so what
+-- counts a teacher's lessons counts it once.
 
 BEGIN;
 
@@ -27,6 +31,10 @@ BEGIN
       CHECK (parallel_group IS NULL OR btrim(parallel_group) <> '');
   END IF;
 END $$;
+
+ALTER TABLE planner_schedule_sessions
+  ADD COLUMN IF NOT EXISTS class_group_ids UUID[],
+  ADD COLUMN IF NOT EXISTS class_group_names TEXT[];
 
 CREATE TABLE IF NOT EXISTS planner_rules (
   rule_id        UUID PRIMARY KEY DEFAULT gen_random_uuid(),

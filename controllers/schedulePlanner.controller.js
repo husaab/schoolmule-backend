@@ -13,6 +13,7 @@ const { nameOptions, preferencesFor } = require('../services/timetable/options')
 const plannerRules = require('../services/schedulePlanner/rules');
 const { usableCore, describeCore } = require('../services/timetable/causes');
 const { naming } = require('../services/timetable/naming');
+const { listText } = require('../services/timetable/templates');
 const { checkSwapInput, SwapError } = require('../services/timetable/swap');
 const {
   sendScheduleExport, scheduleDoc, renderSchedulePdf, sendFile, pdfFile, ScheduleExportError,
@@ -1078,14 +1079,21 @@ async function assembleSolverInput(school, body = {}, yearId = null) {
     courseIds: new Set(coursesQ.rows.map((r) => r.course_id)),
     roomIds: new Set(roomsQ.rows.map((r) => r.room_id)),
   };
-  // A split group is one group whatever its spelling: the first one seen names it.
+  // A split group is one group whatever its spelling: the first one seen
+  // names it. One course alone runs at the same time as nothing, so it is
+  // sent as a plain course (and the old scheduler can still build it).
+  const splitKey = (raw) => (typeof raw === 'string' ? raw.trim().toLowerCase() : '');
   const splitNames = new Map();
+  const splitSizes = new Map();
+  for (const r of coursesQ.rows) {
+    const key = splitKey(r.parallel_group);
+    if (!key) continue;
+    if (!splitNames.has(key)) splitNames.set(key, r.parallel_group.trim());
+    splitSizes.set(key, (splitSizes.get(key) || 0) + 1);
+  }
   const splitName = (raw) => {
-    const name = typeof raw === 'string' ? raw.trim() : '';
-    if (!name) return null;
-    const key = name.toLowerCase();
-    if (!splitNames.has(key)) splitNames.set(key, name);
-    return splitNames.get(key);
+    const key = splitKey(raw);
+    return key && splitSizes.get(key) >= 2 ? splitNames.get(key) : null;
   };
   return {
     config: {
@@ -1405,11 +1413,28 @@ const updateSchedule = async (req, res) => {
   }
 };
 
+// Every class a published lesson is for, and their names: the stored list
+// for a combined lesson, else the row's own class.
+const lessonClassIds = (row) => (Array.isArray(row.class_group_ids) && row.class_group_ids.length > 1
+  ? row.class_group_ids
+  : [row.class_group_id].filter(Boolean));
+const lessonClassNames = (row) => (Array.isArray(row.class_group_names) && row.class_group_names.length > 1
+  ? row.class_group_names
+  : [row.class_group_name]);
+// "Grade 1 and Grade 2" for a combined lesson, else its class.
+const lessonClassesText = (row) => listText(lessonClassNames(row));
+
+// In a class view (selectSchoolSessionsByClass, the share link) a combined
+// lesson is one row per class: sessionId is that card's, lessonId the
+// lesson's. Elsewhere the two are the same.
 const mapMaterializedSession = (row) => ({
-  sessionId: row.session_id,
+  sessionId: String(row.session_id),
+  lessonId: String(row.lesson_id ?? row.session_id),
   scheduleId: row.schedule_id,
   classGroupId: row.class_group_id,
   classGroupName: row.class_group_name,
+  classGroupIds: lessonClassIds(row),
+  classGroupNames: lessonClassNames(row),
   courseName: row.course_name,
   plannerTeacherId: row.planner_teacher_id,
   teacherUserId: row.teacher_user_id,
@@ -1573,13 +1598,12 @@ const getSchedulePdf = async (req, res) => {
     if (sessions.length === 0) return fail(res, 400, 'Schedule has no sessions');
 
     const yearId = req.schoolYear?.schoolYearId || null;
-    const [teachersQ, groupsQ, roomsQ, daysQ, schoolQ, coursesQ] = await Promise.all([
+    const [teachersQ, groupsQ, roomsQ, daysQ, schoolQ] = await Promise.all([
       db.query(q.selectTeachersBySchool, [school, yearId]),
       db.query(q.selectClassGroupsBySchool, [school, yearId]),
       db.query(q.selectRoomsBySchool, [school, yearId]),
       db.query(q.selectDayTemplatesBySchool, [school, yearId]),
       db.query('SELECT name FROM schools WHERE school_code = $1', [school]),
-      db.query(q.selectCoursesBySchool, [school, yearId]),
     ]);
     // Vertical time window: from day templates when set, else from sessions.
     const allRanges = daysQ.rows.flatMap((r) => r.fillable_ranges || []);
@@ -1600,11 +1624,9 @@ const getSchedulePdf = async (req, res) => {
         groups: groupsQ.rows.map((r) => ({ id: r.class_group_id, name: r.name })),
         people: teachersQ.rows.map((r) => ({ id: r.planner_teacher_id, name: r.display_name })),
         places: roomsQ.rows.map((r) => ({ id: r.room_id, name: r.name })),
-        // A combined lesson saved without its classes still lands on every
-        // class page. No name: the lesson keeps the name it was saved with.
-        activities: coursesQ.rows
-          .map((r) => ({ id: r.course_id, groupIds: plannerRules.courseGroupIds(r) }))
-          .filter((a) => a.groupIds.length > 1),
+        // A lesson lands on the classes the schedule saved for it
+        // (classGroupIds), never on those its course has today: a course
+        // combined later doesn't move an older schedule's lessons.
       },
       view: view === 'teacher' || view === 'day' ? view : 'class',
       filter: { classGroupId, teacherId },
@@ -1697,7 +1719,8 @@ const sendPublishedSchedule = async (req, res, { mine }) => {
     const [sessionsQ, blocksQ, daysQ, publishedQ, closures] = await Promise.all([
       mine
         ? db.query(q.selectMySessions, [req.user.userId, school, yearId])
-        : db.query(q.selectSchoolSessions, [school, yearId]),
+        // The class views show a combined lesson on each of its classes.
+        : db.query(q.selectSchoolSessionsByClass, [school, yearId]),
       db.query(q.selectMyFixedBlocks, [school, yearId]),
       db.query(q.selectDayTemplatesBySchool, [school, yearId]),
       db.query(q.selectPublishedSchedule, [school, yearId]),
@@ -1744,7 +1767,7 @@ const teacherPdfPage = (sessions) => {
           startMin: s.start_min,
           endMin: s.end_min,
           primaryLabel: s.course_name,
-          secondaryLabel: s.class_group_name,
+          secondaryLabel: lessonClassesText(s),
           roomName: s.room_name,
         })),
     })),
@@ -1891,7 +1914,7 @@ const getMyScheduleIcs = async (req, res) => {
         `DTSTART:${icsLocal(first, s.start_min)}`,
         `DTEND:${icsLocal(first, s.end_min)}`,
         `RRULE:FREQ=WEEKLY;BYDAY=${ICS_DAYS[s.day_of_week - 1]};UNTIL=${icsLocal(yearEnd, 1439)}`,
-        `SUMMARY:${icsEscape(`${s.course_name} · ${s.class_group_name}`)}`
+        `SUMMARY:${icsEscape(`${s.course_name} · ${lessonClassesText(s)}`)}`
       );
       if (exdates.length) lines.push(`EXDATE:${exdates.join(',')}`);
       if (s.room_name) lines.push(`LOCATION:${icsEscape(s.room_name)}`);
