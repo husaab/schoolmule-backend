@@ -342,6 +342,45 @@ describe('the saved timetables', () => {
     expect(one.body.schedule.sessions).toEqual(good);
   });
 
+  it("can't be tricked by a lesson that lies about its room, class or name", async () => {
+    // Two classes share the gym on Monday: Grade 4 at 8:30, Grade 5 at 9:10.
+    const setup = birchSetup();
+    setup.days = [setup.days[0]];
+    setup.groups.push({ id: 'g5', name: 'Grade 5' });
+    setup.activities = [
+      { id: 'g4-gym', name: 'Gym', groupIds: ['g4'], peopleIds: ['mr-patel'], placeId: 'gym', perWeek: 1 },
+      { id: 'g5-gym', name: 'Gym', groupIds: ['g5'], peopleIds: ['test-teacher'], placeId: 'gym', perWeek: 1 },
+    ];
+    setup.rules = [];
+    const gym = (courseId, classGroupId, startMin, teacherId) => ({
+      courseId, sessionIndex: 0, classGroupId, courseName: 'Gym', day: 1, startMin, endMin: startMin + 40, teacherId, roomId: 'gym',
+    });
+    const week = [gym('g4-gym', 'g4', at(8, 30), 'mr-patel'), gym('g5-gym', 'g5', at(9, 10), 'test-teacher')];
+    solver.handle = async () => [200, solvedEnvelope([week])];
+    const { token } = await makeWorkspace(setup);
+    const { run } = (await build(token)).body;
+    const url = `/api/timetable/workspace/schedules/${run.options[0].scheduleId}`;
+
+    // Grade 5's Gym on top of Grade 4's, with its room sent as none.
+    const forged = [week[0], { ...week[1], startMin: at(8, 30), endMin: at(9, 10), roomId: null }];
+    const refused = await withToken('put', url, token).send({ sessions: forged });
+    expect(refused.status).toBe(422);
+    expect(refused.body.message).toMatch(/^This timetable can't be saved: Gym on Monday at 8:30, /);
+
+    // A class and a name that aren't the lesson's are replaced before saving.
+    const renamed = [week[0], { ...week[1], classGroupId: 'g4', courseName: 'Free period' }];
+    expect((await withToken('put', url, token).send({ sessions: renamed })).status).toBe(200);
+    const saved = (await withToken('get', url, token)).body.schedule.sessions;
+    expect(saved[1]).toMatchObject({ courseId: 'g5-gym', classGroupId: 'g5', courseName: 'Gym', roomId: 'gym' });
+
+    // Check-swap answers with the lessons as the setup has them.
+    const swapped = [{ ...week[0], startMin: at(9, 10), endMin: at(9, 50), classGroupId: 'g5', roomId: null }, { ...week[1], startMin: at(8, 30), endMin: at(9, 10) }];
+    const checked = await withToken('post', '/api/timetable/workspace/check-swap', token)
+      .send({ runId: run.id, optionIndex: 0, sessions: swapped, a: 'g4-gym:0', b: 'g5-gym:0' });
+    expect(checked.body.tone).toBe('ok');
+    expect(checked.body.sessions[0]).toMatchObject({ courseId: 'g4-gym', classGroupId: 'g4', roomId: 'gym' });
+  });
+
   it('deletes one, and deleting the workspace removes its runs and timetables', async () => {
     const { token, id, run } = await built();
     const del = await withToken('delete', `/api/timetable/workspace/schedules/${run.options[2].scheduleId}`, token);

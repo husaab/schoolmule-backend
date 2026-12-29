@@ -2,7 +2,7 @@
 // The solver, the database, the model and email are stand-ins.
 
 jest.mock('../../../../services/timetable/solverClient', () => ({ solve: jest.fn(), explain: jest.fn(), isOn: jest.fn() }));
-jest.mock('../../../../services/timetable/runs', () => ({ recordRun: jest.fn(), saveCountedRun: jest.fn() }));
+jest.mock('../../../../services/timetable/runs', () => ({ recordRun: jest.fn(), saveCountedRun: jest.fn(), runsUsed: jest.fn() }));
 jest.mock('../../../../services/timetable/workspaces', () => ({ saveSetup: jest.fn() }));
 jest.mock('../../../../services/timetable/ai/revise', () => ({ revise: jest.fn() }));
 jest.mock('../../../../services/timetable/limits', () => ({ consume: jest.fn() }));
@@ -50,6 +50,8 @@ beforeEach(() => {
   jest.spyOn(logger, 'warn').mockImplementation(() => {});
   jest.spyOn(logger, 'error').mockImplementation(() => {});
   runs.recordRun.mockResolvedValue('run-x');
+  runs.runsUsed.mockResolvedValue(null);
+  solverClient.isOn.mockReturnValue(true);
   let n = 0;
   runs.saveCountedRun.mockImplementation(async (_id, { options }) => {
     n += 1;
@@ -125,7 +127,7 @@ describe('builds that do not count', () => {
     expect(out.explanation.causes[0].text).toBe('Gym for Grade 4 is 3 times a week, at most 1 a day, but Mr. Patel is in on only 2 days. That comes from "Mr. Patel doesn\'t teach on Wednesdays".');
     expect(out.explanation.fixes.map((f) => f.id)).toEqual(['widen:mr-patel:wed', 'share:mr-patel']);
     expect(out.message).toBeUndefined();
-    expect(verifyFixes).toHaveBeenCalledWith(setup, expect.arrayContaining([expect.objectContaining({ id: 'widen:mr-patel:wed' })]));
+    expect(verifyFixes).toHaveBeenCalledWith(setup, expect.arrayContaining([expect.objectContaining({ id: 'widen:mr-patel:wed' })]), { pins: [] });
     expect(runs.saveCountedRun).not.toHaveBeenCalled();
     expect(runs.recordRun).toHaveBeenCalledWith(WS_ID, expect.objectContaining({
       status: 'infeasible',
@@ -167,6 +169,24 @@ describe('builds that do not count', () => {
   it('says the builder is off when no public solver is set', async () => {
     solverClient.solve.mockResolvedValue({ ok: false, phase: 'off' });
     expect(await buildForWorkspace(workspace())).toEqual({ ok: false, reason: 'error', message: "The timetable builder isn't switched on yet.", runsLeft: 3 });
+  });
+
+  it('says the builder is off before asking the model or saving anything', async () => {
+    solverClient.isOn.mockReturnValue(false);
+    const out = await buildForWorkspace(workspace(), { instruction: 'Math twice a week' });
+    expect(out).toEqual({ ok: false, reason: 'error', message: "The timetable builder isn't switched on yet.", runsLeft: 3 });
+    expect(revise).not.toHaveBeenCalled();
+    expect(workspaces.saveSetup).not.toHaveBeenCalled();
+    expect(solverClient.solve).not.toHaveBeenCalled();
+  });
+
+  it('gives the free timetables left as they are now, not as they were when the build began', async () => {
+    solverClient.solve.mockResolvedValue({ ok: false, phase: 'busy' });
+    runs.runsUsed.mockResolvedValue(2);
+    expect(await buildForWorkspace(workspace({ runs_used: 0 }))).toMatchObject({ reason: 'busy', runsLeft: 1 });
+    expect(runs.runsUsed).toHaveBeenCalledWith(WS_ID);
+    runs.runsUsed.mockRejectedValue(new Error('db down'));
+    expect(await buildForWorkspace(workspace({ runs_used: 0 }))).toMatchObject({ reason: 'busy', runsLeft: 3 });
   });
 
   it('never hands over an option the validator refuses', async () => {
@@ -221,6 +241,53 @@ describe('pins and a change in words', () => {
   it('does not ask the model once the free timetables are used up', async () => {
     expect(await buildForWorkspace(workspace({ runs_used: 3 }), { instruction: 'x' })).toMatchObject({ reason: 'limit' });
     expect(revise).not.toHaveBeenCalled();
+  });
+});
+
+describe('every build is a run', () => {
+  const statusOf = () => runs.recordRun.mock.calls.map(([, r]) => r);
+
+  it('keeps no setup for a limit, or for an error before the solver was asked', async () => {
+    await buildForWorkspace(workspace({ runs_used: 3 }));
+    const setup = birchSetup();
+    setup.groups = [];
+    setup.activities = [];
+    setup.rules = [];
+    await buildForWorkspace(workspace({ setup }));
+    solverClient.isOn.mockReturnValue(false);
+    await buildForWorkspace(workspace());
+    expect(statusOf()).toEqual([
+      expect.objectContaining({ status: 'limit', setup: null }),
+      expect.objectContaining({ status: 'error', setup: null }),
+      expect.objectContaining({ status: 'error', setup: null }),
+    ]);
+  });
+
+  it('keeps the setup once the solver was asked', async () => {
+    solverClient.solve.mockResolvedValue({ ok: false, phase: 'busy' });
+    await buildForWorkspace(workspace());
+    expect(statusOf()).toEqual([expect.objectContaining({ status: 'busy', setup: birchSetup() })]);
+  });
+
+  it('saves an error run, then lets the original error through, when the model refuses or saving fails', async () => {
+    const refusal = Object.assign(new Error("That change couldn't be made."), { status: 422 });
+    revise.mockRejectedValue(refusal);
+    await expect(buildForWorkspace(workspace(), { instruction: 'x' })).rejects.toBe(refusal);
+    solverClient.solve.mockResolvedValue(solved());
+    const down = new Error('db down');
+    runs.saveCountedRun.mockRejectedValueOnce(down);
+    await expect(buildForWorkspace(workspace())).rejects.toBe(down);
+    expect(statusOf()).toEqual([
+      expect.objectContaining({ status: 'error', setup: null }),
+      expect.objectContaining({ status: 'error', setup: null }),
+    ]);
+  });
+
+  it('still throws the original error when saving the error run fails too', async () => {
+    const refusal = new Error('model down');
+    revise.mockRejectedValue(refusal);
+    runs.recordRun.mockRejectedValue(new Error('db down'));
+    await expect(buildForWorkspace(workspace(), { instruction: 'x' })).rejects.toBe(refusal);
   });
 });
 

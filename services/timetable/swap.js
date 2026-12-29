@@ -16,9 +16,14 @@
 //   - a Prefer missed more often than before: warn, naming the rule;
 //   - otherwise ok, "Swapped. Everything still fits."
 // cleanSessions keeps the fields a lesson has and refuses anything else
-// (SwapError, 400).
+// (SwapError, 400). fromCourses then takes what a lesson IS from the setup,
+// never from the client: its class (and combined classes), name, room,
+// length, and its teacher when the course has one. Only where and when it is,
+// and which teacher of a pool, are the client's. A lesson of a course the
+// setup doesn't have is refused (400). Saving and checking both use it, so a
+// lesson that says it needs no room can't hide a clash in the gym.
 
-const { validateCandidate } = require('../scheduleSolver/validator');
+const { validateCandidate, expectedDuration } = require('../scheduleSolver/validator');
 const { evaluatePreferences } = require('../scheduleSolver/rules');
 const { compileSetup } = require('./compile');
 const { naming } = require('./naming');
@@ -77,6 +82,26 @@ function cleanSessions(raw) {
   });
 }
 
+/** The week with each lesson's class, name, room, length and assigned teacher from `input.courses`. */
+function fromCourses(input, sessions) {
+  const courses = new Map((Array.isArray(input.courses) ? input.courses : []).map((c) => [c.courseId, c]));
+  return sessions.map((s) => {
+    const c = courses.get(s.courseId);
+    if (!c) throw new SwapError(NOT_A_WEEK);
+    const out = {
+      ...s,
+      classGroupId: c.classGroupId,
+      courseName: c.name,
+      endMin: s.startMin + expectedDuration(input, c),
+      roomId: c.roomId == null ? null : c.roomId,
+    };
+    if (typeof c.teacherId === 'string' && c.teacherId) out.teacherId = c.teacherId;
+    delete out.classGroupIds;
+    if (Array.isArray(c.classGroupIds) && c.classGroupIds.length > 1) out.classGroupIds = [...c.classGroupIds];
+    return out;
+  });
+}
+
 /** The web's swapSessions (src/lib/timetable/sessions.ts): day and start trade places, each keeps its length. */
 function swapSessions(sessions, aKey, bKey) {
   const a = sessions.find((s) => sessionKey(s) === aKey);
@@ -117,7 +142,7 @@ function newlyMissed(n, after, before) {
 }
 
 function checkSwapInput(input, rawSessions, aKey, bKey, n) {
-  const after = cleanSessions(rawSessions);
+  const after = fromCourses(input, cleanSessions(rawSessions));
   if (!isId(aKey) || !isId(bKey) || aKey === bKey) throw new SwapError(PICK_TWO);
   const a = after.find((s) => sessionKey(s) === aKey);
   const b = after.find((s) => sessionKey(s) === bKey);
@@ -146,4 +171,4 @@ function checkSwap(setup, sessions, aKey, bKey) {
   return checkSwapInput(input, sessions, aKey, bKey, naming({ input, idMap, setup }));
 }
 
-module.exports = { checkSwap, checkSwapInput, cleanSessions, swapSessions, SwapError, SWAPPED, sessionKey };
+module.exports = { checkSwap, checkSwapInput, cleanSessions, fromCourses, swapSessions, SwapError, SWAPPED, sessionKey };

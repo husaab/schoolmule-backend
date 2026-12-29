@@ -6,7 +6,8 @@
 //     { ok: false, reason: 'busy' | 'timeout' | 'limit' | 'error', message, runsLeft }
 //   plus `setup` when an instruction changed the setup first.
 //
-// Order: no free timetables left -> limit, before anything else runs. An
+// Order: no free timetables left -> limit, before anything else runs; the
+// public solver switched off -> error, before the model is asked. An
 // instruction is worked into the setup by `revise` (the model) and saved.
 // The setup is checked, compiled (3 options, PUBLIC_BUDGET_MS) with the pins,
 // and sent to the public solver only. Every option must pass the validator.
@@ -21,8 +22,12 @@
 // impossible pin comes back as "nothing new" with no explanation. The pins
 // alone keep the moved lessons.
 //
-// Every build is a timetable_runs row. Logs carry only the workspace id,
-// status, time and whether it counted: never the setup or a name.
+// Every build is a timetable_runs row, one that throws too (status error).
+// The setup is kept with it only once the solver was asked, and never for a
+// limit. runsLeft in a reply that didn't count is read again at the end, so a
+// build that ran alongside another one says what is really left. Each fix is
+// checked with this build's pins. Logs carry only the workspace id, status,
+// time and whether it counted: never the setup or a name.
 
 const logger = require('../../logger');
 const { compileSetup } = require('./compile');
@@ -96,38 +101,75 @@ function notReady(setup) {
 
 const runsLeftOf = (used) => Math.max(0, FREE_RUNS - (Number(used) || 0));
 
-async function buildForWorkspace(ws, { pins, instruction } = {}) {
-  const started = Date.now();
-  const left = runsLeftOf(ws.runs_used);
-  const pinList = cleanPins(pins);
-  let setup = ws.setup;
-  let changed = null;
+// A timetable_runs row that didn't count. A failure here is logged, never thrown.
+async function recordQuietly(workspaceId, run) {
+  try {
+    await runs.recordRun(workspaceId, run);
+  } catch (err) {
+    logger.warn({ err, workspaceId, status: run.status }, 'Saving a timetable build that did not count failed');
+  }
+}
 
+// The free timetables left as the database has them now (another build may
+// have counted meanwhile); `fallback` when it can't be read.
+async function runsLeftNow(workspaceId, fallback) {
+  try {
+    const used = await runs.runsUsed(workspaceId);
+    return used === null || used === undefined ? fallback : runsLeftOf(used);
+  } catch {
+    return fallback;
+  }
+}
+
+async function buildForWorkspace(ws, options = {}) {
+  const state = { started: Date.now(), setup: ws.setup, changed: null, asked: false, recorded: false };
+  try {
+    return await attempt(ws, options, state);
+  } catch (err) {
+    // Every build is a run, a failed one too; the original error goes on as it is.
+    if (!state.recorded) {
+      const elapsedMs = Date.now() - state.started;
+      await recordQuietly(ws.id, { status: 'error', setup: null, explanation: null, elapsedMs });
+      logger.info({ event: 'timetable_build', workspaceId: ws.id, status: 'error', elapsedMs, counted: false }, 'Timetable build');
+    }
+    throw err;
+  }
+}
+
+async function attempt(ws, { pins, instruction }, state) {
+  const left = runsLeftOf(ws.runs_used);
+
+  // The setup is kept with a run only once the solver was asked: a refusal
+  // before that (limit, off, not ready) has nothing worth keeping.
   const done = async (status, body, { explanation = null, counted = false } = {}) => {
-    const elapsedMs = Date.now() - started;
+    state.recorded = true;
+    const elapsedMs = Date.now() - state.started;
+    let reply = body;
     if (!counted) {
-      try {
-        await runs.recordRun(ws.id, { status, setup, explanation, elapsedMs });
-      } catch (err) {
-        logger.warn({ err, workspaceId: ws.id, status }, 'Saving a timetable build that did not count failed');
-      }
+      const setup = state.asked && status !== 'limit' ? state.setup : null;
+      await recordQuietly(ws.id, { status, setup, explanation, elapsedMs });
+      if (status !== 'limit') reply = { ...body, runsLeft: await runsLeftNow(ws.id, body.runsLeft) };
     }
     logger.info({ event: 'timetable_build', workspaceId: ws.id, status, elapsedMs, counted }, 'Timetable build');
-    return changed ? { ...body, setup: changed } : body;
+    return state.changed ? { ...reply, setup: state.changed } : reply;
   };
   const refuse = (reason, message, runsLeft = left) => done(reason, { ok: false, reason, message, runsLeft });
 
   if (left <= 0) return refuse('limit', MESSAGES.limit, 0);
+  const pinList = cleanPins(pins);
+  // Before the model is asked or anything is saved.
+  if (!solverClient.isOn()) return refuse('error', MESSAGES.off);
 
   // A change in words: worked out, saved, then built. A refusal there
   // (ReaderError) goes back to the caller as it is.
   if (typeof instruction === 'string' && instruction.trim()) {
-    if (!setup) return refuse('error', MESSAGES.noSetup);
-    const out = await revise({ setup, instruction, ctx: { onUsage: (usage) => logger.info({ event: 'timetable_ai', route: 'build', ...usage }, 'Timetable reader model call') } });
-    setup = out.setup;
-    await workspaces.saveSetup(ws.id, setup);
-    changed = setup;
+    if (!state.setup) return refuse('error', MESSAGES.noSetup);
+    const out = await revise({ setup: state.setup, instruction, ctx: { onUsage: (usage) => logger.info({ event: 'timetable_ai', route: 'build', ...usage }, 'Timetable reader model call') } });
+    state.setup = out.setup;
+    await workspaces.saveSetup(ws.id, state.setup);
+    state.changed = state.setup;
   }
+  const { setup } = state;
 
   const missing = notReady(setup);
   if (missing) return refuse('error', missing);
@@ -145,6 +187,7 @@ async function buildForWorkspace(ws, { pins, instruction } = {}) {
     }
   }
 
+  state.asked = true;
   const envelope = await solverClient.solve(input, { publicTool: true });
   if (envelope.phase === 'off') return refuse('error', MESSAGES.off);
   if (envelope.phase === 'busy') return refuse('busy', MESSAGES.busy);
@@ -156,7 +199,7 @@ async function buildForWorkspace(ws, { pins, instruction } = {}) {
       logger.error({ code: 'SOLVER_ORACLE_MISMATCH', workspaceId: ws.id, codes: [...new Set(dropped.flatMap((d) => d.codes))].sort(), kept: kept.length }, 'Timetable options failed the validator and were dropped');
     }
     if (!kept.length) return refuse('error', MESSAGES.ours);
-    return succeed(ws, { setup, input, idMap, kept, started, done });
+    return succeed(ws, { setup, input, idMap, kept, started: state.started, done });
   }
 
   const codes = (Array.isArray(envelope.diagnostics) ? envelope.diagnostics : []).map((d) => d && d.code).filter(Boolean);
@@ -176,7 +219,8 @@ async function buildForWorkspace(ws, { pins, instruction } = {}) {
   const core = usableCore(explanation);
   const n = naming({ input, idMap, setup });
   const causes = core ? describeCore(core, { input, n }) : [];
-  const fixes = core ? await verifyFixes(setup, proposeFixes(setup, core, idMap)) : [];
+  // Each fix is built with the same locked lessons as this build.
+  const fixes = core ? await verifyFixes(setup, proposeFixes(setup, core, idMap), { pins: pinList }) : [];
   const body = {
     ok: false,
     reason: 'infeasible',

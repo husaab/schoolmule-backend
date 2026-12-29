@@ -82,6 +82,20 @@ describe('what comes back', () => {
     expect(await pending).toEqual({ ok: false, phase: 'timeout' });
   });
 
+  it('says timeout, not error, when the deadline passes while the answer is still arriving', async () => {
+    jest.useFakeTimers();
+    global.fetch.mockImplementation(async (_url, { signal }) => ({
+      status: 200,
+      ok: true,
+      json: () => new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+      }),
+    }));
+    const pending = solve(input(1000));
+    await jest.advanceTimersByTimeAsync(1000 + GRACE_MS);
+    expect(await pending).toEqual({ ok: false, phase: 'timeout' });
+  });
+
   it("reads explain's core, and an explain error as no core", async () => {
     global.fetch.mockResolvedValueOnce(reply(200, { ok: true, core: [{ type: 'teacher_days', teacherId: 't' }], minimal: true, elapsedMs: 3 }));
     expect(await explain(input())).toEqual({ core: [{ type: 'teacher_days', teacherId: 't' }], minimal: true });

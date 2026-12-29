@@ -604,4 +604,4 @@ function screenCandidates(rawInput, candidates) {
   return { kept, dropped };
 }
 
-module.exports = { validateCandidate, spareCapViolations, repeatDayViolations, screenCandidates };
+module.exports = { validateCandidate, spareCapViolations, repeatDayViolations, screenCandidates, expectedDuration };

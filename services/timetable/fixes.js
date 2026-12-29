@@ -1,7 +1,8 @@
 // Fixes for "nothing fits", each checked before it is shown.
 //
 //   proposeFixes(setup, core, idMap) -> Fix[]    candidates, best first, not yet checked
-//   verifyFixes(setup, fixes, { solve? }) -> Fix[]  only those whose setup builds
+//   verifyFixes(setup, fixes, { solve?, pins? }) -> Fix[]  only those whose setup builds,
+//                                                      with the build's pins kept
 //
 // Fix: { id, title, detail, patch } where patch is a SetupPatch on `setup`
 // (the setup nothing fitted in). Ids are stable, from the kind and target.
@@ -425,7 +426,7 @@ function proposeFixes(setup, core, idMap) {
 }
 
 // One fix: its setup builds, and the timetable it gives passes the validator.
-async function works(setup, fix, solve) {
+async function works(setup, fix, solve, pins) {
   let patched;
   try {
     patched = applyPatch(setup, fix.patch);
@@ -435,6 +436,8 @@ async function works(setup, fix, solve) {
   }
   if (!validateSetup(patched).ok) return false;
   const { input } = compileSetup(patched, { budgetMs: FIX_CHECK_BUDGET_MS, candidateCount: 1 });
+  // The build's locked lessons stay locked: a fix only counts when it works with them.
+  input.pins = list(pins);
   try {
     validateAndNormalize(input);
   } catch (err) {
@@ -446,7 +449,7 @@ async function works(setup, fix, solve) {
   return validator.screenCandidates(input, envelope.candidates).kept.length > 0;
 }
 
-async function verifyFixes(setup, fixes, { solve = require('./solverClient').solve } = {}) {
+async function verifyFixes(setup, fixes, { solve = require('./solverClient').solve, pins = [] } = {}) {
   const queue = list(fixes).map((fix, i) => ({ fix, i }));
   const passed = [];
   const worker = async () => {
@@ -454,7 +457,7 @@ async function verifyFixes(setup, fixes, { solve = require('./solverClient').sol
       const { fix, i } = queue.shift();
       let ok = false;
       try {
-        ok = await works(setup, fix, solve);
+        ok = await works(setup, fix, solve, pins);
       } catch {
         ok = false;
       }

@@ -146,6 +146,25 @@ describe('verifyFixes', () => {
     expect(most).toBe(3);
   });
 
+  it("checks each fix with the build's pins, and drops one the pins can't stay in", async () => {
+    const birch = birchSetup();
+    const c = compileSetup(birch);
+    const pins = [{ courseId: 'g4-gym', sessionIndex: 1, day: 2, startMin: at(9, 50), teacherId: 'mr-patel', roomId: 'gym' }];
+    const birchFixes = proposeFixes(birch, [{ type: 'pin', courseId: 'g4-gym', sessionIndex: 1 }, { type: 'teacher_days', teacherId: 'mr-patel' }, { type: 'course_demand', courseId: 'g4-gym' }], c.idMap);
+    const lower = birchFixes.find((f) => f.id === 'lower:g4-gym');
+    expect(lower).toBeDefined();
+    const seen = [];
+    const solve = jest.fn(async (input) => {
+      seen.push(input.pins);
+      return { ok: false, phase: 'search' };
+    });
+    await verifyFixes(birch, birchFixes, { solve, pins });
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((p) => JSON.stringify(p) === JSON.stringify(pins))).toBe(true);
+    // Gym once a week has no lesson 1 to pin: that fix is dropped without a build.
+    expect(seen.length).toBe(birchFixes.length - 1);
+  });
+
   it('drops a fix whose patch leaves an invalid setup, without building it', async () => {
     const solve = jest.fn();
     const broken = { id: 'x', title: 'x', detail: 'x', patch: [{ op: 'replace', path: '/days', value: 'nope' }] };

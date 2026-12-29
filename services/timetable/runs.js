@@ -6,6 +6,7 @@
 //       one transaction: count one free timetable (only while runs_used < FREE_RUNS),
 //       the run, one timetable per option. -> { runId, runsUsed, scheduleIds }, or
 //       null when the free timetables were used up meanwhile (nothing is saved).
+//   runsUsed(workspaceId)                             -> runs_used now, or null
 //   findRun(workspaceId, runId)                       -> { id, setup, createdAt } or null
 //   listSchedules(workspaceId)                        -> [schedule without sessions]
 //   getSchedule / renameSchedule / saveSessions / deleteSchedule
@@ -86,6 +87,12 @@ async function saveCountedRun(workspaceId, { setup, options, elapsedMs }) {
   }
 }
 
+/** The workspace's free timetables used, now (null when it's gone). */
+async function runsUsed(workspaceId) {
+  const { rows } = await db.query('SELECT runs_used FROM timetable_workspaces WHERE id = $1', [workspaceId]);
+  return rows.length ? Number(rows[0].runs_used) : null;
+}
+
 async function findRun(workspaceId, runId) {
   if (!isUuid(runId)) return null;
   const { rows } = await db.query(
@@ -151,6 +158,6 @@ async function deleteSchedule(workspaceId, id) {
 }
 
 module.exports = {
-  recordRun, saveCountedRun, findRun, listSchedules, getSchedule, renameSchedule, saveSessions, deleteSchedule,
+  recordRun, saveCountedRun, runsUsed, findRun, listSchedules, getSchedule, renameSchedule, saveSessions, deleteSchedule,
   scheduleView, isUuid,
 };

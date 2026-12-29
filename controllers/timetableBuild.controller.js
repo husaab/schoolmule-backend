@@ -14,7 +14,7 @@
 
 const logger = require('../logger');
 const { buildForWorkspace, BuildError } = require('../services/timetable/build');
-const { checkSwap: checkSwapFor, cleanSessions, SwapError } = require('../services/timetable/swap');
+const { checkSwap: checkSwapFor, cleanSessions, fromCourses, SwapError } = require('../services/timetable/swap');
 const runs = require('../services/timetable/runs');
 const { compileSetup } = require('../services/timetable/compile');
 const { naming } = require('../services/timetable/naming');
@@ -114,9 +114,10 @@ async function saveSchedule(req, res) {
   try {
     const row = await runs.getSchedule(req.workspace.id, req.params.id);
     if (!row) return fail(res, 404, MESSAGES.notFound);
-    const sessions = cleanSessions(bodyOf(req).sessions);
     const setup = row.setup_snapshot;
     const { input, idMap } = compileSetup(setup);
+    // What each lesson is comes from the setup; only where and when are the client's.
+    const sessions = fromCourses(input, cleanSessions(bodyOf(req).sessions));
     const violations = validateCandidate(input, { sessions });
     if (violations.length) {
       return fail(res, 422, cantSave(naming({ input, idMap, setup }), input, sessions, violations));

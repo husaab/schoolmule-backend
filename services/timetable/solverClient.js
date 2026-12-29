@@ -41,7 +41,9 @@ async function post(path, input, { publicTool = true } = {}) {
       logger.warn({ errName: err && err.name, path }, 'The timetable solver could not be reached');
       return { ok: false, phase: 'busy' };
     }
+    // The deadline can pass while the answer is still arriving: that is a timeout too.
     const body = await res.json().catch(() => null);
+    if (controller.signal.aborted) return { ok: false, phase: 'timeout' };
     if (res.status === 503 && body && body.phase === 'busy') return { ok: false, phase: 'busy' };
     if (!res.ok || !body || typeof body !== 'object') {
       logger.warn({ status: res.status, path }, 'The timetable solver gave an answer that is not an envelope');
