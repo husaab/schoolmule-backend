@@ -166,4 +166,4 @@ function suggestKind(columns, names = '') {
   return 'unknown';
 }
 
-module.exports = { fits, suggestFields, suggestKind };
+module.exports = { SURE, LIKELY, fits, suggestFields, suggestKind };

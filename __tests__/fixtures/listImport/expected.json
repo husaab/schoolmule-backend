@@ -65,6 +65,22 @@
         "gradeValues": { "3A": "3", "JK": "JK" },
         "rules": { "kind": "unknown", "mapping": {} } }
     ],
+    "enrolment-with-buses.csv": [
+      { "sheet": null, "kind": "students", "headerRow": 3, "rowCount": 16,
+        "mapping": { "0": "name", "1": "grade", "2": "motherName", "3": "motherPhone", "4": "motherEmail", "5": "fatherName", "6": "fatherPhone", "8": "medicalNotes" },
+        "gradeValues": { "4A": "4", "SK": "SK" },
+        "rules": { "kind": "students", "mapping": { "0": "name", "1": "grade", "2": "motherName", "5": "fatherName", "8": "medicalNotes" } } }
+    ],
+    "personnel.csv": [
+      { "sheet": null, "kind": "staff", "headerRow": 1, "rowCount": 9, "mapping": { "0": "fullName", "1": "role", "2": "email" },
+        "roleValues": { "Principal": "ADMIN", "Grade 3 Teacher": "TEACHER" },
+        "rules": { "kind": "staff", "mapping": { "0": "fullName", "2": "email" } } }
+    ],
+    "sections.csv": [
+      { "sheet": null, "kind": "classes", "headerRow": 1, "rowCount": 15, "mapping": { "1": "subject", "2": "grade", "3": "teacher" },
+        "gradeValues": { "3": "3" },
+        "rules": { "kind": "unknown", "mapping": {} } }
+    ],
     "school-workbook.xlsx": [
       { "sheet": "Enrolment", "kind": "students", "headerRow": 4, "rowCount": 14,
         "mapping": { "0": "name", "1": "grade", "2": "dateOfBirth", "3": "healthCardNumber", "4": "motherName", "5": "motherPhone", "6": "motherEmail", "7": "fatherName", "8": "fatherPhone", "9": "fatherEmail", "10": "emergencyContact", "11": "emergencyContact" } },

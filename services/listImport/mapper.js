@@ -10,13 +10,14 @@
 const { FIELDS, fieldOf } = require('./fields');
 const { describeSheet, couldBeHeadingRow } = require('./headings');
 const { flat, maskLabel } = require('./profile');
-const { suggestFields, suggestKind, fits } = require('./suggest');
+const { suggestFields, suggestKind, fits, SURE, LIKELY } = require('./suggest');
 const { READERS, ALLOWED } = require('./values');
 
 const MAX_ASKED_COLUMNS = 60;
 const MAX_MAPPED_VALUES = 60; // different grades, genders or roles listed for the admin
 const ANSWER_KINDS = ['students', 'staff', 'classes', 'unknown'];
 const IMPORTED_KINDS = ANSWER_KINDS.slice(0, 3);
+const NAME_FIELDS = new Set(['name', 'fullName', 'firstName', 'lastName']); // a whole name and its halves exclude each other
 
 // ── The question ───
 
@@ -113,6 +114,15 @@ function readAnswer(answer, rows, described) {
     confidence[index] = sure;
   }
   if (!taken.size) return null;
+
+  // The model sees our own words only; we see the heading itself. Where it left
+  // a column alone and the heading is plain to us, that is worth a second look.
+  for (const { index, field, confidence: sure } of suggestFields(kind, sheet.columns)) {
+    if (sure < SURE || index in mapping || NAME_FIELDS.has(field) || (taken.has(field) && !fieldOf(kind, field).joins)) continue;
+    taken.add(field);
+    mapping[index] = field;
+    confidence[index] = LIKELY;
+  }
 
   // Only about values the model was shown, and only what a value may become. An
   // administrator account opens the whole school: our own reading of the title

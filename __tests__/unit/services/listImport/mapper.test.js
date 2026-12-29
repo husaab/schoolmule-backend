@@ -90,7 +90,8 @@ describe('a good answer', () => {
 });
 
 describe('an answer that is only partly right', () => {
-  const read = (more) => readAnswer(changed(more), STUDENTS.rows, describeSheet(STUDENTS.rows, 1));
+  const rows3 = STUDENTS.rows.map((row) => row.slice(0, 3)); // headings only the model could place
+  const read = (more) => readAnswer(changed(more), rows3, describeSheet(rows3, 1));
   it.each([
     ['a field that is not on the list', [{ index: 0, field: 'name', confidence: 1 }, { index: 1, field: 'password', confidence: 1 }], { 0: 'name' }],
     ["another kind's field", [{ index: 0, field: 'name', confidence: 1 }, { index: 2, field: 'email', confidence: 1 }], { 0: 'name' }],
@@ -103,6 +104,14 @@ describe('an answer that is only partly right', () => {
 
   it('a confidence stays between 0 and 1', () => {
     expect(read({ columns: [{ index: 0, field: 'name', confidence: 7 }, { index: 1, field: 'grade', confidence: -1 }] }).confidence).toEqual({ 0: 1, 1: 0 });
+  });
+
+  it('a column the model left alone is filled in when its heading is plain to us, to be looked at twice', () => {
+    const rows = rowsOf('Name|Grade|Epi-pen / meds|Email|Bus|Birth date\nAmina Test|4|yes|a@example.test|7|2016-05-01');
+    const columns = [{ index: 0, field: 'name', confidence: 1 }, { index: 1, field: 'grade', confidence: 1 }, { index: 5, field: 'dateOfBirth', confidence: 0.9 }];
+    const got = readAnswer(changed({ columns }), rows, describeSheet(rows));
+    expect(got.mapping).toEqual({ 0: 'name', 1: 'grade', 2: 'medicalNotes', 5: 'dateOfBirth' });
+    expect(got.confidence).toEqual({ 0: 1, 1: 1, 2: 0.6, 5: 0.9 });
   });
 
   it('several columns may make up an address', () => {
