@@ -2883,6 +2883,17 @@ CREATE TABLE IF NOT EXISTS ai_usage_daily (
 CREATE INDEX IF NOT EXISTS ai_usage_daily_school_day ON ai_usage_daily (school, day);
 ALTER TABLE ai_usage_daily ENABLE ROW LEVEL SECURITY;
 
+-- Timetable generator rate limit counters (timetable_limits_migration.sql).
+CREATE TABLE IF NOT EXISTS timetable_limit_counters (
+  key          TEXT        NOT NULL,
+  window_start TIMESTAMPTZ NOT NULL,
+  count        INTEGER     NOT NULL DEFAULT 0,
+  PRIMARY KEY (key, window_start)
+);
+CREATE INDEX IF NOT EXISTS timetable_limit_counters_window_start
+  ON timetable_limit_counters (window_start);
+ALTER TABLE timetable_limit_counters ENABLE ROW LEVEL SECURITY;
+
 -- School asset history (school_asset_versions_migration.sql). The private
 -- storage bucket is not mirrored here: storage is mocked in tests.
 CREATE TABLE IF NOT EXISTS school_asset_versions (

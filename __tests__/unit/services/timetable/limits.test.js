@@ -1,0 +1,198 @@
+// Unit: the counter service and the limit middleware, with the database mocked.
+
+jest.mock('../../../../logger', () => ({ warn: jest.fn(), error: jest.fn(), info: jest.fn() }));
+const db = require('../../../../config/database');
+const limits = require('../../../../services/timetable/limits');
+const { LIMITS } = require('../../../../config/timetableLimits');
+const { timetableLimit } = require('../../../../middleware/timetableLimit');
+
+const okRow = (count, windowStart = new Date('2026-01-01T00:00:00Z')) => ({
+  rows: [{ count, window_start: windowStart, retry_after: 100 }],
+});
+const refused = (retry) => [{ rows: [] }, { rows: [{ retry_after: retry }] }];
+
+beforeEach(() => {
+  limits._resetCleanupClock();
+});
+
+// Answers by SQL text: the clean-up runs in the background, so a queue of
+// answers would depend on timing.
+const answer = ({ consume: c, retry, cleanup }) => {
+  db.query.mockReset();
+  db.query.mockImplementation(async (sql, params) => {
+    if (/DELETE FROM/.test(sql)) return cleanup ? cleanup() : { rows: [] };
+    if (/INSERT INTO timetable_limit_counters/.test(sql)) return typeof c === 'function' ? c(params) : c;
+    if (/SELECT GREATEST/.test(sql)) return retry;
+    return { rows: [] };
+  });
+};
+const calls = (re) => db.query.mock.calls.filter(([sql]) => re.test(sql));
+
+describe('consume', () => {
+  it('counts a use and says how many are left', async () => {
+    answer({ consume: okRow(3) });
+    const r = await limits.consume('read:ip:1.2.3.4', { limit: 5, windowSeconds: 3600 });
+    expect(r).toMatchObject({ ok: true, remaining: 2, retryAfterSeconds: 0 });
+    const [sql, params] = calls(/INSERT INTO/)[0];
+    expect(sql).toMatch(/ON CONFLICT \(key, window_start\) DO UPDATE/);
+    expect(sql).toMatch(/now\(\)/);
+    expect(params).toEqual(['read:ip:1.2.3.4', 5, 3600, 1]);
+  });
+
+  it('refuses when the limit is used up, with a wait above zero', async () => {
+    answer({ consume: { rows: [] }, retry: { rows: [{ retry_after: 420 }] } });
+    const r = await limits.consume('read:ip:1.2.3.4', { limit: 5, windowSeconds: 3600 });
+    expect(r).toMatchObject({ ok: false, remaining: 0, retryAfterSeconds: 420 });
+  });
+
+  it('passes the cost through', async () => {
+    answer({ consume: okRow(4) });
+    await limits.consume('k', { limit: 5, windowSeconds: 60 }, { cost: 4 });
+    expect(calls(/INSERT INTO/)[0][1]).toEqual(['k', 5, 60, 4]);
+  });
+
+  it('cleans up old rows at most once a minute', async () => {
+    answer({ consume: okRow(1) });
+    await limits.consume('a', { limit: 5, windowSeconds: 60 });
+    await limits.consume('b', { limit: 5, windowSeconds: 60 });
+    await new Promise((r) => setImmediate(r));
+    expect(calls(/DELETE FROM timetable_limit_counters/)).toHaveLength(1);
+  });
+
+  it('does not fail the call when the clean-up fails', async () => {
+    answer({ consume: okRow(1), cleanup: () => { throw new Error('boom'); } });
+    await expect(limits.consume('a', { limit: 5, windowSeconds: 60 })).resolves.toMatchObject({ ok: true });
+  });
+});
+
+describe('retryMessage', () => {
+  const p = "You've hit the limit for now. ";
+  it('rounds up to minutes under an hour', () => {
+    expect(limits.retryMessage(1)).toBe(`${p}Try again in 1 minute.`);
+    expect(limits.retryMessage(60)).toBe(`${p}Try again in 1 minute.`);
+    expect(limits.retryMessage(61)).toBe(`${p}Try again in 2 minutes.`);
+    expect(limits.retryMessage(12 * 60)).toBe(`${p}Try again in 12 minutes.`);
+    expect(limits.retryMessage(3599)).toBe(`${p}Try again in 60 minutes.`);
+  });
+  it('rounds up to hours under a day', () => {
+    expect(limits.retryMessage(3600)).toBe(`${p}Try again in 1 hour.`);
+    expect(limits.retryMessage(3 * 3600 - 5)).toBe(`${p}Try again in 3 hours.`);
+    expect(limits.retryMessage(86399)).toBe(`${p}Try again in 24 hours.`);
+  });
+  it('says tomorrow from a day on', () => {
+    expect(limits.retryMessage(86400)).toBe(`${p}Try again tomorrow.`);
+    expect(limits.retryMessage(200000)).toBe(`${p}Try again tomorrow.`);
+  });
+  it('has no em dash', () => {
+    expect(limits.retryMessage(500)).not.toMatch(/\u2014/);
+  });
+});
+
+describe('LIMITS', () => {
+  it('has the agreed numbers', () => {
+    expect(LIMITS.read).toEqual([
+      { scope: 'ip', limit: 10, windowSeconds: 3600 },
+      { scope: 'ip', limit: 30, windowSeconds: 86400 },
+      { scope: 'global', limit: 2000, windowSeconds: 86400 },
+    ]);
+    expect(LIMITS.appGenerate).toEqual([
+      { scope: 'school', limit: 60, windowSeconds: 3600 },
+      { scope: 'user', limit: 20, windowSeconds: 600 },
+    ]);
+    expect(LIMITS.appExport).toEqual([{ scope: 'school', limit: 120, windowSeconds: 3600 }]);
+    expect(Object.keys(LIMITS).sort()).toEqual([
+      'appCheckSwap', 'appExport', 'appGenerate', 'appRead', 'build', 'checkSwap',
+      'codeRequest', 'codeVerify', 'export', 'read', 'revise', 'workspaceCreate',
+    ]);
+  });
+});
+
+describe('timetableLimit middleware', () => {
+  const makeRes = () => {
+    const res = { headers: {} };
+    res.status = jest.fn(() => res);
+    res.json = jest.fn(() => res);
+    res.set = jest.fn((k, v) => { res.headers[k] = v; return res; });
+    return res;
+  };
+  const reqWith = (extra = {}) => ({ ip: '203.0.113.7', user: { school: 'S', userId: 'u1' }, ...extra });
+  const keys = () => db.query.mock.calls
+    .filter(([sql]) => /INSERT INTO timetable_limit_counters/.test(sql))
+    .map(([, params]) => params[0]);
+
+  beforeEach(() => {
+    // Skip clean-up noise: pretend it already ran.
+    limits.consume.mockClear?.();
+    db.query.mockReset();
+    limits._resetCleanupClock();
+  });
+
+  it('builds keys <name>:<scope>:<id> and lets a request through', async () => {
+    db.query.mockResolvedValue(okRow(1));
+    const res = makeRes();
+    const next = jest.fn();
+    await timetableLimit('appGenerate', {
+      school: (r) => r.user.school, user: (r) => r.user.userId,
+    })(reqWith(), res, next);
+    expect(keys()).toEqual(['appGenerate:school:S', 'appGenerate:user:u1']);
+    expect(next).toHaveBeenCalledWith();
+  });
+
+  it('uses req.ip for ip and "all" for global by default', async () => {
+    db.query.mockResolvedValue(okRow(1));
+    await timetableLimit('read')(reqWith(), makeRes(), jest.fn());
+    expect(keys()).toEqual(['read:ip:203.0.113.7', 'read:ip:203.0.113.7', 'read:global:all']);
+  });
+
+  it('skips a scope whose key function returns null or undefined', async () => {
+    db.query.mockResolvedValue(okRow(1));
+    await timetableLimit('codeRequest', { email: () => undefined })(reqWith(), makeRes(), jest.fn());
+    expect(keys()).toEqual(['codeRequest:ip:203.0.113.7']);
+  });
+
+  it('refuses a missing key function at start-up', () => {
+    expect(() => timetableLimit('appGenerate', {})).toThrow(/scope school/);
+    expect(() => timetableLimit('nope', {})).toThrow(/Unknown/);
+  });
+
+  it('answers 429 with the largest wait and refunds what it already counted', async () => {
+    const res = makeRes();
+    const next = jest.fn();
+    db.query.mockImplementation(async (sql, params) => {
+      if (/INSERT INTO timetable_limit_counters/.test(sql)) {
+        // read: ip 10/h ok, ip 30/d refused, global ok
+        return params[1] === 30 ? { rows: [] } : okRow(1, new Date('2026-01-01T00:00:00Z'));
+      }
+      if (/SELECT GREATEST/.test(sql)) return { rows: [{ retry_after: params[0] === 86400 ? 7200 : 60 }] };
+      return { rows: [] };
+    });
+    await timetableLimit('read')(reqWith(), res, next);
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(429);
+    expect(res.json).toHaveBeenCalledWith({
+      error: 'RATE_LIMITED',
+      message: "You've hit the limit for now. Try again in 2 hours.",
+      retryAfterSeconds: 7200,
+    });
+    const refunds = db.query.mock.calls.filter(([sql]) => /UPDATE timetable_limit_counters/.test(sql));
+    expect(refunds.map(([, p]) => p[0]).sort()).toEqual(['read:global:all', 'read:ip:203.0.113.7']);
+  });
+
+  it('fails open when the database is down and failOpen is true', async () => {
+    db.query.mockRejectedValue(new Error('db down'));
+    const next = jest.fn();
+    const res = makeRes();
+    await timetableLimit('appExport', { school: (r) => r.user.school }, { failOpen: true })(reqWith(), res, next);
+    expect(next).toHaveBeenCalledWith();
+    expect(res.status).not.toHaveBeenCalled();
+  });
+
+  it('fails closed with a 503 when the database is down and failOpen is false', async () => {
+    db.query.mockRejectedValue(new Error('db down'));
+    const next = jest.fn();
+    const res = makeRes();
+    await timetableLimit('revise', {}, { failOpen: false })(reqWith(), res, next);
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(503);
+  });
+});

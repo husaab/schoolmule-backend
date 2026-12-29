@@ -3,6 +3,17 @@ const router = express.Router();
 const { requirePermission } = require('../middleware/access');
 const requireStaff = require('../middleware/requireStaff');
 const controller = require('../controllers/schedulePlanner.controller');
+const { timetableLimit } = require('../middleware/timetableLimit');
+
+// Postgres counters (they survive a restart) guard the routes that cost CPU or
+// money. In-app, so a limiter outage fails open and never blocks a school.
+const limitGenerate = timetableLimit('appGenerate', {
+  school: (req) => req.user && req.user.school,
+  user: (req) => req.user && req.user.userId,
+}, { failOpen: true });
+const limitExport = timetableLimit('appExport', {
+  school: (req) => req.user && req.user.school,
+}, { failOpen: true });
 
 // Any verified user (teacher dashboard widget, /my-schedule page, exports).
 // These read only the published snapshot tables, never the planner config.
@@ -55,7 +66,7 @@ router.post('/period-rules', controller.createPeriodRule);
 router.patch('/period-rules/:ruleId', controller.updatePeriodRule);
 router.delete('/period-rules/:ruleId', controller.deletePeriodRule);
 
-router.post('/generate', controller.generateSchedule);
+router.post('/generate', limitGenerate, controller.generateSchedule);
 
 router.get('/schedules', controller.listSchedules);
 router.post('/schedules', controller.createSchedule);
@@ -67,6 +78,6 @@ router.post('/schedules/:scheduleId/publish', controller.publishSchedule);
 router.get('/schedules/:scheduleId/retime', controller.getRetimeModel);
 router.post('/schedules/:scheduleId/retime', controller.retimeSchedule);
 router.put('/schedules/:scheduleId/go-live', controller.setScheduleGoLive);
-router.get('/schedules/:scheduleId/pdf', controller.getSchedulePdf);
+router.get('/schedules/:scheduleId/pdf', limitExport, controller.getSchedulePdf);
 
 module.exports = router;
