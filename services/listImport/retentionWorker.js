@@ -1,7 +1,7 @@
 // services/listImport/retentionWorker.js
 //
-// Once a day, clears the rows of lists dropped in more than 30 days ago
-// (batches.clearOldRows). What an import created is not touched. Runs wherever
+// Once a day, clears the rows, and every other text from the files, of lists
+// dropped in more than 30 days ago (batches.clearOldRows). What an import created is not touched. Runs wherever
 // the server runs, with LIST_IMPORT on or off: rows left from before it was
 // switched off still have to go.
 

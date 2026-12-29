@@ -11,7 +11,8 @@ const MAX_ROWS = 1000; // under the headings of one sheet
 const MAX_COLUMNS = 100; // columns further right are left out
 const MAX_CELL_CHARS = 2000;
 const MAX_SHEET_CHARS = 4_000_000; // a small .xlsx can repeat one long text thousands of times
-const MAX_UNZIPPED_BYTES = 25 * 1024 * 1024; // what a 2 MB .xlsx may unfold to
+const MAX_FILLED_CELLS = 60_000; // in one sheet: 1,000 rows of 60 full columns
+const MAX_OPEN_DRAFTS = 5; // of one school
 
 const KEEP_ROWS_DAYS = 30; // then the stored rows are deleted; what the import created stays
 const UNDO_DAYS = 30;
@@ -30,7 +31,7 @@ const listImportOn = () => process.env.LIST_IMPORT === 'on';
 const aiModel = () => String(process.env.LIST_IMPORT_MODEL || '').trim() || DEFAULT_MODEL;
 
 module.exports = {
-  MAX_FILES, MAX_FILE_BYTES, MAX_SHEETS, MAX_ROWS, MAX_COLUMNS, MAX_CELL_CHARS, MAX_SHEET_CHARS, MAX_UNZIPPED_BYTES,
+  MAX_FILES, MAX_FILE_BYTES, MAX_SHEETS, MAX_ROWS, MAX_COLUMNS, MAX_CELL_CHARS, MAX_SHEET_CHARS, MAX_FILLED_CELLS, MAX_OPEN_DRAFTS,
   KEEP_ROWS_DAYS, UNDO_DAYS, BATCHES_LISTED,
   AI_FEATURE, AI_TIMEOUT_MS, DEFAULT_MODEL,
   KINDS, listImportOn, aiModel,

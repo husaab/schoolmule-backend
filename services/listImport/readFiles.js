@@ -8,12 +8,13 @@
 // ExcelJS guess at the types in a CSV, which drops the first zero of an OEN and
 // turns a birth date into "Sun May 01 2016 00:00:00 GMT-0400".
 
-const zlib = require('zlib');
 const ExcelJS = require('exceljs');
-const { MAX_SHEETS, MAX_ROWS, MAX_COLUMNS, MAX_CELL_CHARS, MAX_SHEET_CHARS, MAX_UNZIPPED_BYTES } = require('./rules');
+const { cleanWorkbook, WorkbookError } = require('../spreadsheets/workbook');
+const { readIsolated, IsolatedError } = require('../spreadsheets/isolated');
+const { MAX_SHEETS, MAX_ROWS, MAX_COLUMNS, MAX_FILLED_CELLS, MAX_CELL_CHARS, MAX_SHEET_CHARS } = require('./rules');
 
 const MAX_ROW_NUMBER = MAX_ROWS * 20; // blank rows and titles included
-const MAX_TAGS = 800_000; // in all of a workbook's XML: each one becomes an object while it is read
+const TITLE_ROWS = 20; // above the headings
 
 class ImportError extends Error {
   constructor(status, code, message) {
@@ -51,13 +52,17 @@ const tidy = (text) => String(text).toWellFormed().replace(/\r\n?/g, '\n').repla
 function finish(placed, name) {
   const rows = [];
   let chars = 0;
+  let filled = 0;
+  let held = 0;
   for (const [number, cells] of placed) {
     if (number > MAX_ROW_NUMBER) throw tooManyRows(name);
     const row = cells.slice(0, MAX_COLUMNS).map(tidy);
     while (row.length && row[row.length - 1] === '') row.pop();
     if (!row.length) continue;
-    chars += row.reduce((n, cell) => n + cell.length, 0);
-    if (chars > MAX_SHEET_CHARS) throw tooBig(name);
+    held += 1;
+    if (held > MAX_ROWS + TITLE_ROWS) throw tooManyRows(name); // before anything looks at them
+    for (const cell of row) if (cell) { filled += 1; chars += cell.length; }
+    if (chars > MAX_SHEET_CHARS || filled > MAX_FILLED_CELLS) throw tooBig(name);
     while (rows.length < number - 1) rows.push([]);
     rows.push(row);
   }
@@ -147,41 +152,6 @@ async function readCsv(buffer, name) {
 
 // ── Workbooks ───
 
-/**
- * Unfold every part of the .xlsx within a budget, before ExcelJS unfolds them
- * without one: 2 MB can hold gigabytes. The sizes a zip states about itself
- * are not believed.
- */
-function checkWorkbook(buffer, name) {
-  const end = buffer.lastIndexOf(Buffer.from('PK\u0005\u0006', 'latin1'));
-  if (buffer.toString('latin1', 0, 4) !== 'PK\u0003\u0004' || end < 0) throw unreadable(name);
-  let isWorkbook = false;
-  let budget = MAX_UNZIPPED_BYTES;
-  let tags = 0;
-  try {
-    let at = buffer.readUInt32LE(end + 16);
-    for (let left = buffer.readUInt16LE(end + 10); left > 0; left -= 1) {
-      if (buffer.readUInt32LE(at) !== 0x02014b50) throw unreadable(name);
-      const [method, size, nameLength, extra, comment, local] = [
-        buffer.readUInt16LE(at + 10), buffer.readUInt32LE(at + 20), buffer.readUInt16LE(at + 28),
-        buffer.readUInt16LE(at + 30), buffer.readUInt16LE(at + 32), buffer.readUInt32LE(at + 42),
-      ];
-      if (buffer.toString('utf8', at + 46, at + 46 + nameLength) === 'xl/workbook.xml') isWorkbook = true;
-      const start = local + 30 + buffer.readUInt16LE(local + 26) + buffer.readUInt16LE(local + 28);
-      const packed = buffer.subarray(start, start + size);
-      const part = method === 8 ? zlib.inflateRawSync(packed, { maxOutputLength: Math.max(1, budget) }) : packed;
-      budget -= part.length;
-      for (let i = part.indexOf(0x3c); i >= 0; i = part.indexOf(0x3c, i + 1)) tags += 1;
-      if (budget <= 0 || tags > MAX_TAGS) throw tooBig(name);
-      at += 46 + nameLength + extra + comment;
-    }
-  } catch (err) {
-    if (err instanceof ImportError) throw err;
-    throw err.code === 'ERR_BUFFER_TOO_LARGE' ? tooBig(name) : unreadable(name);
-  }
-  if (!isWorkbook) throw unreadable(name);
-}
-
 const two = (n) => String(n).padStart(2, '0');
 
 /** A cell's value as the person sees it. ExcelJS keeps a date's day in UTC. */
@@ -208,12 +178,11 @@ function cellText(cell) {
 }
 
 async function readWorkbook(buffer, name) {
-  checkWorkbook(buffer, name);
   const workbook = new ExcelJS.Workbook();
   try {
-    await workbook.xlsx.load(buffer);
-  } catch {
-    throw unreadable(name);
+    await workbook.xlsx.load(await cleanWorkbook(buffer, { maxColumns: MAX_COLUMNS }));
+  } catch (err) {
+    throw err instanceof WorkbookError && err.reason === 'TOO_BIG' ? tooBig(name) : unreadable(name);
   }
   const sheets = [];
   for (const sheet of workbook.worksheets) {
@@ -232,6 +201,8 @@ async function readWorkbook(buffer, name) {
 }
 
 /**
+ * Reads the file here and now. Only for the child process (spreadsheets/child.js)
+ * and for files we made ourselves: see readUpload.
  * @param {{ buffer: Buffer, fileName: string }} file  the name decides the format and the content has to agree
  * @returns {Promise<Array<{ fileName: string, sheetName: string|null, rows: string[][] }>>} one or more sheets
  * @throws {ImportError}
@@ -246,4 +217,17 @@ async function readFile({ buffer, fileName }) {
   return sheets;
 }
 
-module.exports = { ImportError, readFile, cleanFileName, extensionOf, badType, tooManyRows };
+/** The same for a file somebody uploaded, in a process of its own: whatever is in it, the server goes on. */
+async function readUpload({ buffer, fileName }) {
+  const name = cleanFileName(fileName);
+  try {
+    return await readIsolated('list', { buffer, fileName: name });
+  } catch (err) {
+    if (!(err instanceof IsolatedError)) throw err;
+    if (err.refusal) throw new ImportError(err.refusal.status, err.refusal.code, err.refusal.message);
+    if (err.reason === 'BUSY') throw new ImportError(503, 'BUSY', "We're reading other schools' lists right now. Try again in a minute.");
+    throw err.reason === 'UNREADABLE' ? unreadable(name) : tooBig(name);
+  }
+}
+
+module.exports = { ImportError, readFile, readUpload, cleanFileName, extensionOf, badType, tooManyRows };

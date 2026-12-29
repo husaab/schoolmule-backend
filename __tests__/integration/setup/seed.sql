@@ -4487,6 +4487,8 @@ CREATE TABLE IF NOT EXISTS import_sheets (
   kind_source TEXT NOT NULL CHECK (kind_source IN ('ai', 'rules', 'admin')),
   -- The row of the headings, counted from 1; 0 when the list has none.
   header_row  INT NOT NULL CHECK (header_row >= 0),
+  -- Rows with something in them above the headings: they aren't brought in.
+  skipped_above INT NOT NULL DEFAULT 0,
   -- [{ index, heading, type, filled, distinct, confidence, values?, shapes? }]
   columns     JSONB NOT NULL,
   -- { "0": "name", "3": "motherEmail" }: column index -> field

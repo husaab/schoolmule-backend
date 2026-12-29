@@ -9,6 +9,7 @@ const { getApp, authenticatedRequest } = require('../setup/integrationApp');
 const { getTestPool } = require('../setup/setupTestDB');
 const { askModel } = require('../../../services/listImport/model');
 const { bufferOf } = require('../../fixtures/listImport');
+const crafted = require('../../helpers/craftedWorkbooks');
 const batches = require('../../../services/listImport/batches');
 const standing = require('../../../services/schools/standing');
 
@@ -92,7 +93,7 @@ describe('Integration: bring in your lists', () => {
         summary: { files: [CLEAN], rows: { students: 24, staff: 0, classes: 0 } }, sheets: [expect.any(Object)],
       });
       const [sheet] = batch.sheets;
-      expect(Object.keys(sheet)).toEqual(['sheetId', 'fileName', 'sheetName', 'kind', 'kindSource', 'headerRow', 'rowCount', 'columns', 'valueMaps', 'sampleRows', 'fields']);
+      expect(Object.keys(sheet)).toEqual(['sheetId', 'fileName', 'sheetName', 'kind', 'kindSource', 'headerRow', 'skippedAbove', 'rowCount', 'columns', 'valueMaps', 'sampleRows', 'fields']);
       expect(sheet).toMatchObject({ fileName: CLEAN, sheetName: null, kind: 'students', kindSource: 'rules', headerRow: 1, rowCount: 24 });
       expect(sheet.columns[8]).toEqual({ index: 8, heading: 'Mother Email', type: 'email', filled: 24, distinct: 24, mappedTo: 'motherEmail', confidence: 0.9 });
       expect(sheet.valueMaps.gender).toEqual({ F: 'female', M: 'male' });
@@ -122,11 +123,12 @@ describe('Integration: bring in your lists', () => {
       expect(askModel).toHaveBeenCalledTimes(5);
       expect(await usage()).toEqual([{ requests: 5, input_tokens: 4500, output_tokens: 1000 }]);
       expect(batch.sheets[0]).toMatchObject({ kind: 'students', kindSource: 'ai' });
-      expect(batch.sheets[0].columns.map((c) => c.mappedTo).filter(Boolean)).toEqual(['firstName', 'lastName', 'grade']);
+      // Its "password" for the OEN column is dropped; a plain heading it left alone is filled in here, to be looked at twice.
+      expect([0, 1, 2, 5].map((i) => [batch.sheets[0].columns[i].mappedTo, batch.sheets[0].columns[i].confidence])).toEqual([['firstName', 0.9], ['lastName', 0.9], ['grade', 0.8], ['oen', 0.6]]);
       expect((await stored())[0].ai).toEqual({ used: true, model: 'a-model', inputTokens: 900, cachedInputTokens: 100, outputTokens: 200, ms: 1500, notes: 'Looks fine.' });
 
       const asked = JSON.stringify(askModel.mock.calls);
-      expect(asked).not.toMatch(/@|\d{6}|Testman|Amina|Fixture Street|555/);
+      expect(asked).not.toMatch(/@|\d{6}|Testman|Amina|Fixture Street|555|students-clean|school-workbook/);
     });
 
     it('when the model fails the rules do it, its tokens are still counted, and the sheet says why', async () => {
@@ -174,7 +176,7 @@ describe('Integration: bring in your lists', () => {
 
     it('takes 1,000 rows under a title, and a file of exactly 2 MB', async () => {
       const rows = ['Maple Grove Academy', '', 'Student Name,Grade', ...Array.from({ length: 1000 }, (_, i) => `Test Person${i},4`)];
-      expect((await ok(drop([text('long.csv', rows)]), 201)).sheets[0]).toMatchObject({ rowCount: 1000, headerRow: 3 });
+      expect((await ok(drop([text('long.csv', rows)]), 201)).sheets[0]).toMatchObject({ rowCount: 1000, headerRow: 3, skippedAbove: 1 });
       const padded = Buffer.alloc(2 * 1024 * 1024, '\n');
       padded.write('Student Name,Grade\nTest Person,4\n');
       expect((await ok(drop([[padded, 'full.csv']]), 201)).sheets[0]).toMatchObject({ rowCount: 1 });
@@ -284,15 +286,47 @@ describe('Integration: bring in your lists', () => {
     expect(sheet.rows[4].slice(1, 3)).toEqual(['Testman, Amina', 'JK']); // row 5 of the file
   });
 
-  it('after 30 days an import loses its rows and an unfinished draft goes', async () => {
-    const [done, draft, fresh] = [await sheetOf(CLEAN), await sheetOf(CLEAN), await sheetOf(CLEAN)];
-    await pool.query("UPDATE import_batches SET created_at = NOW() - INTERVAL '31 days' WHERE batch_id = ANY($1)", [[done.batch.batchId, draft.batch.batchId]]);
-    await pool.query("UPDATE import_batches SET status = 'applied' WHERE batch_id = $1", [done.batch.batchId]);
+  it('after 30 days nothing from the files is left, and an unfinished draft goes', async () => {
+    const csv = text('Sara Malik class.csv', ['Student,Omar Haddad,Grade,Mother Email', 'Lina Test,x,Owls,l@example.test', 'Adam Test,y,4A,a@example.test']);
+    const done = await ok(drop([csv]), 201);
+    await ok(call('patch', `/batches/${done.batchId}/sheets/${done.sheets[0].sheetId}`, { valueMaps: { grade: { Owls: '5' } } }));
+    const [draft, fresh] = [await sheetOf(CLEAN), await sheetOf(CLEAN)];
+    await pool.query("UPDATE import_batches SET created_at = NOW() - INTERVAL '31 days' WHERE batch_id = ANY($1)", [[done.batchId, draft.batch.batchId]]);
+    await pool.query("UPDATE import_batches SET status = 'applied' WHERE batch_id = $1", [done.batchId]);
     expect(await batches.clearOldRows()).toEqual({ drafts: 1, sheets: 1 });
-    expect((await ok(call('get', `/batches/${done.batch.batchId}`))).sheets[0]).toMatchObject({ rowCount: 24, sampleRows: [] });
+
+    const kept = (await pool.query('SELECT to_jsonb(b) || jsonb_build_object(\'sheets\', (SELECT jsonb_agg(to_jsonb(s)) FROM import_sheets s WHERE s.batch_id = b.batch_id)) AS all FROM import_batches b WHERE batch_id = $1', [done.batchId])).rows[0].all;
+    expect(JSON.stringify(kept)).not.toMatch(/sara|malik|omar|haddad|lina|adam|owls|example/i);
+    expect(kept).toMatchObject({ summary: { files: ['list.csv'], rows: { students: 2 } }, sheets: [{ rows: null, file_name: 'list.csv', mapping: { 0: 'name', 2: 'grade', 3: 'motherEmail' }, value_maps: { grade: { '4A': '4' } } }] });
+    expect((await ok(call('get', `/batches/${done.batchId}`))).sheets[0]).toMatchObject({ rowCount: 2, sampleRows: [] });
     await refused(call('get', `/batches/${draft.batch.batchId}`), 404, 'NOT_FOUND');
     expect((await batches.loadBatch(SCHOOL, fresh.batch.batchId)).sheets[0].rows).toHaveLength(25);
     expect(await batches.clearOldRows()).toEqual({ drafts: 0, sheets: 0 });
+  });
+
+  it('a school keeps five unfinished imports, however they are dropped', async () => {
+    for (let i = 0; i < 4; i += 1) await sheetOf('staff.csv');
+    const atOnce = await Promise.all([drop(fixtures('staff.csv')), drop(fixtures('staff.csv')), drop(fixtures('staff.csv'))]);
+    expect(atOnce.map((r) => r.status).sort()).toEqual([201, 409, 409]);
+    await refused(drop(fixtures('staff.csv')), 409, 'TOO_MANY_DRAFTS');
+    const { batches: listed } = await ok(call('get', ''));
+    expect(listed).toHaveLength(5);
+    await ok(call('delete', `/batches/${listed.at(-1).batchId}`));
+    await ok(drop(fixtures('staff.csv')), 201);
+    // Another school has five of its own, and a finished import doesn't count.
+    await otherSchool();
+    await ok(drop(fixtures('staff.csv'), OTHER_ADMIN), 201);
+    await pool.query("UPDATE import_batches SET status = 'applied' WHERE school = $1", [SCHOOL]);
+    await ok(drop(fixtures('staff.csv')), 201);
+  });
+
+  it('a file made to take the server down is read or refused, and the next request is answered', async () => {
+    for (const [what, make] of Object.entries(crafted.RANGES)) expect({ what, status: (await drop([[await make(), 'a.xlsx']])).status }).toEqual({ what, status: 201 });
+    await refused(drop([[await crafted.bombBehindZip64(60), 'a.xlsx']]), 409, 'TOO_MANY_DRAFTS'); // refused before it is opened
+    await pool.query('DELETE FROM import_batches');
+    await refused(drop([[await crafted.bombBehindZip64(60), 'a.xlsx']]), 400, 'UNREADABLE_FILE');
+    await refused(drop([[await crafted.bomb(60), 'a.xlsx']]), 400, 'FILE_TOO_BIG');
+    await ok(call('get', ''));
   });
 
   it('the migration can be run on a database that already has it, twice', async () => {
