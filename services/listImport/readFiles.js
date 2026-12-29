@@ -5,11 +5,10 @@
 // can be reported by the row number the admin sees in their own file.
 //
 // Not services/classroom/emailImport.js's parseSpreadsheet: that one lets
-// ExcelJS guess the types in a CSV, which drops the first zero of an OEN and
+// ExcelJS guess at the types in a CSV, which drops the first zero of an OEN and
 // turns a birth date into "Sun May 01 2016 00:00:00 GMT-0400".
 
 const zlib = require('zlib');
-const { Readable } = require('stream');
 const ExcelJS = require('exceljs');
 const { MAX_SHEETS, MAX_ROWS, MAX_COLUMNS, MAX_CELL_CHARS, MAX_SHEET_CHARS, MAX_UNZIPPED_BYTES } = require('./rules');
 
@@ -86,28 +85,63 @@ function delimiterOf(text) {
   return [',', ';', '\t'].reduce((best, ch) => (count(ch) > count(best) ? ch : best));
 }
 
+/**
+ * CSV text -> [[row number, cells]] for the rows that hold something. Written
+ * out here because ExcelJS makes an object of every row and cell: 2 MB of bare
+ * line breaks took it 600 MB. This keeps nothing it won't use and stops at the
+ * first row too many. A quote only opens a cell at its start, as in Excel.
+ */
+function parseCsv(text, delimiter, name) {
+  const placed = [];
+  let row = [];
+  let number = 1;
+  let at = 0;
+  const endRow = () => {
+    if (row.some((cell) => cell.trim() !== '')) {
+      if (number > MAX_ROW_NUMBER || placed.length >= MAX_ROW_NUMBER) throw tooManyRows(name);
+      placed.push([number, row]);
+    }
+    row = [];
+    number += 1;
+  };
+  const endCell = (cell) => { if (row.length < MAX_COLUMNS) row.push(cell); };
+
+  while (at < text.length) {
+    let cell = '';
+    if (text[at] === '"') {
+      at += 1;
+      for (;;) {
+        const close = text.indexOf('"', at);
+        if (close < 0) throw unreadable(name); // a quote nobody closed: the rest of the file would be one cell
+        cell += text.slice(at, close);
+        at = close + 1;
+        if (text[at] !== '"') break;
+        cell += '"'; // "" inside quotes is one "
+        at += 1;
+      }
+    }
+    const from = at;
+    while (at < text.length && text[at] !== delimiter && text[at] !== '\n' && text[at] !== '\r') at += 1;
+    cell += text.slice(from, at);
+    endCell(/^="([^"]*)"?$/.exec(cell)?.[1] ?? cell); // how an export keeps a first zero: ="0123"
+
+    if (text[at] === delimiter) {
+      at += 1;
+      if (at === text.length) endCell('');
+      continue;
+    }
+    if (text[at] === '\r' && text[at + 1] === '\n') at += 1;
+    at += 1;
+    endRow();
+  }
+  if (row.length) endRow();
+  return placed;
+}
+
 async function readCsv(buffer, name) {
   const text = decode(buffer);
   if (text === null) throw unreadable(name);
-  let sheet;
-  try {
-    sheet = await new ExcelJS.Workbook().csv.read(Readable.from([text]), {
-      map: (cell) => cell, // as typed: no guessing at numbers and dates
-      parserOptions: { delimiter: delimiterOf(text) },
-    });
-  } catch {
-    throw unreadable(name);
-  }
-  const placed = [];
-  sheet.eachRow({ includeEmpty: false }, (row, number) => {
-    const cells = [];
-    for (let c = 1; c <= Math.min(row.cellCount, MAX_COLUMNS); c += 1) {
-      const value = String(row.getCell(c).value ?? '');
-      cells.push(/^="([^"]*)"$/.exec(value)?.[1] ?? value); // how an export keeps a first zero: ="0123"
-    }
-    placed.push([number, cells]);
-  });
-  const rows = finish(placed, name);
+  const rows = finish(parseCsv(text, delimiterOf(text), name), name);
   return rows ? [{ fileName: name, sheetName: null, rows }] : [];
 }
 

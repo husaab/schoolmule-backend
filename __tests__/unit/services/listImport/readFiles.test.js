@@ -32,6 +32,25 @@ describe('a CSV', () => {
     expect((await csv('OEN\n="012345678"\n'))[0].rows[1]).toEqual(['012345678']);
   });
 
+  it('quotes, line breaks inside a cell, every kind of line ending, and no last line break', async () => {
+    expect((await csv('Name,Note\r\n"Test ""Amy"", Amina","line one\nline two"\rYusuf Test,5" tall\n,last'))[0].rows)
+      .toEqual([['Name', 'Note'], ['Test "Amy", Amina', 'line one\nline two'], ['Yusuf Test', '5" tall'], ['', 'last']]);
+    expect((await csv('A,B,C\n1,,\n'))[0].rows).toEqual([['A', 'B', 'C'], ['1']]);
+  });
+
+  // 2 MB of line breaks or commas once cost 600 MB to read.
+  it.each([['line breaks', '\n'], ['commas', ','], ['quotes', '""'], ['blank cells', ' ,']])('2 MB of %s costs next to nothing', async (_what, unit) => {
+    const text = `Student Name,Grade\nTest Person,4\n${unit.repeat(Math.floor((2 * 1024 * 1024 - 40) / unit.length))}`;
+    const [before, started] = [process.memoryUsage().heapUsed, Date.now()];
+    await csv(text).catch((err) => expect(err).toEqual(refused(expect.any(String))));
+    expect(Date.now() - started).toBeLessThan(1500);
+    expect(process.memoryUsage().heapUsed - before).toBeLessThan(150e6);
+  });
+
+  it('a quote nobody closed', async () => {
+    await expect(csv('Name,Grade\n"Amina Test,4\nYusuf Test,5')).rejects.toEqual(refused('UNREADABLE_FILE'));
+  });
+
   it('drops characters a database cannot hold', async () => {
     expect((await csv('Name\nAmina\u0007 Test\n'))[0].rows[1]).toEqual(['Amina Test']);
   });
