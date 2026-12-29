@@ -48,9 +48,11 @@ describe('standing', () => {
     expect((await standing.standingOf('MAPLEGROVE')).status).toBe('suspended');
   });
 
-  it('is an ordinary school when there is no such school', async () => {
+  it('is an ordinary school while there is no such school, and is asked again: it may be made any moment', async () => {
     answer(null);
-    expect(await standing.standingOf('NOSUCHSCHOOL')).toEqual(ORDINARY);
+    expect(await standing.standingOf('MAPLEGROVE')).toEqual(ORDINARY);
+    answer({ status: 'active', origin: 'self_serve', on_trial: true });
+    expect((await standing.standingOf('MAPLEGROVE')).onTrial).toBe(true);
   });
 
   it('shuts out everyone at a suspended school but the platform owner', async () => {

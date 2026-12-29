@@ -34,7 +34,8 @@ async function standingOf(code) {
   if (hit && Date.now() - hit.at < TTL_MS) return hit.standing;
   try {
     const { rows: [row] } = await db.query(selectStanding, [code]);
-    const standing = row ? { status: row.status, origin: row.origin, onTrial: row.on_trial } : ORDINARY;
+    if (!row) return ORDINARY;
+    const standing = { status: row.status, origin: row.origin, onTrial: row.on_trial };
     cache.set(code, { standing, at: Date.now() });
     return standing;
   } catch (err) {
