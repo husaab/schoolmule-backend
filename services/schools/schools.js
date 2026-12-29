@@ -281,15 +281,19 @@ async function updateSchool(code, { name: rawName, showOnSignup } = {}) {
 
 /**
  * Whether a founder can have this link name (/signup/<linkName>), given as they
- * would get it: lower case. Taken means a school has it, not that the enum
- * knows it. `suggestion` is a free one to offer instead, when there is one.
+ * would get it: lower case. Taken means a school has it, or accounts were made
+ * under its label without one (public sign-up takes any label in the enum, and
+ * labels outlive the schools that failed or were deleted): a founder must not
+ * find strangers in their school. A label nobody uses is free. `suggestion` is
+ * a free one to offer instead, when there is one.
  * @returns {Promise<{ available: boolean, reason: null|'invalid'|'reserved'|'taken', suggestion: string|null }>}
  */
 async function checkLinkName(client, linkName) {
   if (typeof linkName !== 'string' || !LINK_NAME_RE.test(linkName)) return { available: false, reason: 'invalid', suggestion: null };
   const others = suggestLinkNames(linkName).filter((name) => !isReservedCode(name));
   const { rows } = await client.query(
-    'SELECT school_code::text AS code FROM schools WHERE school_code::text = ANY($1::text[])',
+    `SELECT school_code::text AS code FROM schools WHERE school_code::text = ANY($1::text[])
+     UNION SELECT school::text FROM users WHERE school::text = ANY($1::text[])`,
     [[linkName, ...others].map((name) => name.toUpperCase())],
   );
   const taken = new Set(rows.map((r) => r.code.toLowerCase()));

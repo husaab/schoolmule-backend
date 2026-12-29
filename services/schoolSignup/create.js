@@ -1,0 +1,136 @@
+// services/schoolSignup/create.js
+//
+// The last step of /start: a proved sign-up becomes a school and its first
+// admin. The account, the school and the used-up sign-up are written in one
+// transaction (inside schools.createSchool), so there is never a school
+// without an admin, nor an account for an address nobody proved.
+//
+// Making a school first adds its code to the `school` enum, and that can't be
+// undone. So everything that can refuse is checked before, and this server
+// makes one school at a time: a second press of the button finds its ticket
+// used before it can add a label. The checks that matter are made again
+// inside the transaction, where two servers can't both pass.
+//
+// No email and no other slow work in here: the transaction holds the lock
+// that lets schools be made one at a time.
+
+const db = require('../../config/database');
+const { createSchool, checkLinkName, SchoolError } = require('../schools/schools');
+const { cleanSchoolName, nameMentionsPlatform } = require('../schools/schoolCode');
+const { SignupError, accountExists, ticketExpired, hasAccount, schoolsToday } = require('./signups');
+const { SIZE_LABELS } = require('./emails');
+const { queue } = require('./queue');
+const rules = require('./rules');
+
+const GRADES = ['JK', 'SK', '1', '2', '3', '4', '5', '6', '7', '8'];
+
+const inTurn = queue();
+
+const badName = (message) => new SignupError(400, 'BAD_NAME', message);
+const badInput = (message) => new SignupError(400, 'BAD_INPUT', message);
+const linkTaken = (suggestion = null) => new SignupError(409, 'LINK_TAKEN', 'Another school already uses that link. Pick another one.', { suggestion });
+const full = () => new SignupError(429, 'SIGNUPS_FULL', "We've reached today's limit for new schools. Try again tomorrow, or book a demo.");
+
+const LINK_PROBLEMS = {
+  invalid: 'Your link needs 3 to 40 small letters and numbers, starting with a letter.',
+  reserved: "That link can't be used. Pick another one.",
+};
+
+/** What the founder filled in, checked in the order of the page. */
+async function readSchool({ schoolName, linkName, grades, sizeBand }) {
+  const name = cleanSchoolName(schoolName);
+  if (!name) throw badName("Enter your school's name (2 to 120 characters).");
+  if (nameMentionsPlatform(name)) throw badName("Use your school's own name.");
+  const link = await checkLinkName(db, linkName);
+  if (link.reason === 'taken') throw linkTaken(link.suggestion);
+  if (link.reason) throw badInput(LINK_PROBLEMS[link.reason]);
+  if (!Array.isArray(grades) || !grades.length || !grades.every((g) => GRADES.includes(g))) throw badInput('Pick at least one grade, JK to 8.');
+  if (typeof sizeBand !== 'string' || !Object.hasOwn(SIZE_LABELS, sizeBand)) throw badInput('Pick about how many students you have.');
+  return { name, code: linkName.toUpperCase(), gradesOffered: GRADES.filter((g) => grades.includes(g)), sizeBand };
+}
+
+/** Throws unless the platform and this network may make another school today. */
+async function assertRoom(client, networks) {
+  const today = await schoolsToday(client, networks);
+  if (today.platform >= rules.maxSchoolsPerDay() || today.network >= rules.MAX_SCHOOLS_PER_IP_PER_DAY) throw full();
+}
+
+const unused = 'signup_id = $1 AND verified_at IS NOT NULL AND completed_at IS NULL';
+
+/** "Test Al Founder" -> ["Test Al", "Founder"]; one word is a first name. */
+function splitName(fullName) {
+  const at = fullName.lastIndexOf(' ');
+  return at === -1 ? [fullName, ''] : [fullName.slice(0, at), fullName.slice(at + 1)];
+}
+
+// '!' is "no password chosen yet", as for an invited account; password_set_at stays null.
+const insertFounder = `
+  INSERT INTO users (user_id, email, username, password, first_name, last_name, school, role, google_sub,
+                     is_verified, is_verified_school, created_at, last_modified_at)
+  VALUES (gen_random_uuid(), $1, $2, '!', $3, $4, $5, 'ADMIN', $6, true, true, NOW(), NOW())
+  RETURNING *
+`;
+
+/** Inside the school's transaction: use up the sign-up and make the founder's account. */
+async function addFounder(client, { schoolId, code }, signup, networks) {
+  await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`school-signup:${signup.email}`]);
+  await assertRoom(client, networks);
+  const { rowCount } = await client.query(
+    `UPDATE school_signups SET completed_at = NOW(), terms_accepted_at = NOW(), school_code = $2 WHERE ${unused}`,
+    [signup.signup_id, code]);
+  if (!rowCount) throw ticketExpired();
+  if (await hasAccount(client, { email: signup.email, googleSub: signup.google_sub })) throw accountExists();
+  // Someone signed up under this label since the check: their account must not end up in this school.
+  const { rows: strangers } = await client.query('SELECT 1 FROM users WHERE school::text = $1 LIMIT 1', [code]);
+  if (strangers.length) throw linkTaken();
+  const [firstName, lastName] = splitName(signup.full_name);
+  const { rows: [user] } = await client.query(insertFounder, [
+    signup.email, signup.full_name, firstName, lastName, code, signup.google_sub,
+  ]);
+  await client.query('UPDATE schools SET created_by_user_id = $2 WHERE school_id = $1', [schoolId, user.user_id]);
+  return user;
+}
+
+const ACCOUNT_KEYS = new Set(['users_duplicate_email_key', 'users_google_sub_key']);
+
+async function create({ signup, linkName, school, networks }) {
+  // Asked again: the attempt this one waited for may have used the ticket.
+  const { rows: open } = await db.query(`SELECT 1 FROM school_signups WHERE ${unused}`, [signup.signup_id]);
+  if (!open.length) throw ticketExpired();
+  await assertRoom(db, networks);
+  if (await hasAccount(db, { email: signup.email, googleSub: signup.google_sub })) throw accountExists();
+
+  let user;
+  try {
+    const made = await createSchool({
+      name: school.name,
+      code: school.code,
+      showOnSignup: false,
+      origin: 'self_serve',
+      extras: { trialEndsAt: rules.trialEnd(), sizeBand: school.sizeBand, gradesOffered: school.gradesOffered },
+      inTransaction: async (client, ids) => { user = await addFounder(client, ids, signup, networks); },
+    });
+    return { user, school: made };
+  } catch (error) {
+    // Two founders after one name at once: the second is offered another.
+    if ((error instanceof SchoolError && error.code === 'CODE_TAKEN') || error.code === 'LINK_TAKEN') {
+      throw linkTaken((await checkLinkName(db, linkName)).suggestion);
+    }
+    if (error.code === '23505' && ACCOUNT_KEYS.has(error.constraint)) throw accountExists();
+    throw error;
+  }
+}
+
+/**
+ * Make the school of a proved sign-up (signups.signupFor) and its founder's account.
+ * @param {{ signup: object, schoolName: unknown, linkName: unknown, grades: unknown, sizeBand: unknown, ip: string|null }} input
+ *   what the founder sent, unchecked; `ip` is their network as signups counts it
+ * @returns {Promise<{ user: object, school: object }>} the users row, and the school as listSchools shows it
+ * @throws {SignupError}
+ */
+async function createSchoolFromSignup({ signup, schoolName, linkName, grades, sizeBand, ip }) {
+  const school = await readSchool({ schoolName, linkName, grades, sizeBand });
+  return inTurn(() => create({ signup, linkName, school, networks: [signup.ip, ip] }));
+}
+
+module.exports = { createSchoolFromSignup };

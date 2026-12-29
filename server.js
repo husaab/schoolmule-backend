@@ -73,6 +73,7 @@ const resolveSchoolYear = require("./middleware/resolveSchoolYear");
 const observeRoutes = require("./routes/observe.routes");
 const observeAlertsRoutes = require("./routes/observeAlerts.routes");
 const observeSchoolsRoutes = require("./routes/observeSchools.routes");
+const schoolSignupRoutes = require("./routes/schoolSignup.routes");
 const publicSchoolsRoutes = require("./routes/publicSchools.routes");
 const alertRequestCounter = require("./middleware/alertRequestCounter");
 const observeClientEventsRoutes = require("./routes/observeClientEvents.routes");
@@ -132,7 +133,9 @@ app.use(cors(corsOptions));
 app.use("/api/finance/families/import", express.json({ limit: "2mb" }));
 // Report templates carry their uploaded images inline and need more than
 // 100 KB; their router parses its own bodies after sign-in, so an anonymous
-// caller can never make the server buffer a large body.
+// caller can never make the server buffer a large body. Starting a school
+// (/api/public/school-signup) parses its own too: its bodies carry a code or a
+// ticket, and one that can't be read must not end up in the error log.
 // Stripe signs the exact bytes it sent, so its webhook must reach the handler
 // unparsed. body-parser skips a body it has already read, so the global JSON
 // parser below leaves this one alone.
@@ -145,7 +148,8 @@ app.use("/api/media-library", express.json({ limit: "1mb" }));
 // Prepare next term names every student and class it was asked to add.
 app.use("/api/terms/next-term/apply", express.json({ limit: "2mb" }));
 const defaultJson = express.json();
-const jsonBodies = (req, res, next) => (req.path.startsWith("/api/report-templates") ? next() : defaultJson(req, res, next));
+const PARSE_THEIR_OWN = ["/api/report-templates", "/api/public/school-signup"];
+const jsonBodies = (req, res, next) => (PARSE_THEIR_OWN.some((path) => req.path.startsWith(path)) ? next() : defaultJson(req, res, next));
 app.use(jsonBodies);
 
 // 1000 requests a minute per signed-in user (anonymous: per network), on
@@ -161,6 +165,9 @@ app.use("/api/email", emailRoutes);
 app.use("/api/registration/public", registrationPublicRoutes);
 // The /signup directory: no sign-in, listed schools' names and logos only.
 app.use("/api/public/schools", publicSchoolsRoutes);
+// Starting a school on /start: no sign-in until the school exists. Open only
+// where SELF_SERVE_SIGNUP=on.
+app.use("/api/public/school-signup", schoolSignupRoutes);
 // Google's OAuth callback lands here with no Authorization header, so it must
 // be mounted ahead of verifyUser. Non-matching /google/* paths fall through to
 // the authenticated registration router below.

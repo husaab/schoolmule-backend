@@ -58,6 +58,7 @@ const FEATURES = [
   ['/api/observe/alerts', 'Observe: alerts'],
   ['/api/observe/schools', 'Observe: schools'],
   ['/api/public/schools', 'Signup'],
+  ['/api/public/school-signup', 'School sign-up'],
   ['/api/observe', 'Observe'],
   ['/api/health', 'Health'],
 ];
