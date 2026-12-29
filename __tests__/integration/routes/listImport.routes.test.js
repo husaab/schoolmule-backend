@@ -12,6 +12,7 @@ const { bufferOf } = require('../../fixtures/listImport');
 const crafted = require('../../helpers/craftedWorkbooks');
 const batches = require('../../../services/listImport/batches');
 const standing = require('../../../services/schools/standing');
+const logger = require('../../../logger');
 
 const ADMIN_ID = '550e8400-e29b-41d4-a716-446655440000'; // authenticatedRequest's default account
 const NOBODY = '00000000-0000-4000-8000-000000000001';
@@ -93,7 +94,7 @@ describe('Integration: bring in your lists', () => {
         schoolYear: { id: expect.any(String), label: '2025-2026' }, summary: { files: [CLEAN], rows: { students: 24, staff: 0, classes: 0 } }, sheets: [expect.any(Object)],
       });
       const [sheet] = batch.sheets;
-      expect(Object.keys(sheet)).toEqual(['sheetId', 'fileName', 'sheetName', 'kind', 'kindSource', 'headerRow', 'skippedAbove', 'rowCount', 'columns', 'valueMaps', 'sampleRows', 'fields']);
+      expect(Object.keys(sheet)).toEqual(['sheetId', 'fileName', 'sheetName', 'kind', 'kindSource', 'headerRow', 'skippedAbove', 'rowCount', 'columns', 'valueMaps', 'nameOrder', 'sampleRows', 'fields']);
       expect(sheet).toMatchObject({ fileName: CLEAN, sheetName: null, kind: 'students', kindSource: 'rules', headerRow: 1, rowCount: 24 });
       expect(sheet.columns[8]).toEqual({ index: 8, heading: 'Mother Email', type: 'email', filled: 24, distinct: 24, mappedTo: 'motherEmail', confidence: 0.9 });
       expect(sheet.valueMaps.gender).toEqual({ F: 'female', M: 'male' });
@@ -115,7 +116,7 @@ describe('Integration: bring in your lists', () => {
       expect(await usage()).toEqual([]);
     });
 
-    it('with AI: asked once a sheet, counted, believed only for fields we have, and shown no details', async () => {
+    it('with AI: asked once a sheet, counted, shown the first rows, and believed only for fields we have', async () => {
       process.env.OPENAI_API_KEY = 'test-key-not-real';
       askModel.mockResolvedValue({ ok: true, answer: AI_ANSWER, model: 'a-model', inputTokens: 900, cachedInputTokens: 100, outputTokens: 200, ms: 1500 });
       const batch = await ok(drop(fixtures(CLEAN, 'staff.csv', 'school-workbook.xlsx')), 201);
@@ -123,12 +124,14 @@ describe('Integration: bring in your lists', () => {
       expect(askModel).toHaveBeenCalledTimes(5);
       expect(await usage()).toEqual([{ requests: 5, input_tokens: 4500, output_tokens: 1000 }]);
       expect(batch.sheets[0]).toMatchObject({ kind: 'students', kindSource: 'ai' });
-      // Its "password" for the OEN column is dropped; a plain heading it left alone is filled in here, to be looked at twice.
-      expect([0, 1, 2, 5].map((i) => [batch.sheets[0].columns[i].mappedTo, batch.sheets[0].columns[i].confidence])).toEqual([['firstName', 0.9], ['lastName', 0.9], ['grade', 0.8], ['oen', 0.6]]);
+      // Its "password" for the OEN column is dropped.
+      expect([0, 1, 2, 5].map((i) => [batch.sheets[0].columns[i].mappedTo, batch.sheets[0].columns[i].confidence])).toEqual([['firstName', 0.9], ['lastName', 0.9], ['grade', 0.8], [null, null]]);
       expect((await stored())[0].ai).toEqual({ used: true, model: 'a-model', inputTokens: 900, cachedInputTokens: 100, outputTokens: 200, ms: 1500, notes: 'Looks fine.' });
 
-      const asked = JSON.stringify(askModel.mock.calls);
-      expect(asked).not.toMatch(/@|\d{6}|Testman|Amina|Fixture Street|555|students-clean|school-workbook/);
+      const [asked] = askModel.mock.calls.map(([question]) => JSON.parse(question.user));
+      expect(asked).toMatchObject({ fileName: CLEAN, sheetName: null, headingRow: 1, rowCount: 24 });
+      expect(asked.rows).toHaveLength(24);
+      expect(asked.rows[0]).toEqual({ row: 2, cells: batch.sheets[0].sampleRows[0] });
     });
 
     it('when the model fails the rules do it, its tokens are still counted, and the sheet says why', async () => {
@@ -214,6 +217,18 @@ describe('Integration: bring in your lists', () => {
       expect(sheet.valueMaps.grade).toMatchObject({ JK: 'SK', 8: null, 7: '7' });
     });
 
+    it('how the names are written, where one column holds them', async () => {
+      const { sheet, url } = await sheetOf('students-messy.csv');
+      expect(sheet.nameOrder).toBe('last_first'); // "Testman, Amina"
+      const [changed] = (await ok(call('patch', url, { nameOrder: 'first_last' }))).sheets;
+      expect(changed.nameOrder).toBe('first_last');
+      expect((await ok(call('patch', url, { mapping: { 11: null } }))).sheets[0].nameOrder).toBe('first_last'); // kept through other changes
+      expect((await ok(call('patch', url, { mapping: { 1: null } }))).sheets[0].nameOrder).toBe(null);
+      await refused(call('patch', url, { nameOrder: 'first_last' }), 400, 'BAD_NAME_ORDER');
+      const halves = await sheetOf(CLEAN); // first and last name apart
+      expect(halves.sheet.nameOrder).toBe(null);
+    });
+
     it('what the list is: mapped again for its new kind, and back again after Skip', async () => {
       const { sheet, url } = await sheetOf('staff.csv');
       expect(sheet).toMatchObject({ kind: 'staff', kindSource: 'rules' });
@@ -244,6 +259,7 @@ describe('Integration: bring in your lists', () => {
         [{ mapping: { 77: 'name' } }, 'BAD_MAPPING'], [{ mapping: { 0: 'password' } }, 'BAD_MAPPING'], [{ mapping: { 0: 7 } }, 'BAD_MAPPING'], [{ mapping: ['name'] }, 'BAD_MAPPING'], [{ mapping: 'name' }, 'BAD_MAPPING'],
         [{ mapping: { 6: 'motherEmail' } }, 'FIELD_TWICE'], [{ valueMaps: { grade: { JK: '9' } } }, 'BAD_VALUES'], [{ valueMaps: { grade: { Owls: '4' } } }, 'BAD_VALUES'],
         [{ valueMaps: { role: { JK: 'ADMIN' } } }, 'BAD_VALUES'], [{ valueMaps: { constructor: {} } }, 'BAD_VALUES'], [{ valueMaps: null }, 'BAD_VALUES'], [{ kind: 'skip', mapping: { 0: 'name' } }, 'BAD_MAPPING'],
+        [{ nameOrder: 'sideways' }, 'BAD_NAME_ORDER'], [{ nameOrder: 'last_first' }, 'BAD_NAME_ORDER'],
       ];
       for (const [body, code] of CASES) await refused(call('patch', url, body), 400, code);
       expect(await ok(call('get', `/batches/${batch.batchId}`))).toEqual(batch);
@@ -286,6 +302,15 @@ describe('Integration: bring in your lists', () => {
     expect(sheet.rows[4].slice(1, 3)).toEqual(['Testman, Amina', 'JK']); // row 5 of the file
   });
 
+  it('an error of the database, which can quote a row, is logged without it', async () => {
+    const said = [];
+    const spy = jest.spyOn(logger, 'error').mockImplementation((...args) => { said.push(...args); });
+    await pool.query("CREATE FUNCTION tell() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused' USING DETAIL = NEW.rows::text; END $$; CREATE TRIGGER tell BEFORE INSERT ON import_sheets FOR EACH ROW EXECUTE FUNCTION tell()");
+    try { await refused(drop(fixtures(CLEAN)), 500, 'SERVER_ERROR'); } finally { await pool.query('DROP TRIGGER tell ON import_sheets; DROP FUNCTION tell()'); spy.mockRestore(); }
+    expect(said[0].err).toMatchObject({ message: 'refused', stack: expect.any(String) });
+    expect(JSON.stringify(said)).not.toMatch(/Testman|example\.test/);
+  });
+
   it('after 30 days nothing from the files is left, and an unfinished draft goes', async () => {
     const csv = text('Sara Malik class.csv', ['Student,Omar Haddad,Grade,Mother Email', 'Lina Test,x,Owls,l@example.test', 'Adam Test,y,4A,a@example.test']);
     const done = await ok(drop([csv]), 201);
@@ -293,11 +318,12 @@ describe('Integration: bring in your lists', () => {
     const [draft, fresh] = [await sheetOf(CLEAN), await sheetOf(CLEAN)];
     await pool.query("UPDATE import_batches SET created_at = NOW() - INTERVAL '31 days' WHERE batch_id = ANY($1)", [[done.batchId, draft.batch.batchId]]);
     await pool.query("UPDATE import_batches SET status = 'applied' WHERE batch_id = $1", [done.batchId]);
+    await pool.query("UPDATE import_sheets SET ai = '{\"used\": true, \"notes\": \"Look at Lina\"}' WHERE batch_id = $1", [done.batchId]);
     expect(await batches.clearOldRows()).toEqual({ drafts: 1, sheets: 1 });
 
     const kept = (await pool.query('SELECT to_jsonb(b) || jsonb_build_object(\'sheets\', (SELECT jsonb_agg(to_jsonb(s)) FROM import_sheets s WHERE s.batch_id = b.batch_id)) AS all FROM import_batches b WHERE batch_id = $1', [done.batchId])).rows[0].all;
     expect(JSON.stringify(kept)).not.toMatch(/sara|malik|omar|haddad|lina|adam|owls|example/i);
-    expect(kept).toMatchObject({ summary: { files: ['list.csv'], rows: { students: 2 } }, sheets: [{ rows: null, file_name: 'list.csv', mapping: { 0: 'name', 2: 'grade', 3: 'motherEmail' }, value_maps: { grade: { '4A': '4' } } }] });
+    expect(kept).toMatchObject({ summary: { files: ['list.csv'], rows: { students: 2 } }, sheets: [{ rows: null, file_name: 'list.csv', sheet_name: null, mapping: { 0: 'name', 2: 'grade', 3: 'motherEmail' }, value_maps: {} }] });
     expect((await ok(call('get', `/batches/${done.batchId}`))).sheets[0]).toMatchObject({ rowCount: 2, sampleRows: [] });
     await refused(call('get', `/batches/${draft.batch.batchId}`), 404, 'NOT_FOUND');
     expect((await batches.loadBatch(SCHOOL, fresh.batch.batchId)).sheets[0].rows).toHaveLength(25);

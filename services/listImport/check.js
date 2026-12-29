@@ -62,7 +62,7 @@ async function planBatch(batch, client) {
 const sorted = (map) => Object.entries(map || {}).sort(([a], [b]) => (a < b ? -1 : 1));
 /** Everything the admin decided and everything they were told, as one short text. */
 const tokenOf = (sheets, plan) => crypto.createHash('sha256').update(JSON.stringify([
-  sheets.map((s) => [s.sheetId, s.kind, s.headerRow, sorted(s.mapping), sorted(s.valueMaps).map(([name, map]) => [name, sorted(map)])]),
+  sheets.map((s) => [s.sheetId, s.kind, s.headerRow, sorted(s.mapping), sorted(s.valueMaps).map(([name, map]) => [name, sorted(map)]), s.nameOrder]),
   plan.counts, plan.problems, plan.admins, plan.fills, plan.enrolSummary, plan.term?.term_id ?? null,
 ])).digest('hex');
 

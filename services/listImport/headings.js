@@ -8,8 +8,7 @@
 // when there are records between them, and how many rows were skipped is told.
 
 const { plain } = require('./values');
-const { isPrivate, flat, isColumnLabel, withoutSchoolYear, profileColumn } = require('./profile');
-const { categoryOf, fold, SAYS_SOMETHING } = require('./vocabulary');
+const { isDetail, flat, profileColumn } = require('./profile');
 
 const LOOK_AT = 20; // non-blank rows from the top
 const MAX_HEADING_CHARS = 80;
@@ -22,6 +21,12 @@ const KEYS = words('name names first last middle surname given family legal pref
   + 'username login division program language school year author isbn copies quantity qty item price total barcode type location description category '
   + 'nom prenom prenoms courriel telephone adresse niveau annee classe matiere cours enseignant enseignante sexe genre naissance mere pere poste ville');
 const FILLERS = words("s the of and or a an in for to at no yes if any their your de du la le l et home work main own current new primary secondary optional required yyyy mm dd mmm");
+// In a cell, these say something about a child, which is no heading: "Lives with father", "No contact with mother".
+const SAYS_SOMETHING = words('no not never none without with only lives live living has have had is are was were be been does do did done can cannot may might must should will would need needs needed see call calls ask pick picks picked allowed '
+  + 'authorized authorised unauthorized custody condition conditions diagnosed to from until till if when because due after before pas sans avec chez vit habite est ont ne jamais seulement si quand garde interdit');
+// "2026-2027" and "26/27" beside a heading name the school year.
+const SCHOOL_YEAR = /(?<![\d/.-]\s?)(?:20)?(\d\d)\s?[-/]\s?(?:20)?(\d\d)(?!\s?[\d/.-]\s?\d|\d)/g;
+const withoutSchoolYear = (text) => text.replace(SCHOOL_YEAR, (all, from, to) => (Number(to) === Number(from) + 1 ? ' ' : all));
 // "Parent 1 Name", "2nd Contact", "Phone 2". Not "Grade 4" or "Room 4", which are what a cell says.
 const NUMBERED = /\b(?:parents?|guardians?|contacts?|caregivers?|address|phones?|tel|telephone|cell|emails?|line|names?|emergency|adult) ?[1-4]\b|\b[1-4](?:st|nd|rd|th)? (?:parent|guardian|contact|emergency|phone|email)/g;
 
@@ -32,18 +37,18 @@ const headingWords = (heading) => plain(flat(heading).replace(/(\p{Ll})(\p{Lu})/
 /** Does this cell read like a heading rather than something on the list? */
 function readsLikeHeading(cell) {
   const typed = withoutSchoolYear(flat(cell));
-  if (!typed || typed.length > MAX_HEADING_CHARS || isPrivate(typed)) return false;
+  if (!typed || typed.length > MAX_HEADING_CHARS || isDetail(typed)) return false;
   const text = headingWords(typed).replace(NUMBERED, (hit) => hit.replace(/[1-4](?:st|nd|rd|th)?/, '').trim() || hit);
   if (/\d/.test(text)) return false;
   const all = text.split(/\s+/).filter(Boolean);
-  // "Lives with father", "No contact with mother": something about a child. ("Phone No." is a number.)
+  // A "no" at the end is a number: "Phone No."
   if (all.some((w, i) => SAYS_SOMETHING.has(w) && !(w === 'no' && i === all.length - 1 && i > 0))) return false;
   const keys = all.filter((w) => KEYS.has(w)).length;
   return keys > 0 && all.filter((w) => !KEYS.has(w) && !FILLERS.has(w)).length <= 2;
 }
 
 /** A row that nobody's details are in, as far as its patterns tell. */
-const holdsNoDetails = (row) => row.every((cell) => !cell || !isPrivate(withoutSchoolYear(flat(cell))) || readsLikeHeading(cell));
+const holdsNoDetails = (row) => row.every((cell) => !cell || !isDetail(withoutSchoolYear(flat(cell))) || readsLikeHeading(cell));
 
 /**
  * The first rows of a sheet with how many of their cells read like headings:
@@ -121,28 +126,18 @@ function headingsOf(rows, headerRow) {
 /** The rows under the headings that hold something. */
 const dataRows = (rows, headerRow) => rows.slice(headerRow).filter((row) => row.length > 0);
 
-/** Were these really headings? When fewer than half of the row's cells are what a column can be called, none of them is trusted. */
-function headingsAreSure(rows, headerRow) {
-  const cells = headerRow ? (rows[headerRow - 1] || []).filter(Boolean) : [];
-  return cells.length > 0 && cells.filter(isColumnLabel).length * 2 >= cells.length;
-}
-
-/** What a heading says its column is about (vocabulary.js), and so whether its cells may ever be shown. */
-const columnCategory = (heading) => (heading ? categoryOf(fold(headingWords(withoutSchoolYear(flat(heading)))), /\?\s*$/.test(flat(heading))) : null);
-
 /** Everything known about a sheet but its columns, and a function that makes each column, or null for an empty one. */
 function sheetParts(rows, headerRow) {
   const headings = headingsOf(rows, headerRow);
-  const sure = headingsAreSure(rows, headerRow);
   const body = dataRows(rows, headerRow);
   const width = body.reduce((most, row) => Math.max(most, row.length), headings.length);
   const columnAt = (index) => {
     const heading = headings[index] || null;
-    const profile = profileColumn(body.map((row) => row[index] ?? ''), sure ? columnCategory(heading) : null);
+    const profile = profileColumn(body.map((row) => row[index] ?? ''));
     return heading || profile.filled ? { index, heading, ...profile } : null;
   };
   const facts = {
-    headerRow, headingsAreSure: sure, rowCount: body.length,
+    headerRow, rowCount: body.length,
     // Every filled row above the headings: none of them is brought in.
     skippedAbove: headerRow ? rows.slice(0, headerRow - 1).filter((row) => row.some(Boolean)).length : 0,
   };
@@ -151,7 +146,7 @@ function sheetParts(rows, headerRow) {
 
 /**
  * Rows of text -> what is known about them before anyone maps them:
- * { headerRow, headingsAreSure, columns: [{ index, heading, type, filled, distinct, holds?, values?, shapes? }], rowCount, skippedAbove }
+ * { headerRow, columns: [{ index, heading, type, filled, distinct, holds?, long? }], rowCount, skippedAbove }
  * All at once, a fifth of a second for a full sheet: for the child process
  * (readFiles.js) and tests. The server uses describeGently.
  */
@@ -173,5 +168,5 @@ async function describeGently(rows, headerRow) {
 }
 
 module.exports = {
-  headingWords, readsLikeHeading, findHeadingRow, otherHeadingRows, headingsOf, headingsAreSure, columnCategory, dataRows, describeSheet, describeGently,
+  headingWords, readsLikeHeading, findHeadingRow, otherHeadingRows, headingsOf, dataRows, describeSheet, describeGently,
 };

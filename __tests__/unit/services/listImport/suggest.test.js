@@ -30,8 +30,8 @@ describe('students', () => {
   it('a heading is not believed over what the column holds', () => {
     expect(map('students', 'Name|Grade|Mother Email\nAmina Test|1234-567-890|416-555-0100\nYusuf Test|2234-567-890|416-555-0101')).toEqual({ Name: 'name' });
     const grade = { filled: 9, type: 'number' };
-    expect(fits('students', 'grade', grade)).toBe(false);
-    expect(fits('students', 'grade', { ...grade, values: ['4'] })).toBe(true);
+    expect(fits('students', 'grade', { ...grade, long: true })).toBe(false);
+    expect(fits('students', 'grade', grade)).toBe(true);
     expect(fits('students', 'healthCardNumber', { filled: 9, type: 'phone' })).toBe(true);
     expect(fits('students', 'nothing', { filled: 0, type: 'text' })).toBe(false);
   });

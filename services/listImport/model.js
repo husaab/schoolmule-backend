@@ -8,8 +8,8 @@
 // The rules go in as a developer message, not `instructions`: from GPT-6.2 on
 // only the former is billed at the cached rate when it repeats.
 //
-// Never throws and never logs: what was asked and answered stays out of the
-// logs, and the caller keeps the reason on the sheet.
+// Never throws and never logs: the question and the answer hold families'
+// details, so only the reason of a failure goes back, for the sheet.
 
 const { AI_TIMEOUT_MS, aiModel } = require('./rules');
 
@@ -24,6 +24,8 @@ const requestBody = ({ system, user, schema }) => ({
   input: [{ role: 'developer', content: system }, { role: 'user', content: user }],
   text: { format: { type: 'json_schema', name: 'sheet_mapping', strict: true, schema } },
 });
+
+const PASSES = new Set([502, 503, 504]); // a gateway's error, gone in a moment
 
 /** The answer's text, or why there is none. */
 function readResponse(data) {
@@ -61,7 +63,9 @@ async function askModel(question) {
   };
 
   try {
-    const { response, data } = await ask().catch((err) => { if (stop.signal.aborted) throw err; return ask(); });
+    let got = await ask().catch((err) => { if (stop.signal.aborted) throw err; return null; });
+    if (!got || PASSES.has(got.response.status)) got = await ask(); // once more, whichever it was
+    const { response, data } = got;
     // OpenAI's own message can repeat what was sent, so only its code is kept.
     if (!response.ok) return failed(`HTTP_${response.status}`, typeof data?.error?.code === 'string' ? { detail: data.error.code.slice(0, 60) } : {});
     const used = {

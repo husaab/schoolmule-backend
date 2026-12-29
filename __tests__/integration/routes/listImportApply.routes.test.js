@@ -185,7 +185,7 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       for (const body of [undefined, { checkToken: null }]) await refused(post(batch.batchId, 'apply', body), 409, 'CHECK_AGAIN');
 
       const url = `/batches/${batch.batchId}/sheets/${batch.sheets[1].sheetId}`;
-      for (const change of [{ mapping: { 5: null } }, { valueMaps: { grade: { '4A': '5' } } }, { headerRow: 0 }, { kind: 'skip' }]) {
+      for (const change of [{ nameOrder: 'last_first' }, { mapping: { 5: null } }, { valueMaps: { grade: { '4A': '5' } } }, { headerRow: 0 }, { kind: 'skip' }]) {
         const before = await seen(batch.batchId);
         await ok(call('patch', url, change));
         await refused(post(batch.batchId, 'apply', before), 409, 'CHECK_AGAIN');

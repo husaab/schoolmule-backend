@@ -142,6 +142,19 @@ Quiet, Sara|5|n/a|none|-|n/a||TBD||`)], { people: [{ id: 'a', first: 'Amina', la
       expect(plan(list('Child Test|4|n/a|soon||'), { students: one({ oen: null, date_of_birth: null }) }).students.already[0].studentId).toBe('1');
     });
 
+    it('a list written last name first: the same words are the same child, there and only there', () => {
+      const here = one({ oen: null });
+      const turned = (nameOrder, row = 'Test Child|4||||') => plan([{ ...list(row)[0], nameOrder }], { students: here });
+      expect(turned('last_first').students.already.map((s) => s.studentId)).toEqual(['1']);
+      expect(turned('first_last').counts.students).toEqual({ create: 1, already: 0, problems: 0 });
+      expect(turned(null).counts.students.create).toBe(1);
+      expect(codes(turned('last_first', 'Test Child|4||2016-09-09||'))).toEqual([[2, 'POSSIBLE_DUPLICATE', 'name', true]]); // still another child
+      // The same one on two lists of a drop, written each way. The name comes in as it is on its list.
+      const both = plan([sheet('students', 'Student Name|Grade\nOmar Ali|4\nAli Omar|4'), { ...sheet('students', 'Student Name|Grade\nTest Sara|4\nAli Omar|4'), nameOrder: 'last_first' }]);
+      expect(both.students.create.map((s) => s.values.name)).toEqual(['Omar Ali', 'Ali Omar', 'Test Sara']);
+      expect(codes(both)).toEqual([[3, 'DUPLICATE_IN_FILE', 'name', false]]);
+    });
+
     it('several rows for one student: the one that agrees is theirs, the others are not', () => {
       const p = plan(list('Child Test|4|||first@example.test|', 'Child Test|4||2016-01-01|right@example.test|', 'Child Test|4||2016-09-09|third@example.test|'), { students: one() });
       expect(p.students.already.map((s) => [s.row, s.studentId])).toEqual([[3, '1']]);

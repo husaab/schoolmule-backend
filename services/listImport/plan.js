@@ -91,6 +91,14 @@ const sameChild = (a, b) => {
   if (a.oen && b.oen) return a.oen === b.oen;
   return a.born && b.born ? a.born === b.born : true;
 };
+/**
+ * Children in groups that may share a name: the same words, in any order.
+ * sameName then says whether two of them do. The words of a list written last
+ * name first ("Haddad Sara") may stand in any order; everywhere else "Omar Ali"
+ * and "Ali Omar" are two people.
+ */
+const nameGroup = (name, grade) => `${nameKey(name).split(' ').sort().join(' ')}|${grade}`;
+const sameName = (a, b) => Boolean(a.lastFirst || b.lastFirst) || nameKey(a.name) === nameKey(b.name);
 const agrees = (a, b) => (a.oen && a.oen === b.oen) || (a.born && a.born === b.born && sameChild(a, b));
 /**
  * An OEN they share makes them one child. But a sibling's, pasted on the next
@@ -138,7 +146,7 @@ function studentFrom(get, sheet, birthDate) {
     if (EMAIL_RE.test(email)) take(field, email);
     else if (email) wrong.push([field, 'BAD_EMAIL', get(field)]);
   }
-  return { values, wrong, reasons, section: read.section ?? null, room: said(flat(get('homeroomTeacher'))), child: { oen: oenOf(values.oen), born: values.dateOfBirth || null } };
+  return { values, wrong, reasons, section: read.section ?? null, room: said(flat(get('homeroomTeacher'))), child: { name, lastFirst: sheet.nameOrder === 'last_first', oen: oenOf(values.oen), born: values.dateOfBirth || null } };
 }
 
 /**
@@ -151,12 +159,12 @@ function studentFrom(get, sheet, birthDate) {
 function matchStudents(rows, students) {
   const group = (keyOf) => { const map = new Map(); for (const s of students) { const key = keyOf(s); if (key) map.set(key, [...(map.get(key) || []), s]); } return map; };
   const byOen = group((s) => oenOf(s.oen));
-  const byName = group((s) => `${nameKey(s.name)}|${s.grade}`);
+  const byName = group((s) => nameGroup(s.name, s.grade));
 
   const claims = new Map(); // student_id -> the rows that are that student
   for (const r of rows) {
     const same = byOen.get(r.child.oen);
-    const named = byName.get(`${nameKey(r.values.name)}|${r.values.grade}`) || [];
+    const named = (byName.get(nameGroup(r.values.name, r.values.grade)) || []).filter((s) => sameName(s, r.child));
     const possible = same || named.filter((s) => sameChild(childOf(s), r.child));
     if (!possible.length) { r.namesake = named.length > 0; continue; }
     const close = same || possible.filter((s) => agrees(childOf(s), r.child));
@@ -366,8 +374,8 @@ function planImport({ sheets, students, people, classes, holders, blockedEmails,
       studentPlan.already.push({ sheetId: sheet.sheetId, row, values, section: r.section, studentId: student?.student_id ?? null, fill });
       continue;
     }
-    const key = `${nameKey(name)}|${values.grade}`;
-    if ((child.oen && newOens.has(child.oen)) || (newByName.get(key) || []).some((other) => sameChild(other, child))) { leaveOut(sheet, row, [['name', 'DUPLICATE_IN_FILE', name]]); continue; }
+    const key = nameGroup(name, values.grade);
+    if ((child.oen && newOens.has(child.oen)) || (newByName.get(key) || []).some((other) => sameName(other, child) && sameChild(other, child))) { leaveOut(sheet, row, [['name', 'DUPLICATE_IN_FILE', name]]); continue; }
     newByName.set(key, [...(newByName.get(key) || []), child]);
     if (child.oen) newOens.add(child.oen);
 

@@ -18,6 +18,11 @@ const KEEP_ROWS_DAYS = 30; // then the stored rows are deleted; what the import 
 const UNDO_DAYS = 30;
 const BATCHES_LISTED = 20;
 
+// What the model is sent of one sheet, besides its names and headings (mapper.js buildQuestion).
+const SENT_ROWS = 25;
+const SENT_CELL_CHARS = 200;
+const MAX_SENT_CHARS = 40_000; // all of it; a very wide sheet sends fewer rows
+
 const AI_FEATURE = 'list_import'; // services/aiUsage.js
 const AI_TIMEOUT_MS = 30_000;
 const DEFAULT_MODEL = 'gpt-6.2-sol';
@@ -27,12 +32,12 @@ const KINDS = Object.freeze(['students', 'staff', 'classes', 'unknown', 'skip'])
 /** The tool exists only where LIST_IMPORT is exactly `on`. */
 const listImportOn = () => process.env.LIST_IMPORT === 'on';
 
-/** The model that reads headings and column profiles. */
+/** The model that works out what a sheet's columns are. */
 const aiModel = () => String(process.env.LIST_IMPORT_MODEL || '').trim() || DEFAULT_MODEL;
 
 module.exports = {
   MAX_FILES, MAX_FILE_BYTES, MAX_SHEETS, MAX_ROWS, MAX_COLUMNS, MAX_CELL_CHARS, MAX_SHEET_CHARS, MAX_FILLED_CELLS, MAX_OPEN_DRAFTS,
   KEEP_ROWS_DAYS, UNDO_DAYS, BATCHES_LISTED,
-  AI_FEATURE, AI_TIMEOUT_MS, DEFAULT_MODEL,
+  SENT_ROWS, SENT_CELL_CHARS, MAX_SENT_CHARS, AI_FEATURE, AI_TIMEOUT_MS, DEFAULT_MODEL,
   KINDS, listImportOn, aiModel,
 };

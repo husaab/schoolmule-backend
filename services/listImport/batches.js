@@ -14,9 +14,8 @@ const { MAX_OPEN_DRAFTS, KINDS, BATCHES_LISTED, KEEP_ROWS_DAYS, UNDO_DAYS } = re
 const { ImportError, readUploads } = require('./readFiles');
 const { describeGently } = require('./headings');
 const { FIELDS, fieldOf } = require('./fields');
-const { remapSheet, IMPORTED_KINDS } = require('./mapper');
-const { flat, maskLabel } = require('./profile');
-const { VALUES, alsoAName } = require('./vocabulary');
+const { remapSheet, nameOrderOf, IMPORTED_KINDS, NAME_ORDERS } = require('./mapper');
+const { flat } = require('./profile');
 const { ALLOWED } = require('./values');
 const { understand } = require('./understand');
 
@@ -31,7 +30,7 @@ const bad = (code, message) => new ImportError(400, code, message);
 // ── Reading a batch ───
 
 const BATCH = `b.batch_id, b.school::text AS school, b.school_year_id, b.created_by, b.status, b.summary, b.created_at, b.checked_as, b.applied_at, b.undone_at`;
-const SHEET = `s.sheet_id, s.file_name, s.sheet_name, s.kind, s.kind_source, s.header_row, s.skipped_above, s.columns, s.mapping, s.value_maps, s.row_count, s.ai`;
+const SHEET = `s.sheet_id, s.file_name, s.sheet_name, s.kind, s.kind_source, s.header_row, s.skipped_above, s.columns, s.mapping, s.value_maps, s.name_order, s.row_count, s.ai`;
 // The first rows that hold something, without fetching everyone's details to show five.
 const SAMPLE = `(SELECT COALESCE(jsonb_agg(t.r ORDER BY t.n), '[]') FROM (
     SELECT e.r, e.n FROM jsonb_array_elements(s.rows) WITH ORDINALITY AS e(r, n)
@@ -43,7 +42,7 @@ const toBatch = (row) => ({
 });
 const toSheet = (row) => ({
   sheetId: row.sheet_id, fileName: row.file_name, sheetName: row.sheet_name, kind: row.kind, kindSource: row.kind_source,
-  headerRow: row.header_row, skippedAbove: row.skipped_above, columns: row.columns, mapping: row.mapping, valueMaps: row.value_maps, rowCount: row.row_count, ai: row.ai,
+  headerRow: row.header_row, skippedAbove: row.skipped_above, columns: row.columns, mapping: row.mapping, valueMaps: row.value_maps, nameOrder: row.name_order, rowCount: row.row_count, ai: row.ai,
 });
 
 async function batchRow(client, school, batchId, { lock = false } = {}) {
@@ -57,7 +56,7 @@ async function batchRow(client, school, batchId, { lock = false } = {}) {
 /**
  * A batch with everything on its sheets, the rows included.
  * @returns {Promise<{ batchId, school, schoolYearId, createdBy, status, summary, createdAt, checkedAs, appliedAt, undoneAt, sheets: Array<{
- *   sheetId, fileName, sheetName, kind, kindSource, headerRow, skippedAbove, rowCount, columns, mapping, valueMaps, ai, rows: string[][]|null }> }>}
+ *   sheetId, fileName, sheetName, kind, kindSource, headerRow, skippedAbove, rowCount, columns, mapping, valueMaps, nameOrder, ai, rows: string[][]|null }> }>}
  *   `rows` is null once they were cleared. `lock` holds the batch for the rest of `client`'s transaction.
  * @throws {ImportError} 404 NOT_FOUND, another school's batch included
  */
@@ -80,6 +79,7 @@ const sheetView = (sheet, sample) => ({
     index, heading, type, filled, distinct, mappedTo: sheet.mapping[index] ?? null, confidence: confidence ?? null,
   })),
   valueMaps: sheet.valueMaps,
+  nameOrder: sheet.nameOrder,
   sampleRows: sample,
   fields: FIELDS[sheet.kind],
 });
@@ -156,10 +156,10 @@ async function createBatch({ school, schoolYearId, userId, files }) {
       [school, schoolYearId, userId, JSON.stringify(draftSummary(understood))]);
     for (const [position, s] of understood.entries()) {
       await client.query(
-        `INSERT INTO import_sheets (batch_id, position, file_name, sheet_name, kind, kind_source, header_row, skipped_above, columns, mapping, value_maps, rows, row_count, ai)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+        `INSERT INTO import_sheets (batch_id, position, file_name, sheet_name, kind, kind_source, header_row, skipped_above, columns, mapping, value_maps, name_order, rows, row_count, ai)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
         [batch.batch_id, position, s.fileName, s.sheetName, s.kind, s.kindSource, s.headerRow, s.skippedAbove, JSON.stringify(s.columns), JSON.stringify(s.mapping),
-          JSON.stringify(s.valueMaps), JSON.stringify(s.rows), s.rowCount, JSON.stringify(s.ai)]);
+          JSON.stringify(s.valueMaps), s.nameOrder, JSON.stringify(s.rows), s.rowCount, JSON.stringify(s.ai)]);
     }
     return batch.batch_id;
   });
@@ -205,15 +205,15 @@ function withValues(current, changes) {
 }
 
 /** A sheet with the admin's changes put on it. `sheet` has its rows. */
-async function changeSheet(sheet, { kind, headerRow, mapping, valueMaps }) {
-  if ([kind, headerRow, mapping, valueMaps].every((change) => change === undefined)) throw bad('NOTHING_TO_CHANGE', 'Say what to change.');
+async function changeSheet(sheet, { kind, headerRow, mapping, valueMaps, nameOrder }) {
+  if ([kind, headerRow, mapping, valueMaps, nameOrder].every((change) => change === undefined)) throw bad('NOTHING_TO_CHANGE', 'Say what to change.');
   if (kind !== undefined && !KINDS.includes(kind)) throw bad('BAD_KIND', 'Choose Students, Staff, Classes or Skip.');
   if (headerRow !== undefined && !(Number.isInteger(headerRow) && headerRow >= 0 && headerRow <= sheet.rows.length)) throw bad('BAD_HEADING_ROW', "That row isn't on this sheet.");
 
   const next = { ...sheet };
   if (headerRow !== undefined && headerRow !== sheet.headerRow) {
     const had = new Map(sheet.columns.map((c) => [c.index, c.confidence ?? null]));
-    const { headingsAreSure, ...described } = await describeGently(sheet.rows, headerRow);
+    const described = await describeGently(sheet.rows, headerRow);
     Object.assign(next, described, { columns: described.columns.map((c) => ({ ...c, confidence: had.get(c.index) ?? null })) });
     const there = new Set(next.columns.map((c) => String(c.index)));
     next.mapping = Object.fromEntries(Object.entries(next.mapping).filter(([index]) => there.has(index)));
@@ -234,6 +234,12 @@ async function changeSheet(sheet, { kind, headerRow, mapping, valueMaps }) {
   }
   if (next.kind !== 'skip') next.valueMaps = remapSheet({ rows: next.rows, headerRow: next.headerRow, mapping: next.mapping, previous: next.valueMaps }, next.columns).valueMaps;
   if (valueMaps !== undefined) next.valueMaps = withValues(next.valueMaps, valueMaps);
+
+  if (next.kind !== 'skip') next.nameOrder = nameOrderOf(next, next.nameOrder);
+  if (nameOrder !== undefined) {
+    if (!NAME_ORDERS.includes(nameOrder) || !next.nameOrder) throw bad('BAD_NAME_ORDER', 'Say how the names on a student list are written, when they are in one column.');
+    next.nameOrder = nameOrder;
+  }
   return next;
 }
 
@@ -249,8 +255,8 @@ async function updateSheet(school, batchId, sheetId, changes) {
 
     const next = await changeSheet({ ...toSheet(row), rows: row.rows }, isObject(changes) ? changes : {});
     await client.query(
-      `UPDATE import_sheets SET kind = $2, kind_source = $3, header_row = $4, columns = $5, mapping = $6, value_maps = $7, row_count = $8, skipped_above = $9 WHERE sheet_id = $1`,
-      [sheetId, next.kind, next.kindSource, next.headerRow, JSON.stringify(next.columns), JSON.stringify(next.mapping), JSON.stringify(next.valueMaps), next.rowCount, next.skippedAbove]);
+      `UPDATE import_sheets SET kind = $2, kind_source = $3, header_row = $4, columns = $5, mapping = $6, value_maps = $7, row_count = $8, skipped_above = $9, name_order = $10 WHERE sheet_id = $1`,
+      [sheetId, next.kind, next.kindSource, next.headerRow, JSON.stringify(next.columns), JSON.stringify(next.mapping), JSON.stringify(next.valueMaps), next.rowCount, next.skippedAbove, next.nameOrder]);
     const { rows: all } = await client.query('SELECT file_name, kind, row_count FROM import_sheets WHERE batch_id = $1 ORDER BY position', [batchId]);
     await client.query('UPDATE import_batches SET summary = summary || $2, checked_as = NULL, checked_at = NULL WHERE batch_id = $1',
       [batchId, JSON.stringify(draftSummary(all.map((s) => ({ fileName: s.file_name, kind: s.kind, rowCount: s.row_count }))))]);
@@ -272,17 +278,8 @@ const CLEAR_AT_ONCE = 100;
 /** "Our kids 2026.xlsx" -> "list.xlsx": what kind of file it was. */
 const plainFile = (name) => (/\.csv$/i.test(name) ? 'list.csv' : 'list.xlsx');
 
-/**
- * What stays of a sheet once its rows go: how it was mapped, in our own words.
- * Its file and tab, its headings, the values in its columns and the texts an
- * admin matched to a grade may all name someone.
- */
-const withoutDetails = (sheet) => ({
-  fileName: plainFile(sheet.file_name),
-  sheetName: sheet.sheet_name === null ? null : maskLabel(sheet.sheet_name, { strict: true }),
-  columns: sheet.columns.map(({ values, shapes, heading, ...column }) => ({ ...column, heading: heading === null ? null : maskLabel(heading, { strict: true }) })),
-  valueMaps: Object.fromEntries(Object.entries(sheet.value_maps).map(([name, map]) => [name, Object.fromEntries(Object.entries(map).filter(([text]) => VALUES[name](text) && !alsoAName(text)))])),
-});
+/** What stays of a column once the rows go: which one it was, and how it was filled. Its heading may name someone. */
+const plainColumn = ({ index, type, filled, distinct, confidence }) => ({ index, heading: null, type, filled, distinct, confidence });
 
 /**
  * Lists hold families' details, so they aren't kept: after KEEP_ROWS_DAYS an
@@ -295,12 +292,12 @@ async function clearOldRows() {
   let sheets = 0;
   for (;;) {
     const { rows } = await db.query(
-      `SELECT sheet_id, file_name, sheet_name, columns, value_maps FROM import_sheets
+      `SELECT sheet_id, file_name, columns FROM import_sheets
         WHERE rows IS NOT NULL AND batch_id IN (SELECT batch_id FROM import_batches WHERE ${old}) LIMIT ${CLEAR_AT_ONCE}`);
     for (const row of rows) {
-      const kept = withoutDetails(row);
-      await db.query('UPDATE import_sheets SET rows = NULL, file_name = $2, sheet_name = $3, columns = $4, value_maps = $5 WHERE sheet_id = $1',
-        [row.sheet_id, kept.fileName, kept.sheetName, JSON.stringify(kept.columns), JSON.stringify(kept.valueMaps)]);
+      // The tab, the headings, the values an admin matched and the model's note may all name someone.
+      await db.query("UPDATE import_sheets SET rows = NULL, file_name = $2, sheet_name = NULL, columns = $3, value_maps = '{}', ai = ai - 'notes' WHERE sheet_id = $1",
+        [row.sheet_id, plainFile(row.file_name), JSON.stringify(row.columns.map(plainColumn))]);
     }
     sheets += rows.length;
     if (rows.length < CLEAR_AT_ONCE) break;

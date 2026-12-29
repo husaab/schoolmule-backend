@@ -67,6 +67,17 @@ describe('askModel', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it("so is a gateway's error, one more try for both together", async () => {
+    const gateway = (status) => ({ ok: false, status, json: async () => { throw new SyntaxError('<html>'); } });
+    for (const status of [502, 503, 504]) {
+      fetch.mockReset().mockResolvedValueOnce(gateway(status)).mockResolvedValueOnce(answered('{"kind":"staff"}'));
+      expect(await askModel(REQUEST)).toMatchObject({ ok: true, answer: { kind: 'staff' } });
+    }
+    fetch.mockReset().mockRejectedValueOnce(new TypeError('fetch failed')).mockResolvedValue(gateway(504));
+    expect(await askModel(REQUEST)).toMatchObject({ ok: false, reason: 'HTTP_504' });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it('gives up after 30 seconds, both tries together', async () => {
     jest.useFakeTimers();
     fetch.mockImplementation((_url, { signal }) => new Promise((_resolve, reject) => {

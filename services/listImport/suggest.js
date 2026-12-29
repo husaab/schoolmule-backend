@@ -32,8 +32,7 @@ function fits(kind, name, column) {
   if (ID_NUMBERS.has(name)) return !['email', 'date', 'postal_code'].includes(column.type);
   if (CANT_BE[field.type].includes(column.type)) return false;
   if (NAMES.has(name) && column.type === 'number') return false;
-  // Long numbers, emails and the like have no shape to show: whatever this is, it isn't a grade, a gender or a role.
-  return field.type !== 'enum' || Boolean(column.values || column.shapes);
+  return field.type !== 'enum' || !column.long;
 }
 
 const FIRST = /\b(?:mothers?|moms?|mums?|mere|maman)\b|\b(?:parents?|guardians?|caregivers?|adult|contact) ?(?:1|one)\b|\b(?:1st|first|primary) (?:parent|guardian|caregiver|contact)\b/;
@@ -172,4 +171,4 @@ function suggestKind(columns, names = '') {
   return 'unknown';
 }
 
-module.exports = { SURE, LIKELY, BY_CONTENT, fits, withContent, suggestFields, suggestKind };
+module.exports = { fits, suggestFields, suggestKind };

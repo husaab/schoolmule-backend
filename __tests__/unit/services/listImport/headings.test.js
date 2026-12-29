@@ -1,6 +1,6 @@
 // Finding the row that holds the headings, and never taking a person for one.
 // Made-up people only.
-const { findHeadingRow, headingsOf, describeSheet, describeGently, otherHeadingRows, headingsAreSure, readsLikeHeading } = require('../../../../services/listImport/headings');
+const { findHeadingRow, headingsOf, describeSheet, describeGently, otherHeadingRows, readsLikeHeading } = require('../../../../services/listImport/headings');
 const { FIELDS, missingFields } = require('../../../../services/listImport/fields');
 
 const rows = (text) => text.split('\n').map((line) => { const r = line.split('|').map((c) => c.trim()); while (r.length && !r[r.length - 1]) r.pop(); return r; });
@@ -26,7 +26,7 @@ describe('findHeadingRow', () => {
     ['one person', 'Amina Test|Teacher|amina@example.test'],
     ['classes straight away', 'Math|Grade 4|Ms. Test\nScience|Grade 4|Mr. Sample'],
     ['a contact line', 'Amina Test|call mom 416-555-0100|Room 4\nYusuf Test|home phone 416-555-0101|Room 5'],
-  ])('finds none in %s, so nobody is sent as a heading', (_what, text) => {
+  ])('finds none in %s, so nobody is taken for a heading', (_what, text) => {
     const sheet = rows(text);
     expect(findHeadingRow(sheet)).toBe(0);
     const { columns, rowCount } = describeSheet(sheet);
@@ -40,13 +40,6 @@ it('the rows the model may choose instead have to read like headings too', () =>
   const sheet = rows('Maple Grove\nStudent|Grade|Phone\nAmina Test|4|416-555-0100\nYusuf Test|5|416-555-0101');
   expect(otherHeadingRows(sheet, 1)).toEqual([2]);
   expect(otherHeadingRows(sheet, 2)).toEqual([]);
-});
-
-it('a row is only sure to be headings when half of it is what columns are called', () => {
-  expect(headingsAreSure(rows('Name|Grade|Bus route|Lunch'), 1)).toBe(true);
-  expect(headingsAreSure(rows('Name|Bus route|Lunch|Locker'), 1)).toBe(false);
-  expect(headingsAreSure(rows('Sara Malik|Lives with father|No contact with mother'), 1)).toBe(false);
-  expect(headingsAreSure(rows('Name|Grade'), 0)).toBe(false);
 });
 
 describe('rows are never skipped without a word', () => {
@@ -106,7 +99,7 @@ it('describeSheet leaves out empty columns, keeps the places of the others and c
 
 it('readsLikeHeading', () => {
   for (const h of ['Student Name', "Mother's Cell #", 'Parent/Guardian 2 Email', 'D.O.B.', 'E-mail', 'Date of Birth (yyyy-mm-dd)', 'Phone 2', '2nd Contact Phone']) expect(readsLikeHeading(h)).toBe(true);
-  for (const h of ['Grade 4', 'Room 12', 'Amina Test', 'amina@example.test', '', 'Maple Grove Academy', 'Please bring this form back to the front office']) expect(readsLikeHeading(h)).toBe(false);
+  for (const h of ['Grade 4', 'Room 12', 'Amina Test', 'amina@example.test', '', 'Maple Grove Academy', 'Lives with father', 'No contact with mother', 'Contact no father', 'Please bring this form back to the front office']) expect(readsLikeHeading(h)).toBe(false);
 });
 
 it('missingFields accepts a name in one column or in two', () => {

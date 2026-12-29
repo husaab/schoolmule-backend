@@ -21,12 +21,15 @@ const refuse = (res, { status, code, message, file }) => res.status(status).json
 /** Where LIST_IMPORT isn't on there is no such tool. */
 const requireListImport = (req, res, next) => (listImportOn() ? next() : refuse(res, { status: 404, code: 'NOT_FOUND', message: 'Not found.' }));
 
+/** An error for the log without what Postgres adds to it (detail, where): that can be a row of the list. */
+const bare = ({ name, code, message, stack }) => ({ type: name, code, message, stack });
+
 const answer = (what, fn, status = 200) => async (req, res) => {
   try {
     return res.status(status).json({ status: 'success', data: await fn(req) });
   } catch (err) {
     if (err instanceof ImportError) return refuse(res, err);
-    logger.error({ err, school: req.user.school }, `List import: could not ${what}`);
+    logger.error({ err: bare(err), school: req.user.school }, `List import: could not ${what}`);
     return refuse(res, { status: 500, code: 'SERVER_ERROR', message: `Could not ${what}. Try again.` });
   }
 };

@@ -4494,12 +4494,15 @@ CREATE TABLE IF NOT EXISTS import_sheets (
   header_row  INT NOT NULL CHECK (header_row >= 0),
   -- Rows with something in them above the headings: they aren't brought in.
   skipped_above INT NOT NULL DEFAULT 0,
-  -- [{ index, heading, type, filled, distinct, confidence, values?, shapes? }]
+  -- [{ index, heading, type, filled, distinct, confidence, holds?, long? }]
   columns     JSONB NOT NULL,
   -- { "0": "name", "3": "motherEmail" }: column index -> field
   mapping     JSONB NOT NULL DEFAULT '{}',
   -- { "grade": { "Gr. 4": "4", "Gr. 9": null } }: text -> value, null for one nobody could read
   value_maps  JSONB NOT NULL DEFAULT '{}',
+  -- How a student list with the whole name in one column writes it. A hint for
+  -- finding who is here already; names come in as they are.
+  name_order  TEXT CHECK (name_order IN ('first_last', 'last_first')),
   -- rows[i] is row i + 1 of the file, as text. Cleared 30 days on.
   rows        JSONB,
   row_count   INT NOT NULL,
