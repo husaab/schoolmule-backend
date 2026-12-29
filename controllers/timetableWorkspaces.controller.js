@@ -18,7 +18,7 @@ const net = require('net');
 const logger = require('../logger');
 const emailCode = require('../services/timetable/emailCode');
 const workspaces = require('../services/timetable/workspaces');
-const { notifyOwner } = require('../services/timetable/notifyOwner');
+const { notifyOwner, leadOf } = require('../services/timetable/notifyOwner');
 const { checkInput } = require('../services/timetable/ai/requests');
 const { ReaderError } = require('../services/timetable/ai/errors');
 const { SESSION_ENDED } = require('../middleware/requireWorkspace');
@@ -105,7 +105,7 @@ async function verify(req, res) {
   if (out.status === 'code_used') return fail(res, 401, MESSAGES.wrong);
   if (out.status === 'gone') return fail(res, 400, MESSAGES.noTimetables);
   // The owner hears about it without the person waiting on that email.
-  if (out.created) void notifyOwner('new_workspace', out.row);
+  if (out.created) void notifyOwner('new_workspace', leadOf(out.row));
   const setupError = out.created && create.setupError ? { setupError: create.setupError } : {};
   return res.status(200).json({ token, workspace: workspaces.workspaceView(out.row), ...setupError });
 }
@@ -148,7 +148,7 @@ const markAndTell = (which, kind) => async (req, res) => {
     return ours(res, err, 'Saving a timetable workspace request failed');
   }
   if (!row) return fail(res, 401, SESSION_ENDED);
-  if (row.notify) void notifyOwner(kind, row);
+  if (row.notify) void notifyOwner(kind, leadOf(row));
   return res.status(200).json({ ok: true, workspace: workspaces.workspaceView(row) });
 };
 

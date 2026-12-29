@@ -197,6 +197,44 @@ describe('POST /api/timetable/auth/request-code', () => {
     expect(res.body.message).toMatch(/couldn't send/i);
   });
 
+  it('keeps the code you already have working when a resend fails', async () => {
+    const ip = nextIp();
+    await requestCode('resend.fails@example.test', ip);
+    const first = lastCode('resend.fails@example.test');
+    const before = await codeRows('resend.fails@example.test');
+    mockSend.mockResolvedValue({ data: null, error: { name: 'application_error', message: 'Resend is down' } });
+    expect((await requestCode('resend.fails@example.test', ip)).status).toBe(502);
+    const after = await codeRows('resend.fails@example.test');
+    expect(after).toHaveLength(1);
+    expect(after[0].code_hash).toBe(before[0].code_hash);
+    mockSend.mockResolvedValue({ data: { id: 'email-1' }, error: null });
+    const res = await verify({ email: 'resend.fails@example.test', code: first, ...details() }, ip);
+    expect(res.status).toBe(200);
+  });
+
+  const seedToday = (key, count) => getTestPool().query(
+    `INSERT INTO timetable_limit_counters (key, window_start, count)
+     VALUES ($1, to_timestamp(floor(extract(epoch FROM now()) / 86400) * 86400), $2)`,
+    [key, count],
+  );
+
+  it('is limited to 10 codes a day per email, in its own counter', async () => {
+    const { emailKey } = require('../../../services/timetable/emailCode');
+    await seedToday(`codeRequest:email@86400:${emailKey('daily.person@example.test')}`, 10);
+    const res = await requestCode('daily.person@example.test');
+    expect(res.status).toBe(429);
+    expect(res.body.message).toMatch(/Try again/);
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  it('stops sending codes for everyone after 3000 in a day', async () => {
+    await seedToday('codeRequest:global:all', 3000);
+    const res = await requestCode('late.person@example.test');
+    expect(res.status).toBe(429);
+    expect(res.body.error).toBe('RATE_LIMITED');
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+
   it('is limited to 5 codes an hour per email, keyed without the email itself', async () => {
     for (let i = 0; i < 5; i += 1) expect((await requestCode('busy.person@example.test')).status).toBe(200);
     const res = await requestCode('busy.person@example.test');
@@ -480,6 +518,25 @@ describe('requireWorkspace', () => {
       .set('Access-Control-Request-Headers', 'content-type,x-workspace-token');
     expect(res.status).toBeLessThan(300);
     expect(String(res.headers['access-control-allow-headers']).toLowerCase()).toContain('x-workspace-token');
+  });
+});
+
+describe('workspace paths that are not there yet', () => {
+  const NOT_YET = { ok: false, message: "That isn't available yet." };
+
+  it('answer 404 in plain words, with a token or without, never the sign-in 401', async () => {
+    const { token } = await makeWorkspace('early.caller@example.test');
+    for (const [method, url] of [['get', '/api/timetable/workspace/not-a-route'], ['post', '/api/timetable/workspace/later/thing'], ['patch', '/api/timetable/workspace']]) {
+      for (const t of [token, null]) {
+        const res = await withToken(method, url, t);
+        expect(res.status).toBe(404);
+        expect(res.body).toEqual(NOT_YET);
+      }
+    }
+  });
+
+  it('leave the real workspace routes alone', async () => {
+    expect((await withToken('get', '/api/timetable/workspace', null)).status).toBe(401);
   });
 });
 

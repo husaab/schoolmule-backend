@@ -31,14 +31,24 @@ function timetableLimit(name, keyFns = {}, { failOpen = false } = {}) {
     }
   }
 
+  // A scope's first entry keeps the plain key; a later one on the same scope
+  // (read: ip an hour, then ip a day) names its window, or both would count
+  // in one row whenever their windows start together (midnight UTC).
+  const seen = new Set();
+  const prefixes = entries.map((e) => {
+    const prefix = seen.has(e.scope) ? `${name}:${e.scope}@${e.windowSeconds}` : `${name}:${e.scope}`;
+    seen.add(e.scope);
+    return prefix;
+  });
+
   return async function timetableLimitMiddleware(req, res, next) {
     const counted = [];
     try {
       let worst = 0;
-      for (const e of entries) {
+      for (const [i, e] of entries.entries()) {
         const id = fns[e.scope](req);
         if (id === null || id === undefined || id === '') continue;
-        const key = `${name}:${e.scope}:${id}`;
+        const key = `${prefixes[i]}:${id}`;
         const r = await consume(key, e);
         if (r.ok) counted.push({ key, windowStart: r.windowStart });
         else worst = Math.max(worst, r.retryAfterSeconds);

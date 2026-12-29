@@ -108,6 +108,13 @@ describe('LIMITS', () => {
     expect(LIMITS.check).toEqual([{ scope: 'ip', limit: 120, windowSeconds: 3600 }]);
     // Reading, saving and deleting a free workspace, per workspace token.
     expect(LIMITS.workspace).toEqual([{ scope: 'workspace', limit: 600, windowSeconds: 3600 }]);
+    // Codes: per email an hour and a day, per address a day, and for everyone a day.
+    expect(LIMITS.codeRequest).toEqual([
+      { scope: 'email', limit: 5, windowSeconds: 3600 },
+      { scope: 'email', limit: 10, windowSeconds: 86400 },
+      { scope: 'ip', limit: 20, windowSeconds: 86400 },
+      { scope: 'global', limit: 3000, windowSeconds: 86400 },
+    ]);
     expect(Object.keys(LIMITS).sort()).toEqual([
       'appCheckSwap', 'appExport', 'appGenerate', 'appRead', 'build', 'check', 'checkSwap',
       'codeRequest', 'codeVerify', 'export', 'read', 'revise', 'workspace', 'workspaceCreate',
@@ -149,13 +156,23 @@ describe('timetableLimit middleware', () => {
   it('uses req.ip for ip and "all" for global by default', async () => {
     db.query.mockResolvedValue(okRow(1));
     await timetableLimit('read')(reqWith(), makeRes(), jest.fn());
-    expect(keys()).toEqual(['read:ip:203.0.113.7', 'read:ip:203.0.113.7', 'read:global:all']);
+    expect(keys()).toEqual(['read:ip:203.0.113.7', 'read:ip@86400:203.0.113.7', 'read:global:all']);
+  });
+
+  it('keeps a second window on the same scope in its own counter', async () => {
+    // An hour and a day start together at midnight UTC: one shared key would
+    // count both windows in one row for that hour.
+    db.query.mockResolvedValue(okRow(1));
+    await timetableLimit('codeRequest', { email: () => 'k1' })(reqWith(), makeRes(), jest.fn());
+    const ks = keys();
+    expect(ks).toEqual(['codeRequest:email:k1', 'codeRequest:email@86400:k1', 'codeRequest:ip:203.0.113.7', 'codeRequest:global:all']);
+    expect(new Set(ks).size).toBe(ks.length);
   });
 
   it('skips a scope whose key function returns null or undefined', async () => {
     db.query.mockResolvedValue(okRow(1));
     await timetableLimit('codeRequest', { email: () => undefined })(reqWith(), makeRes(), jest.fn());
-    expect(keys()).toEqual(['codeRequest:ip:203.0.113.7']);
+    expect(keys()).toEqual(['codeRequest:ip:203.0.113.7', 'codeRequest:global:all']);
   });
 
   it('refuses a missing key function at start-up', () => {

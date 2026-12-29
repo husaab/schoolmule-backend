@@ -51,4 +51,10 @@ router.delete('/workspace', requireWorkspace, limitWorkspace, workspaces.deleteW
 router.post('/workspace/move-request', requireWorkspace, limitWorkspace, workspaces.moveRequest);
 router.post('/workspace/want-more', requireWorkspace, limitWorkspace, workspaces.wantMore);
 
+// Keep this last: a /workspace path no route above answers (one a later task
+// adds, or a typo) is a plain 404, never verifyUser's sign-in 401.
+const NOT_YET = "That isn't available yet.";
+const isWorkspacePath = (p) => p === '/workspace' || p.startsWith('/workspace/');
+router.use((req, res, next) => (isWorkspacePath(req.path) ? fail(res, 404, NOT_YET) : next()));
+
 module.exports = router;

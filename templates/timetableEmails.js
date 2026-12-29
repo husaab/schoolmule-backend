@@ -7,7 +7,7 @@
 //   ownerEmail(kind, lead)  to the platform owner: a new workspace, a move
 //                           request, someone wanting more, or the daily build
 //                           cap. `lead` holds only { schoolName, personName,
-//                           role, email, template } (services/timetable/notifyOwner.js).
+//                           role, email, template, limit } (services/timetable/notifyOwner.js).
 
 const { SCHOOLMULE_BRAND, COLORS, escapeHtml, paragraph, finePrint, facts, button, renderEmail } = require('./emailLayout');
 
@@ -77,6 +77,7 @@ function ownerEmail(kind, lead) {
     ['Role', lead.role],
     ['Email', lead.email],
     ['Template', TEMPLATE_WORDS[lead.template] || lead.template],
+    ['Daily cap', kind === 'daily_cap_reached' && Number.isInteger(lead.limit) ? `${lead.limit.toLocaleString('en-US')} builds` : null],
   ].filter(([, value]) => value);
 
   const html = renderEmail({

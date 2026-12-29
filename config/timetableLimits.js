@@ -1,7 +1,10 @@
 // Every limit of the timetable generator, in one place.
 //
 // Each LIMITS entry is a list of { scope, limit, windowSeconds }. One entry
-// makes one counter key: <limitName>:<scope>:<id>. Scopes: ip, email,
+// makes one counter key: <limitName>:<scope>:<id>, or
+// <limitName>:<scope>@<windowSeconds>:<id> for a later entry on a scope
+// already listed (an hour and a day start together at midnight, so each
+// needs its own row). Scopes: ip, email,
 // workspace, school, user, global (id 'all'). Windows are fixed and aligned
 // (see services/timetable/limits.js).
 
@@ -23,9 +26,13 @@ const LIMITS = {
   ],
   // The quick check is code only; its own budget, so checking never uses up changes.
   check: [{ scope: 'ip', limit: 120, windowSeconds: HOUR }],
+  // Every code is an email we send: per address an hour and a day, and a
+  // ceiling for everyone so a spread-out flood can't burn the sender.
   codeRequest: [
     { scope: 'email', limit: 5, windowSeconds: HOUR },
+    { scope: 'email', limit: 10, windowSeconds: DAY },
     { scope: 'ip', limit: 20, windowSeconds: DAY },
+    { scope: 'global', limit: 3000, windowSeconds: DAY },
   ],
   codeVerify: [{ scope: 'ip', limit: 30, windowSeconds: HOUR }],
   workspaceCreate: [{ scope: 'ip', limit: 5, windowSeconds: DAY }],

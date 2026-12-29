@@ -79,6 +79,14 @@ describe('notifyOwner', () => {
     for (const s of subjects) expect(s).not.toContain('—');
   });
 
+  it('says the daily cap it reached, and nothing else', async () => {
+    await notifyOwner('daily_cap_reached', { limit: 1500 });
+    const [payload] = mockSend.mock.calls[0];
+    expect(payload.text).toContain('Daily cap: 1,500 builds');
+    expect(payload.html).toContain('1,500 builds');
+    expect(payload.text).not.toMatch(/Person|Email:/);
+  });
+
   it('escapes what people typed', async () => {
     await notifyOwner('move_request', { ...WORKSPACE, school_name: '<script>x</script> Academy' });
     expect(mockSend.mock.calls[0][0].html).not.toContain('<script>x</script>');

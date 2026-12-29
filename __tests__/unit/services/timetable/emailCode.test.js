@@ -85,9 +85,23 @@ describe('hashCode and sameHash', () => {
     expect(emailCode.hashCode('other.person@example.test', '123456')).not.toBe(h);
     expect(h).not.toBe(crypto.createHash('sha256').update('123456').digest('hex'));
 
-    process.env.TIMETABLE_CODE_PEPPER = 'a-different-test-pepper';
+    process.env.TIMETABLE_CODE_PEPPER = 'a-different-test-pepper-also-not-real';
     expect(emailCode.hashCode(EMAIL, '123456')).not.toBe(h);
     process.env.TIMETABLE_CODE_PEPPER = PEPPER;
+  });
+
+  it('refuses a pepper shorter than 32 characters with a clear config error that never shows it', () => {
+    process.env.TIMETABLE_CODE_PEPPER = 'too-short-test-pepper';
+    try {
+      let thrown;
+      try { emailCode.hashCode(EMAIL, '123456'); } catch (err) { thrown = err; }
+      expect(thrown).toBeInstanceOf(Error);
+      expect(thrown.message).toMatch(/TIMETABLE_CODE_PEPPER must be at least 32 characters/);
+      expect(thrown.message).not.toContain('too-short');
+      expect(() => emailCode.emailKey(EMAIL)).toThrow(/at least 32 characters/);
+    } finally {
+      process.env.TIMETABLE_CODE_PEPPER = PEPPER;
+    }
   });
 
   it('works without its own pepper by deriving a key from JWT_SECRET', () => {
@@ -174,6 +188,19 @@ describe('sendCode', () => {
     expect(loggedText()).not.toContain('161803');
     expect(loggedText()).not.toContain(EMAIL);
     expect(loggedText()).toContain(emailCode.emailKey(EMAIL));
+  });
+
+  it('emails the code first and stores it only once the email went out', async () => {
+    await emailCode.sendCode({ email: EMAIL, ip: '203.0.113.9' });
+    const insertAt = db.query.mock.calls.findIndex(([sql]) => /INSERT INTO timetable_email_codes/.test(sql));
+    expect(insertAt).toBeGreaterThanOrEqual(0);
+    expect(mockSend.mock.invocationCallOrder[0]).toBeLessThan(db.query.mock.invocationCallOrder[insertAt]);
+  });
+
+  it('leaves the old code working when a resend fails: nothing is stored', async () => {
+    mockSend.mockResolvedValue({ data: null, error: { name: 'application_error', message: 'Resend is down' } });
+    await expect(emailCode.sendCode({ email: EMAIL, ip: '203.0.113.9' })).rejects.toBeInstanceOf(emailCode.CodeNotSent);
+    expect(db.query.mock.calls.filter(([sql]) => /timetable_email_codes/.test(sql) && !/DELETE/.test(sql))).toHaveLength(0);
   });
 
   it('keeps a bad address out of the database', async () => {

@@ -8,7 +8,8 @@
 //
 // The payload may be a workspace row (snake_case) or its view (camelCase).
 // Only the school or organization name, the person, their role, their email
-// and the template are read from it: never the setup, the token or the IP.
+// and the template are read from it (and, for the daily cap, `limit`): never
+// the setup, the token or the IP. Callers pass leadOf(row), not the row.
 // It resolves true when the email was sent and false otherwise; it never
 // throws, so a failed notification is logged and never fails the request.
 
@@ -40,6 +41,8 @@ function leadOf(payload = {}) {
     role: clean(first(p, 'role')),
     email: clean(first(p, 'email')),
     template: clean(first(p, 'template')),
+    // daily_cap_reached: the cap that was reached, a whole number only.
+    limit: Number.isInteger(p.limit) && p.limit > 0 ? p.limit : null,
   };
 }
 

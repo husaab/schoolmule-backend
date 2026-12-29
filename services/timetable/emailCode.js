@@ -1,7 +1,8 @@
 // The free workspace's 6-digit email code: no password, no SchoolMule account.
 //
-//   sendCode({ email, ip })    a new code for the email, replacing any code it
-//                              had, emailed through the shared Resend helper.
+//   sendCode({ email, ip })    a new code for the email, emailed through the
+//                              shared Resend helper, then stored in place of
+//                              any code it had (a failed send changes nothing).
 //                              Every email gets one, known or not, so nobody
 //                              can learn from it who has a workspace.
 //   checkCode({ email, code }) counts one try, then compares:
@@ -12,7 +13,7 @@
 //
 // A code is 6 digits from crypto.randomInt, works for CODE_TTL_MINUTES and
 // allows CODE_MAX_ATTEMPTS tries, right or wrong. Only an HMAC of it is
-// stored, keyed with TIMETABLE_CODE_PEPPER (or, when that isn't set, a key
+// stored, keyed with TIMETABLE_CODE_PEPPER (32 characters or more; or, when that isn't set, a key
 // derived from JWT_SECRET for this one purpose), so a copy of the table can't
 // be checked against the million possible codes. Hashes are compared in
 // constant time. The code, the token and the email are never logged: logs
@@ -49,9 +50,17 @@ function normalizeEmail(raw) {
   return email;
 }
 
+const MIN_PEPPER_CHARS = 32;
+
 const secret = () => {
   const pepper = process.env.TIMETABLE_CODE_PEPPER;
-  if (pepper) return pepper;
+  if (pepper) {
+    // A short pepper is a mistake in the config: say so, never what it is.
+    if (pepper.length < MIN_PEPPER_CHARS) {
+      throw new Error(`TIMETABLE_CODE_PEPPER must be at least ${MIN_PEPPER_CHARS} characters. Set a longer random value, or unset it.`);
+    }
+    return pepper;
+  }
   const jwtSecret = process.env.JWT_SECRET;
   if (!jwtSecret) throw new Error('TIMETABLE_CODE_PEPPER or JWT_SECRET must be set');
   return crypto.createHmac('sha256', jwtSecret).update('timetable-email-code').digest('base64url');
@@ -124,15 +133,16 @@ const CONSUME_SQL = `DELETE FROM timetable_email_codes WHERE id = $1 AND code_ha
 const scrub = (text, email) => String(text || '').split(email).join('[email]');
 
 /**
- * Make, store and email a new code. Resolves { sent: true }; throws
+ * Make, email and then store a new code. Resolves { sent: true }; throws
  * CodeNotSent when the email couldn't be sent (the caller says so plainly).
+ * The code is stored only once its email went out, so a resend that fails
+ * leaves the code the person already has working.
  */
 async function sendCode({ email: raw, ip }) {
   const email = normalizeEmail(raw);
   if (!email) throw new Error('Not an email address');
   const code = newCode();
-  await db.query(UPSERT_CODE_SQL, [email, hashCode(email, code), CODE_TTL_MINUTES, ip || null]);
-  cleanupSometimes();
+  const codeHash = hashCode(email, code);
 
   const { subject, html, text } = codeEmail({ code });
   try {
@@ -144,6 +154,8 @@ async function sendCode({ email: raw, ip }) {
     );
     throw new CodeNotSent();
   }
+  await db.query(UPSERT_CODE_SQL, [email, codeHash, CODE_TTL_MINUTES, ip || null]);
+  cleanupSometimes();
   return { sent: true };
 }
 
