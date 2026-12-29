@@ -1,3 +1,4 @@
+const { PERSON_NAME } = require("./personName");
 const { studentAvatarSql, studentPhotoSql } = require("../utils/avatar");
 
 const studentQueries = {
@@ -65,7 +66,8 @@ const studentQueries = {
       school_year_id,
       previous_student_id,
       ${studentAvatarSql('students')},
-      ${studentPhotoSql('students')}
+      ${studentPhotoSql('students')},
+      (SELECT NULLIF(${PERSON_NAME('hr')}, '') FROM users hr WHERE hr.user_id = students.homeroom_teacher_id) AS homeroom_teacher_name
     FROM students
     WHERE school = $1 AND school_year_id = $2 AND is_archived = false
   `,
@@ -109,6 +111,25 @@ const studentQueries = {
   // $1 student_id, $2 school
   selectHomeroomTeacherId: `
     SELECT homeroom_teacher_id FROM students WHERE student_id = $1 AND school = $2
+  `,
+
+  // PUT /students/homeroom: one homeroom teacher (or none) for many students.
+  // $1 student ids (distinct), $2 teacher or null, $3 school, $4 school year.
+  // All or nothing: nobody changes unless every id is an active student of
+  // that school and year (found = how many are).
+  setHomeroomForStudents: `
+    WITH picked AS (
+      SELECT student_id FROM students
+       WHERE student_id = ANY($1::uuid[]) AND school = $3 AND is_archived = false
+         AND ($4::uuid IS NULL OR school_year_id = $4::uuid)
+    ), changed AS (
+      UPDATE students SET homeroom_teacher_id = $2::uuid, last_modified_at = NOW()
+       WHERE student_id IN (SELECT student_id FROM picked)
+         AND (SELECT count(*) FROM picked) = cardinality($1::uuid[])
+         AND homeroom_teacher_id IS DISTINCT FROM $2::uuid
+      RETURNING student_id
+    )
+    SELECT (SELECT count(*)::int FROM picked) AS found, (SELECT count(*)::int FROM changed) AS changed
   `,
 
   // GET /students/:id and the archive checks: a student of the caller's
@@ -183,7 +204,8 @@ const studentQueries = {
     UPDATE students
     SET
       name                 = COALESCE($1, name),
-      homeroom_teacher_id  = COALESCE($2, homeroom_teacher_id),
+      -- $23 = the body carried homeroomTeacherId (so null clears it), $2 = the value.
+      homeroom_teacher_id  = CASE WHEN $23::boolean THEN $2::uuid ELSE homeroom_teacher_id END,
       grade                = COALESCE($3, grade),
       oen                  = COALESCE($4, oen),
       mother_name          = COALESCE($6, mother_name),

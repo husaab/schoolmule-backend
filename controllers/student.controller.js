@@ -13,6 +13,7 @@ const { normalizeCustomFieldsInput, readCustomFields, emptyCustomFields } = requ
 // Student rows with photo_url: the photo on the student's login, while the school has student photos on.
 const withStudentPhotos = (rows, school) => withPhotoUrls(rows, school, { role: "STUDENT" });
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 // The student's own address (students.student_email): trimmed and lowercased,
@@ -84,6 +85,8 @@ const toCamel = (s) => ({
   studentId: s.student_id,
   name: s.name,
   homeroomTeacherId: s.homeroom_teacher_id,
+  // Only the school's list carries the name.
+  ...(s.homeroom_teacher_name === undefined ? {} : { homeroomTeacherName: s.homeroom_teacher_name }),
   school: s.school,
   grade: s.grade,
   oen: s.oen,
@@ -293,7 +296,7 @@ const updateStudent = async (req, res) => {
 
   const vals = [
     name ?? null,
-    homeroomTeacherId ?? null,
+    homeroomTeacherId || null,
     grade ?? null,
     oen ?? null,
     req.user.school,
@@ -314,6 +317,8 @@ const updateStudent = async (req, res) => {
     gender.provided,
     gender.value,
     custom.provided ? JSON.stringify(custom.patch) : null,
+    // Only a body that carries it changes it; null or '' takes the homeroom away.
+    homeroomTeacherId !== undefined,
   ];
 
   try {
@@ -367,6 +372,40 @@ const updateStudent = async (req, res) => {
   } catch (error) {
     logger.error(error);
     return res.status(500).json({ status: "failed", message: "Error updating student" });
+  }
+};
+
+// PUT /students/homeroom { studentIds, homeroomTeacherId } — the same homeroom
+// teacher for many students, or none (null). Replaces the one they have.
+const MAX_HOMEROOM_STUDENTS = 1000;
+const setHomeroom = async (req, res) => {
+  const { studentIds, homeroomTeacherId } = req.body || {};
+  const bad = (message) => res.status(400).json({ status: "failed", message });
+  if (!Array.isArray(studentIds) || studentIds.length === 0) return bad("Choose at least one student");
+  if (studentIds.length > MAX_HOMEROOM_STUDENTS) return bad(`Choose up to ${MAX_HOMEROOM_STUDENTS} students at a time`);
+  if (!studentIds.every((id) => typeof id === "string" && UUID_RE.test(id))) return bad("Choose students from the list");
+  // Left out is a mistake, not "no homeroom".
+  if (homeroomTeacherId === undefined) return bad("Choose a homeroom teacher");
+  const { school } = req.user;
+  const ids = [...new Set(studentIds.map((id) => id.toLowerCase()))];
+  try {
+    if (homeroomTeacherId !== null && !(await isTeachingStaffOfSchool(homeroomTeacherId, school))) {
+      return res.status(400).json(BAD_HOMEROOM);
+    }
+    const { rows: [result] } = await db.query(studentQueries.setHomeroomForStudents, [
+      ids, homeroomTeacherId, school, req.schoolYear?.schoolYearId || null,
+    ]);
+    if (result.found !== ids.length) {
+      return res.status(409).json({
+        status: "failed",
+        message: "Some of these students are no longer on the list. Nobody was changed. Refresh and try again.",
+      });
+    }
+    logger.info({ changed: result.changed, by: req.user.userId }, "Homeroom set for students");
+    return res.status(200).json({ status: "success", data: { changed: result.changed } });
+  } catch (error) {
+    logger.error(error);
+    return res.status(500).json({ status: "failed", message: "Error assigning the homeroom" });
   }
 };
 
@@ -555,6 +594,7 @@ module.exports = {
   getStudentById,
   createStudent,
   updateStudent,
+  setHomeroom,
   deleteStudent,
   getDeletedStudents,
   restoreStudent,

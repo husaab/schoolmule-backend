@@ -3,6 +3,7 @@ const {
   getAllStudents, 
   getStudentById, 
   updateStudent, 
+  setHomeroom,
   createStudent, 
   deleteStudent,
   getDeletedStudents,
@@ -41,6 +42,8 @@ router.get("/:id", readsRoster, getStudentById);
 // The staff student profile (/students/[id]).
 router.get("/:id/overview", managesStudents, getStudentOverview);
 router.get("/:id/grades", requirePermission("analytics"), getStudentGrades);
+// One homeroom teacher (or none) for many students at once.
+router.put("/homeroom", managesStudents, setHomeroom);
 router.patch("/:id", managesStudents, updateStudent);
 router.post("/", managesStudents, createStudent);
 router.delete("/:id", managesStudents, deleteStudent);

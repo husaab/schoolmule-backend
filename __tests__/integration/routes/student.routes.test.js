@@ -105,6 +105,66 @@ describe('Integration: Student Routes', () => {
       const moved = await authenticatedRequest('patch', `/api/students/${st.student_id}`).send({ homeroomTeacherId: ELSEWHERE_ID });
       expect(moved.status).toBe(400);
     });
+
+    it('an edit keeps the homeroom when it is left out and takes it away when it is null', async () => {
+      const { rows: [st] } = await pool.query(
+        `INSERT INTO students (name, school, grade, homeroom_teacher_id, school_year_id)
+         VALUES ('Nadia Keep', 'ALHAADIACADEMY', '3', $1, $2) RETURNING student_id`, [PRINCIPAL_ID, activeYearId]);
+      const patch = (body) => authenticatedRequest('patch', `/api/students/${st.student_id}`).send(body);
+      expect((await patch({ name: 'Nadia K' })).body.data.homeroomTeacherId).toBe(PRINCIPAL_ID);
+      expect((await patch({ homeroomTeacherId: null })).body.data.homeroomTeacherId).toBeNull();
+    });
+
+    describe('PUT /api/students/homeroom', () => {
+      const TEACHER_ID = '550e8400-e29b-41d4-a716-446655440005';
+      const put = (body, as) => authenticatedRequest('put', '/api/students/homeroom', as).send(body);
+      const homerooms = async () => (await pool.query('SELECT name, homeroom_teacher_id AS t FROM students ORDER BY name')).rows.map((r) => [r.name, r.t]);
+      let ids;
+      beforeEach(async () => {
+        await pool.query(
+          `INSERT INTO users (user_id, email, username, password, first_name, last_name, school, role, is_verified, is_verified_school)
+           VALUES ($1, 'room@test.com', 'Rana Room', 'hashed', 'Rana', 'Room', 'ALHAADIACADEMY', 'TEACHER', true, true)`, [TEACHER_ID]);
+        await pool.query(`UPDATE users SET also_teaches = TRUE WHERE user_id = $1`, [PRINCIPAL_ID]);
+        await pool.query(`INSERT INTO schools (school_code, name) VALUES ('PLAYGROUND', 'Playground') ON CONFLICT DO NOTHING`);
+        const { rows } = await pool.query(
+          `INSERT INTO students (name, school, grade, homeroom_teacher_id, school_year_id, is_archived)
+           VALUES ('A', 'ALHAADIACADEMY', 'JK', NULL, $1, false), ('B', 'ALHAADIACADEMY', 'JK', $2, $1, false),
+                  ('C', 'ALHAADIACADEMY', 'JK', NULL, $1, false), ('D', 'ALHAADIACADEMY', 'JK', NULL, $1, true),
+                  ('E', 'PLAYGROUND', 'JK', NULL, (SELECT school_year_id FROM school_years WHERE school = 'PLAYGROUND' LIMIT 1), false)
+           RETURNING name, student_id`, [activeYearId, PRINCIPAL_ID]);
+        ids = Object.fromEntries(rows.map((r) => [r.name, r.student_id]));
+      });
+
+      it('gives them all the teacher, replacing the one they had, and leaves the rest', async () => {
+        const res = await put({ studentIds: [ids.A, ids.B, ids.A], homeroomTeacherId: TEACHER_ID });
+        expect([res.status, res.body.data]).toEqual([200, { changed: 2 }]);
+        expect(await homerooms()).toEqual([['A', TEACHER_ID], ['B', TEACHER_ID], ['C', null], ['D', null], ['E', null]]);
+        const list = (await authenticatedRequest('get', '/api/students')).body.data;
+        expect(list.map((s) => [s.name, s.homeroomTeacherName])).toEqual(expect.arrayContaining([['A', 'Rana Room'], ['C', null]]));
+        // Again changes nobody; null takes it away.
+        expect((await put({ studentIds: [ids.A], homeroomTeacherId: TEACHER_ID })).body.data).toEqual({ changed: 0 });
+        expect((await put({ studentIds: [ids.A], homeroomTeacherId: null })).body.data).toEqual({ changed: 1 });
+      });
+
+      it('changes nobody when one is archived, deleted or at another school', async () => {
+        const before = await homerooms();
+        for (const other of [ids.D, ids.E, '550e8400-e29b-41d4-a716-446655449999']) {
+          expect((await put({ studentIds: [ids.A, other], homeroomTeacherId: TEACHER_ID })).status).toBe(409);
+        }
+        expect(await homerooms()).toEqual(before);
+      });
+
+      it('refuses bad bodies, a teacher elsewhere, and a parent', async () => {
+        const before = await homerooms();
+        const good = { studentIds: [ids.A], homeroomTeacherId: TEACHER_ID };
+        for (const body of [{}, { ...good, studentIds: [] }, { ...good, studentIds: ['x'] }, { ...good, studentIds: Array(1001).fill(ids.A) },
+          { studentIds: [ids.A] }, { ...good, homeroomTeacherId: '' }, { ...good, homeroomTeacherId: ELSEWHERE_ID }]) {
+          expect((await put(body)).status).toBe(400);
+        }
+        expect((await put(good, { userId: '550e8400-e29b-41d4-a716-446655440002', username: 'P', role: 'PARENT' })).status).toBe(403);
+        expect(await homerooms()).toEqual(before);
+      });
+    });
   });
 
   describe('GET /api/students', () => {
