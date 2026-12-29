@@ -56,7 +56,8 @@ function timetableLimit(name, keyFns = {}, { failOpen = false } = {}) {
       return next();
     } catch (err) {
       // Put back whatever this request already counted, then fail open or closed.
-      await Promise.all(counted.map((c) => refund(c.key, c.windowStart).catch(() => {})));
+      await Promise.all(counted.map((c) => refund(c.key, c.windowStart).catch((e) =>
+        logger.warn({ err: e, key: c.key }, 'Timetable limit refund failed'))));
       if (failOpen) {
         logger.warn({ err, limit: name }, 'Timetable limit check failed, letting the request through');
         return next();

@@ -101,22 +101,27 @@ describe('timetableLimit (real Postgres)', () => {
 });
 
 describe('limits on the in-app routes', () => {
-  it('refuses the 61st /generate in an hour for one school', async () => {
+  it('refuses the 61st /generate in an hour for one school (no single user at its cap)', async () => {
     const gen = (userId) => authenticatedRequest('post', '/api/schedule-planner/generate', { userId })
       .send({ numCandidates: 1 });
-    // 3 users x 20 stays under the per-user cap of 20 per 10 minutes.
-    const users = [
-      '550e8400-e29b-41d4-a716-446655440001',
-      '550e8400-e29b-41d4-a716-446655440002',
-      '550e8400-e29b-41d4-a716-446655440003',
-    ];
+    // 4 users x 15 = 60: no user gets near its cap of 20 per 10 minutes.
+    const users = [1, 2, 3, 4].map((n) => `550e8400-e29b-41d4-a716-44665544000${n}`);
     for (let i = 0; i < 60; i += 1) {
-      const res = await gen(users[i % 3]);
+      const res = await gen(users[i % 4]);
       expect(res.status).not.toBe(429);
     }
-    const res = await gen(users[0]);
+    const { rows } = await db.query("SELECT key, count FROM timetable_limit_counters WHERE key LIKE 'appGenerate:%'");
+    const school = rows.filter((r) => r.key.startsWith('appGenerate:school:'));
+    const perUser = rows.filter((r) => r.key.startsWith('appGenerate:user:'));
+    expect(school).toHaveLength(1);
+    expect(school[0].count).toBe(60);
+    expect(perUser).toHaveLength(4);
+    perUser.forEach((r) => expect(r.count).toBeLessThan(20));
+
+    const res = await gen(users[0]); // this user is at 15, so only the school limit can refuse
     expect(res.status).toBe(429);
     expect(res.body.error).toBe('RATE_LIMITED');
+    expect(await count(school[0].key)).toBe(60);
   });
 
   it('refuses the 21st /generate in 10 minutes for one user', async () => {
