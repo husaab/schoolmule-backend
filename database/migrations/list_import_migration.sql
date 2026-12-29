@@ -23,8 +23,13 @@ CREATE TABLE IF NOT EXISTS import_batches (
   school_year_id UUID NOT NULL REFERENCES school_years(school_year_id) ON DELETE CASCADE,
   created_by     UUID REFERENCES users(user_id) ON DELETE SET NULL,
   status         TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'applied', 'undone', 'failed')),
+  -- { files, rows, created, filled, leftOut: { rows, problems }, undone: { removed, kept } }
   summary        JSONB NOT NULL DEFAULT '{}',
   created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  -- What the last check looked at (every sheet's kind, heading row, mapping and
+  -- values). Only that may be brought in; a change to a sheet clears it.
+  checked_as     TEXT,
+  checked_at     TIMESTAMPTZ,
   applied_at     TIMESTAMPTZ,
   undone_at      TIMESTAMPTZ
 );
@@ -63,8 +68,12 @@ CREATE TABLE IF NOT EXISTS import_records (
   entity    TEXT NOT NULL CHECK (entity IN ('student', 'user', 'class', 'guardian_link')),
   entity_id UUID NOT NULL,
   action    TEXT NOT NULL CHECK (action IN ('created', 'filled')),
-  -- For 'filled': the blank fields it filled.
+  -- For 'filled': { field: { was, now } }, cleared once the import can't be
+  -- undone. For a student or class it made: { enrolled }, a digest of who is in
+  -- what, to tell whether a person has changed that since.
   before    JSONB,
+  -- For a staff account: when its invitation was sent from the import.
+  invited_at TIMESTAMPTZ,
   PRIMARY KEY (batch_id, entity, entity_id)
 );
 CREATE INDEX IF NOT EXISTS import_records_entity_idx ON import_records (entity, entity_id);

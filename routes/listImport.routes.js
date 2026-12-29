@@ -14,5 +14,9 @@ router.post('/batches', c.receiveFiles, c.create);
 router.get('/batches/:id', c.get);
 router.patch('/batches/:id/sheets/:sheetId', c.updateSheet);
 router.delete('/batches/:id', c.remove);
+router.post('/batches/:id/check', c.check);
+router.post('/batches/:id/apply', c.apply);
+router.post('/batches/:id/invites', c.invite);
+router.post('/batches/:id/undo', c.undo);
 
 module.exports = router;

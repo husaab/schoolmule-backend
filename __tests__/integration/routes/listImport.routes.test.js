@@ -90,7 +90,7 @@ describe('Integration: bring in your lists', () => {
       const batch = await ok(drop(fixtures(CLEAN)), 201);
       expect(batch).toEqual({
         batchId: expect.any(String), status: 'draft', createdAt: expect.any(String), appliedAt: null, undoneAt: null,
-        summary: { files: [CLEAN], rows: { students: 24, staff: 0, classes: 0 } }, sheets: [expect.any(Object)],
+        schoolYear: { id: expect.any(String), label: '2025-2026' }, summary: { files: [CLEAN], rows: { students: 24, staff: 0, classes: 0 } }, sheets: [expect.any(Object)],
       });
       const [sheet] = batch.sheets;
       expect(Object.keys(sheet)).toEqual(['sheetId', 'fileName', 'sheetName', 'kind', 'kindSource', 'headerRow', 'skippedAbove', 'rowCount', 'columns', 'valueMaps', 'sampleRows', 'fields']);

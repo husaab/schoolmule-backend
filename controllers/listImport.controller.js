@@ -1,11 +1,17 @@
 // controllers/listImport.controller.js: /api/list-import
 //
-// "Bring in your lists": the drop, what was understood, and the admin's
-// corrections. The school is always the signed-in admin's own, from their
-// session, and a new batch belongs to the school year they have selected.
+// "Bring in your lists": the drop, what was understood, the admin's corrections,
+// the check, bringing it in, inviting its staff and undoing it. The school is
+// always the signed-in admin's own, from their session. A new batch belongs to
+// the school year they have selected, and keeps it whatever they select later.
 const multer = require('multer');
 const logger = require('../logger');
+const audit = require('../services/audit/auditLog');
 const batches = require('../services/listImport/batches');
+const { checkBatch } = require('../services/listImport/check');
+const { applyBatch } = require('../services/listImport/apply');
+const { sendBatchInvites } = require('../services/listImport/invites');
+const { undoBatch } = require('../services/listImport/undo');
 const { ImportError, cleanFileName, extensionOf, badType } = require('../services/listImport/readFiles');
 const { MAX_FILES, MAX_FILE_BYTES, listImportOn } = require('../services/listImport/rules');
 
@@ -69,4 +75,28 @@ const updateSheet = answer('save that change', (req) => batches.updateSheet(req.
 // DELETE /batches/:id
 const remove = answer('delete this import', (req) => batches.deleteDraft(req.user.school, req.params.id));
 
-module.exports = { requireListImport, receiveFiles, list, create, get, updateSheet, remove };
+const record = (req, action, summary) => audit.record({ ...audit.actorOf(req), action, entityType: 'list_import', entityId: req.params.id, summary });
+const say = ({ students, staff, classes }) => `${students} students, ${staff} staff, ${classes} classes`;
+
+// POST /batches/:id/check
+const check = answer('check these lists', (req) => checkBatch(req.user.school, req.params.id));
+
+// POST /batches/:id/apply { fillBlanks? }
+const apply = answer('bring these lists in', async (req) => {
+  const out = await applyBatch({ school: req.user.school, batchId: req.params.id, fillBlanks: req.body?.fillBlanks === true });
+  const { students, staff, classes } = out.counts;
+  await record(req, 'list_import.apply', `Lists brought in: ${say({ students: students.created, staff: staff.created, classes: classes.created })}; blanks filled in on ${students.filled}`);
+  return out;
+});
+
+// POST /batches/:id/invites
+const invite = answer('send the invitations', (req) => sendBatchInvites({ school: req.user.school, batchId: req.params.id, userId: req.user.userId }));
+
+// POST /batches/:id/undo
+const undo = answer('undo this import', async (req) => {
+  const out = await undoBatch({ school: req.user.school, batchId: req.params.id, userId: req.user.userId });
+  await record(req, 'list_import.undo', `Import undone: ${say(out.removed)} removed, ${out.kept.length} kept`);
+  return out;
+});
+
+module.exports = { requireListImport, receiveFiles, list, create, get, updateSheet, remove, check, apply, invite, undo };

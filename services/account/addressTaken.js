@@ -27,4 +27,26 @@ async function addressTaken(email, { account = null, editorId = null } = {}, cli
   return rows.some((r) => r.user_id !== account?.user_id);
 }
 
-module.exports = { addressTaken };
+const selectHolders = 'SELECT user_id, LOWER(email) AS email, school::text AS school FROM users WHERE LOWER(email) = ANY($1::text[])';
+
+/**
+ * The same question for a whole list at once, by the same rule: who holds each
+ * address, in any spelling. Only for an administrator checking their own staff
+ * list; a form answers one thing for all of them (addressTaken).
+ *
+ * @param {string[]} emails
+ * @param {object} [client] the caller's transaction, when it has one open
+ * @returns {Promise<Map<string, { owner: true } | { accounts: Array<{ userId: string, school: string }> }>>} by address in lower case; a free one isn't in it
+ */
+async function addressHolders(emails, client = db) {
+  const asked = [...new Set(emails.map(plain))];
+  const holders = new Map(asked.filter(isPlatformOwner).map((email) => [email, { owner: true }]));
+  const { rows } = await client.query(selectHolders, [asked]);
+  for (const r of rows) {
+    if (holders.get(r.email)?.owner) continue;
+    holders.set(r.email, { accounts: [...(holders.get(r.email)?.accounts || []), { userId: r.user_id, school: r.school }] });
+  }
+  return holders;
+}
+
+module.exports = { addressTaken, addressHolders };

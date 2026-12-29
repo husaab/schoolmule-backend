@@ -10,7 +10,7 @@
 
 const db = require('../../config/database');
 const { inTransaction } = require('../../utils/transaction');
-const { MAX_ROWS, MAX_OPEN_DRAFTS, KINDS, BATCHES_LISTED, KEEP_ROWS_DAYS } = require('./rules');
+const { MAX_ROWS, MAX_OPEN_DRAFTS, KINDS, BATCHES_LISTED, KEEP_ROWS_DAYS, UNDO_DAYS } = require('./rules');
 const { ImportError, readUpload, tooManyRows } = require('./readFiles');
 const { describeSheet, findHeadingRow, dataRows } = require('./headings');
 const { FIELDS, fieldOf } = require('./fields');
@@ -30,7 +30,7 @@ const bad = (code, message) => new ImportError(400, code, message);
 
 // ── Reading a batch ───
 
-const BATCH = `b.batch_id, b.school::text AS school, b.school_year_id, b.created_by, b.status, b.summary, b.created_at, b.applied_at, b.undone_at`;
+const BATCH = `b.batch_id, b.school::text AS school, b.school_year_id, b.created_by, b.status, b.summary, b.created_at, b.checked_as, b.applied_at, b.undone_at`;
 const SHEET = `s.sheet_id, s.file_name, s.sheet_name, s.kind, s.kind_source, s.header_row, s.skipped_above, s.columns, s.mapping, s.value_maps, s.row_count, s.ai`;
 // The first rows that hold something, without fetching everyone's details to show five.
 const SAMPLE = `(SELECT COALESCE(jsonb_agg(t.r ORDER BY t.n), '[]') FROM (
@@ -39,7 +39,7 @@ const SAMPLE = `(SELECT COALESCE(jsonb_agg(t.r ORDER BY t.n), '[]') FROM (
 
 const toBatch = (row) => ({
   batchId: row.batch_id, school: row.school, schoolYearId: row.school_year_id, createdBy: row.created_by,
-  status: row.status, summary: row.summary, createdAt: row.created_at, appliedAt: row.applied_at, undoneAt: row.undone_at,
+  status: row.status, summary: row.summary, createdAt: row.created_at, checkedAs: row.checked_as, appliedAt: row.applied_at, undoneAt: row.undone_at,
 });
 const toSheet = (row) => ({
   sheetId: row.sheet_id, fileName: row.file_name, sheetName: row.sheet_name, kind: row.kind, kindSource: row.kind_source,
@@ -56,7 +56,7 @@ async function batchRow(client, school, batchId, { lock = false } = {}) {
 
 /**
  * A batch with everything on its sheets, the rows included.
- * @returns {Promise<{ batchId, school, schoolYearId, createdBy, status, summary, createdAt, appliedAt, undoneAt, sheets: Array<{
+ * @returns {Promise<{ batchId, school, schoolYearId, createdBy, status, summary, createdAt, checkedAs, appliedAt, undoneAt, sheets: Array<{
  *   sheetId, fileName, sheetName, kind, kindSource, headerRow, skippedAbove, rowCount, columns, mapping, valueMaps, ai, rows: string[][]|null }> }>}
  *   `rows` is null once they were cleared. `lock` holds the batch for the rest of `client`'s transaction.
  * @throws {ImportError} 404 NOT_FOUND, another school's batch included
@@ -79,17 +79,39 @@ const sheetView = (sheet, sample) => ({
   fields: FIELDS[sheet.kind],
 });
 
+/** Staff accounts this batch made that nobody has invited yet, and that have never been used. $1 batch_id, $2 school */
+const selectUninvited = `
+  SELECT u.user_id, u.email, u.first_name, u.last_name, u.school, u.role
+    FROM import_records r JOIN users u ON u.user_id = r.entity_id
+   WHERE r.batch_id = $1 AND r.entity = 'user' AND r.action = 'created' AND r.invited_at IS NULL
+     AND u.school::text = $2 AND u.password = '!' AND u.last_login_at IS NULL AND NOT u.is_archived
+     AND NOT EXISTS (SELECT 1 FROM password_reset_tokens t WHERE t.user_id = u.user_id)
+   ORDER BY u.last_name, u.first_name, u.user_id`;
+const uninvitedStaff = async (school, batchId, client = db) => (await client.query(selectUninvited, [batchId, school])).rows;
+
 /** GET /batches/:id */
 async function getBatch(school, batchId) {
-  const { batchId: id, status, summary, createdAt, appliedAt, undoneAt } = await batchRow(db, school, batchId);
-  const { rows } = await db.query(`SELECT ${SHEET}, ${SAMPLE} FROM import_sheets s WHERE s.batch_id = $1 ORDER BY s.position`, [id]);
-  return { batchId: id, status, createdAt, appliedAt, undoneAt, summary, sheets: rows.map((row) => sheetView(toSheet(row), row.sample)) };
+  const batch = await batchRow(db, school, batchId);
+  const { undone = null, ...summary } = batch.summary;
+  const [{ rows }, { rows: [year] }, uninvited] = await Promise.all([
+    db.query(`SELECT ${SHEET}, ${SAMPLE} FROM import_sheets s WHERE s.batch_id = $1 ORDER BY s.position`, [batchId]),
+    db.query('SELECT school_year_id AS id, label FROM school_years WHERE school_year_id = $1', [batch.schoolYearId]),
+    batch.status === 'applied' ? uninvitedStaff(school, batchId) : [],
+  ]);
+  return {
+    batchId: batch.batchId, status: batch.status, createdAt: batch.createdAt, appliedAt: batch.appliedAt, undoneAt: batch.undoneAt,
+    schoolYear: year, summary,
+    ...(batch.appliedAt ? { invitesPending: uninvited.length } : {}),
+    ...(undone ? { undone } : {}),
+    sheets: rows.map((row) => sheetView(toSheet(row), row.sample)),
+  };
 }
 
-/** GET /: the latest imports of the school. */
+/** GET /: the latest imports of the school, without the lists of rows and people each keeps. */
 async function listBatches(school) {
   const { rows } = await db.query(
-    `SELECT ${BATCH} FROM import_batches b WHERE b.school::text = $1 ORDER BY b.created_at DESC, b.batch_id LIMIT ${BATCHES_LISTED}`, [school]);
+    `SELECT b.batch_id, b.status, b.created_at, b.applied_at, b.undone_at, b.summary #- '{leftOut,problems}' #- '{undone,kept}' AS summary
+       FROM import_batches b WHERE b.school::text = $1 ORDER BY b.created_at DESC, b.batch_id LIMIT ${BATCHES_LISTED}`, [school]);
   return rows.map(toBatch).map(({ batchId, status, createdAt, appliedAt, undoneAt, summary }) => ({ batchId, status, createdAt, appliedAt, undoneAt, summary }));
 }
 
@@ -232,7 +254,7 @@ async function updateSheet(school, batchId, sheetId, changes) {
       `UPDATE import_sheets SET kind = $2, kind_source = $3, header_row = $4, columns = $5, mapping = $6, value_maps = $7, row_count = $8, skipped_above = $9 WHERE sheet_id = $1`,
       [sheetId, next.kind, next.kindSource, next.headerRow, JSON.stringify(next.columns), JSON.stringify(next.mapping), JSON.stringify(next.valueMaps), next.rowCount, next.skippedAbove]);
     const { rows: all } = await client.query('SELECT file_name, kind, row_count FROM import_sheets WHERE batch_id = $1 ORDER BY position', [batchId]);
-    await client.query('UPDATE import_batches SET summary = summary || $2 WHERE batch_id = $1',
+    await client.query('UPDATE import_batches SET summary = summary || $2, checked_as = NULL, checked_at = NULL WHERE batch_id = $1',
       [batchId, JSON.stringify(draftSummary(all.map((s) => ({ fileName: s.file_name, kind: s.kind, rowCount: s.row_count }))))]);
   });
   return getBatch(school, batchId);
@@ -288,7 +310,13 @@ async function clearOldRows() {
   await db.query(
     `UPDATE import_batches b SET summary = jsonb_set(b.summary, '{files}', COALESCE((SELECT jsonb_agg(DISTINCT s.file_name) FROM import_sheets s WHERE s.batch_id = b.batch_id), '[]'))
       WHERE ${old} AND b.summary ? 'files' AND NOT b.summary->'files' <@ '["list.csv", "list.xlsx"]'`);
+  // What it left out and what an undo kept name people as well; the texts it filled in are only for the undo.
+  await db.query(`UPDATE import_batches SET summary = summary #- '{leftOut,problems}' WHERE ${old} AND summary #> '{leftOut,problems}' IS NOT NULL`);
+  await db.query(`UPDATE import_batches SET summary = summary #- '{undone,kept}' WHERE undone_at < NOW() - make_interval(days => ${KEEP_ROWS_DAYS}) AND summary #> '{undone,kept}' IS NOT NULL`);
+  await db.query(
+    `UPDATE import_records r SET before = NULL FROM import_batches b
+      WHERE b.batch_id = r.batch_id AND r.action = 'filled' AND r.before IS NOT NULL AND b.applied_at < NOW() - make_interval(days => ${UNDO_DAYS})`);
   return { drafts: drafts || 0, sheets };
 }
 
-module.exports = { createBatch, listBatches, getBatch, loadBatch, updateSheet, deleteDraft, clearOldRows, lockImports, notADraft, expired };
+module.exports = { createBatch, listBatches, getBatch, loadBatch, batchRow, uninvitedStaff, updateSheet, deleteDraft, clearOldRows, lockImports, notADraft, expired };
