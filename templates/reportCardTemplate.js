@@ -75,7 +75,7 @@ function getReportCardHTML({
 
     return `
       <div class="subject-card">
-        <div class="subject-header">${sub.subject}</div>
+        <div class="subject-header">${escapeHtml(sub.subject)}</div>
         <table class="grades-table">
           <thead>
             <tr>
@@ -87,8 +87,8 @@ function getReportCardHTML({
           <tbody>
             <tr>
               <td class="grade-cell">${formatReportMark(sub.grade, grade)}${sub.modified && sub.grade != null ? '*' : ''}</td>
-              <td class="habit-cell">${workHabits}</td>
-              <td class="habit-cell">${behavior}</td>
+              <td class="habit-cell">${escapeHtml(workHabits)}</td>
+              <td class="habit-cell">${escapeHtml(behavior)}</td>
             </tr>
           </tbody>
         </table>
@@ -133,7 +133,7 @@ function getReportCardHTML({
     <head>
       <meta charset="UTF-8" />
       <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-      <title>Report Card - ${name}</title>
+      <title>Report Card - ${escapeHtml(name)}</title>
       <style>
         :root {
           --primary-blue: #2c5aa0;
@@ -549,7 +549,7 @@ function getReportCardHTML({
         <div class="header">
           <div class="school-name">${escapeHtml(schoolName)}</div>
           ${contactLine ? `<div class="school-contact">${escapeHtml(contactLine)}</div>` : ''}
-          <div class="report-title">${termDisplay} REPORT CARD ${academicYear}</div>
+          <div class="report-title">${escapeHtml(termDisplay)} REPORT CARD ${academicYear}</div>
         </div>
 
         <!-- Student Information Grid -->
@@ -557,11 +557,11 @@ function getReportCardHTML({
           <div class="student-info-grid">
             <div class="info-item">
               <span class="info-label">Name of Student:</span>
-              <span class="info-value">${name}</span>
+              <span class="info-value">${escapeHtml(name)}</span>
             </div>
             <div class="info-item">
               <span class="info-label">OEN:</span>
-              <span class="info-value">${oen || 'N/A'}</span>
+              <span class="info-value">${escapeHtml(oen || 'N/A')}</span>
             </div>
             <div class="info-item">
               <span class="info-label">Days of Absence:</span>
@@ -569,11 +569,11 @@ function getReportCardHTML({
             </div>
             <div class="info-item">
               <span class="info-label">Grade:</span>
-              <span class="info-value">${grade}</span>
+              <span class="info-value">${escapeHtml(grade)}</span>
             </div>
             <div class="info-item">
               <span class="info-label">Homeroom Teacher:</span>
-              <span class="info-value">${homeroomTeacher}</span>
+              <span class="info-value">${escapeHtml(homeroomTeacher)}</span>
             </div>
           </div>
         </div>

@@ -63,7 +63,7 @@ function getAlHaadiT2ReportCardHTML({
 
     return `
       <div class="subject-card">
-        <div class="subject-header">${sub.subject}</div>
+        <div class="subject-header">${escapeHtml(sub.subject)}</div>
         <table class="grades-table">
           <thead>
             <tr>
@@ -77,14 +77,14 @@ function getAlHaadiT2ReportCardHTML({
             <tr>
               <td class="term-cell">First Term</td>
               <td class="grade-cell">${formatGrade(sub.t1)}${sub.t1Modified ? '*' : ''}</td>
-              <td class="habit-cell">${fbT1?.work_habits || '-'}</td>
-              <td class="habit-cell">${fbT1?.behavior || '-'}</td>
+              <td class="habit-cell">${escapeHtml(fbT1?.work_habits || '-')}</td>
+              <td class="habit-cell">${escapeHtml(fbT1?.behavior || '-')}</td>
             </tr>
             <tr>
               <td class="term-cell">Second Term</td>
               <td class="grade-cell">${formatGrade(sub.t2)}${sub.t2Modified ? '*' : ''}</td>
-              <td class="habit-cell">${fbT2?.work_habits || '-'}</td>
-              <td class="habit-cell">${fbT2?.behavior || '-'}</td>
+              <td class="habit-cell">${escapeHtml(fbT2?.work_habits || '-')}</td>
+              <td class="habit-cell">${escapeHtml(fbT2?.behavior || '-')}</td>
             </tr>
             <tr class="final-term-row">
               <td class="term-cell">Final Term</td>
@@ -133,7 +133,7 @@ function getAlHaadiT2ReportCardHTML({
     <head>
       <meta charset="UTF-8" />
       <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-      <title>Report Card - ${name}</title>
+      <title>Report Card - ${escapeHtml(name)}</title>
       <style>
         :root {
           --primary-blue: #2c5aa0;
@@ -573,11 +573,11 @@ function getAlHaadiT2ReportCardHTML({
           <div class="student-info-grid">
             <div class="info-item">
               <span class="info-label">Name of Student:</span>
-              <span class="info-value">${name}</span>
+              <span class="info-value">${escapeHtml(name)}</span>
             </div>
             <div class="info-item">
               <span class="info-label">OEN:</span>
-              <span class="info-value">${oen || 'N/A'}</span>
+              <span class="info-value">${escapeHtml(oen || 'N/A')}</span>
             </div>
             <div class="info-item">
               <span class="info-label">Days of Absence:</span>
@@ -585,11 +585,11 @@ function getAlHaadiT2ReportCardHTML({
             </div>
             <div class="info-item">
               <span class="info-label">Grade:</span>
-              <span class="info-value">${grade}</span>
+              <span class="info-value">${escapeHtml(grade)}</span>
             </div>
             <div class="info-item">
               <span class="info-label">Homeroom Teacher:</span>
-              <span class="info-value">${homeroomTeacher}</span>
+              <span class="info-value">${escapeHtml(homeroomTeacher)}</span>
             </div>
           </div>
         </div>

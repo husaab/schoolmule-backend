@@ -6,6 +6,9 @@
 jest.mock('puppeteer', () => ({
   launch: jest.fn().mockResolvedValue({
     newPage: jest.fn().mockResolvedValue({
+      setJavaScriptEnabled: jest.fn(),
+      setRequestInterception: jest.fn(),
+      on: jest.fn(),
       setContent: jest.fn(),
       pdf: jest.fn().mockResolvedValue(Buffer.from('fake-pdf')),
       close: jest.fn(),

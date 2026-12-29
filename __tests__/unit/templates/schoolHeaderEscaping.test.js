@@ -36,3 +36,35 @@ describe.each([
     expect(html).toContain('555-0100 | office@school.example.test');
   });
 });
+
+// What people type into any other field prints as typed too.
+describe('names of students, assessments, subjects, teachers and terms', () => {
+  const bad = (what) => `<script>${what}</script> & <iframe src="http://10.0.0.1/${what}">`;
+  const good = (what) => `&lt;script&gt;${what}&lt;/script&gt; &amp; &lt;iframe src=&quot;http://10.0.0.1/${what}&quot;&gt;`;
+  const school = { name: 'Test School', address: '', phone: '', email: '' };
+  const assessment = (id, what, extra = {}) => ({
+    assessment_id: id, name: bad(what), is_parent: false, parent_assessment_id: null, weight_points: 20, max_score: 50, date: '2026-11-04', ...extra,
+  });
+  const student = { name: bad('student'), grade: bad('grade'), oen: bad('oen'), homeroomTeacher: bad('teacher'), daysOfAbsence: 0 };
+  const subject = { subject: bad('subject') };
+  const feedback = { subject: bad('subject'), work_habits: bad('habits'), behavior: bad('behaviour'), comment: '' };
+  const SUMMARY = ['student', 'grade', 'subject', 'teacher', 'term', 'alone', 'category', 'inside'];
+  const CARD = ['student', 'grade', 'oen', 'teacher', 'subject', 'habits', 'behaviour'];
+
+  it.each([
+    ['portrait summary', SUMMARY, () => getStudentSummaryHTML],
+    ['landscape summary', SUMMARY, () => getStudentSummaryHTMLHorizontal],
+    ['report card', CARD, () => getReportCardHTML],
+    ['First / Second / Final report card', CARD, () => getAlHaadiT2ReportCardHTML],
+  ])('the %s', (_name, printed, template) => {
+    const html = template()({
+      schoolInfo: school, schoolAssets: {}, student, classInfo: { subject: bad('subject'), teacher_name: bad('teacher') },
+      term: printed === SUMMARY ? { name: bad('term') } : 'Term 1', generatedDate: 'Nov 6, 2026',
+      assessments: [assessment('a', 'alone'), assessment('c', 'category', { is_parent: true }), assessment('i', 'inside', { parent_assessment_id: 'c' })],
+      studentAssessments: [], calculatedGrade: 72,
+      feedbacks: [feedback], feedbacksT1: [feedback], feedbacksT2: [feedback], subjects: [{ ...subject, grade: 80, t1: 80, t2: 80, final: 80 }],
+    });
+    for (const what of printed) expect([what, html.includes(good(what))]).toEqual([what, true]);
+    expect(html).not.toMatch(/<script|<iframe/);
+  });
+});

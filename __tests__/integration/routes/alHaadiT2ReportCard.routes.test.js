@@ -19,6 +19,9 @@ jest.mock('resend', () => ({
 jest.mock('puppeteer', () => ({
   launch: jest.fn().mockResolvedValue({
     newPage: jest.fn().mockResolvedValue({
+      setJavaScriptEnabled: jest.fn(),
+      setRequestInterception: jest.fn(),
+      on: jest.fn(),
       setContent: jest.fn().mockImplementation(async (html) => {
         capturedHTML.push(html);
       }),

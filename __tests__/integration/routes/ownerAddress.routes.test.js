@@ -12,7 +12,7 @@ jest.mock('resend', () => ({
 // Chromium is out of scope: only the QR payload on the card matters here.
 jest.mock('puppeteer', () => ({
   launch: jest.fn(async () => ({
-    newPage: async () => ({ setContent: async () => {}, pdf: async () => Buffer.from('%PDF-1.4 cards'), close: async () => {} }),
+    newPage: async () => ({ setJavaScriptEnabled: async () => {}, setRequestInterception: async () => {}, on: () => {}, setContent: async () => {}, pdf: async () => Buffer.from('%PDF-1.4 cards'), close: async () => {} }),
     close: async () => {},
   })),
 }));

@@ -12,6 +12,9 @@ async function fakePdf(pageCount, width) {
 const pdfCalls = [];
 let documentPages = 3;
 const mockPage = {
+  setJavaScriptEnabled: jest.fn(),
+  setRequestInterception: jest.fn(),
+  on: jest.fn(),
   setContent: jest.fn().mockResolvedValue(undefined),
   evaluate: jest.fn().mockResolvedValue(undefined),
   close: jest.fn().mockResolvedValue(undefined),

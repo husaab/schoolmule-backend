@@ -58,7 +58,7 @@ function getStudentSummaryHTMLHorizontal({
     assessmentRows += `
       <tr class="standalone-assessment">
         <td class="date-cell">${formatAssessmentDate(assessment.date, assessment.created_at)}</td>
-        <td class="name-cell">${assessment.name}${modifiedLine(studentScore)}</td>
+        <td class="name-cell">${escapeHtml(assessment.name)}${modifiedLine(studentScore)}</td>
         <td class="weight-cell">${parseFloat(assessment.weight_points) || 0}%</td>
         <td class="score-cell">
           <div class="score-display">
@@ -85,7 +85,7 @@ function getStudentSummaryHTMLHorizontal({
         <td class="name-cell">
           <div class="parent-name">
             <span class="expand-indicator">▸</span>
-            ${parent.name}
+            ${escapeHtml(parent.name)}
           </div>
           <div class="child-count">${childAssessments.length} assessment${childAssessments.length !== 1 ? 's' : ''}</div>
         </td>
@@ -111,7 +111,7 @@ function getStudentSummaryHTMLHorizontal({
           <td class="name-cell">
             <div class="child-name-wrapper">
               <span class="tree-connector ${isLast ? 'last' : ''}"></span>
-              <span class="child-name">${child.name}</span>
+              <span class="child-name">${escapeHtml(child.name)}</span>
             </div>
             ${modifiedLine(childScore)}
           </td>
@@ -133,7 +133,7 @@ function getStudentSummaryHTMLHorizontal({
   const weightBreakdown = allTopLevel.reduce((acc, assessment) => {
     const weight = parseFloat(assessment.weight_points) || 0;
     if (weight > 0) {
-      acc.push(`<span class="weight-item">${assessment.name}: <strong>${weight}%</strong></span>`);
+      acc.push(`<span class="weight-item">${escapeHtml(assessment.name)}: <strong>${weight}%</strong></span>`);
     }
     return acc;
   }, []).join('');
@@ -143,7 +143,7 @@ function getStudentSummaryHTMLHorizontal({
     <html>
     <head>
       <meta charset="UTF-8" />
-      <title>Student Summary Report - ${studentName}</title>
+      <title>Student Summary Report - ${escapeHtml(studentName)}</title>
       <style>
         @page {
           size: A4 landscape;
@@ -617,23 +617,23 @@ function getStudentSummaryHTMLHorizontal({
               <div class="info-list">
                 <div class="info-item">
                   <span class="info-label">Student Name</span>
-                  <span class="info-value">${studentName}</span>
+                  <span class="info-value">${escapeHtml(studentName)}</span>
                 </div>
                 <div class="info-item">
                   <span class="info-label">Grade Level</span>
-                  <span class="info-value">Grade ${grade}</span>
+                  <span class="info-value">Grade ${escapeHtml(grade)}</span>
                 </div>
                 <div class="info-item">
                   <span class="info-label">Subject</span>
-                  <span class="info-value">${subject}</span>
+                  <span class="info-value">${escapeHtml(subject)}</span>
                 </div>
                 <div class="info-item">
                   <span class="info-label">Teacher</span>
-                  <span class="info-value">${teacherName}</span>
+                  <span class="info-value">${escapeHtml(teacherName)}</span>
                 </div>
                 <div class="info-item">
                   <span class="info-label">Term</span>
-                  <span class="info-value">${termName}</span>
+                  <span class="info-value">${escapeHtml(termName)}</span>
                 </div>
               </div>
             </div>
