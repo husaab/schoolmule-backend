@@ -18,7 +18,7 @@ const { getResend, sendOrThrow, sendSafely } = require('../utils/emailUtils');
 const { platformSender } = require('../services/email/senderIdentity');
 const observeBuffer = require('../services/observe/eventBuffer');
 const alertSignals = require('../services/observe/alerts/signals');
-const { isPlatformOwner } = require('../middleware/requirePlatformOwner');
+const { isPlatformOwner, isPlatformOwnerAccount } = require('../middleware/requirePlatformOwner');
 const googleSignInService = require('../services/google/googleSignIn');
 const { verifyEmailLoginToken } = require('../utils/emailLoginLink');
 const { GoogleSignInError } = googleSignInService;
@@ -82,7 +82,7 @@ const sessionAccessFor = (user, view) =>
 
 // The identity half of a session response, shared by login, /me and /view so
 // the client hydrates its stores the same way whichever one it called.
-const sessionIdentity = (user, role, roles, photoUrl = null) => ({
+const sessionIdentity = async (user, role, roles, photoUrl = null) => ({
   userId: user.user_id,
   username: user.username,
   fullName: `${user.first_name} ${user.last_name}`,
@@ -93,7 +93,7 @@ const sessionIdentity = (user, role, roles, photoUrl = null) => ({
   roles,
   isVerified: user.is_verified,
   isVerifiedSchool: user.is_verified_school,
-  isPlatformOwner: isPlatformOwner(user.email),
+  isPlatformOwner: await isPlatformOwnerAccount({ userId: user.user_id, email: user.email }),
   // The picked avatar ({style, skin, bg}, null = neutral) and a signed URL for
   // the optional photo (null without one, or for a student while photos are off).
   avatar: user.avatar ?? null,
@@ -217,7 +217,7 @@ const openSession = async (req, user, { email, message, via = 'password', qrCard
     status: 200,
     message,
     data: {
-      ...sessionIdentity(user, user.role, roles, photoUrl),
+      ...(await sessionIdentity(user, user.role, roles, photoUrl)),
       ...(await sessionAccessFor(user, user.role)),
       ...(await sessionExtras(user)),
       activeTerm: activeTerm ? activeTerm.name : false,
@@ -1403,7 +1403,7 @@ const validateSession = async (req, res) => {
       data: {
         // Present only when the claims drifted; the client stores it.
         ...(refreshedToken && { token: refreshedToken }),
-        ...sessionIdentity(user, role, roles, photoUrl),
+        ...(await sessionIdentity(user, role, roles, photoUrl)),
         ...(await sessionAccessFor(user, role)),
         ...(await sessionExtras(user)),
         activeTerm: activeTerm ? activeTerm.name : false,
@@ -1473,7 +1473,7 @@ const switchView = async (req, res) => {
       status: 'success',
       message: view === 'PARENT' ? "You're now in Parent view" : `You're back in ${view === 'ADMIN' ? 'Administrator' : 'Teacher'} view`,
       data: {
-        ...sessionIdentity(user, view, roles, photoUrl),
+        ...(await sessionIdentity(user, view, roles, photoUrl)),
         ...(await sessionAccessFor(user, view)),
         ...(await sessionExtras(user)),
         activeTerm: activeTerm ? activeTerm.name : false,

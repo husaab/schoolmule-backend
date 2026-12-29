@@ -368,6 +368,14 @@ describe('RBAC on /api/schools', () => {
     }
   });
 
+  it("never shows another school's record to a second account holding the owner's address in other capitals", async () => {
+    const token = mockAdminUser({ userId: uuidv4(), email: 'ADMIN@test.com' });
+    db.query.mockOwnerAccountResponseOnce({ rows: [{ holds: false }] });
+    mockQueryResponse([buildSchoolRow({ school_code: 'PLAYGROUND' })]);
+    const res = await request(app).get('/api/schools/PLAYGROUND').set('Authorization', `Bearer ${token}`);
+    expect(res.status).toBe(404);
+  });
+
   it('needs school setup to edit the school', async () => {
     giveRole(TEST_ADMIN_USER_ID, ['scheduling']);
     const res = await authPut(`/api/schools/${uuidv4()}`).send({ name: 'S' });

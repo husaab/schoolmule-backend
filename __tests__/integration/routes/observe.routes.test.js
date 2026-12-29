@@ -71,6 +71,22 @@ describe('Integration: /api/observe', () => {
       const res = await get('/api/observe/overview', { userId: OWNER_ID, email: 'owner@test.com', impersonator: { userId: 'x' } });
       expect(res.status).toBe(403);
     });
+    it("403s a later account holding the owner's address in other capitals, and still opens for the owner", async () => {
+      const FORGER_ID = '550e8400-e29b-41d4-a716-446655440098';
+      await insertUser(pool, { id: FORGER_ID, email: 'Owner@Test.com', first: 'Test', last: 'Teacher', role: 'TEACHER' });
+      const at = (id, time) => pool.query('UPDATE users SET created_at = $2 WHERE user_id = $1', [id, time]);
+      await at(OWNER_ID, '2026-01-01T00:00:00Z');
+      await at(FORGER_ID, '2026-02-01T00:00:00Z');
+
+      const forged = await get('/api/observe/overview', { userId: FORGER_ID, email: 'Owner@Test.com', role: 'TEACHER' });
+      expect(forged.status).toBe(403);
+      expect(forged.body).toEqual({ status: 'failed', message: 'Forbidden' });
+      expect((await get('/api/observe/overview')).status).toBe(200);
+
+      // The address was taken back off the account: an old token still naming it opens nothing.
+      await pool.query("UPDATE users SET email = 'teacher@example.test' WHERE user_id = $1", [FORGER_ID]);
+      expect((await get('/api/observe/overview', { userId: FORGER_ID, email: 'Owner@Test.com', role: 'TEACHER' })).status).toBe(403);
+    });
     it('401s with no token', async () => {
       const res = await require('supertest')(getApp()).get('/api/observe/overview');
       expect(res.status).toBe(401);

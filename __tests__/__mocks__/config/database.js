@@ -77,6 +77,13 @@ function defaultCommentRules(sql, params) {
 // slot, like the lookups above.
 const isStandingQuery = (sql) => typeof sql === 'string' && /^\/\* (school:standing|email:held-schools|email:count-sent) \*\//.test(sql);
 
+// Whether an account is the one that holds a platform owner address
+// (middleware/requirePlatformOwner.js) is asked before an owner's request
+// reaches its controller. As above, it is answered without consuming a slot:
+// by default the account is the owner's. A test of a second account holding
+// the address opts in with mockOwnerAccountResponseOnce.
+const isOwnerAccountQuery = (sql) => typeof sql === 'string' && sql.includes('/* access:owner */');
+
 const mockClient = {
   query: jest.fn(),
   release: jest.fn(),
@@ -92,6 +99,7 @@ const mockClient = {
 let responseQueue = [];
 let schoolYearsQueue = [];
 let commentRulesQueue = [];
+let ownerAccountQueue = [];
 
 function runNext(entry, sql, params) {
   if (entry.type === 'reject') return Promise.reject(entry.value);
@@ -113,6 +121,12 @@ function baseImplementation(sql, params) {
     return Promise.resolve(defaultCommentRules(sql, params));
   }
   if (isStandingQuery(sql)) return Promise.resolve({ rows: [], rowCount: 0 });
+  if (isOwnerAccountQuery(sql)) {
+    if (ownerAccountQueue.length > 0) {
+      return runNext(ownerAccountQueue.shift(), sql, params);
+    }
+    return Promise.resolve({ rows: [{ holds: true }], rowCount: 1 });
+  }
   if (responseQueue.length > 0) {
     return runNext(responseQueue.shift(), sql, params);
   }
@@ -161,6 +175,12 @@ query.mockCommentRulesRejectionOnce = (value) => {
   return query;
 };
 
+// The platform owner lookup, answered precisely (see isOwnerAccountQuery).
+query.mockOwnerAccountResponseOnce = (value) => {
+  ownerAccountQueue.push({ type: 'resolve', value });
+  return query;
+};
+
 const db = {
   query,
   connect: jest.fn().mockResolvedValue(mockClient),
@@ -170,6 +190,7 @@ const db = {
     responseQueue = [];
     schoolYearsQueue = [];
     commentRulesQueue = [];
+    ownerAccountQueue = [];
     this.query.mockReset();
     this.query.mockImplementation(baseImplementation);
     this.connect.mockReset().mockResolvedValue(mockClient);

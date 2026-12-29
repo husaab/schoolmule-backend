@@ -3,11 +3,11 @@
 const db = require('../config/database');
 const schoolQueries = require('../queries/school.queries');
 const logger = require('../logger');
-const { isPlatformOwner } = require('../middleware/requirePlatformOwner');
+const { isPlatformOwnerAccount } = require('../middleware/requirePlatformOwner');
 
 // Staff only ever see and edit their own school; the platform owner sees all.
-const ownsSchool = (req, schoolCode) =>
-  String(schoolCode) === String(req.user.school) || (!req.user.impersonator && isPlatformOwner(req.user.email));
+const ownsSchool = async (req, schoolCode) =>
+  String(schoolCode) === String(req.user.school) || (!req.user.impersonator && isPlatformOwnerAccount(req.user));
 const { cleanEmailArray } = require('../utils/emailUtils');
 const { schoolSender, senderAddress } = require('../services/email/senderIdentity');
 const { cleanSchoolName, selfServeNameProblem } = require('../services/schools/schoolCode');
@@ -101,7 +101,7 @@ const getSchoolByCode = async (req, res) => {
   }
 
   try {
-    if (!ownsSchool(req, code)) {
+    if (!(await ownsSchool(req, code))) {
       return res.status(404).json({ status: 'failed', message: 'School not found' });
     }
     const { rows } = await db.query(schoolQueries.selectSchoolByCode, [code]);
@@ -144,7 +144,7 @@ const getSchoolById = async (req, res) => {
   try {
     const { rows } = await db.query(schoolQueries.selectSchoolById, [id]);
     
-    if (rows.length === 0 || !ownsSchool(req, rows[0].school_code)) {
+    if (rows.length === 0 || !(await ownsSchool(req, rows[0].school_code))) {
       return res.status(404).json({
         status: 'failed',
         message: 'School not found'
@@ -277,7 +277,7 @@ const updateSchool = async (req, res) => {
 
   try {
     const { rows: found } = await db.query(schoolQueries.selectSchoolById, [id]);
-    if (found.length === 0 || !ownsSchool(req, found[0].school_code)) {
+    if (found.length === 0 || !(await ownsSchool(req, found[0].school_code))) {
       return res.status(404).json({ status: 'failed', message: 'School not found' });
     }
     // Checked only when it changes, so a school whose name is older than these
