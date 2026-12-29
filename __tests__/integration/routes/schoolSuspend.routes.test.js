@@ -131,6 +131,32 @@ describe('Integration: suspending a school', () => {
     expect(await directory()).toEqual([OTHER, SUSPENDED]);
   });
 
+  it("takes its public forms and shop down until it is resumed; the other school's stay up", async () => {
+    const owner = await tokenFor(OWNER);
+    for (const [school, slug, author] of [[SUSPENDED, 'maple-grove', 'admin@example.test'], [OTHER, 'birch-hill', 'admin.other@example.test']]) {
+      await pool.query('UPDATE schools SET slug = $2 WHERE school_code = $1', [school, slug]);
+      await pool.query(
+        `INSERT INTO registration_forms (school, title, slug, status, created_by) SELECT $1, 'Open house', 'open-house', 'published', user_id FROM users WHERE email = $2`,
+        [school, author]);
+    }
+    const PAGES = ['/api/registration/public/SLUG/open-house', '/api/shop/public/SLUG'];
+    const pagesOf = (slug) => Promise.all(PAGES.map(async (path) => {
+      const { status, body } = await call('get', path.replace('SLUG', slug));
+      return { status, body };
+    }));
+    const [held, other] = [await pagesOf('maple-grove'), await pagesOf('birch-hill')];
+    expect([...held, ...other].map((r) => r.status)).toEqual([200, 200, 200, 200]);
+
+    await suspend(owner);
+    expect((await pagesOf('maple-grove')).map((r) => r.status)).toEqual([404, 404]);
+    const upload = await call('post', '/api/registration/public/maple-grove/open-house/uploads', null, { fieldId: 'x', fileName: 'a.pdf', sizeBytes: 1, mimeType: 'application/pdf' });
+    expect(upload.status).toBe(404);
+    expect(await pagesOf('birch-hill')).toEqual(other);
+
+    await resume(owner);
+    expect(await pagesOf('maple-grove')).toEqual(held);
+  });
+
   it("never locks the platform owner out, even when their own school is suspended", async () => {
     const owner = await tokenFor(OWNER);
     expect((await suspend(owner, OTHER)).status).toBe(200);
