@@ -35,16 +35,19 @@ const emailOutboxQueries = {
   // coalesce key is claimable only as the oldest pending row of its group
   // (same kind, address and key): two workers then race for the same row
   // (SKIP LOCKED gives it to one), and the winner takes the rest of the
-  // group as siblings, so a family never gets two emails for one group.
+  // group as siblings, so a family never gets two emails for one group. A
+  // held school's rows are as if they weren't there: a group can span two
+  // schools. $1 held school codes (services/email/sendingGate.js)
   claimDue: `
     UPDATE email_outbox
     SET attempts = attempts + 1, send_after = NOW() + interval '5 minutes'
     WHERE id = (
       SELECT o.id FROM email_outbox o
-      WHERE o.status = 'pending' AND o.send_after <= NOW()
+      WHERE o.status = 'pending' AND o.send_after <= NOW() AND o.school::text <> ALL($1::text[])
         AND (o.coalesce_key IS NULL OR NOT EXISTS (
           SELECT 1 FROM email_outbox e
           WHERE e.status = 'pending' AND e.kind = o.kind AND e.coalesce_key = o.coalesce_key
+            AND e.school::text <> ALL($1::text[])
             AND LOWER(e.recipient_email) = LOWER(o.recipient_email)
             AND (e.created_at, e.id) < (o.created_at, o.id)))
       ORDER BY o.priority, o.send_after
@@ -56,7 +59,7 @@ const emailOutboxQueries = {
   // The address's other pending rows with the same coalesce key, taken with
   // the claimed one so they go out as one email (leased the same way). Only
   // rows nobody holds: never claimed, or a retry whose wait is over.
-  // $1 kind, $2 address, $3 coalesce key, $4 the claimed row
+  // $1 kind, $2 address, $3 coalesce key, $4 the claimed row, $5 held school codes
   claimSiblings: `
     UPDATE email_outbox
     SET attempts = attempts + 1, send_after = NOW() + interval '5 minutes'
@@ -64,6 +67,7 @@ const emailOutboxQueries = {
       SELECT id FROM email_outbox
       WHERE kind = $1 AND LOWER(recipient_email) = LOWER($2) AND coalesce_key = $3
         AND status = 'pending' AND id <> $4 AND (attempts = 0 OR send_after <= NOW())
+        AND school::text <> ALL($5::text[])
       ORDER BY created_at
       FOR UPDATE SKIP LOCKED
     )

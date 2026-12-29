@@ -39,6 +39,7 @@ const { askFields } = require('../../utils/parentLinks');
 const digest = require('./classroomDigest');
 const templates = require('../../templates/classroomEmailTemplates');
 const pushEvents = require('../push/pushEvents');
+const { heldSchools, noteSent } = require('../email/sendingGate');
 
 const MAX_ATTEMPTS = 3;
 const RATE_LIMIT_MS = 600;
@@ -320,8 +321,8 @@ async function childrenWork(recipient, now, since) {
  * excused since), or was confirmed Missing or listed in a publish digest to
  * this address (announced there), is left out.
  */
-async function buildMissingAlert(job, recipient, now) {
-  const { rows: siblings } = await db.query(q.claimSiblingAlerts, [job.recipient_email, job.job_id]);
+async function buildMissingAlert(job, recipient, now, held) {
+  const { rows: siblings } = await db.query(q.claimSiblingAlerts, [job.recipient_email, job.job_id, held]);
   const group = siblings.map((r) => r.job_id);
   const prefs = await loadPrefs(recipient.user_id, job.school);
 
@@ -449,10 +450,11 @@ const addressRecipient = (job) => ({
 });
 
 /**
- * Renders one claimed job as things stand now and sends it once.
+ * Renders one claimed job as things stand now and sends it once. `held`:
+ * schools whose jobs it must not take along.
  * @returns {Promise<'sent'|'skipped'>} throws when the send fails (the caller retries)
  */
-async function processClassroomJob(job, { now = new Date() } = {}) {
+async function processClassroomJob(job, { now = new Date(), held = [] } = {}) {
   // `group`: other jobs this email answers for (a family's missing alerts),
   // finished with this one.
   const skip = async (reason, group = []) => {
@@ -469,7 +471,7 @@ async function processClassroomJob(job, { now = new Date() } = {}) {
   if (recipient.is_archived) return skip('recipient archived');
   if (recipient.invite_pending) return skip('invite pending');
 
-  const built = await build(job, recipient, now);
+  const built = await build(job, recipient, now, held);
   const group = built.group || [];
   if (built.skip) {
     // An email switched off can still leave the app's notification to send.
@@ -500,9 +502,10 @@ async function processClassroomJob(job, { now = new Date() } = {}) {
 async function drainClassroomJobs({ limit = DRAIN_LIMIT } = {}) {
   let handled = 0;
   while (handled < limit && !disabled) {
+    const held = await heldSchools(db);
     let rows;
     try {
-      ({ rows } = await db.query(q.claimDueJob, []));
+      ({ rows } = await db.query(q.claimDueJob, [held]));
     } catch (error) {
       if (standDown(error)) break;
       throw error;
@@ -511,8 +514,11 @@ async function drainClassroomJobs({ limit = DRAIN_LIMIT } = {}) {
     if (!job) break;
     handled += 1;
     try {
-      const outcome = await processClassroomJob(job);
-      if (outcome === 'sent') await sleep(RATE_LIMIT_MS);
+      const outcome = await processClassroomJob(job, { held });
+      if (outcome === 'sent') {
+        await noteSent(db, job.school);
+        await sleep(RATE_LIMIT_MS);
+      }
     } catch (error) {
       await db.query(q.retryOrFailJob, [job.job_id, String(error.message || error), MAX_ATTEMPTS]);
       logger.warn({ jobId: job.job_id, kind: job.kind, attempts: job.attempts, err: error.message }, 'Classroom email failed; will retry');

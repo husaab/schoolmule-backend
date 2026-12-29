@@ -26,6 +26,7 @@ const { emailAttachments } = require('../utils/attachmentUpload');
 const scheduler = require('./classroom/scheduler');
 const classroom = require('./classroom/classroomNotifier');
 const outbox = require('./email/outbox');
+const { heldSchools, noteSent } = require('./email/sendingGate');
 const replyReminders = require('./replyReminders');
 const meetingsScheduler = require('./meetings/scheduler');
 const push = require('./push/pushQueue');
@@ -388,9 +389,10 @@ async function processAnnouncementJob(job) {
 
 async function drainAnnouncementOnce() {
   if (announcementsDisabled) return 0;
+  const held = await heldSchools(db);
   let rows;
   try {
-    ({ rows } = await db.query(aq.claimDueAnnouncementJob, []));
+    ({ rows } = await db.query(aq.claimDueAnnouncementJob, [held]));
   } catch (error) {
     if (error?.code === UNDEFINED_TABLE) {
       announcementsDisabled = 'announcements_migration.sql has not been applied';
@@ -403,7 +405,10 @@ async function drainAnnouncementOnce() {
   if (!job) return 0;
   try {
     const outcome = await processAnnouncementJob(job);
-    if (outcome === 'sent') await sleep(RATE_LIMIT_MS);
+    if (outcome === 'sent') {
+      await noteSent(db, job.school);
+      await sleep(RATE_LIMIT_MS);
+    }
   } catch (error) {
     await db.query(aq.retryOrFailAnnouncementJob, [job.job_id, String(error.message || error), MAX_ATTEMPTS]);
     logger.warn({ jobId: job.job_id, attempts: job.attempts, err: error.message }, 'Announcement email failed; will retry');
@@ -435,9 +440,10 @@ async function drainAnnouncements(limit = ANNOUNCEMENT_BATCH) {
 async function drainOnce() {
   if (disabledReason) return 0;
 
+  const held = await heldSchools(db);
   let rows;
   try {
-    ({ rows } = await db.query(q.claimDueJob, []));
+    ({ rows } = await db.query(q.claimDueJob, [held]));
   } catch (error) {
     if (error?.code === UNDEFINED_TABLE) {
       disabledReason = 'messaging_migration.sql has not been applied';
@@ -453,7 +459,10 @@ async function drainOnce() {
 
   try {
     const outcome = await processJob(job);
-    if (outcome === 'sent') await sleep(RATE_LIMIT_MS);
+    if (outcome === 'sent') {
+      await noteSent(db, job.school);
+      await sleep(RATE_LIMIT_MS);
+    }
   } catch (error) {
     await db.query(q.retryOrFailJob, [job.job_id, String(error.message || error), MAX_ATTEMPTS]);
     logger.warn({ jobId: job.job_id, attempts: job.attempts, err: error.message }, 'Message email failed; will retry');

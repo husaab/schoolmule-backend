@@ -322,12 +322,13 @@ const classroomEmailQueries = {
 
   //  One due job, pushed 5 minutes out while it is processed (another
   //  instance skips it: FOR UPDATE SKIP LOCKED).
+  //  $1 schools whose email waits (services/email/sendingGate.js)
   claimDueJob: `
     UPDATE classroom_email_jobs
     SET attempts = attempts + 1, send_after = NOW() + interval '5 minutes'
     WHERE job_id = (
       SELECT job_id FROM classroom_email_jobs
-      WHERE status = 'pending' AND send_after <= NOW()
+      WHERE status = 'pending' AND send_after <= NOW() AND school::text <> ALL($1::text[])
       ORDER BY send_after
       FOR UPDATE SKIP LOCKED
       LIMIT 1
@@ -340,14 +341,15 @@ const classroomEmailQueries = {
   //  retry whose wait is over. A job another worker has just claimed (or
   //  taken as its own sibling) has attempts > 0 and send_after ahead, so
   //  two overlapping workers never put the same item in two emails. The
-  //  row lock re-checks both against the latest version. $1 address, $2 the claimed job
+  //  row lock re-checks both against the latest version. $1 address, $2 the
+  //  claimed job, $3 schools whose email waits
   claimSiblingAlerts: `
     UPDATE classroom_email_jobs
     SET attempts = attempts + 1, send_after = NOW() + interval '5 minutes'
     WHERE job_id IN (
       SELECT job_id FROM classroom_email_jobs
       WHERE kind = 'missing_alert' AND status = 'pending' AND LOWER(recipient_email) = LOWER($1) AND job_id <> $2
-        AND (attempts = 0 OR send_after <= NOW())
+        AND (attempts = 0 OR send_after <= NOW()) AND school::text <> ALL($3::text[])
       FOR UPDATE SKIP LOCKED
     )
     RETURNING job_id, payload`,

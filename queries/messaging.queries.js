@@ -560,12 +560,13 @@ const messagingQueries = {
   `,
   // Claim by pushing send_after forward so another instance leaves it alone
   // while this one works; a crash mid-send simply retries in 5 minutes.
+  // $1 schools whose email waits (services/email/sendingGate.js)
   claimDueJob: `
     UPDATE message_email_jobs
     SET attempts = attempts + 1, send_after = NOW() + interval '5 minutes'
     WHERE job_id = (
       SELECT job_id FROM message_email_jobs
-      WHERE status = 'pending' AND send_after <= NOW()
+      WHERE status = 'pending' AND send_after <= NOW() AND school::text <> ALL($1::text[])
       ORDER BY send_after
       FOR UPDATE SKIP LOCKED
       LIMIT 1
