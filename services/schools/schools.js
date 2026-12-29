@@ -8,14 +8,20 @@
 // Creating a school does, in order: add its code to the `school` enum (on its
 // own, committed: a label can't be used in the transaction that adds it), then
 // in one transaction the schools row, the current school year and its two
-// terms (services/schools/defaults.js). A retry after a failure part-way is
-// safe: the enum add is IF NOT EXISTS and the rest is all or nothing.
+// terms (services/schools/defaults.js), the form response statuses and whatever
+// the caller adds (the self-serve sign-up makes the founder's account there).
+// A retry after a failure part-way is safe: the enum add is IF NOT EXISTS and
+// the rest is all or nothing.
 
 const db = require('../../config/database');
 const logger = require('../../logger');
 const schoolYearQueries = require('../../queries/schoolYear.queries');
 const termQueries = require('../../queries/term.queries');
-const { codeFromName, slugFromName, cleanSchoolName, isSchoolCode } = require('./schoolCode');
+const statusQueries = require('../../queries/registrationStatus.queries');
+const {
+  codeFromName, slugFromName, cleanSchoolName, isSchoolCode,
+  LINK_NAME_RE, RESERVED_CODES, isReservedCode, nameMentionsPlatform, suggestLinkNames,
+} = require('./schoolCode');
 const { defaultYear, defaultTerms } = require('./defaults');
 const { logoUrlsFor } = require('./brand');
 
@@ -32,6 +38,8 @@ const notFound = () => new SchoolError(404, 'SCHOOL_NOT_FOUND', "That school doe
 const selectSchools = `
   SELECT s.school_id, s.school_code::text AS code, s.name, s.signup_listed, s.signup_position,
          s.logo_path, s.logo_email_path, s.last_updated_at, s.created_at,
+         s.origin, s.status, s.suspended_at, s.suspended_reason, s.trial_ends_at, s.size_band, s.grades_offered,
+         (SELECT u.email FROM users u WHERE u.user_id = s.created_by_user_id) AS founder_email,
          (SELECT count(*) FROM users u WHERE u.school = s.school_code AND NOT u.is_archived)::int AS users,
          (SELECT count(*) FROM users u WHERE u.school = s.school_code)::int AS all_users,
          (SELECT count(*) FROM users u WHERE u.school = s.school_code AND u.role = 'ADMIN'
@@ -67,6 +75,14 @@ const toSchool = (r) => ({
   pendingAdmins: r.pending_admins,
   activeYear: r.active_year,
   createdAt: r.created_at,
+  origin: r.origin,
+  status: r.status,
+  suspendedAt: r.suspended_at,
+  suspendedReason: r.suspended_reason,
+  trialEndsAt: r.trial_ends_at,
+  sizeBand: r.size_band,
+  gradesOffered: r.grades_offered,
+  founderEmail: r.founder_email,
   canDelete: deleteBlockedReason(r) === null,
   deleteBlockedReason: deleteBlockedReason(r),
 });
@@ -125,22 +141,47 @@ async function withTransaction(fn) {
   }
 }
 
+// The public forms slug (the first part of a form's address): the name in kebab
+// case, or the link name when the name has no Latin letters or is a word the
+// website uses. A second school of the same name gets its link name added.
+const SLUG_MAX = 100;
 async function uniqueSlug(client, name, code) {
-  const base = slugFromName(name) || code.toLowerCase();
+  const linkName = code.toLowerCase();
+  const kebab = slugFromName(name);
+  const base = kebab && !RESERVED_CODES.has(kebab.replace(/-/g, '').toUpperCase()) ? kebab : linkName;
   const { rows } = await client.query('SELECT 1 FROM schools WHERE slug = $1', [base]);
-  return rows.length === 0 ? base : `${base}-${code.toLowerCase()}`.slice(0, 100);
+  return rows.length === 0 ? base : `${base.slice(0, SLUG_MAX - linkName.length - 1)}-${linkName}`;
 }
 
 /**
- * @param {{ name: string, showOnSignup?: boolean, position?: number|null, now?: Date }} input
+ * @param {object} input
+ * @param {string} input.name
+ * @param {string} [input.code] the founder's link name in upper case; without it the code comes from the name
+ * @param {boolean} [input.showOnSignup]
+ * @param {number|null} [input.position]
+ * @param {Date} [input.now]
+ * @param {'founder'|'self_serve'} [input.origin] made by SchoolMule's founder in Observe, or by the school itself
+ * @param {{ trialEndsAt?: Date, sizeBand?: string, gradesOffered?: string[] }} [input.extras]
+ * @param {(client, school: { schoolId: string, code: string }) => Promise<void>} [input.inTransaction]
+ *   the caller's own work, once the school, its year and its terms are in. It must use `client`
+ *   for every query; when it throws, all of it is undone and the caller gets that same error.
  * @returns the new school (as listSchools shows it)
  */
-async function createSchool({ name: rawName, showOnSignup = true, position = null, now = new Date() }) {
+async function createSchool({
+  name: rawName, code: chosenCode, showOnSignup = true, position = null, now = new Date(),
+  origin = 'founder', extras = {}, inTransaction,
+}) {
   const name = cleanSchoolName(rawName);
   if (!name) throw new SchoolError(400, 'BAD_NAME', "Enter the school's name (2 to 120 characters).");
-  const code = codeFromName(name);
-  if (!isSchoolCode(code)) {
-    throw new SchoolError(400, 'BAD_NAME', 'The name needs at least three letters or numbers, starting with a letter.');
+  if (origin === 'self_serve' && nameMentionsPlatform(name)) throw new SchoolError(400, 'BAD_NAME', "Use your school's own name.");
+  let code = chosenCode;
+  if (code === undefined || code === null) {
+    code = codeFromName(name);
+    if (!isSchoolCode(code)) {
+      throw new SchoolError(400, 'BAD_NAME', 'The name needs at least three letters or numbers, starting with a letter.');
+    }
+  } else if (!isSchoolCode(code) || isReservedCode(code)) {
+    throw new SchoolError(400, 'BAD_CODE', 'That school code is not valid.');
   }
   const { rows: taken } = await db.query('SELECT 1 FROM schools WHERE school_code::text = $1', [code]);
   if (taken.length) throw new SchoolError(409, 'CODE_TAKEN', `There's already a school with the code ${code}.`);
@@ -148,6 +189,8 @@ async function createSchool({ name: rawName, showOnSignup = true, position = nul
   await ensureSchoolEnumValue(code);
   const year = defaultYear(now);
   const terms = defaultTerms(year, now);
+  const { trialEndsAt = null, sizeBand = null, gradesOffered = null } = extras;
+  let callerFailed = false;
 
   try {
     await withTransaction(async (client) => {
@@ -161,10 +204,10 @@ async function createSchool({ name: rawName, showOnSignup = true, position = nul
       const slug = await uniqueSlug(client, name, code);
       const { rows: [school] } = await client.query(
         `INSERT INTO schools (school_code, name, slug, timezone, academic_year_start_date, academic_year_end_date,
-                              signup_listed, signup_position, last_updated_at)
-         VALUES ($1, $2, $3, 'EST', $4, $5, $6, $7, NOW())
+                              signup_listed, signup_position, origin, trial_ends_at, size_band, grades_offered, last_updated_at)
+         VALUES ($1, $2, $3, 'EST', $4, $5, $6, $7, $8, $9, $10, $11, NOW())
          RETURNING school_id`,
-        [code, name, slug, year.startDate, year.endDate, Boolean(showOnSignup), pos],
+        [code, name, slug, year.startDate, year.endDate, Boolean(showOnSignup), pos, origin, trialEndsAt, sizeBand, gradesOffered],
       );
       // Made inactive, then switched on: one active year per school, and a
       // database that seeds a year for a new school (the test database does)
@@ -179,10 +222,21 @@ async function createSchool({ name: rawName, showOnSignup = true, position = nul
           code, school.school_id, t.name, t.startDate, t.endDate, year.label, t.isActive, yearRow.school_year_id,
         ]);
       }
+      // A family's form response needs the 'new' status to exist.
+      await client.query(statusQueries.seedBuiltinsForSchool, [code]);
       await renumber(client);
+      if (inTransaction) {
+        try {
+          await inTransaction(client, { schoolId: school.school_id, code });
+        } catch (error) {
+          callerFailed = true;
+          throw error;
+        }
+      }
     });
   } catch (error) {
-    if (error.code === '23505') throw new SchoolError(409, 'CODE_TAKEN', `There's already a school with the code ${code}.`);
+    // A duplicate in the caller's own work is the caller's to explain.
+    if (error.code === '23505' && !callerFailed) throw new SchoolError(409, 'CODE_TAKEN', `There's already a school with the code ${code}.`);
     throw error;
   }
   return getSchool(code);
@@ -216,6 +270,45 @@ async function updateSchool(code, { name: rawName, showOnSignup } = {}) {
     }
   });
   return { before: toSchool(before), after: await getSchool(code) };
+}
+
+/**
+ * Whether a founder can have this link name (/signup/<linkName>), given as they
+ * would get it: lower case. Taken means a school has it, not that the enum
+ * knows it. `suggestion` is a free one to offer instead, when there is one.
+ * @returns {Promise<{ available: boolean, reason: null|'invalid'|'reserved'|'taken', suggestion: string|null }>}
+ */
+async function checkLinkName(client, linkName) {
+  if (typeof linkName !== 'string' || !LINK_NAME_RE.test(linkName)) return { available: false, reason: 'invalid', suggestion: null };
+  const others = suggestLinkNames(linkName).filter((name) => !isReservedCode(name));
+  const { rows } = await client.query(
+    'SELECT school_code::text AS code FROM schools WHERE school_code::text = ANY($1::text[])',
+    [[linkName, ...others].map((name) => name.toUpperCase())],
+  );
+  const taken = new Set(rows.map((r) => r.code.toLowerCase()));
+  const reason = isReservedCode(linkName) ? 'reserved' : taken.has(linkName) ? 'taken' : null;
+  if (!reason) return { available: true, reason: null, suggestion: null };
+  return { available: false, reason, suggestion: others.find((name) => !taken.has(name)) ?? null };
+}
+
+/**
+ * Suspend a school, or make it active again. Suspending one that already is
+ * keeps the time it began and takes the new reason (the owner's note).
+ */
+async function setSchoolStatus(code, { status, reason } = {}) {
+  if (status !== 'active' && status !== 'suspended') throw new SchoolError(400, 'BAD_INPUT', "The status is 'active' or 'suspended'.");
+  if (!(await getSchoolRow(code))) throw notFound();
+  if (status === 'active') {
+    await db.query(
+      "UPDATE schools SET status = 'active', suspended_at = NULL, suspended_reason = NULL WHERE school_code::text = $1", [code]);
+  } else {
+    const note = typeof reason === 'string' ? reason.trim() || null : null;
+    await db.query(
+      `UPDATE schools SET status = 'suspended', suspended_reason = $2,
+              suspended_at = CASE WHEN status = 'suspended' THEN suspended_at ELSE NOW() END
+        WHERE school_code::text = $1`, [code, note]);
+  }
+  return getSchool(code);
 }
 
 /** Swap a listed school with its neighbour above ('up') or below ('down'). */
@@ -257,6 +350,7 @@ async function deleteSchool(code) {
       await client.query('DELETE FROM terms WHERE school_id = $1', [row.school_id]);
       await client.query('DELETE FROM school_years WHERE school_id = $1', [row.school_id]);
       await client.query('DELETE FROM school_assets WHERE school_id = $1', [row.school_id]);
+      await client.query('DELETE FROM registration_statuses WHERE school::text = $1', [code]);
       await client.query('DELETE FROM schools WHERE school_id = $1', [row.school_id]);
       await renumber(client);
     });
@@ -297,4 +391,6 @@ module.exports = {
   deleteSchool,
   listDirectory,
   ensureSchoolEnumValue,
+  checkLinkName,
+  setSchoolStatus,
 };

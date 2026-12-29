@@ -61,6 +61,11 @@ describe('Integration: schools onboarding', () => {
         code: 'TESTWOODISLAMICSCHOOL', name: 'Testwood Islamic School', showOnSignup: true, position: 2, canDelete: true,
       });
 
+      expect(res.body.data.school).toMatchObject({
+        origin: 'founder', status: 'active', suspendedAt: null, suspendedReason: null,
+        trialEndsAt: null, sizeBand: null, gradesOffered: null, founderEmail: null,
+      });
+
       const { rows: [school] } = await pool.query(`SELECT school_id, slug FROM schools WHERE school_code = 'TESTWOODISLAMICSCHOOL'`);
       expect(school.slug).toBe('testwood-islamic-school');
       const { rows: years } = await pool.query(`SELECT label, is_active FROM school_years WHERE school_id = $1 AND is_active`, [school.school_id]);
