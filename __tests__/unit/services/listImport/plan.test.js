@@ -153,24 +153,60 @@ Quiet, Sara|5|n/a|none|-|n/a||TBD||`)], { people: [{ id: 'a', first: 'Amina', la
       expect(plan(list('Omar Ali|4||||Epilepsy'), { students: kept }).fills).toEqual([{ sheetId: expect.any(String), row: 2, name: 'Ali, Omar', rowName: 'Omar Ali', fields: ['medicalNotes'] }]);
     });
 
-    it("the same birth date with another name is a twin, and the same OEN with another name is said and touches nobody", () => {
-      const amina = one({ name: 'Amina Twin' });
-      const twin = plan(list('Sara Twin|4||2016-01-01|m@example.test|Epilepsy'), { students: amina });
+    const LEFT_OFF = 'This OEN is already on another student, so it was left off this one. Check both.';
+    it('the same birth date with another name is a twin', () => {
+      const twin = plan(list('Sara Twin|4||2016-01-01|m@example.test|Epilepsy'), { students: one({ name: 'Amina Twin' }) });
       expect([count(twin), codes(twin), twin.fills]).toEqual([[1, 0, 0], [], []]);
-      for (const row of ['Sara Twin|4|111111111|2016-01-01|m@example.test|Epilepsy', 'Twin Amina|4|111111111||m@example.test|Epilepsy', 'Amina B. Twin|7|111 111 111|||Epilepsy']) {
-        const p = plan(list(row), { students: amina });
-        expect([count(p), codes(p), p.fills, p.students.already[0].studentId]).toEqual([[0, 1, 0], [[2, 'OEN_OF_ANOTHER', 'oen', true]], [], null]);
-        expect(p.problems[0].message).toBe('This OEN is on a student with a different name. Nothing was changed.');
-      }
-      const born = plan(list('Amina Twin|4|111111111|2016-09-09|m@example.test|Epilepsy'), { students: amina });
-      expect([count(born), codes(born), born.fills]).toEqual([[0, 1, 0], [[2, 'OEN_OF_ANOTHER', 'oen', true]], []]);
-      expect(born.problems[0].message).toBe('This OEN is on a student with another birth date. Nothing was changed.');
     });
 
-    it("Amina's row and her twin's with Amina's OEN, whichever comes first: Amina's fills in Amina, Sara's nobody", () => {
+    it("another student's OEN with another name: the child comes in without it, and nothing lands on the student who has it", () => {
+      for (const name of ['Sara Twin', 'Amina B. Twin', 'Zayd Sample']) {
+        const p = plan(list(`${name}|4|111 111 111|2016-01-01|m@example.test|Epilepsy`), { students: one({ name: 'Amina Twin' }) });
+        expect([count(p), codes(p), p.fills]).toEqual([[1, 0, 0], [[2, 'OEN_OF_ANOTHER', 'oen', true]], []]);
+        expect(p.problems[0]).toMatchObject({ message: LEFT_OFF, value: '111 111 111' });
+        expect(p.students.create[0].values).toEqual({ name, grade: '4', dateOfBirth: '2016-01-01', motherEmail: 'm@example.test', medicalNotes: 'Epilepsy' });
+      }
+      // Two of them: each comes in, and neither has it.
+      const both = plan(list('Sara Twin|4|111111111|||', 'Hana Twin|4|111111111|||'), { students: one({ name: 'Amina Twin' }) });
+      expect([count(both), both.students.create.map((r) => r.values.oen)]).toEqual([[2, 0, 0], [undefined, undefined]]);
+    });
+
+    it("a child who is here, with somebody else's OEN on her row, is found by her own name", () => {
+      const sara = (more) => ({ student_id: '2', name: 'Sara Twin', grade: '4', oen: null, date_of_birth: null, ...more });
+      const read = (more) => { const p = plan(list('Sara Twin|4|111111111|2016-01-01|m@example.test|Epilepsy'), { students: [...one({ name: 'Amina Twin' }), sara(more)] }); return [count(p), codes(p), p.fills.map((f) => [f.name, f.fields])]; };
+      const said = [2, 'OEN_OF_ANOTHER', 'oen', true];
+      expect(read({})).toEqual([[0, 1, 0], [said], [['Sara Twin', ['dateOfBirth', 'medicalNotes', 'motherEmail']]]]); // but not the OEN
+      expect(read({ oen: '333333333' })).toEqual([[0, 1, 0], [said], []]); // hers says otherwise: nothing is certain
+      expect(read({ date_of_birth: '2016-09-09' })).toEqual([[1, 0, 0], [[2, 'POSSIBLE_DUPLICATE', 'name', true], said], []]);
+    });
+
+    it('of two rows for her, the certain one fills her in, not the one with the right birth date and the wrong OEN', () => {
+      const here = [...one({ name: 'Amina Twin' }), { student_id: '2', name: 'Sara Twin', grade: '4', oen: '333333333', date_of_birth: '2016-01-01' }];
+      for (const lines of orders('Sara Twin|4|111111111|2016-01-01|wrong@example.test|', 'Sara Twin|4|||right@example.test|')) {
+        expect(plan(list(...lines), { students: here }).students.already.map((r) => [r.studentId, r.fill])).toEqual([['2', { motherEmail: 'right@example.test' }]]);
+      }
+    });
+
+    it('the same OEN with the same words, or with another birth date, is the same child: nothing is changed, and it is said', () => {
+      for (const [row, message] of [['Twin Amina|4|111111111||m@example.test|Epilepsy', 'This OEN is on a student whose name has the same words in another order. Nothing was changed.'], ['Amina Twin|4|111111111|2016-09-09|m@example.test|Epilepsy', 'This OEN is on a student with another birth date. Nothing was changed.']]) {
+        const p = plan(list(row), { students: one({ name: 'Amina Twin' }) });
+        expect([count(p), codes(p), p.fills, p.students.already[0].studentId]).toEqual([[0, 1, 0], [[2, 'OEN_OF_ANOTHER', 'oen', true]], [], null]);
+        expect(p.problems[0].message).toBe(message);
+      }
+    });
+
+    it('one name and OEN on two rows is one child, even with two birth dates', () => {
+      for (const lines of orders('Amina Twin|4|111111111|2016-01-01||', 'Amina Twin|4|111111111|2016-09-09||')) {
+        const p = plan(list(...lines), { students: one({ name: 'Amina Twin', date_of_birth: null }) });
+        expect([count(p), codes(p)]).toEqual([[0, 1, 1], [[3, 'DUPLICATE_IN_FILE', 'name', false]]]);
+      }
+    });
+
+    it("Amina's row and her twin's with Amina's OEN, whichever comes first: Amina's fills in Amina, Sara comes in as herself", () => {
       for (const lines of orders('Amina Twin|4|111111111|2016-01-01|m@example.test|Peanuts', 'Sara Twin|4|111111111|2016-01-01|m@example.test|Epilepsy')) {
         const p = plan(list(...lines), { students: one({ name: 'Amina Twin' }) });
-        expect(p.students.already.filter((r) => r.studentId).map((r) => [r.studentId, r.fill.medicalNotes])).toEqual([['1', 'Peanuts']]);
+        expect(p.students.already.map((r) => [r.studentId, r.fill.medicalNotes])).toEqual([['1', 'Peanuts']]);
+        expect(p.students.create.map((r) => [r.values.name, r.values.oen, r.values.medicalNotes])).toEqual([['Sara Twin', undefined, 'Epilepsy']]);
         expect(p.problems.map((x) => [x.code, lines[x.row - 2].split('|')[0]])).toEqual([['OEN_OF_ANOTHER', 'Sara Twin']]);
       }
     });
@@ -200,14 +236,19 @@ Quiet, Sara|5|n/a|none|-|n/a||TBD||`)], { people: [{ id: 'a', first: 'Amina', la
       expect(p.fills.map((f) => f.row)).toEqual([2]);
     });
 
-    it('an OEN two students here share says nothing: the name and birth date do, and it is said', () => {
-      const here = [...one({ date_of_birth: null }), { student_id: '2', name: 'Other Test', grade: '4', oen: '111111111', date_of_birth: '2016-02-02' }];
-      const read = (row) => { const p = plan(list(row), { students: here }); return [count(p), codes(p), p.fills.map((f) => f.name)]; };
+    it('an OEN two students here share says nothing: the name and birth date do, it is said, and nobody else gets it', () => {
+      const here = [...one({ date_of_birth: null }), { student_id: '2', name: 'Other Test', grade: '4', oen: '111111111', date_of_birth: '2016-02-02' }, { student_id: '3', name: 'Bare Test', grade: '4' }, { student_id: '4', name: 'Own Test', grade: '4', oen: '444444444' }];
+      const read = (row) => { const p = plan(list(row), { students: here }); return [count(p), codes(p), p.fills.map((f) => [f.name, f.fields]), p.students.create.map((r) => r.values.oen)]; };
       const said = [2, 'OEN_SHARED', 'oen', true];
-      expect(read('Other Test|4|111111111|2016-02-02|m@example.test|')).toEqual([[0, 1, 0], [said], ['Other Test']]);
-      expect(read('Child Test|4|111111111||m@example.test|')).toEqual([[0, 1, 0], [said], ['Child Test']]);
-      expect(read('Third Test|4|111111111||m@example.test|')).toEqual([[1, 0, 0], [said], []]);
-      expect(read('Other Test|4|111111111|2016-09-09|m@example.test|')).toEqual([[1, 0, 0], [[2, 'POSSIBLE_DUPLICATE', 'name', true], said], []]);
+      expect(read('Other Test|4|111111111|2016-02-02|m@example.test|')).toEqual([[0, 1, 0], [said], [['Other Test', ['motherEmail']]], []]);
+      expect(read('Child Test|4|111111111||m@example.test|')).toEqual([[0, 1, 0], [said], [['Child Test', ['motherEmail']]], []]);
+      expect(read('Bare Test|4|111111111||m@example.test|')).toEqual([[0, 1, 0], [said], [['Bare Test', ['motherEmail']]], []]);
+      expect(read('Own Test|4|111111111||m@example.test|')).toEqual([[0, 1, 0], [said], [], []]);
+      expect(read('Third Test|4|111111111||m@example.test|')).toEqual([[1, 0, 0], [said], [], [undefined]]);
+      expect(read('Other Test|4|111111111|2016-09-09|m@example.test|')).toEqual([[1, 0, 0], [[2, 'POSSIBLE_DUPLICATE', 'name', true], said], [], [undefined]]);
+      const message = (row) => plan(list(row), { students: here }).problems[0].message;
+      expect(message('Third Test|4|111111111|||')).toBe('This OEN is already on more than one student, so it was left off this one. Check them all.');
+      expect(message('Child Test|4|111111111|||')).toBe('More than one student at your school has this OEN, so we went by the name and birth date.');
     });
 
     it('a list written last name first is read that way round; that alone finds a student and is not enough to fill them in', () => {
@@ -231,6 +272,14 @@ Quiet, Sara|5|n/a|none|-|n/a||TBD||`)], { people: [{ id: 'a', first: 'Amina', la
       const readBack = (text) => { const [last, first] = text.split(','); return (first ? `${first} ${last}` : text).trim().toLowerCase().split(/\s+/).join(' '); };
       const against = (a, b) => (a && b ? a !== b : false);
       const certain = (row, here) => readBack(row.name) === readBack(here.name) && !against(row.oen, here.oen) && !against(row.born, here.date_of_birth);
+      const wordsOf = (text) => readBack(text).split(' ').sort().join(' ');
+      /** An OEN that is on a student here goes to nobody else, and a name that is nobody's here is never dropped for it. */
+      const fair = (p, here, rows) => {
+        for (const { values } of p.students.create) expect(here.some((s) => values.oen && s.oen === values.oen)).toBe(false);
+        for (const { studentId, fill } of p.students.already) expect(here.some((s) => fill.oen && s.oen === fill.oen && s.student_id !== studentId)).toBe(false);
+        const came = new Set([...p.students.create.map((r) => r.row), ...p.problems.filter((x) => x.code === 'DUPLICATE_IN_FILE').map((x) => x.row)]);
+        rows.forEach((row, i) => { if (!here.some((s) => wordsOf(s.name) === wordsOf(row.name))) expect({ here, rows, row, came: came.has(i + 2) }).toEqual({ here, rows, row, came: true }); });
+      };
       const line = (row) => `${row.name}|4|${row.oen || ''}|${row.born || ''}||${row.note || 'Epilepsy'}`;
 
       it('one and one: a blank is filled in when the rule is met, and never otherwise', () => {
@@ -243,6 +292,7 @@ Quiet, Sara|5|n/a|none|-|n/a||TBD||`)], { people: [{ id: 'a', first: 'Amina', la
           const row = { name: write(theirs), oen: pick(OENS), born: pick(DAYS) };
           const p = plan(list(line(row)), { students: [here] });
           expect({ here, row, filled: p.fills.length }).toEqual({ here, row, filled: certain(row, here) ? 1 : 0 });
+          fair(p, [here], [row]);
           if (certain(row, here)) filled += 1;
           else {
             if ([...theirs].sort().join() === [...name].sort().join() || (row.oen && row.oen === here.oen)) close += 1;
@@ -255,7 +305,7 @@ Quiet, Sara|5|n/a|none|-|n/a||TBD||`)], { people: [{ id: 'a', first: 'Amina', la
       });
 
       it('three rows and two students: the same, nobody is filled in twice, and the order of the rows changes nothing', () => {
-        const words = () => pick([['Omar', 'Ali'], ['Ali', 'Omar'], ['Sara', 'Ali']]);
+        const words = () => pick([['Omar', 'Ali'], ['Ali', 'Omar'], ['Sara', 'Ali'], ['Hana', 'Test']]);
         const student = (id) => ({ student_id: id, name: write(words()), grade: '4', oen: pick(OENS), date_of_birth: pick(DAYS), medical_notes: '' });
         let filled = 0;
         for (let i = 0; i < 4000; i += 1) {
@@ -263,6 +313,7 @@ Quiet, Sara|5|n/a|none|-|n/a||TBD||`)], { people: [{ id: 'a', first: 'Amina', la
           const rows = ['a', 'b', 'c'].map((note) => ({ name: write(words()), oen: pick(OENS), born: pick(DAYS), note }));
           const read = (some) => {
             const p = plan(list(...some.map(line)), { students: here });
+            fair(p, here, some);
             expect(p.counts.students.create + p.counts.students.already + p.counts.students.problems).toBe(3);
             return p.students.already.filter((r) => Object.keys(r.fill).length).map((r) => ({ id: r.studentId, note: r.values.medicalNotes }));
           };

@@ -40,7 +40,7 @@ const SENTENCES = Object.freeze({
   BAD_DATE: (_f, v) => `We couldn't read ${quoted(v) || 'this'} as a birth date.`,
   GENDER_NOT_READ: (_f, v) => `We couldn't read ${quoted(v) || 'this'} as a gender, so it is left blank.`,
   POSSIBLE_DUPLICATE: (_f, v) => `Your school has ${quoted(v) || 'a student with this name'} in this grade with another OEN or birth date. This one comes in as a new student.`,
-  OEN_OF_ANOTHER: () => 'This OEN is on a student with a different name. Nothing was changed.',
+  OEN_OF_ANOTHER: () => 'This OEN is already on another student, so it was left off this one. Check both.',
   OEN_SHARED: () => 'More than one student at your school has this OEN, so we went by the name and birth date.',
   STUDENT_EMAIL_NOT_ALLOWED: () => "This address can't be used for the student, so it is left out.",
   HOMEROOM_NOT_FOUND: (_f, v) => `${quoted(v) || 'The homeroom teacher'} isn't in your staff list or at your school yet.`,
@@ -57,7 +57,9 @@ const SENTENCES = Object.freeze({
 const OTHER_ORDER = 'Your school has a student in this grade with the same words in another order. This one comes in as a new student.';
 const OTHER_ORDER_IN_LISTS = 'Your lists have the same words in another order, in the same grade. Both come in as students.';
 const OEN_TWICE_IN_LISTS = 'Another student in your lists has this OEN. Both come in, so check whose it is.';
-const OTHER_BIRTH_DATE = 'This OEN is on a student with another birth date. Nothing was changed.';
+const OEN_OTHER_ORDER = 'This OEN is on a student whose name has the same words in another order. Nothing was changed.';
+const OEN_OTHER_BIRTH_DATE = 'This OEN is on a student with another birth date. Nothing was changed.';
+const SHARED_LEFT_OFF = 'This OEN is already on more than one student, so it was left off this one. Check them all.';
 const PARENTS_ADDRESS = "This is a parent's address. A student needs their own.";
 const ADDRESS_TWICE_IN_LISTS = 'This address is in your lists for another student too.';
 
@@ -104,7 +106,8 @@ const oenOf = (text) => { const digits = String(text ?? '').replace(/\D/g, ''); 
  * "Ali, Omar" would be Ali Omar. One with more commas is only ever itself.
  */
 const whose = (raw) => { const { name } = readPersonName(raw); return name.includes(',') ? plain(name) : nameKey(name) || plain(name); };
-const sameWords = (name, grade) => `${name.split(' ').sort().join(' ')}|${grade}`;
+const inOrder = (name) => name.split(' ').sort().join(' ');
+const sameWords = (name, grade) => `${inOrder(name)}|${grade}`;
 
 /** Does an OEN or a birth date say these are two children? A missing one says nothing. */
 const contradicts = (a, b) => Boolean((a.oen && b.oen && a.oen !== b.oen) || (a.born && b.born && a.born !== b.born));
@@ -169,6 +172,9 @@ function studentFrom(get, sheet, birthDate) {
  * Certain: the name agrees in the order written, and neither the OEN nor the
  * birth date says otherwise. When it was only the order of the list that made
  * the name agree, one of the two has to say it is them.
+ *
+ * A student's OEN on a row with other words for a name is a mistake, and no
+ * reason to lose the child: it is taken off the row, and said.
  */
 function matchStudents(rows, students) {
   const here = students.map((student) => ({ student, name: whose(student.name), grade: student.grade, oen: oenOf(student.oen), born: student.date_of_birth || null }));
@@ -177,15 +183,18 @@ function matchStudents(rows, students) {
 
   const claims = new Map(); // a student who is here -> the rows of their name
   for (const r of rows) {
-    const holders = byOen.get(r.child.oen) || [];
-    if (holders.length > 1) { // a placeholder, 111 111 111: it says nothing of anybody
-      r.wrong.push(['oen', 'OEN_SHARED', r.values.oen]);
+    const { oen: written } = r.child;
+    const holders = byOen.get(written) || [];
+    let holder = holders.length === 1 ? holders[0] : null;
+    if (holders.length > 1 || (holder && inOrder(holder.name) !== inOrder(r.child.name))) {
+      // Somebody else's, mistyped or pasted, or a placeholder (111 111 111). It is left off, and who this is goes by the rest.
+      r.wrong.push(['oen', holder ? 'OEN_OF_ANOTHER' : 'OEN_SHARED', r.values.oen]);
+      delete r.values.oen;
       r.child = { ...r.child, oen: null };
-    }
-    const holder = holders.length === 1 ? holders[0] : null;
-    if (holder && (holder.name !== r.child.name || contradicts(holder, r.child))) {
+      holder = null;
+    } else if (holder && (holder.name !== r.child.name || contradicts(holder, r.child))) {
       r.here = { student: null, certain: false };
-      r.wrong.push(['oen', 'OEN_OF_ANOTHER', r.values.oen, holder.name === r.child.name ? OTHER_BIRTH_DATE : undefined]);
+      r.wrong.push(['oen', 'OEN_OF_ANOTHER', r.values.oen, holder.name === r.child.name ? OEN_OTHER_BIRTH_DATE : OEN_OTHER_ORDER]);
       continue;
     }
     const words = byWords.get(sameWords(r.child.name, r.child.grade)) || [];
@@ -197,18 +206,21 @@ function matchStudents(rows, students) {
     }
     const close = possible.filter((s) => agrees(s, r.child));
     const found = possible.length === 1 ? possible[0] : close.length === 1 ? close[0] : null;
-    r.here = { student: found?.student ?? null, certain: Boolean(found) && (!r.child.turned || agrees(found, r.child)) };
+    // An OEN that was left off still says it isn't the student who has another one of their own.
+    const certain = Boolean(found) && !contradicts(found, { ...r.child, oen: written }) && (!r.child.turned || agrees(found, r.child));
+    r.here = { student: found?.student ?? null, certain };
     if (found) claims.set(found, [...(claims.get(found) || []), r]);
   }
 
   for (const [student, claimed] of claims) {
-    // The row that stands closest is theirs, wherever it is in the file.
-    const rank = (r) => (agrees(student, r.child) ? 2 : 0) + (r.here.certain ? 1 : 0);
+    // A certain row is theirs before any other, and among those the one that says so, wherever it is in the file.
+    const rank = (r) => (r.here.certain ? 2 : 0) + (agrees(student, r.child) ? 1 : 0);
     const first = claimed.reduce((best, r) => (rank(r) > rank(best) ? r : best));
     let known = together(first.child, student);
     for (const r of claimed) {
       if (r === first) continue;
-      if (contradicts(known, r.child)) {
+      const theirs = r.child.oen && r.child.oen === student.oen; // the same name and OEN: them again, whatever the birth date
+      if (!theirs && contradicts(known, r.child)) {
         // Two children of one name. Unless something says which of them is here, nobody can tell.
         r.here = null;
         r.alike.push(['name', r.values.name]);
@@ -453,7 +465,7 @@ function planImport({ sheets, students, people, classes, holders, blockedEmails,
     withoutRefused(values, r);
     const homeroom = teacherOf(r.room);
     if (r.room && !homeroom) wrong.push(['homeroomTeacher', 'HOMEROOM_NOT_FOUND', r.room]);
-    for (const [field, code, value, message] of wrong) report(sheet, row, field, code, value, 2, message);
+    for (const [field, code, value, message] of wrong) report(sheet, row, field, code, value, 2, code === 'OEN_SHARED' ? SHARED_LEFT_OFF : message);
     studentPlan.create.push({ sheetId: sheet.sheetId, row, values, section: r.section, homeroom });
   }
   counts.students.create = studentPlan.create.length;

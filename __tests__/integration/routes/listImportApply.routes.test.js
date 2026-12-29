@@ -336,16 +336,16 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       expect(await count('parent_students')).toBe(0);
     });
 
-    it("Omar with epilepsy is not Ali, whatever order the words are in, and Sara's row with her twin's OEN touches nobody", async () => {
+    it("Omar with epilepsy is not Ali, whatever order the words are in, and Sara with her twin's OEN comes in without it", async () => {
       const ali = await here({ name: 'Ali Omar' });
       const amina = await here({ name: 'Amina Twin', oen: '111111111', date_of_birth: '2016-01-01' });
       const batch = await drop([text('students.csv', ['Student Name,Grade,OEN,Date of Birth,Mother Email,Medical Notes', '"Ali, Omar",4,,,m@example.test,Epilepsy', 'Sara Twin,4,111111111,2016-01-01,t@example.test,Asthma'])]);
       const checked = await check(batch.batchId);
-      expect(checked).toMatchObject({ fills: [], fillsTotal: 0, counts: { students: { create: 1, already: 1, problems: 0 } } });
+      expect(checked).toMatchObject({ fills: [], fillsTotal: 0, counts: { students: { create: 2, already: 0, problems: 0 } } });
       expect(checked.problems.map((p) => [p.row, p.code, p.rowComesIn])).toEqual([[2, 'POSSIBLE_DUPLICATE', true], [3, 'OEN_OF_ANOTHER', true]]);
       await ok(post(batch.batchId, 'apply', { checkToken: checked.checkToken, fillBlanks: true }));
       for (const child of [ali, amina]) expect(await one('SELECT * FROM students WHERE student_id = $1', [child.student_id])).toEqual(child);
-      expect(await rows("SELECT medical_notes FROM students WHERE name = 'Omar Ali'")).toEqual([{ medical_notes: 'Epilepsy' }]);
+      expect(await rows("SELECT name, oen, medical_notes FROM students WHERE name IN ('Omar Ali', 'Sara Twin') ORDER BY name")).toEqual([{ name: 'Omar Ali', oen: null, medical_notes: 'Epilepsy' }, { name: 'Sara Twin', oen: null, medical_notes: 'Asthma' }]);
     });
 
     it("the same OEN and name is the same child, and the file's way of writing it is shown", async () => {
