@@ -18,8 +18,8 @@ const NUMBER_WORDS = Object.freeze({
   one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12,
   first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: 6, seventh: 7, eighth: 8, ninth: 9, tenth: 10, eleventh: 11, twelfth: 12,
 });
-const JK = /^(?:jk|jr\.? ?k(?:indergarten|g)?|junior (?:k|kg|kindergarten)|kg ?1|k1|maternelle)(?![a-z0-9])/;
-const SK = /^(?:sk|sr\.? ?k(?:indergarten|g)?|senior (?:k|kg|kindergarten)|kg ?2|k2|jardin(?: d.enfants)?)(?![a-z0-9])/;
+const JK = /^(?:(?:jk|jr\.? ?k(?:indergarten|g)?|junior (?:k|kg|kindergarten)|kg ?1|k1|maternelle)(?![a-z0-9])|jk(?=[a-z]$))/; // "JKA" is JK, section A
+const SK = /^(?:(?:sk|sr\.? ?k(?:indergarten|g)?|senior (?:k|kg|kindergarten)|kg ?2|k2|jardin(?: d.enfants)?)(?![a-z0-9])|sk(?=[a-z]$))/;
 const BEFORE_KINDERGARTEN = /^(?:pre[ -]?k(?:g|indergarten)?|pre[ -]?school|nursery|toddlers?|infants?|daycare|pk)(?![a-z])/;
 const GRADE_WORD = /^(?:grade|grades|gr\.?|g|year|yr\.?|level|class|niveau|annee)[ .:#-]*(?=\d|[a-z])/;
 
@@ -102,13 +102,25 @@ function readRole(raw) {
 const READERS = Object.freeze({ grade: (raw) => readGrade(raw).grade, gender: readGender, role: readRole });
 const ALLOWED = Object.freeze({ grade: GRADE_VALUES, gender: GENDER_VALUES, role: ROLE_VALUES });
 
-/** "Test, Amina" -> { firstName: 'Amina', lastName: 'Test', name: 'Amina Test' }; "Amina Test" the same, split at the last space. */
-function readPersonName(raw) {
+// "Al Haddad", "van Dijk": the words that begin a last name.
+const LAST_NAME_FIRST = /^((?:(?:al|el|abu|abou|bin|ben|ibn|bint|de|del|della|da|dos|di|la|le|van|von|der|den|st)\.? )*\S+) (\S.*)$/i;
+
+/**
+ * A whole name in one cell -> { firstName, lastName, name, turned }.
+ * "Test, Amina" is Amina Test. Without a comma it is split at its last space,
+ * or, on a list written last name first (`order`), after its last name; `turned`
+ * says that only the order of the list made it so.
+ * @param {'first_last'|'last_first'|null} [order]  the sheet's nameOrder
+ */
+function readPersonName(raw, order) {
   const text = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  const named = (firstName, lastName, turned = false) => ({ firstName, lastName, name: `${firstName} ${lastName}`.trim(), turned });
   const comma = /^([^,]+),\s*([^,]+)$/.exec(text);
-  if (comma) return { firstName: comma[2].trim(), lastName: comma[1].trim(), name: `${comma[2].trim()} ${comma[1].trim()}` };
+  if (comma) return named(comma[2].trim(), comma[1].trim());
+  const parts = order === 'last_first' && !text.includes(',') ? LAST_NAME_FIRST.exec(text) : null;
+  if (parts) return named(parts[2], parts[1], true);
   const at = text.lastIndexOf(' ');
-  return at < 0 ? { firstName: text, lastName: '', name: text } : { firstName: text.slice(0, at), lastName: text.slice(at + 1), name: text };
+  return at < 0 ? named(text, '') : named(text.slice(0, at), text.slice(at + 1));
 }
 
 module.exports = { ROLE_VALUES, READERS, ALLOWED, plain, nameKey, readGrade, readGender, readRole, readPersonName };

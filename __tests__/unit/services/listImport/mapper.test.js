@@ -12,7 +12,7 @@ Zayd Test|Gr. 9|u@example.test|n/a`) };
 const good = {
   kind: 'students', headerRow: 1,
   columns: [{ index: 0, field: 'name', confidence: 0.95 }, { index: 1, field: 'grade', confidence: 0.8 }, { index: 2, field: 'motherEmail', confidence: 0.7 }, { index: 3, field: 'gender', confidence: 1 }],
-  valueMaps: { grade: [{ from: 'Gr. 4', to: '4' }, { from: 'Senior', to: 'SK' }], gender: [{ from: 'Girl', to: 'female' }], role: [] }, nameOrder: 'first_last', notes: '',
+  valueMaps: { grade: [{ from: 'Gr. 4', to: '4' }, { from: 'Senior', to: 'SK' }], gender: [{ from: 'Girl', to: 'female' }], role: [] }, nameOrder: 'first_last',
 };
 const used = { model: 'a-model', inputTokens: 900, cachedInputTokens: 0, outputTokens: 200, ms: 1200 };
 const says = (answer) => jest.fn().mockResolvedValue({ ok: true, answer, ...used });
@@ -31,7 +31,7 @@ describe('the question', () => {
     });
     expect(system).toMatch(/motherEmail/);
     expect(system).toMatch(/first rows exactly as the school typed them/);
-    expect(Object.keys(schema.properties)).toEqual(['kind', 'headerRow', 'columns', 'valueMaps', 'nameOrder', 'notes']);
+    expect(Object.keys(schema.properties)).toEqual(['kind', 'headerRow', 'columns', 'valueMaps', 'nameOrder']);
   });
 
   it('is 25 rows at most, blank ones not counted, and leaves out empty columns', () => {
@@ -85,10 +85,18 @@ describe('a good answer', () => {
     expect((await mapSheet({ fileName: 'a.csv', sheetName: null, rows }, { ask: says(answer) })).valueMaps).toEqual({ grade: { 4: '4', K: null, Kindergarten: 'SK', Owls: '4' } });
   });
 
+  it('a grade we read as outside JK to 8 stays out, whatever the model says; the admin may say otherwise', async () => {
+    const rows = rowsOf('Student|Grade\nAmina Test|Grade 9\nYusuf Test|Nursery\nSara Test|12B\nOmar Test|Owls');
+    const grade = [{ from: 'Grade 9', to: '8' }, { from: 'Nursery', to: 'JK' }, { from: '12B', to: '2' }, { from: 'Owls', to: '3' }];
+    const sheet = await mapSheet({ fileName: 'a.csv', sheetName: null, rows }, { ask: says(changed({ columns: good.columns.slice(0, 2), valueMaps: { grade, gender: [], role: [] } })) });
+    expect(sheet.valueMaps).toEqual({ grade: { 'Grade 9': null, Nursery: null, '12B': null, Owls: '3' } });
+    expect(remapSheet({ kind: 'students', rows, headerRow: 1, mapping: sheet.mapping, previous: { grade: { Nursery: 'JK' } } }, sheet.columns).valueMaps.grade.Nursery).toBe('JK');
+  });
+
   it('never makes an administrator on the word of the model', async () => {
     const rows = rowsOf('Name|Email|Role\nAmina Test|a@example.test|Principal\nYusuf Test|b@example.test|Secretary\nSara Test|c@example.test|Resource\nOmar Test|d@example.test|Teacher\nHana Test|e@example.test|Teacher');
     const answer = {
-      kind: 'staff', headerRow: 1, notes: '', columns: [{ index: 0, field: 'fullName', confidence: 1 }, { index: 1, field: 'email', confidence: 1 }, { index: 2, field: 'role', confidence: 1 }],
+      kind: 'staff', headerRow: 1, columns: [{ index: 0, field: 'fullName', confidence: 1 }, { index: 1, field: 'email', confidence: 1 }, { index: 2, field: 'role', confidence: 1 }],
       valueMaps: { grade: [], gender: [], role: [{ from: 'Principal', to: 'TEACHER' }, { from: 'Secretary', to: 'ADMIN' }, { from: 'Resource', to: 'TEACHER' }] },
     };
     expect((await mapSheet({ fileName: 'staff.csv', sheetName: null, rows }, { ask: says(answer) })).valueMaps).toEqual({ role: { Principal: 'ADMIN', Secretary: null, Resource: 'TEACHER', Teacher: 'TEACHER' } });
@@ -188,10 +196,17 @@ describe('the order names are written in', () => {
     expect(await told(['Amina Test', 'Yusuf Sample'], null)).toBe('first_last');
     expect((await mapSheet(sheet(['Test, Amina', 'Sample, Yusuf']), { refused: 'NO_KEY' })).nameOrder).toBe('last_first');
   });
+  it('is told of a staff list the same way', async () => {
+    const staff = (name) => ({ fileName: 'staff.csv', sheetName: null, rows: rowsOf(`Name|Email|Role\n${name}|a@example.test|Teacher`) });
+    expect((await mapSheet(staff('Test, Amina'), { refused: 'NO_KEY' })).nameOrder).toBe('last_first');
+    const answer = { kind: 'staff', headerRow: 1, columns: [{ index: 0, field: 'fullName', confidence: 1 }, { index: 1, field: 'email', confidence: 1 }], valueMaps: {}, nameOrder: 'last_first' };
+    expect((await mapSheet(staff('Khan Amina'), { ask: says(answer) })).nameOrder).toBe('last_first');
+  });
+
   it('is nothing where no column holds whole names, or on another kind of list', async () => {
     const halves = { fileName: 'a.csv', sheetName: null, rows: rowsOf('First Name|Last Name|Grade\nAmina|Test|4') };
     expect((await mapSheet(halves, { refused: 'NO_KEY' })).nameOrder).toBe(null);
-    const staff = { fileName: 'staff.csv', sheetName: null, rows: rowsOf('Name|Email|Role\nAmina Test|a@example.test|Teacher') };
-    expect((await mapSheet(staff, { refused: 'NO_KEY' })).nameOrder).toBe(null);
+    const classes = { fileName: 'classes.csv', sheetName: null, rows: rowsOf('Subject|Grade|Teacher\nMath|4|Test, Amina') };
+    expect((await mapSheet(classes, { refused: 'NO_KEY' })).nameOrder).toBe(null);
   });
 });

@@ -42,7 +42,6 @@ async function main() {
     console.log(`    ${Object.entries(got.mapping).map(([i, field]) => `${i}:${field}(${got.columns.find((c) => c.index === Number(i))?.confidence ?? '-'})`).join('  ') || 'no mapping'}`);
     if (got.nameOrder) console.log(`    names: ${got.nameOrder}`);
     if (Object.keys(got.valueMaps).length) console.log(`    ${JSON.stringify(got.valueMaps)}`);
-    if (got.ai.notes) console.log(`    note: ${got.ai.notes}`);
     console.log(`    ${got.ai.model || '-'}  in ${got.ai.inputTokens || 0} (${got.ai.cachedInputTokens || 0} cached)  out ${got.ai.outputTokens || 0}  ${got.ai.ms || 0} ms  $${cost(got.ai).toFixed(4)}`);
     if (args.includes('--json')) console.log(`    sent: ${buildQuestion(sheet, describeSheet(sheet.rows)).user}`);
   }

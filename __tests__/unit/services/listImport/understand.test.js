@@ -8,7 +8,7 @@ const logger = require('../../../../logger');
 
 const WHO = { school: 'PLAYGROUND', userId: 'u1' };
 const sheet = (n) => ({ fileName: `f${n}.csv`, sheetName: null, rows: [['Student Name', 'Grade'], ['Amina Test', '4']] });
-const answer = { kind: 'students', headerRow: 1, notes: '', valueMaps: {}, columns: [{ index: 0, field: 'name', confidence: 1 }] };
+const answer = { kind: 'students', headerRow: 1, valueMaps: {}, columns: [{ index: 0, field: 'name', confidence: 1 }] };
 
 describe('understand', () => {
   const key = process.env.OPENAI_API_KEY;

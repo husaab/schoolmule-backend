@@ -12,6 +12,7 @@ const ExcelJS = require('exceljs');
 const { cleanWorkbook, WorkbookError } = require('../spreadsheets/workbook');
 const { inTurn, IsolatedError } = require('../spreadsheets/isolated');
 const { describeSheet, otherHeadingRows } = require('./headings');
+const { clip } = require('./profile');
 const { MAX_SHEETS, MAX_ROWS, MAX_COLUMNS, MAX_FILLED_CELLS, MAX_CELL_CHARS, MAX_SHEET_CHARS } = require('./rules');
 
 const MAX_ROW_NUMBER = MAX_ROWS * 20; // blank rows and titles included
@@ -42,14 +43,15 @@ function cleanFileName(raw) {
     if (!utf8.includes('\ufffd')) name = utf8;
   }
   name = name.split(/[\\/]/).pop().replace(/[\p{Cc}\p{Cf}]/gu, '').trim();
-  if (name.length > 150) name = name.slice(0, 146) + name.slice(-4);
-  return name || 'file';
+  // A long one is cut before its ending, which says what kind of file it is.
+  const ending = /\.[a-z0-9]{1,8}$/i.exec(name)?.[0] ?? '';
+  return name.length > 150 ? clip(name, 150 - ending.length) + ending : name || 'file';
 }
 
 const extensionOf = (name) => (/\.([a-z0-9]+)$/i.exec(name)?.[1] || '').toLowerCase();
 
 /** A cell's text as it is kept: no control characters (Postgres refuses some), trimmed, not endless. */
-const tidy = (text) => String(text).toWellFormed().replace(/\r\n?/g, '\n').replace(/[^\P{Cc}\n\t]/gu, '').trim().slice(0, MAX_CELL_CHARS);
+const tidy = (text) => clip(String(text).toWellFormed().replace(/\r\n?/g, '\n').replace(/[^\P{Cc}\n\t]/gu, '').trim(), MAX_CELL_CHARS);
 
 /** Rows by their place in the sheet -> rows[] with [] for the blank ones, or null when all are. */
 function finish(placed) {

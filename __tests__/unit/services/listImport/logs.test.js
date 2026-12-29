@@ -41,6 +41,6 @@ describe('nothing of a list is logged', () => {
     expect(body).toMatch(/Zelda Quill/); // it was asked about them
     expect(JSON.parse(body).store).toBe(false);
     for (const one of said) expect(one instanceof Error ? `${one.message}${one.stack}` : JSON.stringify(one)).not.toMatch(NAMES);
-    if (kindSource === 'rules') expect(JSON.stringify(got.ai)).not.toMatch(NAMES);
+    expect(JSON.stringify(got.ai)).not.toMatch(NAMES); // nor kept beside the sheet, whatever else the model says
   });
 });

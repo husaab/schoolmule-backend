@@ -237,7 +237,7 @@ async function changeSheet(sheet, { kind, headerRow, mapping, valueMaps, nameOrd
 
   if (next.kind !== 'skip') next.nameOrder = nameOrderOf(next, next.nameOrder);
   if (nameOrder !== undefined) {
-    if (!NAME_ORDERS.includes(nameOrder) || !next.nameOrder) throw bad('BAD_NAME_ORDER', 'Say how the names on a student list are written, when they are in one column.');
+    if (!NAME_ORDERS.includes(nameOrder) || !next.nameOrder) throw bad('BAD_NAME_ORDER', 'Say how the names are written, on a list of students or staff with the whole name in one column.');
     next.nameOrder = nameOrder;
   }
   return next;
@@ -295,8 +295,8 @@ async function clearOldRows() {
       `SELECT sheet_id, file_name, columns FROM import_sheets
         WHERE rows IS NOT NULL AND batch_id IN (SELECT batch_id FROM import_batches WHERE ${old}) LIMIT ${CLEAR_AT_ONCE}`);
     for (const row of rows) {
-      // The tab, the headings, the values an admin matched and the model's note may all name someone.
-      await db.query("UPDATE import_sheets SET rows = NULL, file_name = $2, sheet_name = NULL, columns = $3, value_maps = '{}', ai = ai - 'notes' WHERE sheet_id = $1",
+      // The tab, the headings and the values an admin matched may all name someone.
+      await db.query("UPDATE import_sheets SET rows = NULL, file_name = $2, sheet_name = NULL, columns = $3, value_maps = '{}' WHERE sheet_id = $1",
         [row.sheet_id, plainFile(row.file_name), JSON.stringify(row.columns.map(plainColumn))]);
     }
     sheets += rows.length;

@@ -308,7 +308,7 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       const before = await here();
       const batch = await drop([text('students.csv', STUDENTS)]);
       const { fills, fillsTotal, checkToken } = await check(batch.batchId);
-      expect({ fills, fillsTotal }).toEqual({ fills: [{ sheetId: batch.sheets[0].sheetId, row: 2, name: 'OMAR  test', fields: expect.any(Array) }], fillsTotal: 1 });
+      expect({ fills, fillsTotal }).toEqual({ fills: [{ sheetId: batch.sheets[0].sheetId, row: 2, name: 'OMAR  test', rowName: 'Test, Omar', fields: expect.any(Array) }], fillsTotal: 1 });
       expect([...fills[0].fields].sort()).toEqual(['dateOfBirth', 'motherEmail', 'motherPhone']);
       const applied = await ok(post(batch.batchId, 'apply', { checkToken, fillBlanks: true }));
       expect(applied).toMatchObject({ counts: { students: { created: 2, filled: 1 } }, fillsTotal: 1 });
@@ -336,20 +336,33 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       expect(await count('parent_students')).toBe(0);
     });
 
-    it("the same OEN is the same child, however the name is written", async () => {
+    it("Omar with epilepsy is not Ali, whatever order the words are in, and Sara's row with her twin's OEN touches nobody", async () => {
+      const ali = await here({ name: 'Ali Omar' });
+      const amina = await here({ name: 'Amina Twin', oen: '111111111', date_of_birth: '2016-01-01' });
+      const batch = await drop([text('students.csv', ['Student Name,Grade,OEN,Date of Birth,Mother Email,Medical Notes', '"Ali, Omar",4,,,m@example.test,Epilepsy', 'Sara Twin,4,111111111,2016-01-01,t@example.test,Asthma'])]);
+      const checked = await check(batch.batchId);
+      expect(checked).toMatchObject({ fills: [], fillsTotal: 0, counts: { students: { create: 1, already: 1, problems: 0 } } });
+      expect(checked.problems.map((p) => [p.row, p.code, p.rowComesIn])).toEqual([[2, 'POSSIBLE_DUPLICATE', true], [3, 'OEN_OF_ANOTHER', true]]);
+      await ok(post(batch.batchId, 'apply', { checkToken: checked.checkToken, fillBlanks: true }));
+      for (const child of [ali, amina]) expect(await one('SELECT * FROM students WHERE student_id = $1', [child.student_id])).toEqual(child);
+      expect(await rows("SELECT medical_notes FROM students WHERE name = 'Omar Ali'")).toEqual([{ medical_notes: 'Epilepsy' }]);
+    });
+
+    it("the same OEN and name is the same child, and the file's way of writing it is shown", async () => {
       await here({ name: 'Child Test', oen: '111111111' });
-      const { applied } = await bringIn([text('students.csv', ['Student Name,Grade,OEN,Mother Email', 'Test Child,4,111-111-111,m@example.test'])], { fillBlanks: true });
+      const { applied } = await bringIn([text('students.csv', ['Student Name,Grade,OEN,Mother Email', '"Test, Child",4,111-111-111,m@example.test'])], { fillBlanks: true });
       expect(applied.counts.students).toEqual({ created: 0, filled: 1 });
+      expect(applied.fills).toEqual([{ sheetId: expect.any(String), row: 2, name: 'Child Test', rowName: 'Test, Child', fields: ['motherEmail'] }]);
     });
 
     it("an address the student form would refuse is not filled in, and is said", async () => {
       const [taken, shared] = [await here({ name: 'Omar Test' }), await here({ name: 'Hana Test' })];
       await here({ name: 'Zayd Test', student_email: 'zayd@example.test' });
       await pool.query("INSERT INTO users (email, username, password, first_name, last_name, school, role) VALUES ('Someone@example.test', 'x', '!', 'x', 'x', $1, 'TEACHER')", [SCHOOL]);
-      const batch = await drop([text('students.csv', ['Student Name,Grade,Student Email,Father Name', 'Omar Test,4,someone@example.test,Sami Test', 'Hana Test,4,zayd@example.test,'])]);
+      const batch = await drop([text('students.csv', ['Student Name,Grade,Student Email,Father Name', 'New Test,4,someone@example.test,', 'Omar Test,4,someone@example.test,Sami Test', 'Hana Test,4,zayd@example.test,'])]);
       const checked = await check(batch.batchId);
-      expect(checked.problems.map((p) => [p.row, p.code, p.field, p.rowComesIn])).toEqual([[2, 'STUDENT_EMAIL_NOT_ALLOWED', 'studentEmail', true], [3, 'STUDENT_EMAIL_NOT_ALLOWED', 'studentEmail', true]]);
-      expect(checked.fills).toEqual([{ sheetId: batch.sheets[0].sheetId, row: 2, name: 'Omar Test', fields: ['fatherName'] }]);
+      expect(checked.problems.map((p) => [p.row, p.code, p.field, p.rowComesIn])).toEqual([2, 3, 4].map((row) => [row, 'STUDENT_EMAIL_NOT_ALLOWED', 'studentEmail', true])); // the new one shares it with Omar
+      expect(checked.fills).toEqual([{ sheetId: batch.sheets[0].sheetId, row: 3, name: 'Omar Test', fields: ['fatherName'] }]);
       await ok(post(batch.batchId, 'apply', { checkToken: checked.checkToken, fillBlanks: true }));
       expect(await rows('SELECT student_email FROM students WHERE student_id = ANY($1::uuid[])', [[taken.student_id, shared.student_id]])).toEqual([{ student_email: null }, { student_email: null }]);
     });
@@ -366,6 +379,35 @@ describe('Integration: checking, bringing in and undoing lists', () => {
         expect(applied.counts?.students).toEqual({ created: 2, filled: 1 });
       } finally { await other.query('ROLLBACK'); other.release(); }
     });
+  });
+
+  it('a class that carries only the name of its term is one of this term, and not last year\'s of the same name', async () => {
+    await bringIn([text('staff.csv', STAFF)]);
+    const teacher = (await one("SELECT user_id FROM users WHERE email = 'amina@example.test'")).user_id;
+    const year = await one('SELECT school_year_id, school_id FROM school_years WHERE school = $1 AND is_active', [SCHOOL]);
+    const last = await one("INSERT INTO school_years (school, school_id, label, start_date, end_date) VALUES ($1, $2, '2024-2025', '2024-09-01', '2025-06-30') RETURNING school_year_id", [SCHOOL, year.school_id]);
+    for (const [subject, of] of [['Art', year], ['Music', last]]) {
+      await pool.query("INSERT INTO classes (school, grade, subject, teacher_id, teacher_name, term_name, school_year_id) VALUES ($1, '5', $2, $3, 'Amina Test', 'Term 1', $4)", [SCHOOL, subject, teacher, of.school_year_id]);
+    }
+    const batch = await drop([text('students.csv', STUDENTS), text('classes.csv', ['Subject,Grade,Teacher', 'Art,5,Ms. Test'])]);
+    expect(await check(batch.batchId)).toMatchObject({ counts: { classes: { create: 0, already: 1 } }, enrolSummary: 'New students join up to 1 class each in Term 1; 2 of 3 have none to join yet.' });
+    await apply(batch.batchId);
+    expect(await rows('SELECT c.subject, s.name FROM classes c JOIN class_students USING (class_id) JOIN students s USING (student_id)')).toEqual([{ subject: 'Art', name: 'Adam Sample' }]);
+  });
+
+  it('with no current term, a new student and a class whose teacher is there are checked, and wait for a term', async () => {
+    const batch = await drop(lists());
+    await pool.query('UPDATE terms SET is_active = FALSE');
+    const checked = await check(batch.batchId);
+    expect(checked).toMatchObject({ ready: false, counts: { students: { create: 3 }, classes: { create: 3 } }, problems: [{ code: 'NO_ACTIVE_TERM' }, { code: 'HOMEROOM_NOT_FOUND' }] });
+    await refused(post(batch.batchId, 'apply', { checkToken: checked.checkToken }), 409, 'NOT_READY');
+  });
+
+  it('text cut short in the middle of an emoji is kept', async () => {
+    const long = `x${'😀'.repeat(1200)}`;
+    const batch = await drop([text(`${'😀'.repeat(90)}.csv`, ['Student Name,Grade,Mother Name,Medical Notes', `${long},4,y${long},${long}`, `${long},Owls,,`])]);
+    expect((await apply(batch.batchId)).counts.students.created).toBe(1);
+    expect((await ok(call('get', `/batches/${batch.batchId}`))).summary.leftOut).toMatchObject({ rows: 1, problems: [{ code: 'GRADE_NOT_READ' }] });
   });
 
   describe('which classes new students join', () => {

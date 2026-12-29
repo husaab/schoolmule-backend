@@ -55,8 +55,8 @@ CREATE TABLE IF NOT EXISTS import_sheets (
   mapping     JSONB NOT NULL DEFAULT '{}',
   -- { "grade": { "Gr. 4": "4", "Gr. 9": null } }: text -> value, null for one nobody could read
   value_maps  JSONB NOT NULL DEFAULT '{}',
-  -- How a student list with the whole name in one column writes it. A hint for
-  -- finding who is here already; names come in as they are.
+  -- How a list with the whole name in one column writes it: used to read the
+  -- first and the last name out of it.
   name_order  TEXT CHECK (name_order IN ('first_last', 'last_first')),
   -- rows[i] is row i + 1 of the file, as text. Cleared 30 days on.
   rows        JSONB,

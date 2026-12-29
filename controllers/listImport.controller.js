@@ -7,6 +7,7 @@
 const multer = require('multer');
 const logger = require('../logger');
 const audit = require('../services/audit/auditLog');
+const { bareError } = require('../utils/bareError');
 const batches = require('../services/listImport/batches');
 const { checkBatch } = require('../services/listImport/check');
 const { applyBatch } = require('../services/listImport/apply');
@@ -21,28 +22,35 @@ const refuse = (res, { status, code, message, file }) => res.status(status).json
 /** Where LIST_IMPORT isn't on there is no such tool. */
 const requireListImport = (req, res, next) => (listImportOn() ? next() : refuse(res, { status: 404, code: 'NOT_FOUND', message: 'Not found.' }));
 
-/** An error for the log without what Postgres adds to it (detail, where): that can be a row of the list. */
-const bare = ({ name, code, message, stack }) => ({ type: name, code, message, stack });
-
 const answer = (what, fn, status = 200) => async (req, res) => {
   try {
     return res.status(status).json({ status: 'success', data: await fn(req) });
   } catch (err) {
     if (err instanceof ImportError) return refuse(res, err);
-    logger.error({ err: bare(err), school: req.user.school }, `List import: could not ${what}`);
+    logger.error({ err: bareError(err), school: req.user.school }, `List import: could not ${what}`);
     return refuse(res, { status: 500, code: 'SERVER_ERROR', message: `Could not ${what}. Try again.` });
   }
 };
 
+// Which file of the drop is too big has to be noted while it is being read: the ones after it are read as well before multer says so.
+const memory = multer.memoryStorage();
+const storage = {
+  _handleFile(req, file, done) {
+    file.stream.once('limit', () => { req.tooBig ??= file.place; });
+    memory._handleFile(req, file, done);
+  },
+  _removeFile: memory._removeFile,
+};
+
 const upload = multer({
-  storage: multer.memoryStorage(),
+  storage,
   // busboy flags a file that reaches the limit exactly, so allow one more byte.
   limits: { fileSize: MAX_FILE_BYTES + 1, files: MAX_FILES, fields: 5, fieldSize: 1024 },
   // By name here; readFiles.js then checks that the content agrees.
   fileFilter: (req, file, cb) => {
-    const place = req.filesSeen ?? 0;
-    req.filesSeen = place + 1;
-    return ['csv', 'xlsx'].includes(extensionOf(cleanFileName(file.originalname))) ? cb(null, true) : cb(Object.assign(badType(), { file: place }));
+    file.place = req.filesSeen ?? 0;
+    req.filesSeen = file.place + 1;
+    return ['csv', 'xlsx'].includes(extensionOf(cleanFileName(file.originalname))) ? cb(null, true) : cb(Object.assign(badType(), { file: file.place }));
   },
 }).array('files', MAX_FILES);
 
@@ -57,7 +65,7 @@ const receiveFiles = (req, res, next) => upload(req, res, (err) => {
   if (err instanceof ImportError) return refuse(res, err);
   if (err) {
     const [code, message] = UPLOAD_ERRORS[err.code] || ['UNREADABLE_FILE', "We couldn't read this upload. Try again."];
-    return refuse(res, { status: 400, code, message });
+    return refuse(res, { status: 400, code, message, file: err.code === 'LIMIT_FILE_SIZE' ? req.tooBig : undefined });
   }
   if (!req.files || !req.files.length) return refuse(res, { status: 400, code: 'NO_FILES', message: 'Choose a file to bring in.' });
   return next();

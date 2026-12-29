@@ -18,6 +18,9 @@ const MAX_READ_CHARS = 200; // anything longer is just text
 /** One line of ordinary characters: full-width digits, invisible marks and odd dashes made plain. */
 const flat = (text) => String(text ?? '').normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/[\p{Pd}\u2212]/gu, '-').replace(/[\s\p{Cc}]+/gu, ' ').trim();
 
+/** Text cut to a length, never inside a character: half an emoji is nothing Postgres will keep. */
+const clip = (text, length) => String(text ?? '').slice(0, length).replace(/[\ud800-\udbff]$/, '').toWellFormed();
+
 // ── Details ───
 
 const MONTH = '(?:jan(?:uary|v|vier)?|f[eé]b(?:ruary)?|f[eé]v(?:r|rier)?|mar(?:ch|s)?|apr(?:il)?|avr(?:il)?|may|mai|june?|juin|july?|juil(?:let)?|aug(?:ust)?|ao[uû]t|sept?(?:ember|embre)?|oct(?:ober|obre)?|nov(?:ember|embre)?|d[eé]c(?:ember|embre)?)';
@@ -96,4 +99,4 @@ function profileColumn(cells) {
   return holds ? { ...profile, holds } : profile;
 }
 
-module.exports = { flat, isDetail, typeOf, profileColumn };
+module.exports = { flat, clip, isDetail, typeOf, profileColumn };

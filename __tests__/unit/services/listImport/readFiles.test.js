@@ -144,6 +144,18 @@ it('a file name is a name: no folders, no control characters, accents as typed',
   expect(cleanFileName('')).toBe('file');
 });
 
+it('a long file name keeps its ending, and no name is cut inside a character', () => {
+  for (const ending of ['.xlsx', '.csv']) {
+    const name = cleanFileName(`${'n'.repeat(200)}${ending}`);
+    expect([name.length, name.endsWith(ending)]).toEqual([150, true]);
+    for (const pad of ['', 'x']) expect(cleanFileName(`${pad}${'😀'.repeat(100)}${ending}`).isWellFormed()).toBe(true);
+  }
+});
+
+it('a cell is cut at 2,000 characters, and never inside one', async () => {
+  for (const pad of ['', 'x']) { const [[text]] = (await csv(`${pad}${'😀'.repeat(1500)}\n`))[0].rows; expect([text.length <= 2000, text.isWellFormed()]).toEqual([true, true]); }
+});
+
 it('a refusal never says the name of the file, only which one of the drop it was', async () => {
   const good = { buffer: Buffer.from('Name,Grade\nTest Person,4'), fileName: 'list.csv' };
   const long = Array.from({ length: MAX_ROWS + 5 }, (_, i) => `Test Person${i},4`).join('\n');

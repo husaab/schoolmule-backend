@@ -21,7 +21,7 @@ const OTHER = 'PLAYGROUND';
 const OTHER_ADMIN = { userId: '550e8400-e29b-41d4-a716-446655440077', email: 'other@example.test', school: OTHER };
 const CLEAN = 'students-clean.csv';
 const AI_ANSWER = {
-  kind: 'students', headerRow: 1, notes: 'Looks fine.', valueMaps: { grade: [], gender: [], role: [] },
+  kind: 'students', headerRow: 1, valueMaps: { grade: [], gender: [], role: [] },
   columns: [{ index: 0, field: 'firstName', confidence: 0.9 }, { index: 1, field: 'lastName', confidence: 0.9 }, { index: 2, field: 'grade', confidence: 0.8 }, { index: 5, field: 'password', confidence: 1 }],
 };
 
@@ -126,7 +126,7 @@ describe('Integration: bring in your lists', () => {
       expect(batch.sheets[0]).toMatchObject({ kind: 'students', kindSource: 'ai' });
       // Its "password" for the OEN column is dropped.
       expect([0, 1, 2, 5].map((i) => [batch.sheets[0].columns[i].mappedTo, batch.sheets[0].columns[i].confidence])).toEqual([['firstName', 0.9], ['lastName', 0.9], ['grade', 0.8], [null, null]]);
-      expect((await stored())[0].ai).toEqual({ used: true, model: 'a-model', inputTokens: 900, cachedInputTokens: 100, outputTokens: 200, ms: 1500, notes: 'Looks fine.' });
+      expect((await stored())[0].ai).toEqual({ used: true, model: 'a-model', inputTokens: 900, cachedInputTokens: 100, outputTokens: 200, ms: 1500 });
 
       const [asked] = askModel.mock.calls.map(([question]) => JSON.parse(question.user));
       expect(asked).toMatchObject({ fileName: CLEAN, sheetName: null, headingRow: 1, rowCount: 24 });
@@ -170,7 +170,11 @@ describe('Integration: bring in your lists', () => {
       expect(await refused(drop([good, text('fake.xlsx', ['Name,Grade'])]), 400, 'UNREADABLE_FILE', 1)).not.toContain('fake.xlsx');
       expect(await refused(drop([good, text('pdf.csv', ['%PDF-1.7'])]), 400, 'UNREADABLE_FILE', 1)).not.toContain('pdf.csv');
       expect(await refused(drop([good, text('blank.csv', ['', ',,'])]), 400, 'EMPTY_FILE', 1)).not.toContain('blank.csv');
-      expect(await refused(drop([[Buffer.alloc(2 * 1024 * 1024 + 1, 'a'), 'big.csv']]), 400, 'FILE_TOO_BIG')).toContain('2 MB');
+      // Which of them it was, however many come after it.
+      const big = [Buffer.alloc(2 * 1024 * 1024 + 1, 'a'), 'big.csv'];
+      expect(await refused(drop([big]), 400, 'FILE_TOO_BIG', 0)).toContain('2 MB');
+      await refused(drop([good, good, big, good, good]), 400, 'FILE_TOO_BIG', 2);
+      await refused(drop([good, big, big, text('list.pdf', ['%PDF-1.7'])]), 400, 'FILE_TOO_BIG', 1);
       expect(await refused(drop([text('long.csv', ['Student Name,Grade', ...Array.from({ length: 1001 }, (_, i) => `Test Person${i},4`)])]), 400, 'TOO_MANY_ROWS', 0)).not.toContain('long.csv');
       await refused(drop(Array.from({ length: 7 }, (_, i) => text(`f${i}.csv`, ['Name,Grade', 'Test Person,4']))), 400, 'TOO_MANY_FILES');
       expect(await stored()).toEqual([]);
@@ -225,6 +229,11 @@ describe('Integration: bring in your lists', () => {
       expect((await ok(call('patch', url, { mapping: { 11: null } }))).sheets[0].nameOrder).toBe('first_last'); // kept through other changes
       expect((await ok(call('patch', url, { mapping: { 1: null } }))).sheets[0].nameOrder).toBe(null);
       await refused(call('patch', url, { nameOrder: 'first_last' }), 400, 'BAD_NAME_ORDER');
+      const staff = await sheetOf('staff.csv');
+      expect(staff.sheet.nameOrder).toBe('first_last');
+      expect((await ok(call('patch', staff.url, { nameOrder: 'last_first' }))).sheets[0].nameOrder).toBe('last_first');
+      const classes = await sheetOf('classes.csv');
+      await refused(call('patch', classes.url, { nameOrder: 'last_first' }), 400, 'BAD_NAME_ORDER');
       const halves = await sheetOf(CLEAN); // first and last name apart
       expect(halves.sheet.nameOrder).toBe(null);
     });
@@ -318,7 +327,6 @@ describe('Integration: bring in your lists', () => {
     const [draft, fresh] = [await sheetOf(CLEAN), await sheetOf(CLEAN)];
     await pool.query("UPDATE import_batches SET created_at = NOW() - INTERVAL '31 days' WHERE batch_id = ANY($1)", [[done.batchId, draft.batch.batchId]]);
     await pool.query("UPDATE import_batches SET status = 'applied' WHERE batch_id = $1", [done.batchId]);
-    await pool.query("UPDATE import_sheets SET ai = '{\"used\": true, \"notes\": \"Look at Lina\"}' WHERE batch_id = $1", [done.batchId]);
     expect(await batches.clearOldRows()).toEqual({ drafts: 1, sheets: 1 });
 
     const kept = (await pool.query('SELECT to_jsonb(b) || jsonb_build_object(\'sheets\', (SELECT jsonb_agg(to_jsonb(s)) FROM import_sheets s WHERE s.batch_id = b.batch_id)) AS all FROM import_batches b WHERE batch_id = $1', [done.batchId])).rows[0].all;

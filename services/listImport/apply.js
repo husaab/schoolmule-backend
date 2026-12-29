@@ -15,6 +15,7 @@ const { insertStudent } = require('../students/insertStudent');
 const { insertClass } = require('../classes/insertClass');
 const { addressTaken } = require('../account/addressTaken');
 const { ImportError } = require('./readFiles');
+const { clip } = require('./profile');
 const { loadBatch, lockImports, uninvitedStaff } = require('./batches');
 const { planBatch, tokenOf, assertOpen, MAX_PROBLEMS, MAX_FILLS } = require('./check');
 const { enrolmentsOf } = require('./enrolment');
@@ -31,7 +32,7 @@ async function makeStaff(client, people, school) {
     person.userId = account.user_id;
     if (person.role !== 'ADMIN') continue;
     // Only an administrator carries a job title, and only one who teaches can lead a class.
-    if (person.title) await client.query('UPDATE users SET staff_title = $2 WHERE user_id = $1', [person.userId, person.title.slice(0, MAX_STAFF_TITLE)]);
+    if (person.title) await client.query('UPDATE users SET staff_title = $2 WHERE user_id = $1', [person.userId, clip(person.title, MAX_STAFF_TITLE)]);
     if (person.teaches) await client.query(adminUserQueries.setAlsoTeachesInSchool, [person.userId, school]);
   }
 }
@@ -53,7 +54,7 @@ async function makeStudents(client, students, { school, schoolYearId }) {
 
 /**
  * Fills in the blanks the plan named, never over what a student has.
- * @returns {Promise<Array<{ studentId, before, shown: { sheetId, row, name, fields } }>>}
+ * @returns {Promise<Array<{ studentId, before, shown: { sheetId, row, name, rowName?, fields } }>>}
  */
 async function fillStudents(client, already) {
   const toFill = new Map(already.filter((r) => r.studentId && Object.keys(r.fill).length).map((r) => [r.studentId, r]));
@@ -62,14 +63,14 @@ async function fillStudents(client, already) {
   const { rows } = await client.query('SELECT * FROM students WHERE student_id = ANY($1::uuid[]) ORDER BY student_id FOR NO KEY UPDATE', [[...toFill.keys()]]);
   const filled = [];
   for (const student of rows) {
-    const { sheetId, row, fill } = toFill.get(student.student_id);
+    const { sheetId, row, rowName, fill } = toFill.get(student.student_id);
     const diff = diffFillable(student, fill);
     if (!diff.length) continue;
     await applyUpdate(client, student.student_id, diff);
     filled.push({
       studentId: student.student_id,
       before: Object.fromEntries(diff.map((d) => [d.targetField, { was: student[fieldByTarget.get(d.targetField).column] ?? null, now: d.to }])),
-      shown: { sheetId, row, name: student.name, fields: diff.map((d) => d.targetField) },
+      shown: { sheetId, row, name: student.name, ...(rowName ? { rowName } : {}), fields: diff.map((d) => d.targetField) },
     });
   }
   return filled;

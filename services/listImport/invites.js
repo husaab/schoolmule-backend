@@ -7,6 +7,7 @@
 
 const db = require('../../config/database');
 const logger = require('../../logger');
+const { bareError } = require('../../utils/bareError');
 const adminUserQueries = require('../../queries/adminUser.queries');
 const { sendInvite, inviterName } = require('../invites/sendInvite');
 const { takeInvite } = require('../invites/inviteCap');
@@ -48,7 +49,7 @@ async function sendBatchInvites({ school, batchId, userId, gapMs = GAP_MS }) {
       sent += 1;
     } catch (err) {
       refused += 1;
-      logger.error({ err, userId: user.user_id }, 'List import: an invitation could not be sent');
+      logger.error({ err: bareError(err), userId: user.user_id }, 'List import: an invitation could not be sent');
       // Its link never arrived: without these two the account would look invited.
       await db.query(adminUserQueries.deleteTokensForUser, [user.user_id]);
       await db.query(letGo, [batchId, user.user_id]);

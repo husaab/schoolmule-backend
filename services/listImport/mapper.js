@@ -11,9 +11,9 @@
 
 const { FIELDS, fieldOf } = require('./fields');
 const { describeSheet, describeGently, otherHeadingRows, dataRows } = require('./headings');
-const { flat } = require('./profile');
+const { flat, clip } = require('./profile');
 const { suggestFields, suggestKind, fits } = require('./suggest');
-const { READERS, ALLOWED } = require('./values');
+const { READERS, ALLOWED, readGrade } = require('./values');
 const { SENT_ROWS, SENT_CELL_CHARS, MAX_SENT_CHARS } = require('./rules');
 
 const MAX_ASKED_COLUMNS = 60;
@@ -60,9 +60,8 @@ Rules for columns:
 
 headerRow: headingRow is the row we took for the headings (0 means none was found). Repeat it, unless one of the rows is plainly the headings: then give that row's number.
 valueMaps: what each different value means in the columns you mapped to grade, gender or role, exactly as it is typed. grade is JK, SK or 1 to 8; leave out a value that means another grade or that you can't tell. With only one kindergarten year in the list, Kindergarten is SK.
-nameOrder: for a students list with the whole name in one column, the order its names are written in: first_last for "Amina Test", last_first for "Test, Amina" or "Test Amina". null when there is no such column or you can't tell.
-confidence: 0 to 1, how sure you are of that column.
-notes: one short sentence if a person should look at something, without naming anybody in the list; otherwise an empty string.`;
+nameOrder: for a list of students or staff with the whole name in one column, the order its names are written in: first_last for "Amina Test", last_first for "Test, Amina" or "Test Amina". null when there is no such column or you can't tell.
+confidence: 0 to 1, how sure you are of that column.`;
 
 const object = (properties) => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
 const list = (items) => ({ type: 'array', items });
@@ -75,10 +74,9 @@ const SCHEMA = object({
   columns: list(object({ index: { type: 'integer' }, field: { type: ['string', 'null'], enum: [...ALL_FIELDS, null] }, confidence: { type: 'number' } })),
   valueMaps: object({ grade: valueMap('grade'), gender: valueMap('gender'), role: valueMap('role') }),
   nameOrder: { type: ['string', 'null'], enum: [...NAME_ORDERS, null] },
-  notes: { type: 'string' },
 });
 
-const cut = (text) => String(text ?? '').slice(0, SENT_CELL_CHARS).toWellFormed();
+const cut = (text) => clip(text, SENT_CELL_CHARS);
 
 /**
  * What the model is asked about one sheet. `user` is everything about the file
@@ -158,7 +156,8 @@ function valuesUnder(name, mapping, rows, headerRow) {
 /**
  * How each grade, gender and role on the sheet is read: { grade: { 'Gr. 4': '4', 'Gr. 9': null } }.
  * null is one nobody could read, for the admin to say. In order: what the
- * admin chose before, our own readers, the model.
+ * admin chose before, our own readers, the model. A grade we read as outside
+ * JK to 8 stays out, whatever the model says; only the admin may say otherwise.
  */
 function valueMapsFor({ mapping, rows, headerRow, suggested = {}, previous = {} }) {
   const maps = {};
@@ -167,7 +166,8 @@ function valueMapsFor({ mapping, rows, headerRow, suggested = {}, previous = {} 
     const values = valuesUnder(name, mapping, rows, headerRow);
     maps[name] = Object.fromEntries(values.map((text) => {
       const chosen = own(previous[name], text);
-      return [text, chosen !== undefined ? chosen : read(text, values) ?? own(suggested[name], text) ?? null];
+      const outside = name === 'grade' && readGrade(text).outside;
+      return [text, chosen !== undefined ? chosen : read(text, values) ?? (outside ? null : own(suggested[name], text)) ?? null];
     }));
   }
   return maps;
@@ -179,11 +179,12 @@ function valueOf(name, raw, valueMaps) {
   return said !== undefined ? said : READERS[name](raw);
 }
 
-/** The one column that holds a student's whole name, or -1. */
-const nameColumn = (kind, mapping) => (kind === 'students' ? Number(Object.keys(mapping).find((i) => mapping[i] === 'name') ?? -1) : -1);
+const WHOLE_NAME = { students: 'name', staff: 'fullName' };
+/** The one column that holds whole names, or -1. */
+const nameColumn = (kind, mapping) => Number(Object.keys(mapping).find((i) => mapping[i] === WHOLE_NAME[kind]) ?? -1);
 /**
- * The order the names of a student list are written in, or null when no column
- * holds whole names: what is known already (the model's word, or the admin's),
+ * The order the names of a list are written in, for values.js readPersonName,
+ * or null when no column holds whole names: what is known already (the model's word, or the admin's),
  * else by the commas.
  */
 function nameOrderOf({ kind, mapping, rows, headerRow }, known) {
@@ -233,7 +234,7 @@ async function mapSheet({ fileName, sheetName, rows, described = describeSheet(r
         kind, kindSource: 'ai', headerRow: read.headerRow, columns: withConfidence(columns, confidence), rowCount, skippedAbove, mapping,
         valueMaps: valueMapsFor({ mapping, rows, headerRow: read.headerRow, suggested }),
         nameOrder: nameOrderOf({ kind, mapping, rows, headerRow: read.headerRow }, nameOrder),
-        ai: { used: true, ...reply, notes: typeof answer.notes === 'string' ? answer.notes.slice(0, 300) : '' },
+        ai: { used: true, ...reply },
       };
     }
     ai = { used: false, ...reply, reason: reply.reason || 'BAD_ANSWER' };

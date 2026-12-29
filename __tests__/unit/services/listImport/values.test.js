@@ -5,7 +5,7 @@ describe('readGrade', () => {
   it.each([
     ['4', '4', null], ['Gr. 4', '4', null], ['Gr4', '4', null], ['Grade Four', '4', null], ['fourth grade', '4', null], ['4th', '4', null], ['4th Grade', '4', null], ['04', '4', null], ['4.0', '4', null],
     ['4A', '4', 'A'], ['4-b', '4', 'B'], ['Grade 4 (A)', '4', 'A'], ['Gr. 4 - Section C', '4', 'C'], ['Grade 4 Boys', '4', 'Boys'], ['5 Girls', '5', 'Girls'], ['Year 2', '2', null], ['G8', '8', null],
-    ['JK', 'JK', null], ['jk', 'JK', null], ['Junior Kindergarten', 'JK', null], ['Jr. Kindergarten', 'JK', null], ['JK-A', 'JK', 'A'], ['KG1', 'JK', null], ['Grade JK', 'JK', null],
+    ['JK', 'JK', null], ['jk', 'JK', null], ['Junior Kindergarten', 'JK', null], ['Jr. Kindergarten', 'JK', null], ['JK-A', 'JK', 'A'], ['JKA', 'JK', 'A'], ['SKB', 'SK', 'B'], ['KG1', 'JK', null], ['Grade JK', 'JK', null],
     ['SK', 'SK', null], ['Senior K', 'SK', null], ['SK B', 'SK', 'B'], ['KG 2', 'SK', null], ['1re année', '1', null], ['2e', '2', null],
   ])('%s is grade %s, section %s', (raw, grade, section) => expect(readGrade(raw)).toEqual({ grade, section, outside: false }));
 
@@ -36,8 +36,13 @@ it('readRole gives a full admin account only for a title that says so', () => {
 });
 
 it('readPersonName', () => {
-  expect(readPersonName('Test, Amina')).toEqual({ firstName: 'Amina', lastName: 'Test', name: 'Amina Test' });
-  expect(readPersonName('  Amina  Layla Test ')).toEqual({ firstName: 'Amina Layla', lastName: 'Test', name: 'Amina Layla Test' });
-  expect(readPersonName('Amina')).toEqual({ firstName: 'Amina', lastName: '', name: 'Amina' });
-  expect(readPersonName(null)).toEqual({ firstName: '', lastName: '', name: '' });
+  expect(readPersonName('Test, Amina')).toEqual({ firstName: 'Amina', lastName: 'Test', name: 'Amina Test', turned: false });
+  // On a list written last name first, only what has no comma is turned round.
+  const read = (raw) => { const { firstName, lastName, turned } = readPersonName(raw, 'last_first'); return [firstName, lastName, turned]; };
+  expect(['Khan Amina', 'Test, Amina', 'Al Haddad Sara Lina', 'van der Test Jan', 'Abu Sara', 'Madonna', 'A, B, C'].map(read)).toEqual([
+    ['Amina', 'Khan', true], ['Amina', 'Test', false], ['Sara Lina', 'Al Haddad', true], ['Jan', 'van der Test', true], ['Sara', 'Abu', true], ['Madonna', '', false], ['A, B,', 'C', false],
+  ]);
+  expect(readPersonName('  Amina  Layla Test ')).toMatchObject({ firstName: 'Amina Layla', lastName: 'Test', name: 'Amina Layla Test' });
+  expect(readPersonName('Amina')).toMatchObject({ firstName: 'Amina', lastName: '', name: 'Amina' });
+  expect(readPersonName(null)).toMatchObject({ firstName: '', lastName: '', name: '' });
 });

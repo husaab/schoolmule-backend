@@ -64,13 +64,13 @@ describe('rows are never skipped without a word', () => {
 
 it('a column at a time gives the same as all at once, and lets others in', async () => {
   const sheet = [Array.from({ length: 60 }, (_, c) => `Name ${String.fromCharCode(97 + (c % 26))}`), ...Array.from({ length: 1000 }, (_, r) => Array.from({ length: 60 }, (_c, c) => `${'lorem ipsum '.repeat(4)}${r}x${c}`))];
-  let last = Date.now();
-  let longest = 0;
-  const watch = setInterval(() => { longest = Math.max(longest, Date.now() - last); last = Date.now(); }, 1);
+  // Counted, not timed: other work gets a turn after every column.
+  let turns = 0;
+  let next = setImmediate(function turn() { turns += 1; next = setImmediate(turn); });
   const gently = await describeGently(sheet, 1);
-  clearInterval(watch);
+  clearImmediate(next);
   expect(gently).toEqual(describeSheet(sheet, 1));
-  expect(longest).toBeLessThan(100);
+  expect(turns).toBeGreaterThanOrEqual(60);
 });
 
 it('20 rows of 100 headings over 20,000 rows are read at once', () => {

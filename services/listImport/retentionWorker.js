@@ -6,6 +6,7 @@
 // switched off still have to go.
 
 const logger = require('../../logger');
+const { bareError } = require('../../utils/bareError');
 const { clearOldRows } = require('./batches');
 
 const CHECK_MS = 60 * 60 * 1000;
@@ -24,7 +25,7 @@ async function tick() {
     lastSweepDate = today;
     if (cleared.drafts || cleared.sheets) logger.info(cleared, 'List import: old lists cleared');
   } catch (err) {
-    logger.warn({ err }, 'List import: old lists could not be cleared');
+    logger.warn({ err: bareError(err) }, 'List import: old lists could not be cleared');
   } finally {
     sweeping = false;
   }

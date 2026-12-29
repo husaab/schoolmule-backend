@@ -8,7 +8,7 @@
 const crypto = require('crypto');
 const db = require('../../config/database');
 const { loadCandidates } = require('../import/studentImportTarget');
-const { selectCurrentTerm } = require('../../queries/termScope');
+const { selectCurrentTerm, inCurrentTerm } = require('../../queries/termScope');
 const { TEACHING_STAFF } = require('../../queries/teachingStaff');
 const { addressHolders } = require('../account/addressTaken');
 const { checkStudentEmails } = require('../classroom/emailProblems');
@@ -20,7 +20,9 @@ const MAX_FILLS = 200;
 
 const selectTeachers = `SELECT user_id AS id, first_name AS first, last_name AS last, email FROM users
   WHERE school::text = $1 AND ${TEACHING_STAFF('users')} AND is_archived = FALSE`;
-const selectTermClasses = 'SELECT class_id, subject, grade::text AS grade, teacher_id FROM classes WHERE school::text = $1 AND term_id = $2 ORDER BY class_id';
+// Older classes carry only their term's name, which every year has: those of this year. $1 school, $2 term_id, $3 its name, $4 school_year_id
+const selectTermClasses = `SELECT c.class_id, c.subject, c.grade::text AS grade, c.teacher_id FROM classes c
+  WHERE c.school::text = $1 AND ${inCurrentTerm('c', '$2', '$3')} AND (c.term_id IS NOT NULL OR c.school_year_id = $4) ORDER BY c.class_id`;
 
 const two = (n) => String(n).padStart(2, '0');
 /** A DATE as pg hands it over (that day, local midnight) -> 'YYYY-MM-DD' */
@@ -35,11 +37,11 @@ const holderFor = (school) => ({ owner, accounts = [] }) => {
   return mine.length ? { otherRole: true } : {};
 };
 
-/** Why the student form would refuse the addresses this plan would fill in: studentId -> its own words. */
+/** The addresses this plan would fill in that the student form would refuse: address -> its own words. */
 async function refusedAddresses(school, plan, client) {
   const items = plan.students.already.filter((r) => r.fill.studentEmail).map((r) => ({ studentId: r.studentId, email: r.fill.studentEmail }));
   const checked = await checkStudentEmails({ school, domains: [], items }, client);
-  return new Map([...checked].flatMap(([i, { problems }]) => { const problem = problems.find((p) => p.blocking); return problem ? [[items[i].studentId, problem.message]] : []; }));
+  return new Map([...checked].flatMap(([i, { problems }]) => { const problem = problems.find((p) => p.blocking); return problem ? [[items[i].email, problem.message]] : []; }));
 }
 
 /** A draft's plan, against its own school and school year, whatever year the caller has selected. */
@@ -49,7 +51,7 @@ async function planBatch(batch, client) {
   const students = (await loadCandidates(client, { school, schoolYearId })).map((s) => ({ ...s, date_of_birth: isoDay(s.date_of_birth) }));
   const { rows: people } = await client.query(selectTeachers, [school]);
   const { rows: [term = null] } = await client.query(selectCurrentTerm, [school, schoolYearId]);
-  const { rows: classes } = term ? await client.query(selectTermClasses, [school, term.term_id]) : { rows: [] };
+  const { rows: classes } = term ? await client.query(selectTermClasses, [school, term.term_id, term.name, schoolYearId]) : { rows: [] };
   const held = emails.length ? await addressHolders(emails, client) : new Map();
   const holders = new Map([...held].map(([email, holder]) => [email, holderFor(school)(holder)]));
 
