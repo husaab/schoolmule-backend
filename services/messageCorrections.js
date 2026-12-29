@@ -34,10 +34,12 @@ async function loadSchoolInfo(school) {
 
 const messageCorrectionHandler = {
   async build(job) {
-    const { rows: [ctx] } = await db.query(q.selectCorrectionContext, [job.payload.messageId, job.recipient_user_id]);
+    const { rows: [ctx] } = await db.query(q.selectCorrectionContext, [job.payload.messageId, job.recipient_user_id, job.recipient_email]);
     if (!ctx) return { skip: 'Message not found' };
     if (ctx.deleted_at) return { skip: 'Message was removed' };
     if (ctx.recipient_archived) return { skip: 'Recipient archived' };
+    // Its button may set the account's password: never to an address it has left.
+    if (ctx.address_changed) return { skip: 'Address changed' };
     if (ctx.muted) return { skip: 'Conversation muted' };
 
     const { rows: attachmentRows } = await db.query(q.selectAttachmentsByMessageIds, [[ctx.message_id]]);

@@ -117,6 +117,37 @@ describe('Integration: parent–teacher meetings', () => {
     await link(RASHA, kareem, 'Rasha Nasser', 'rasha.parent@example.com');
   });
 
+  it("makes no account for a platform owner's address or one another school holds, and still opens for everyone else", async () => {
+    const ownerBefore = process.env.PLATFORM_OWNER_EMAILS;
+    process.env.PLATFORM_OWNER_EMAILS = 'owner@example.com';
+    try {
+      await pool.query(
+        `INSERT INTO users (email, username, password, first_name, last_name, school, role, is_verified, is_verified_school)
+         VALUES ('elsewhere@example.com', 'Else Where', 'hashed', 'Else', 'Where', 'PLAYGROUND', 'PARENT', TRUE, TRUE)`);
+      const a = await student('Sam Example', '5', SALEH, { motherName: 'Some One', motherEmail: 'Owner@example.com' });
+      const b = await student('Pat Example', '5', SALEH, { motherName: 'Else Where', motherEmail: 'Elsewhere@example.com' });
+      await klass('Science', '5', SALEH, [a, b]);
+      const { eventId } = await createEvent();
+      expect((await office('post', `/events/${eventId}/schedule`).send({})).status).toBe(200);
+      const { rows } = await pool.query("SELECT email FROM users WHERE LOWER(email) IN ('owner@example.com', 'elsewhere@example.com')");
+      expect(rows).toEqual([{ email: 'elsewhere@example.com' }]);
+      expect((await outbox('ptm_invite')).map((r) => r.email).sort())
+        .toEqual(['amal.parent@example.com', 'karima.mansour@example.com', 'rasha.parent@example.com']);
+    } finally {
+      if (ownerBefore === undefined) delete process.env.PLATFORM_OWNER_EMAILS;
+      else process.env.PLATFORM_OWNER_EMAILS = ownerBefore;
+    }
+  });
+
+  it("sends no way in to an address that is no longer the account's", async () => {
+    const { eventId } = await createEvent();
+    await office('post', `/events/${eventId}/schedule`).send({});
+    await pool.query("UPDATE users SET email = 'karima.new@example.com' WHERE email = 'karima.mansour@example.com'");
+    await pool.query("UPDATE users SET email = 'amal.new@example.com' WHERE user_id = $1", [AMAL]);
+    await deliverQueuedEmails(pool);
+    expect(sent().map((m) => m.to[0])).toEqual(['rasha.parent@example.com']);
+  });
+
   it('sets up, opens, invites every family at once, and books first come, first served', async () => {
     const { eventId, mon, tue, setup } = await createEvent();
     // The teachers are the report-card classes' and homerooms', never Salaat's.

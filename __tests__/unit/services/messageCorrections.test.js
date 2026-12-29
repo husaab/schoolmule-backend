@@ -50,6 +50,13 @@ describe('messageCorrectionHandler', () => {
     expect(built.message.attachments.map((a) => a.filename)).toEqual(['right.pdf']);
   });
 
+  it("sends nothing to an address that is no longer the account's", async () => {
+    route({ ctx: context({ address_changed: true, recipient_invite_pending: true }) });
+    expect((await messageCorrectionHandler.build(job, [], { now: new Date() })).skip).toMatch(/address/i);
+    expect(db.query.mock.calls.find(([sql]) => sql.includes('AS recipient_invite_pending'))[1]).toEqual([MESSAGE, RECIPIENT, 'dana@example.com']);
+    expect(db.query.mock.calls.some(([sql]) => sql.includes('INSERT INTO password_reset_tokens'))).toBe(false);
+  });
+
   it('sends nothing for a message removed since', async () => {
     route({ ctx: context({ deleted_at: '2026-11-09T14:30:00Z' }) });
     expect((await messageCorrectionHandler.build(job, [], { now: new Date() })).skip).toMatch(/removed/);

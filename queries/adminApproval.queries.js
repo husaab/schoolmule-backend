@@ -54,7 +54,8 @@ const adminApprovalQueries = {
   `,
 
   //  Approve: fix the role the person picked at signup (if the admin changed
-  //  it) and grant school access in the same statement.
+  //  it) and grant school access in the same statement. Never a student
+  //  login: those are made on Student accounts and never turn into staff.
   //  $1 = role, $2 = user_id, $3 = school
   approveUser: `
     UPDATE users
@@ -64,6 +65,7 @@ const adminApprovalQueries = {
         last_modified_at = NOW()
     WHERE user_id = $2 AND school = $3
       AND is_verified = true AND is_verified_school = false AND is_archived = false
+      AND role::text <> 'STUDENT'
     RETURNING ${USER_COLUMNS}
   `,
 
@@ -75,6 +77,7 @@ const adminApprovalQueries = {
         last_modified_at = NOW()
     WHERE user_id = $2 AND school = $3
       AND is_verified = true AND is_verified_school = false AND is_archived = false
+      AND role::text <> 'STUDENT'
     RETURNING ${USER_COLUMNS}
   `,
 

@@ -249,7 +249,7 @@ describe('POST /api/parent-students', () => {
 
   it('creates a parent-student relation', async () => {
     mockQueryResponse([{ student_school: 'ALHAADIACADEMY', parent_school: 'ALHAADIACADEMY' }]); // student and parent are this school's
-    mockQueryResponse([{ role: 'PARENT' }]); // the linked account is not a student login (M1)
+    mockQueryResponse([{ role: 'PARENT', school: 'ALHAADIACADEMY', invite_pending: false }]); // the linked account is not a student login (M1)
     // checkExistingRelation returns no existing
     mockQueryResponse([]);
     // createParentStudent
@@ -284,7 +284,7 @@ describe('POST /api/parent-students', () => {
 
   it('returns 409 when relation already exists', async () => {
     mockQueryResponse([{ student_school: 'ALHAADIACADEMY', parent_school: 'ALHAADIACADEMY' }]); // student and parent are this school's
-    mockQueryResponse([{ role: 'PARENT' }]);
+    mockQueryResponse([{ role: 'PARENT', school: 'ALHAADIACADEMY', invite_pending: false }]);
     // checkExistingRelation returns existing
     mockQueryResponse([buildParentStudentRow()]);
 
@@ -318,7 +318,7 @@ describe('POST /api/parent-students', () => {
 
   it('returns 500 on database error', async () => {
     mockQueryResponse([{ student_school: 'ALHAADIACADEMY', parent_school: 'ALHAADIACADEMY' }]); // student and parent are this school's
-    mockQueryResponse([{ role: 'PARENT' }]);
+    mockQueryResponse([{ role: 'PARENT', school: 'ALHAADIACADEMY', invite_pending: false }]);
     // checkExistingRelation succeeds
     mockQueryResponse([]);
     // createParentStudent fails
@@ -334,11 +334,51 @@ describe('POST /api/parent-students', () => {
   });
 });
 
+// A guardian link decides who may be sent an invite, so it only ever points at
+// a parent of this school, or at staff who have already joined.
+describe('which account a link may point at', () => {
+  const PENDING_STAFF = { role: 'ADMIN', school: 'ALHAADIACADEMY', invite_pending: true };
+  const save = (account, link = {}) => {
+    mockQueryResponse([{ parent_student_link_id: 'link-1', parent_id: null, school: 'ALHAADIACADEMY', ...link }]);
+    mockQueryResponse(account ? [account] : []);
+    return request(app).patch('/api/parent-students/link-1').set(authHeader()).send({ parentId: 'account-1', relation: 'Mother' });
+  };
+  const writes = () => db.query.mock.calls.filter(([sql]) => /INSERT INTO|UPDATE parent_students/i.test(String(sql)));
+
+  it.each([
+    ["another school's parent", { role: 'PARENT', school: 'PLAYGROUND', invite_pending: false }, 404],
+    ["another school's student", { role: 'STUDENT', school: 'PLAYGROUND', invite_pending: false }, 404],
+    ['an account that does not exist', null, 404],
+    ['a staff invite nobody has taken up', PENDING_STAFF, 400],
+  ])('refuses %s, writing nothing', async (_who, account, status) => {
+    const res = await save(account);
+    expect(res.status).toBe(status);
+    expect(res.body.status).toBe('failed');
+    expect(writes()).toEqual([]);
+  });
+
+  it('allows a parent whose own invite is still open', async () => {
+    const pending = save({ role: 'PARENT', school: 'ALHAADIACADEMY', invite_pending: true });
+    mockQueryResponse([]); // no other link
+    mockQueryResponse([]); // the old address is remembered
+    mockQueryResponse([buildParentStudentRow()], 1);
+    expect((await pending).status).toBe(200);
+  });
+
+  it('still edits a row that already points at a staff invite', async () => {
+    const same = save(PENDING_STAFF, { parent_id: 'account-1' });
+    mockQueryResponse([]);
+    mockQueryResponse([]);
+    mockQueryResponse([buildParentStudentRow()], 1);
+    expect((await same).status).toBe(200);
+  });
+});
+
 // Final review M1: a student login is never anyone's parent or guardian.
 describe('a STUDENT account as the parent', () => {
   it('is refused on create and on update (400), and nothing is written', async () => {
     mockQueryResponse([{ student_school: 'ALHAADIACADEMY', parent_school: 'ALHAADIACADEMY' }]); // same school
-    mockQueryResponse([{ role: 'STUDENT' }]);
+    mockQueryResponse([{ role: 'STUDENT', school: 'ALHAADIACADEMY', invite_pending: false }]);
     const created = await request(app).post('/api/parent-students').set(authHeader())
       .send({ studentId: 'student-123', parentId: 'student-login-1', relation: 'Sibling' });
     expect(created.status).toBe(400);
@@ -348,7 +388,7 @@ describe('a STUDENT account as the parent', () => {
 
     db.query.mockClear();
     mockQueryResponse([{ parent_student_link_id: 'link-1', school: 'ALHAADIACADEMY' }]); // school check
-    mockQueryResponse([{ role: 'STUDENT' }]);
+    mockQueryResponse([{ role: 'STUDENT', school: 'ALHAADIACADEMY', invite_pending: false }]);
     const updated = await request(app).patch('/api/parent-students/link-1').set(authHeader())
       .send({ parentId: 'student-login-1', relation: 'Sibling' });
     expect(updated.status).toBe(400);
@@ -400,7 +440,7 @@ describe('PATCH /api/parent-students/:id', () => {
 
   it('updates with parentId when no duplicate relation exists', async () => {
     mockQueryResponse([{ parent_student_link_id: 'link-1', school: 'ALHAADIACADEMY' }]); // school check
-    mockQueryResponse([{ role: 'TEACHER' }]); // a staff member who is also a parent is fine
+    mockQueryResponse([{ role: 'TEACHER', school: 'ALHAADIACADEMY', invite_pending: false }]); // a staff member who is also a parent is fine
     // checkExistingRelationExcludingLink returns no existing
     mockQueryResponse([]);
     const updated = buildParentStudentRow({ relation: 'FATHER' });
@@ -419,7 +459,7 @@ describe('PATCH /api/parent-students/:id', () => {
 
   it('returns 409 when another link already relates the parent to the student', async () => {
     mockQueryResponse([{ parent_student_link_id: 'link-1', school: 'ALHAADIACADEMY' }]); // school check
-    mockQueryResponse([{ role: 'PARENT' }]);
+    mockQueryResponse([{ role: 'PARENT', school: 'ALHAADIACADEMY', invite_pending: false }]);
     // checkExistingRelationExcludingLink returns existing
     mockQueryResponse([buildParentStudentRow()]);
 

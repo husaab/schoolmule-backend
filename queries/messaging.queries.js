@@ -513,7 +513,8 @@ const messagingQueries = {
     WHERE u.password = '!' AND u.is_archived = FALSE AND u.email IS NOT NULL
     ORDER BY name
   `,
-  // The corrected email, as things stand when it is sent. $1 message_id, $2 recipient user_id
+  // The corrected email, as things stand when it is sent. $1 message_id, $2 recipient user_id,
+  // $3 the address it was queued to
   selectCorrectionContext: `
     SELECT m.message_id, m.conversation_id, m.body, m.created_at, m.deleted_at,
            ${PERSON_NAME('su')} AS sender_name,
@@ -521,6 +522,7 @@ const messagingQueries = {
            s.name AS student_name, COALESCE(cl.subject, NULLIF(lt.staff_title, ''), 'Homeroom') AS class_subject,
            u.first_name AS recipient_first_name, u.role AS recipient_role, u.is_archived AS recipient_archived,
            (u.password = '!') AS recipient_invite_pending, COALESCE(cp.muted, FALSE) AS muted,
+           LOWER(TRIM(u.email)) IS DISTINCT FROM LOWER(TRIM($3::text)) AS address_changed,
            ${GUARDIANS_HIDDEN} AS guardians_hidden,
            EXISTS (SELECT 1 FROM parent_students ps JOIN users gu ON gu.user_id = ps.parent_id AND gu.is_archived = FALSE
              WHERE ps.student_id = c.student_id) AS has_guardians
@@ -910,7 +912,7 @@ const messagingQueries = {
   selectLinkForInvite: `
     SELECT ps.parent_student_link_id, ps.parent_id, ps.parent_name, ps.parent_email, ps.relation, ps.invited_at,
            ps.invite_conversation_id, ps.school, s.name AS student_name,
-           u.password = '!' AS invite_pending, u.first_name
+           u.password = '!' AS invite_pending, u.first_name, u.email AS account_email
     FROM parent_students ps
     JOIN students s ON s.student_id = ps.student_id
     LEFT JOIN users u ON u.user_id = ps.parent_id
