@@ -35,7 +35,7 @@ describe('billing notices', () => {
       await t.setSchool(SCHOOL, { trial_ends_at: endsIn(7) });
       await worker.sweep();
       expect(html()).toContain(`ends on ${longDay(endsIn(7))}`);
-      expect(html()).toContain('https://schoolmule.test/admin-panel/billing');
+      expect(html()).toContain('href="https://schoolmule.test/billing"');
       expect(sent()).toEqual([`${ADMIN}: Your free trial ends in 7 days`]);
       await worker.sweep();
       expect(sent()).toEqual([]);

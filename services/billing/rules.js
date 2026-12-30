@@ -16,10 +16,11 @@ const PAST_DUE_GRACE_DAYS = 7;   // after a payment fails
 const BANNER_FROM_DAYS_LEFT = 7; // of a trial
 
 // The billing page on the website: where Stripe's form comes back to when a bank
-// makes it leave, and where every billing email's button goes. Only here: on a
-// phone the app takes over the addresses of its own pages, so this may have to
-// be one it doesn't know.
-const BILLING_PAGE_PATH = '/admin-panel/billing';
+// makes it leave, and where every billing email's button goes. The website has it
+// at /admin-panel/billing too, but on a phone SchoolMule's app opens those
+// addresses itself; it knows nothing of this one. No school can have it as its
+// link name (schools/schoolCode.js).
+const BILLING_PAGE_PATH = '/billing';
 
 const CURRENCY = 'cad';
 const ANNUAL_MONTHS = 10; // a year costs ten months

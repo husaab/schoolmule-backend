@@ -37,6 +37,7 @@ describe('reserved codes', () => {
     expect(isReservedCode('ADMIN')).toBe(true);
     expect(isReservedCode('GETSTARTED')).toBe(true);
     expect(isReservedCode('admin')).toBe(true);
+    expect(isReservedCode('billing')).toBe(true); // the billing page's own address (billing/rules.js)
     expect(RESERVED_CODES.has('SCHOOLMULE')).toBe(true);
   });
 

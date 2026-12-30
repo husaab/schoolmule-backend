@@ -243,7 +243,7 @@ describe('Integration: managing a plan', () => {
       const [{ params }] = t.stripe.called('POST', '/v1/checkout/sessions');
       expect(params).toEqual({
         mode: 'setup', ui_mode: 'embedded_page', customer: sub.customer, allowed_payment_method_types: { 0: 'card' }, metadata: { school: SCHOOL, purpose: 'card' },
-        setup_intent_data: { metadata: { school: SCHOOL } }, redirect_on_completion: 'if_required', return_url: 'https://schoolmule.test/admin-panel/billing?card=1', wallet_options: { link: { display: 'never' } },
+        setup_intent_data: { metadata: { school: SCHOOL } }, redirect_on_completion: 'if_required', return_url: 'https://schoolmule.test/billing?card=1', wallet_options: { link: { display: 'never' } },
       });
       expect(sub.default_payment_method).toBe(old); // until the page says it is done
       const res = await post('/payment-method/confirm');
