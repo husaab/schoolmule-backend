@@ -15,7 +15,8 @@
 
 const { billingOn } = require('../services/billing/rules');
 const { isReadOnly, isExempt, SCHOOL_READ_ONLY } = require('../services/schools/standing');
-const { AREAS, ROUTES, QUIET } = require('../config/readOnlyAllowed');
+const { PAUSED } = require('../services/aiUsage');
+const { AREAS, ROUTES, QUIET, ASKS_AI } = require('../config/readOnlyAllowed');
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const patternOf = (path) => new RegExp(`^${path.replace(/[.]/g, '\\.').replace(/:\w+/g, '[^/]+')}$`);
@@ -37,7 +38,8 @@ const readOnlySchool = async (req, res, next) => {
   if (isOpen(req, path)) return next();
   if (!(await isReadOnly(req.user.school)) || (await isExempt(req.user))) return next();
   if (isQuiet(req, path)) return res.status(200).json({ status: 'success', data: null });
-  const { status, code, message } = SCHOOL_READ_ONLY;
+  // As services/aiUsage.js answers a limit, so every client shows it as one.
+  const { status, code, message } = req.method === 'POST' && ASKS_AI.includes(path) ? { status: 429, ...PAUSED } : SCHOOL_READ_ONLY;
   return res.status(status).json({ success: false, status: 'failed', code, message });
 };
 

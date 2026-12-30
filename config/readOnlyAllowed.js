@@ -71,4 +71,12 @@ const QUIET = Object.freeze([
   ['POST', '/api/school-setup/shared', 'sent when the sign-up link is copied: would tick that step of Get started'],
 ]);
 
-module.exports = { AREAS, ROUTES, QUIET };
+/**
+ * What asks an AI: refused like any other, in words about the AI. "This wasn't
+ * saved" would answer a question nobody asked. All are a POST. Full paths.
+ */
+const ASKS_AI = Object.freeze([
+  '/api/assistant/turns', '/api/assistant/transcribe', '/api/assistant/notice', '/api/ai-usage/start', '/api/certificate-templates/suggest',
+]);
+
+module.exports = { AREAS, ROUTES, QUIET, ASKS_AI };

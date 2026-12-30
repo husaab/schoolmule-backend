@@ -96,6 +96,9 @@ const upsertUsage = `
 const refusal = (code) => ({ ok: false, code, message: MESSAGES[code] });
 const OK = Object.freeze({ ok: true });
 
+/** What a read-only school is told, wherever it asks. */
+const PAUSED = Object.freeze(refusal(SCHOOL_PAUSED));
+
 /** A whole number of tokens between 0 and 5,000,000, whatever was sent. */
 const tokens = (value) => {
   const n = Math.floor(Number(value));
@@ -106,7 +109,7 @@ const tokens = (value) => {
 async function checkSchool(school) {
   if (!school) return OK;
   const { onTrial, billing } = await standingOf(school);
-  if (billing === 'read_only') return refusal(SCHOOL_PAUSED);
+  if (billing === 'read_only') return PAUSED;
   const { schoolMonthlyTokens } = limits();
   if (!onTrial && !(schoolMonthlyTokens > 0)) return OK;
   try {
@@ -160,4 +163,4 @@ async function start({ school, userId, feature }) {
   return OK;
 }
 
-module.exports = { FEATURES, isFeature, limits, check, checkSchool, record, start, USER_DAILY, SCHOOL_MONTHLY, UNREADABLE, SCHOOL_PAUSED };
+module.exports = { FEATURES, isFeature, limits, check, checkSchool, record, start, USER_DAILY, SCHOOL_MONTHLY, UNREADABLE, SCHOOL_PAUSED, PAUSED };

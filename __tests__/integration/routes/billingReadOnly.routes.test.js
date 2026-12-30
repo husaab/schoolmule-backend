@@ -98,7 +98,7 @@ describe('Integration: a read-only school', () => {
       ['/api/ai-usage/start', { feature: 'generate_comment' }], ['/api/assistant/turns', { message: 'Hello' }], ['/api/assistant/transcribe', {}], ['/api/assistant/notice', {}],
     ]) {
       const res = await t.as('teacher', 'post', path).send(body);
-      expect([path, res.status, res.body]).toEqual([path, 402, REFUSED]);
+      expect([path, res.status, res.body]).toEqual([path, 429, { success: false, status: 'failed', code: 'AI_LIMIT_SCHOOL_PAUSED', message: "AI features aren't available at your school right now." }]);
     }
     // The weekly summary is made on a GET, which the check above never sees.
     const aiUsage = require('../../../services/aiUsage');

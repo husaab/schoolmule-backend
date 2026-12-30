@@ -7,7 +7,7 @@ const standing = require('../../../services/schools/standing');
 const fs = require('fs');
 const path = require('path');
 const readOnlySchool = require('../../../middleware/readOnlySchool');
-const { AREAS, ROUTES, QUIET } = require('../../../config/readOnlyAllowed');
+const { AREAS, ROUTES, QUIET, ASKS_AI } = require('../../../config/readOnlyAllowed');
 const { inventory } = require('../../helpers/routeInventory');
 
 const { isOpen } = readOnlySchool;
@@ -154,6 +154,22 @@ describe('readOnlySchool', () => {
     for (const [, route] of [...ROUTES, ...QUIET]) expect(route.startsWith('/api/auth')).toBe(false);
   });
 
+  // Spends money on answers, and there is none coming in. Nobody was saving anything.
+  it('a question to an AI is refused in words about the AI, with the code the clients know', async () => {
+    const real = new Set(inventory({
+      serverSrc: fs.readFileSync(path.join(__dirname, '../../../server.js'), 'utf8'),
+      readRouter: (file) => fs.readFileSync(path.join(__dirname, `../../../routes/${file}.js`), 'utf8'),
+    }).routes.map((r) => `${r.method} ${r.path}`));
+    expect(ASKS_AI).toEqual(expect.arrayContaining(['/api/assistant/turns', '/api/assistant/transcribe', '/api/assistant/notice', '/api/ai-usage/start']));
+    for (const route of ASKS_AI) {
+      expect(real.has(`POST ${route}`)).toBe(true);
+      expect(await run('POST', route)).toEqual({
+        status: 429, body: { success: false, status: 'failed', code: 'AI_LIMIT_SCHOOL_PAUSED', message: "AI features aren't available at your school right now." },
+      });
+      expect(await run('PUT', route)).toEqual(refused);
+    }
+  });
+
   describe('what the apps send on their own', () => {
     it('is answered as done, without reaching its handler, at a read-only school alone', async () => {
       expect(QUIET.length).toBeGreaterThan(0);
@@ -175,8 +191,6 @@ describe('readOnlySchool', () => {
       ['PUT', `/api/users/${ME}x`], ['PUT', `/api/users/${OTHER}/${ME}`], ['POST', '/api/users'],
       ['POST', '/api/billingx'], ['POST', '/api/students/api/billing'], ['POST', '/api/students?next=/api/billing'], ['POST', '/api/students#/api/billing'],
       ['POST', '/api/authx/logout'], ['POST', '/api/profiles'],
-      // Spends money on answers, and there is none coming in.
-      ['POST', '/api/ai-usage/start'], ['POST', '/api/assistant/turns'], ['POST', '/api/assistant/transcribe'], ['POST', '/api/assistant/notice'],
       // Printing a sheet of sign-in cards makes new ones: the cards in use would stop working.
       ['POST', '/api/admin/student-accounts/cards.pdf'], ['POST', `/api/classroom/classes/${OTHER}/qr-cards.pdf`],
       ['POST', '/api/staff-check-in/tap'], ['POST', '/api/staff-check-in/seen/x'],
@@ -187,7 +201,7 @@ describe('readOnlySchool', () => {
       ['POST', '/api/media-library/open'], ['POST', '/api/media-library/sharing/add'],
       ['POST', '/api/admin/student-accounts/cardsXpdf'], ['POST', '/api/admin/student-accounts/qr/void'],
       // What Muley prepared is saved, and files are kept, by routes of their own.
-      ['POST', `/api/assistant/actions/${OTHER}/apply`], ['POST', '/api/assistant/attachments'], ['POST', '/api/certificate-templates/suggest'],
+      ['POST', `/api/assistant/actions/${OTHER}/apply`], ['POST', '/api/assistant/attachments'],
       // Queues work, or sends an email.
       ['POST', '/api/report-generation/runs'], ['POST', '/api/report-cards/generate'], ['POST', '/api/report-cards/generate/bulk'],
       ['POST', '/api/jk/report-card/generate'], ['POST', '/api/sk/progress-report/generate/bulk'], ['POST', '/api/progress-reports/generate'],

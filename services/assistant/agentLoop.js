@@ -24,6 +24,7 @@ const { assemble, todayIn } = require('./prompt/assemble');
 const { ProviderError, ToolError } = require('./errors');
 const { scrubText } = require('./tools/shape/scrub');
 const actions = require('./actions/service');
+const { forApp } = require('./forApp');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -91,7 +92,7 @@ async function runTurn({ who, access, token, schoolYear, conversation, turnId, t
       // The school's own subject names, so "gym" can be matched to "Physical Education".
       view === 'PARENT' ? [] : store.subjectsOf(who.school, schoolYear ? schoolYear.schoolYearId : null).catch(() => []),
     ]);
-    const messages = recent(history, caps.historyMessages);
+    const messages = recent(fromApp ? forApp(history) : history, caps.historyMessages);
     // The panel's "On this page: …": only a class this person can open.
     emit({ t: 'context', label: page ? page.label : null });
 
