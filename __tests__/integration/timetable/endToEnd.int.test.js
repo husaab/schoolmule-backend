@@ -216,6 +216,7 @@ afterEach(() => {
         expect(o.scheduleId).toEqual(expect.any(String));
         expect(o.sessions).toHaveLength(lessonsAWeek);
         expect(validateCandidate(input, { sessions: o.sessions })).toEqual([]);
+        // 'mr-patel' is Mr. Patel from the K-8 fixture (readFixtures.js): "doesn't work Wednesdays".
         expect(o.sessions.some((s) => s.teacherId === 'mr-patel' && s.day === 3)).toBe(false);
       }
       return res.body.run;
@@ -235,6 +236,7 @@ afterEach(() => {
       const lessons = option.sessions.filter((s) => !isCombined(s));
 
       // Gym onto a Wednesday lesson of the same class: Mr. Patel doesn't teach on Wednesdays.
+      // 'Gym' and 'mr-patel' are the K-8 fixture's Gym lessons and teacher (readFixtures.js).
       const onWednesday = (gym) => lessons.find((s) => s.classGroupId === gym.classGroupId && s.day === 3 && s.teacherId !== gym.teacherId && lengthOf(s) === lengthOf(gym));
       const gyms = lessons.filter((s) => s.courseName === 'Gym' && s.teacherId === 'mr-patel' && onWednesday(s));
       expect(gyms.length).toBeGreaterThan(0);
@@ -247,6 +249,7 @@ afterEach(() => {
       expect(refused.body.sessions.find((s) => key(s) === key(gym))).toMatchObject({ day: gym.day, startMin: gym.startMin });
 
       // Two lessons of one class with its own teacher, on one day: nothing else moves, so everything still fits.
+      // Math is left out: the K-8 fixture (readFixtures.js) has "Math isn't right after lunch".
       const pairs = [];
       for (const a of lessons) {
         for (const b of lessons) {

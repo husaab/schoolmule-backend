@@ -110,7 +110,8 @@ function describe(result) {
 
 /** What the file is: an upload for the reader (a PDF or photo), or pasted text. */
 function asInput(buffer, file, sniffKind) {
-  if (sniffKind(buffer)) return { files: [{ buffer, originalname: path.basename(file) }], text: '', kind: sniffKind(buffer) };
+  const kind = sniffKind(buffer);
+  if (kind) return { files: [{ buffer, originalname: path.basename(file) }], text: '', kind };
   return { files: [], text: buffer.toString('utf8'), kind: 'text' };
 }
 
