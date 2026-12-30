@@ -212,22 +212,16 @@ describe("Integration: Stripe's billing webhook", () => {
       expect((await t.school(SCHOOL)).subscription_status).toBe('active');
     });
 
+    /** Stripe answers every question with this. */
+    const always = (status, error) => globalThis.fetch.mockImplementation(async () => ({ ok: false, status, text: async () => JSON.stringify({ error }) }));
+
     it.each([
-      ['an id that is no id', () => eventOf('customer.subscription.updated', { id: 'sub_1/../customers' })],
-      ['a request Stripe finds wrong', () => { t.stripe.intercept(() => { throw new Error('unused'); }); return null; }],
-    ])('one that fails the same way every time is put aside, and the owner told once: %s', async (name, make) => {
+      ['an id that is no id', { id: 'sub_1/../customers' }, null],
+      ['a request Stripe finds wrong', null, [400, { type: 'invalid_request_error', code: 'parameter_invalid', message: 'x' }]],
+    ])('one that fails the same way every time is put aside, and the owner told once: %s', async (_name, object, refusal) => {
       const sub = await paying();
-      let event = make();
-      if (!event) {
-        event = about('customer.subscription.updated', sub);
-        t.stripe.intercept((_method, path) => {
-          if (path.startsWith('/v1/subscriptions/')) t.stripe.subscriptions.delete(sub.id);
-        });
-        // A 400 that isn't "no such thing".
-        const real = t.stripe.fetch;
-        globalThis.fetch.mockImplementation(async (url, init) => (String(url).includes('/v1/subscriptions/')
-          ? { ok: false, status: 400, text: async () => JSON.stringify({ error: { type: 'invalid_request_error', code: 'parameter_invalid', message: 'x' } }) } : real(url, init)));
-      }
+      if (refusal) always(...refusal);
+      const event = eventOf('customer.subscription.updated', object ?? sub);
       for (let i = 0; i < 2; i += 1) expect(answer(await t.deliver(event))).toEqual(OK);
       expect(await t.billingEvents()).toEqual([expect.objectContaining({ handled: true, school: null, error: expect.any(String) })]);
       expect(await t.school(SCHOOL)).toMatchObject(EMPTY);
@@ -236,10 +230,24 @@ describe("Integration: Stripe's billing webhook", () => {
 
     it.each([401, 403, 409, 424, 429, 500, 503])('one Stripe answers with %s is asked for again', async (status) => {
       const sub = await paying();
-      globalThis.fetch.mockImplementation(async () => ({ ok: false, status, text: async () => JSON.stringify({ error: { type: 'api_error', message: 'x' } }) }));
+      always(status, { type: 'api_error', message: 'x' });
       expect((await t.deliver(about('customer.subscription.updated', sub))).status).toBe(500);
       expect(await t.billingEvents()).toEqual([expect.objectContaining({ handled: false })]);
       expect(mailTo(OWNER)).toEqual([]);
+    });
+
+    it.each([
+      ['a dropped connection, which fetch calls a TypeError', () => new TypeError('fetch failed')],
+      ['no answer in time', () => new DOMException('The operation was aborted due to timeout', 'TimeoutError')],
+    ])('nor is one lost to %s', async (_name, makeError) => {
+      const sub = await paying();
+      globalThis.fetch.mockImplementation(async () => { throw makeError(); });
+      const event = about('customer.subscription.updated', sub);
+      expect((await t.deliver(event)).status).toBe(500);
+      expect(await t.billingEvents()).toEqual([expect.objectContaining({ handled: false })]);
+      globalThis.fetch.mockImplementation(t.stripe.fetch);
+      expect(answer(await t.deliver(event))).toEqual(OK);
+      expect((await t.school(SCHOOL)).subscription_status).toBe('active');
     });
 
     it('never puts what an event says in the log or the table', async () => {
