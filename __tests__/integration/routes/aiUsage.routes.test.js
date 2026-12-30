@@ -6,6 +6,7 @@ const { getApp, authenticatedRequest } = require('../setup/integrationApp');
 const { getTestPool } = require('../setup/setupTestDB');
 const aiUsage = require('../../../services/aiUsage');
 const audit = require('../../../services/audit/auditLog');
+const db = require('../../../config/database');
 
 const ADMIN_ID = '550e8400-e29b-41d4-a716-446655440000'; // authenticatedRequest's default account
 const PARENT_ID = '550e8400-e29b-41d4-a716-446655440041';
@@ -81,6 +82,60 @@ describe('AI usage: counting and limits', () => {
     expect(res.status).toBe(429);
     expect(res.body.code).toBe('AI_LIMIT_SCHOOL_MONTHLY');
     expect((await aiUsage.checkSchool('PLAYGROUND')).ok).toBe(true);
+  });
+
+  describe('a self-made school on a trial', () => {
+    const TRIAL = 'PLAYGROUND';
+    const trialAdmin = { userId: '550e8400-e29b-41d4-a716-446655440042', email: 'admin@maple.example.test', school: TRIAL };
+    const cap = process.env.AI_TRIAL_SCHOOL_MONTHLY_TOKENS;
+    const used = (school, tokens) => pool.query(
+      `INSERT INTO ai_usage_daily (user_id, day, feature, school, requests, input_tokens, output_tokens)
+       VALUES ($1, (NOW() AT TIME ZONE 'America/Toronto')::date, 'analytics_report', $2, 1, $3, 0)`, [PARENT_ID, school, tokens]);
+    const refusal = (res) => ({ status: res.status, code: res.body.code });
+
+    beforeEach(() => pool.query(
+      `INSERT INTO schools (school_code, name, origin, trial_ends_at) VALUES ($1, 'Maple Grove Academy', 'self_serve', NOW() + interval '20 days')`, [TRIAL]));
+    afterEach(() => {
+      jest.restoreAllMocks();
+      if (cap === undefined) delete process.env.AI_TRIAL_SCHOOL_MONTHLY_TOKENS; else process.env.AI_TRIAL_SCHOOL_MONTHLY_TOKENS = cap;
+    });
+
+    it('has its own, lower month; a founder school that used as much goes on', async () => {
+      process.env.AI_TRIAL_SCHOOL_MONTHLY_TOKENS = '1000';
+      expect((await start('generate_comment', trialAdmin)).status).toBe(200);
+      await used(TRIAL, 1000);
+      expect(refusal(await start('generate_comment', trialAdmin))).toEqual({ status: 429, code: 'AI_LIMIT_SCHOOL_MONTHLY' });
+      expect((await aiUsage.checkSchool(TRIAL)).ok).toBe(false);
+
+      await pool.query("DELETE FROM ai_usage_daily WHERE feature = 'analytics_report'");
+      await used('ALHAADIACADEMY', 30_000_000);
+      expect((await start()).status).toBe(200);
+      await pool.query('UPDATE ai_usage_daily SET input_tokens = 40000000 WHERE input_tokens > 0');
+      expect(refusal(await start())).toEqual({ status: 429, code: 'AI_LIMIT_SCHOOL_MONTHLY' }); // the old limit, where it was
+    });
+
+    it('is allowed two million tokens a month unless told otherwise, and keeps its limit when the other one is switched off', async () => {
+      process.env.AI_SCHOOL_MONTHLY_TOKENS = '0';
+      await used(TRIAL, 1_999_999);
+      expect((await start('generate_comment', trialAdmin)).status).toBe(200);
+      await pool.query("UPDATE ai_usage_daily SET input_tokens = 2000000 WHERE feature = 'analytics_report'");
+      expect((await start('generate_comment', trialAdmin)).status).toBe(429);
+    });
+
+    it('is refused when what it used cannot be read; a founder school is not', async () => {
+      const query = db.query.bind(db);
+      const failing = (what) => jest.spyOn(db, 'query').mockImplementation((sql, ...rest) => (
+        String(sql).includes(what) ? Promise.reject(new Error('relation "ai_usage_daily" does not exist')) : query(sql, ...rest)));
+      // The month's tokens, then the person's requests today.
+      for (const what of ['input_tokens + output_tokens', 'COALESCE(SUM(requests), 0)']) {
+        const spy = failing(what);
+        const res = await start('generate_comment', trialAdmin);
+        expect(refusal(res)).toEqual({ status: 429, code: 'AI_LIMIT_UNREADABLE' });
+        expect(res.body.message).toBe("AI features aren't available right now. Try again in a few minutes.");
+        expect((await start()).status).toBe(200);
+        spy.mockRestore();
+      }
+    });
   });
 
   it('switches a limit off at zero', async () => {

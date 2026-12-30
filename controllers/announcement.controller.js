@@ -24,8 +24,9 @@ const q = require('../queries/announcement.queries');
 const { selectCurrentTerm } = require('../queries/termScope');
 const schoolQueries = require('../queries/school.queries');
 const { getAnnouncementEmailHTML } = require('../templates/emailTemplate');
-const { getResend, sendOrThrow } = require('../utils/emailUtils');
+const { getResend, sendOrThrow, ONE_ADDRESS_RE } = require('../utils/emailUtils');
 const { schoolSender, senderAddress } = require('../services/email/senderIdentity');
+const { refuseDirect } = require('../services/email/sendingGate');
 const { getSchoolName } = require('../utils/schoolUtils');
 const { BUCKET, SIGNED_URL_TTL, signedUrlMap, removeObjects } = require('../utils/attachmentUpload');
 const { scopeLabel } = require('../utils/announcementScope');
@@ -40,7 +41,6 @@ const SCOPES = ['class', 'grade', 'school', 'custom'];
 const MAX_CUSTOM = 500;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_PREVIEW_RECIPIENTS = 5;
 
 const failed = (res, status, message) => res.status(status).json({ status: 'failed', message });
@@ -387,13 +387,15 @@ const previewEmail = async (req, res) => {
     to.push(String(req.user.email).trim().toLowerCase());
   }
   if (to.length > MAX_PREVIEW_RECIPIENTS) return failed(res, 400, `Send the preview to at most ${MAX_PREVIEW_RECIPIENTS} addresses`);
-  const malformed = to.find((e) => !EMAIL_RE.test(e));
+  const malformed = to.find((e) => !ONE_ADDRESS_RE.test(e));
   if (malformed) return failed(res, 400, `${malformed} is not a valid email address`);
   const attachmentCount = Math.max(0, Math.min(20, Number.parseInt(req.body.attachmentCount, 10) || 0));
 
   try {
     const check = await checkScope(actorOf(req), scope, classId, grade, yearOf(req), studentIds);
     if (check.error) return failed(res, check.error[0], check.error[1]);
+    const refused = await refuseDirect(req.user.school, { emails: to.length, typed: to });
+    if (refused) return res.status(refused.status).json(refused.body);
     const label = scopeLabel({ scope, grade, class_subject: check.classSubject, class_grade: check.classGrade });
     const { rows: schoolRows } = await db.query(schoolQueries.selectSchoolByCode, [req.user.school]);
     const authorName = req.user.username || 'SchoolMule';

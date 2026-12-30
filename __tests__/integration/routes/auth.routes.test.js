@@ -196,6 +196,31 @@ describe('Integration: Auth Routes', () => {
       expect(res.body.message).toMatch(/signs in with Google/);
     });
 
+    describe('someone who has not chosen a password', () => {
+      const INVITED = "You haven't set a password yet. Use the link in your invite email, or tap Forgot password to get a new one.";
+      const tryPassword = async (fields) => {
+        const row = { password: '!', password_set_at: null, last_login_at: null, google_sub: null, role: 'ADMIN', ...fields };
+        const keys = Object.keys(row);
+        await pool.query(`UPDATE users SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')} WHERE user_id = $1`, [TEST_USER_ID, ...Object.values(row)]);
+        const { status, body } = await request(app).post('/api/auth/login').send({ email: 'admin@test.com', password: 'a-guess' });
+        expect([status, body.code]).toEqual([401, 'PASSWORD_NOT_SET']);
+        return body.message;
+      };
+
+      it("points a school's founder to Google or a link of their own, never to an invite they didn't get", async () => {
+        expect(await tryPassword({ google_sub: 'g-founder', last_login_at: new Date() }))
+          .toBe('This account signs in with Google. Tap Continue with Google, or use Forgot password to set a password.');
+        expect(await tryPassword({ last_login_at: new Date() }))
+          .toBe("You haven't chosen a password yet. Tap Forgot password and we'll email you a link to choose one.");
+      });
+
+      it('still points an invited person to their invite, a parent who used an email link included', async () => {
+        expect(await tryPassword({})).toBe(INVITED);
+        expect(await tryPassword({ role: 'TEACHER' })).toBe(INVITED);
+        expect(await tryPassword({ role: 'PARENT', last_login_at: new Date() })).toBe(INVITED);
+      });
+    });
+
     it('refuses archived accounts even with the right password', async () => {
       await pool.query(`UPDATE users SET is_archived = true WHERE user_id = $1`, [TEST_USER_ID]);
 

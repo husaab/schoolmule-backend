@@ -220,6 +220,27 @@ describe('the site guide', () => {
     expect(guide.find('pay periods', { canOpen: () => true })).toEqual(guide.find('pay periods'));
   });
 
+  it("points at a new school's checklist and at the school's sign-up page, and only them", () => {
+    for (const query of ['where is get started', 'setup checklist', 'hide the setup checklist']) {
+      const hits = guide.find(query);
+      expect({ query, top: hits[0]?.entry.path, clear: guide.isClear(hits) }).toEqual({ query, top: '/get-started', clear: true });
+    }
+    for (const query of ['sign-up page', 'our sign-up link', 'signup link', 'print the sign-up poster', 'qr code for the sign-up page']) {
+      const hits = guide.find(query);
+      expect({ query, top: hits[0]?.entry.path, clear: guide.isClear(hits) }).toEqual({ query, top: '/admin-panel/sign-up-page', clear: true });
+    }
+    // Pages these words already led to.
+    expect(top('sign-up form')).toBe('forms');
+    for (const query of ['pending sign-ups', 'pending signups', 'approve signups']) expect({ query, top: top(query) }).toEqual({ query, top: 'approvals' });
+    for (const query of ['qr cards', 'print qr cards', 'student qr codes']) expect({ query, top: top(query) }).toEqual({ query, top: 'student-accounts' });
+    expect(top('start the new year')).toBe('new-school-year');
+    // As the pages themselves: Get started is a full admin's, the sign-up page anyone's who manages users.
+    const [checklist, signup] = ['get-started', 'sign-up-page'].map((id) => ENTRIES.find((e) => e.id === id));
+    const office = { isStaffView: true, isFullAdmin: false, permissions: new Set(['users']) };
+    expect([admin, office, teacher].map((who) => guide.canOpen(checklist, who))).toEqual([true, false, false]);
+    expect([admin, office, teacher].map((who) => guide.canOpen(signup, who))).toEqual([true, true, false]);
+  });
+
   it('finds nothing for something that is not in the app', () => {
     expect(guide.find('xyzzy plugh')).toEqual([]);
     expect(guide.find('')).toEqual([]);

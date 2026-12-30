@@ -105,6 +105,24 @@ describe('payments routes (integration)', () => {
       expect(stored[0]).toMatchObject({ school: SCHOOL, livemode: false, stripe_account_id: 'acct_1TestSchool', connected_by: ADMIN_ID });
     });
 
+    it('a self-made school on a trial has to ask SchoolMule first: nothing is opened at Stripe', async () => {
+      const standing = require('../../../services/schools/standing');
+      await getTestPool().query("UPDATE schools SET origin = 'self_serve', trial_ends_at = NOW() + interval '20 days' WHERE school_code = $1", [SCHOOL]);
+      standing.refresh();
+      const res = await authenticatedRequest('post', '/api/payments/account/onboarding-link');
+      expect({ status: res.status, body: res.body }).toEqual({
+        status: 409, body: { status: 'failed', code: 'PAYMENTS_BY_REQUEST', message: 'Card payments are switched on by SchoolMule. Contact us to set them up.' },
+      });
+      expect(mockClient.createAccount).not.toHaveBeenCalled();
+      expect(mockClient.createAccountLink).not.toHaveBeenCalled();
+      expect(await rows()).toHaveLength(0);
+      // Looking is fine, and so is connecting once the trial is over with.
+      expect((await authenticatedRequest('get', '/api/payments/account')).status).toBe(200);
+      await getTestPool().query('UPDATE schools SET trial_ends_at = NULL WHERE school_code = $1', [SCHOOL]);
+      standing.refresh();
+      expect((await authenticatedRequest('post', '/api/payments/account/onboarding-link')).status).toBe(201);
+    });
+
     it('reuses the account on a second click and only mints a new link', async () => {
       await authenticatedRequest('post', '/api/payments/account/onboarding-link');
       const res = await authenticatedRequest('post', '/api/payments/account/onboarding-link');

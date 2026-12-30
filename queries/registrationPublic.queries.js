@@ -1,8 +1,10 @@
 const registrationPublicQueries = {
+  // The school a public page belongs to: its forms, their files and its shop.
+  // A suspended school has none.
   selectSchoolBySlug: `
     SELECT school_id, school_code, name, slug
     FROM schools
-    WHERE slug = $1
+    WHERE slug = $1 AND status = 'active'
   `,
 
   selectPublishedForm: `

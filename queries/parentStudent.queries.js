@@ -189,9 +189,10 @@ const parentStudentQueries = {
 
   // The account a link would point at: its role (a student login is never a
   // parent or guardian, final review M1), its school, and whether its invite
-  // is still open. $1 user_id
+  // is still open. The founder of a school that made itself has '!' too, but
+  // signed in without an invite. $1 user_id
   selectLinkTarget: `
-    SELECT role::text AS role, school::text AS school, (password = '!') AS invite_pending
+    SELECT role::text AS role, school::text AS school, (password = '!' AND last_login_at IS NULL) AS invite_pending
     FROM users WHERE user_id = $1
   `,
 

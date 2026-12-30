@@ -1,5 +1,6 @@
 const { buildScoreLookup, formatCoverage } = require('../services/gradeEngine');
 const { getLetterGrade, renderLeafCell, renderParentCell, modifiedLine } = require('./studentSummaryCells');
+const { escapeHtml } = require('./emailLayout');
 
 /**
  * Format assessment date to "February 7, 2026" format
@@ -52,7 +53,7 @@ function getStudentSummaryHTML({
     assessmentRows += `
       <tr class="standalone-assessment">
         <td class="date-cell">${formatAssessmentDate(assessment.date, assessment.created_at)}</td>
-        <td class="name-cell">${assessment.name}${modifiedLine(studentScore)}</td>
+        <td class="name-cell">${escapeHtml(assessment.name)}${modifiedLine(studentScore)}</td>
         <td class="weight-cell">${parseFloat(assessment.weight_points) || 0}%</td>
         <td class="score-cell">
           <div class="score-display">
@@ -77,7 +78,7 @@ function getStudentSummaryHTML({
       <tr class="parent-assessment">
         <td class="date-cell">-</td>
         <td class="name-cell">
-          <div class="parent-name">${parent.name}</div>
+          <div class="parent-name">${escapeHtml(parent.name)}</div>
           <div class="child-count">${childAssessments.length} assessment${childAssessments.length !== 1 ? 's' : ''}</div>
         </td>
         <td class="weight-cell">${parseFloat(parent.weight_points) || 0}%</td>
@@ -99,7 +100,7 @@ function getStudentSummaryHTML({
         <tr class="child-assessment">
           <td class="date-cell">${formatAssessmentDate(child.date, child.created_at)}</td>
           <td class="name-cell">
-            <div class="child-name">${child.name}</div>
+            <div class="child-name">${escapeHtml(child.name)}</div>
             ${modifiedLine(childScore)}
           </td>
           <td class="weight-cell">${parseFloat(child.weight_points) || 0}%</td>
@@ -120,7 +121,7 @@ function getStudentSummaryHTML({
   const weightBreakdown = allTopLevel.reduce((acc, assessment) => {
     const weight = parseFloat(assessment.weight_points) || 0;
     if (weight > 0) {
-      acc.push(`<span class="weight-item">${assessment.name}: <strong>${weight}%</strong></span>`);
+      acc.push(`<span class="weight-item">${escapeHtml(assessment.name)}: <strong>${weight}%</strong></span>`);
     }
     return acc;
   }, []).join('');
@@ -130,7 +131,7 @@ function getStudentSummaryHTML({
     <html>
     <head>
       <meta charset="UTF-8" />
-      <title>Student Summary Report - ${studentName}</title>
+      <title>Student Summary Report - ${escapeHtml(studentName)}</title>
       <style>
         :root {
           --primary: #3b82f6;
@@ -493,10 +494,10 @@ function getStudentSummaryHTML({
       <div class="container">
         <!-- Header -->
         <div class="header">
-          <div class="school-name">${schoolName}</div>
+          <div class="school-name">${escapeHtml(schoolName)}</div>
           <div class="school-details">
-            ${address}<br>
-            ${phone} | ${email}
+            ${escapeHtml(address)}<br>
+            ${escapeHtml(phone)} | ${escapeHtml(email)}
           </div>
           <div class="report-title">Student Summary Report</div>
         </div>
@@ -508,23 +509,23 @@ function getStudentSummaryHTML({
             <div class="info-grid">
               <div class="info-item">
                 <span class="info-label">Student Name</span>
-                <span class="info-value">${studentName}</span>
+                <span class="info-value">${escapeHtml(studentName)}</span>
               </div>
               <div class="info-item">
                 <span class="info-label">Grade Level</span>
-                <span class="info-value">Grade ${grade}</span>
+                <span class="info-value">Grade ${escapeHtml(grade)}</span>
               </div>
               <div class="info-item">
                 <span class="info-label">Subject</span>
-                <span class="info-value">${subject}</span>
+                <span class="info-value">${escapeHtml(subject)}</span>
               </div>
               <div class="info-item">
                 <span class="info-label">Teacher</span>
-                <span class="info-value">${teacherName}</span>
+                <span class="info-value">${escapeHtml(teacherName)}</span>
               </div>
               <div class="info-item">
                 <span class="info-label">Term</span>
-                <span class="info-value">${termName}</span>
+                <span class="info-value">${escapeHtml(termName)}</span>
               </div>
               <div class="info-item">
                 <span class="info-label">Report Date</span>

@@ -17,8 +17,8 @@
 //   - The sibling percent (slice 8, sibling_percent): 1 to 90, or null for
 //     none (services/shop/discounts.js says how it applies).
 
-const QRCode = require('qrcode');
 const db = require('../../config/database');
+const { siteQr } = require('../../utils/siteQr');
 const imageStore = require('./imageStore');
 const q = require('../../queries/shop.queries');
 const orderQueries = require('../../queries/shopOrders.queries');
@@ -242,9 +242,6 @@ async function update({ school, body, user }) {
   return load(school);
 }
 
-/** The site families open (FRONTEND_URL), with no slash at the end; schoolmule.ca when it isn't set. */
-const siteUrl = () => (process.env.FRONTEND_URL || 'https://schoolmule.ca').replace(/\/+$/, '');
-
 const NO_LINK = "Your school doesn't have a link name yet, so the shop has no link to share.";
 
 /** GET /api/shop/settings/qr: the shop's full link and a QR code for it (SVG). 404 without a link name. */
@@ -252,12 +249,10 @@ async function qr(school) {
   const { rows: [schoolRow] } = await db.query(q.selectSchoolName, [school]);
   const path = shopPathOf(schoolRow?.slug);
   if (!path) throw new ShopError(404, NO_LINK, 'NO_LINK');
-  const url = `${siteUrl()}${path}`;
-  const svg = await QRCode.toString(url, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' });
-  return { svg, url };
+  return siteQr(path);
 }
 
 module.exports = {
-  load, update, payContext, normalize, link, qr, shopPathOf, displayNameOf, siteUrl, lowMarkOf, bannerOf,
+  load, update, payContext, normalize, link, qr, shopPathOf, displayNameOf, lowMarkOf, bannerOf,
   DEFAULTS, CANT_OPEN, NO_WAY_TO_PAY, NO_LINK, LOW_STOCK_AT, SIBLING_PERCENT,
 };

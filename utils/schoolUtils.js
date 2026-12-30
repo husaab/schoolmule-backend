@@ -1,7 +1,10 @@
 // Backend school utilities for normalizing school names
 
+const nameCache = require('../services/schools/nameCache');
+
 // Only the fallback when the schools table can't be read: names come from
-// schools.name (Observe → Schools names a new school; no entry needed here).
+// schools.name, through services/schools/nameCache.js. A new school needs no
+// entry here.
 const schoolDisplayNames = {
   PLAYGROUND: 'Playground School',
   ALHAADIACADEMY: 'Al Haadi Academy',
@@ -13,10 +16,13 @@ const schoolDisplayNames = {
 };
 
 /**
- * Convert a School enum value into its user-friendly display name.
- * Falls back to capitalizing and spacing the raw enum if no mapping exists.
+ * Convert a School enum value into its user-friendly display name: the
+ * school's own name, else the built-in one, else the raw enum capitalized and
+ * spaced.
  */
 function getSchoolName(raw) {
+  const name = nameCache.lookup(raw);
+  if (name) return name;
   if (schoolDisplayNames[raw]) {
     return schoolDisplayNames[raw];
   }

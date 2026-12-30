@@ -133,6 +133,11 @@ describe('Integration: a set-password link only goes to the account it opens', (
     expect((await linkRow(contact)).parent_id).toBe(TEACHER_ID);
   });
 
+  it("still links the founder of a school that made itself, who is in before they choose a password", async () => {
+    await pool.query("UPDATE users SET last_login_at = NOW() WHERE user_id = $1", [PENDING_ADMIN_ID]);
+    expect((await addLink({ studentId: first, parentId: PENDING_ADMIN_ID })).status).toBe(201);
+  });
+
   it('invites an ordinary guardian and resends it, both to their own address, and the link opens their account', async () => {
     await addLink({ studentId: first, parentName: 'Real Guardian', parentEmail: 'Guardian@example.test' });
     const wrote = await writeAbout(first);

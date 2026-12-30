@@ -37,6 +37,7 @@ const { getApp, authenticatedRequest } = require('../setup/integrationApp');
 const { getTestPool } = require('../setup/setupTestDB');
 const { sign } = require('../../../services/payments/webhookSignature');
 const worker = require('../../../services/payments/paymentsWorker');
+const { setSchoolStatus } = require('../../../services/schools/schools');
 
 const SCHOOL = 'ALHAADIACADEMY';
 const ADMIN_ID = '550e8400-e29b-41d4-a716-446655440000';
@@ -321,6 +322,52 @@ describe('a family paying through the form', () => {
     const again = await publicPost(`/api/registration/public/payments/${c.public_token}/checkout`, {});
     expect(again.status).toBe(200);
     expect(again.body.data).toEqual({ url: 'https://checkout.stripe.com/c/pay/cs_test_2', clientSecret: null, stripeAccountId: null, paid: false });
+  });
+
+  it('a suspended school takes no new payment, but its link still reads and one already made is still recorded', async () => {
+    const ids = await seedForm();
+    await connectSchool();
+    await submitCard(ids);
+    const c = await charge();
+    const link = `/api/registration/public/payments/${c.public_token}`;
+    const page = async () => { const { status, body } = await publicGet(link); return { status, body }; };
+    const before = await page();
+    expect(before.status).toBe(200);
+    mockClient.createCheckoutSession.mockClear();
+
+    await setSchoolStatus(SCHOOL, { status: 'suspended' });
+    for (const ui of ['embedded', 'hosted']) {
+      const res = await publicPost(`${link}/checkout`, { ui });
+      expect({ status: res.status, body: res.body }).toEqual({
+        status: 409,
+        body: { status: 'failed', code: 'PAYMENTS_UNAVAILABLE', message: 'This school isn’t taking card payments right now. Please contact the school.' },
+      });
+    }
+    expect((await publicPost('/api/registration/public/payments/no-such-link/checkout', {})).status).toBe(404);
+    expect(mockClient.createCheckoutSession).not.toHaveBeenCalled();
+    expect(mockClient.retrieveCheckoutSession).not.toHaveBeenCalled();
+    expect(await page()).toEqual(before);
+
+    // The family had Stripe's page open and paid on it.
+    mockClient.retrieveCheckoutSession.mockResolvedValue(paidSession(c.charge_id));
+    const raw = JSON.stringify({ id: 'evt_paused_1', type: 'checkout.session.completed', livemode: false, account: ACCT, created: 1795730000, data: { object: { id: 'cs_test_1' } } });
+    const hook = await request(getApp()).post('/api/payments/stripe/webhook').set('Content-Type', 'application/json').set('Stripe-Signature', sign({ rawBody: raw, secret: SECRET })).send(raw);
+    expect(hook.status).toBe(200);
+    await worker.drainAll({ client: mockClient });
+    expect(await payments(c.charge_id)).toHaveLength(1);
+    expect((await charge()).status).toBe('paid');
+  });
+
+  it('takes payments again once the school is resumed', async () => {
+    const ids = await seedForm();
+    await connectSchool();
+    await submitCard(ids);
+    const c = await charge();
+    mockClient.retrieveCheckoutSession.mockResolvedValue(session());
+    await setSchoolStatus(SCHOOL, { status: 'suspended' });
+    expect((await publicPost(`/api/registration/public/payments/${c.public_token}/checkout`, {})).status).toBe(409);
+    await setSchoolStatus(SCHOOL, { status: 'active' });
+    expect((await publicPost(`/api/registration/public/payments/${c.public_token}/checkout`, {})).body.data.url).toBe('https://checkout.stripe.com/c/pay/cs_test_1');
   });
 
   it('reuses an open page with time left rather than opening a second one', async () => {

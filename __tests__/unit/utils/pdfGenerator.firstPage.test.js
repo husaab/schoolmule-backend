@@ -12,6 +12,9 @@ async function fakePdf(pageCount, width) {
 const pdfCalls = [];
 let documentPages = 3;
 const mockPage = {
+  setJavaScriptEnabled: jest.fn(),
+  setRequestInterception: jest.fn(),
+  on: jest.fn(),
   setContent: jest.fn().mockResolvedValue(undefined),
   evaluate: jest.fn().mockResolvedValue(undefined),
   close: jest.fn().mockResolvedValue(undefined),
@@ -68,5 +71,27 @@ describe('createPDFBuffer page furniture', () => {
     documentPages = 1;
     const buffer = await createPDFBuffer('<p>x</p>', { headerTemplate: '<b>H</b>', firstPage: { headerTemplate: '<span></span>' } });
     expect(await widths(buffer)).toEqual([100]);
+  });
+});
+
+describe('the browser a call started', () => {
+  const broken = new Error('Target closed');
+  it.each([
+    ['no page opens', () => mockBrowser.newPage.mockRejectedValueOnce(broken)],
+    ['the page cannot be locked down', () => mockPage.setRequestInterception.mockRejectedValueOnce(broken)],
+    ['the page cannot be printed', () => mockPage.pdf.mockRejectedValueOnce(broken)],
+    ['the page cannot be closed', () => mockPage.close.mockRejectedValueOnce(broken)],
+  ])('is closed when %s, and the error is passed on', async (_what, breakIt) => {
+    mockBrowser.close.mockClear();
+    breakIt();
+    await expect(createPDFBuffer('<p>x</p>')).rejects.toBe(broken);
+    expect(mockBrowser.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("is left open when it is the caller's", async () => {
+    mockBrowser.close.mockClear();
+    mockBrowser.newPage.mockRejectedValueOnce(broken);
+    await expect(createPDFBuffer('<p>x</p>', { browser: mockBrowser })).rejects.toBe(broken);
+    expect(mockBrowser.close).not.toHaveBeenCalled();
   });
 });

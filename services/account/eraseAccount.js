@@ -24,9 +24,11 @@ const q = require('../../queries/user.queries');
 const { removePhotoObject } = require('../profile/photos');
 const appleTokens = require('../apple/appleTokens');
 const accessStore = require('../access/accessStore');
+const { assertNotLastAdmin } = require('../schools/lastAdmin');
 
 /**
- * Erases the account. Returns false when there is no such account.
+ * Erases the account. Returns false when there is no such account. Throws
+ * LAST_ADMIN (409) for the only administrator of a school that made itself.
  * `unusableHash` is a bcrypt hash nobody knows (the caller's helper).
  */
 async function eraseAccount(userId, unusableHash) {
@@ -34,6 +36,7 @@ async function eraseAccount(userId, unusableHash) {
   let before;
   try {
     await client.query('BEGIN');
+    await assertNotLastAdmin(client, userId);
     ({ rows: [before] } = await client.query(q.selectForErase, [userId]));
     if (!before) {
       await client.query('ROLLBACK');

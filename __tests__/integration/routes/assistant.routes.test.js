@@ -429,6 +429,22 @@ describe('Muley: turns, tools and who it answers', () => {
       expect(admin.of('card')[0].card).toEqual({ type: 'link', label: 'Open Report Templates', href: '/admin-panel/report-templates' });
     });
 
+    it("points to Get started only while the school has that page", async () => {
+      const ask = async (token = {}) => {
+        const fake = script([[toolCall('find_feature', { query: 'setup checklist', class: null }, 'find')], [text('Here.')]]);
+        const { of } = await turn({ message: 'where is the setup checklist?' }, token);
+        const { results } = JSON.parse(fake.calls.at(-1).messages.at(-1).content);
+        return { offered: results.some((r) => r.title === 'Get started'), button: of('card')[0]?.card.href ?? null };
+      };
+      const NOT = { offered: false, button: null };
+      expect(await ask()).toEqual(NOT); // a school SchoolMule's owner made
+      await pool.query("UPDATE schools SET origin = 'self_serve' WHERE school_code = 'ALHAADIACADEMY'");
+      expect(await ask()).toEqual({ offered: true, button: '/get-started' });
+      expect(await ask(TEACHER_A)).toEqual(NOT);
+      await pool.query("UPDATE schools SET setup_dismissed_at = NOW() WHERE school_code = 'ALHAADIACADEMY'");
+      expect(await ask()).toEqual(NOT);
+    });
+
     it('opens the class\'s own page from the guide, without telling the model the id', async () => {
       const fake = script([[toolCall('find_feature', { query: 'omit a student from the class average', class: 'c1' })], [text('Steps.')]]);
       const { of } = await turn({ message: 'how do I omit a student from class average?', pageContext: { classId } });

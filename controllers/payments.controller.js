@@ -19,7 +19,7 @@ const chargeQueries = require('../queries/charges.queries');
 const { formatCents } = require('../services/payments/paymentField');
 const { paidWith } = require('../services/payments/emails');
 const stripeClient = require('../services/payments/stripeClient');
-const { StripeApiError, StripeConfigError } = require('../services/payments/errors');
+const { StripeApiError, StripeConfigError, PaymentsRefusal } = require('../services/payments/errors');
 
 const fail = (res, status, message) => res.status(status).json({ status: 'failed', message });
 const ok = (res, data, status = 200) => res.status(status).json({ status: 'success', data });
@@ -59,6 +59,7 @@ function failStripe(res, error, action) {
       status: 'failed', code: error.code, message: error.message, ...(error.data !== undefined ? { data: error.data } : {}),
     });
   }
+  if (error instanceof PaymentsRefusal) return res.status(error.status).json({ status: 'failed', code: error.code, message: error.message });
   if (error.status === 404) return fail(res, 404, error.message);
   logger.error({ err: error }, `Payments: error (${action})`);
   return fail(res, 500, 'Something went wrong with payments');

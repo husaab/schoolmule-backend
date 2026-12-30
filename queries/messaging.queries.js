@@ -562,12 +562,13 @@ const messagingQueries = {
   `,
   // Claim by pushing send_after forward so another instance leaves it alone
   // while this one works; a crash mid-send simply retries in 5 minutes.
+  // $1 schools whose email waits (services/email/sendingGate.js)
   claimDueJob: `
     UPDATE message_email_jobs
     SET attempts = attempts + 1, send_after = NOW() + interval '5 minutes'
     WHERE job_id = (
       SELECT job_id FROM message_email_jobs
-      WHERE status = 'pending' AND send_after <= NOW()
+      WHERE status = 'pending' AND send_after <= NOW() AND school::text <> ALL($1::text[])
       ORDER BY send_after
       FOR UPDATE SKIP LOCKED
       LIMIT 1
@@ -922,6 +923,7 @@ const messagingQueries = {
     UPDATE parent_students SET invited_at = NOW() WHERE parent_student_link_id = $1
   `,
   // One reminder, three days after the invite, while still pending.
+  // $1 schools whose email waits (services/email/sendingGate.js)
   selectInviteReminderCandidates: `
     SELECT ps.parent_student_link_id, ps.parent_id, ps.parent_name, ps.school, ps.invite_conversation_id,
            s.name AS student_name, u.email, u.first_name, c.title AS conversation_title,
@@ -934,6 +936,7 @@ const messagingQueries = {
     LEFT JOIN users t ON t.user_id = ps.invited_by
     LEFT JOIN conversations c ON c.conversation_id = ps.invite_conversation_id
     WHERE ps.invited_at IS NOT NULL AND ps.invited_at < NOW() - interval '3 days' AND ps.invite_reminded_at IS NULL
+      AND ps.school::text <> ALL($1::text[])
     LIMIT 50
   `,
   // $1 link_id

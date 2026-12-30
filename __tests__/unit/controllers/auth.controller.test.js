@@ -638,6 +638,19 @@ describe('POST /api/auth/request-password-reset', () => {
     expect(mockSend.mock.calls[0][0].html).toContain('Hi Rania,');
   });
 
+  it.each([
+    [false, 'Reset your password', 'choose a new one'],
+    [true, 'Choose your SchoolMule password', 'it has no password yet'],
+  ])('says the right thing whether or not they ever had a password (never: %s)', async (invite_pending, subject, words) => {
+    const user = buildUserRow({ invite_pending });
+    mockQueryResponse([user], 1);
+    mockQueryResponse([buildPasswordResetTokenRow({ user_id: user.user_id })]);
+    mockSend.mockClear();
+    const res = await request(app).post(url).set('X-Forwarded-For', `10.20.0.${invite_pending ? 3 : 4}`).send({ email: user.email });
+    expect(res.status).toBe(200);
+    expect(mockSend.mock.calls[0][0]).toMatchObject({ subject, html: expect.stringContaining(words) });
+  });
+
   it('refuses an archived account like sign-in does, without making a link', async () => {
     mockQueryResponse([buildUserRow({ is_archived: true })], 1);
 

@@ -21,7 +21,7 @@ const {
 } = require('docx');
 const JSZip = require('jszip');
 const { buildScheduleHtml, SESSION_COLORS, colorFor, toHHMM } = require('../templates/scheduleTemplate');
-const { createPDFBuffer, launchPDFBrowser } = require('../utils/pdfGenerator');
+const { createPDFBuffer, launchPDFBrowser, openPage } = require('../utils/pdfGenerator');
 
 const EXPORT_FORMATS = ['pdf', 'png', 'docx'];
 
@@ -56,7 +56,7 @@ const renderPngs = async (doc) => {
         '</style>',
         'body { padding: 0.35in; background: #fff; }\n</style>'
       );
-      const tab = await browser.newPage();
+      const tab = await openPage(browser);
       try {
         await tab.setViewport(PAGE_VIEWPORT);
         await tab.setContent(html, { waitUntil: 'networkidle0' });

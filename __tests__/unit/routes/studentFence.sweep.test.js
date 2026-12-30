@@ -28,6 +28,14 @@ const UNFENCED_ROUTES = [
   'GET /api/health',                                              // liveness probe
   'GET /api/health/ip',                                           // the caller's own address, as the server sees it
   'GET /api/public/schools',                                      // the /signup directory (names and logos only)
+  'GET /api/public/schools/by-slug/:slug',                        // one school by its sign-up link (name and logo only)
+  'GET /api/public/schools/find',                                 // schools by part of a name (same four facts), rate limited
+  'GET /api/public/school-signup/status',                         // starting a school: whether it is open
+  'POST /api/public/school-signup/code',                          // starting a school: email a code, limited in Postgres
+  'POST /api/public/school-signup/verify',                        // starting a school: prove the address, five tries a code
+  'POST /api/public/school-signup/google',                        // starting a school: prove it with Google
+  'POST /api/public/school-signup/check',                         // starting a school: is this link name free (needs the ticket)
+  'POST /api/public/school-signup/school',                        // starting a school: make it (needs the ticket)
   'POST /api/auth/register',                                      // public signup
   'POST /api/auth/login',                                         // public sign-in
   'POST /api/auth/email-link',

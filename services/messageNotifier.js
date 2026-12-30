@@ -26,6 +26,7 @@ const { emailAttachments } = require('../utils/attachmentUpload');
 const scheduler = require('./classroom/scheduler');
 const classroom = require('./classroom/classroomNotifier');
 const outbox = require('./email/outbox');
+const { heldSchools, noteSent } = require('./email/sendingGate');
 const replyReminders = require('./replyReminders');
 const meetingsScheduler = require('./meetings/scheduler');
 const push = require('./push/pushQueue');
@@ -228,11 +229,12 @@ function inviteLink(token, conversationId) {
  * One reminder per invited guardian, three days after the invite, while the
  * account is still pending, carrying the messages waiting for them as they
  * read now. If every one has been taken back, nothing is left to remind them
- * of. Runs once per Toronto day from the worker tick.
+ * of. A held school's (services/email/sendingGate.js) are left for a later day.
+ * Runs once per Toronto day from the worker tick.
  * @returns the number of reminders sent
  */
 async function sendInviteReminders() {
-  const { rows } = await db.query(q.selectInviteReminderCandidates, []);
+  const { rows } = await db.query(q.selectInviteReminderCandidates, [await heldSchools(db)]);
   let sent = 0;
   for (const link of rows) {
     try {
@@ -389,9 +391,10 @@ async function processAnnouncementJob(job) {
 
 async function drainAnnouncementOnce() {
   if (announcementsDisabled) return 0;
+  const held = await heldSchools(db);
   let rows;
   try {
-    ({ rows } = await db.query(aq.claimDueAnnouncementJob, []));
+    ({ rows } = await db.query(aq.claimDueAnnouncementJob, [held]));
   } catch (error) {
     if (error?.code === UNDEFINED_TABLE) {
       announcementsDisabled = 'announcements_migration.sql has not been applied';
@@ -404,7 +407,10 @@ async function drainAnnouncementOnce() {
   if (!job) return 0;
   try {
     const outcome = await processAnnouncementJob(job);
-    if (outcome === 'sent') await sleep(RATE_LIMIT_MS);
+    if (outcome === 'sent') {
+      await noteSent(db, job.school);
+      await sleep(RATE_LIMIT_MS);
+    }
   } catch (error) {
     await db.query(aq.retryOrFailAnnouncementJob, [job.job_id, String(error.message || error), MAX_ATTEMPTS]);
     logger.warn({ jobId: job.job_id, attempts: job.attempts, err: error.message }, 'Announcement email failed; will retry');
@@ -436,9 +442,10 @@ async function drainAnnouncements(limit = ANNOUNCEMENT_BATCH) {
 async function drainOnce() {
   if (disabledReason) return 0;
 
+  const held = await heldSchools(db);
   let rows;
   try {
-    ({ rows } = await db.query(q.claimDueJob, []));
+    ({ rows } = await db.query(q.claimDueJob, [held]));
   } catch (error) {
     if (error?.code === UNDEFINED_TABLE) {
       disabledReason = 'messaging_migration.sql has not been applied';
@@ -454,7 +461,10 @@ async function drainOnce() {
 
   try {
     const outcome = await processJob(job);
-    if (outcome === 'sent') await sleep(RATE_LIMIT_MS);
+    if (outcome === 'sent') {
+      await noteSent(db, job.school);
+      await sleep(RATE_LIMIT_MS);
+    }
   } catch (error) {
     await db.query(q.retryOrFailJob, [job.job_id, String(error.message || error), MAX_ATTEMPTS]);
     logger.warn({ jobId: job.job_id, attempts: job.attempts, err: error.message }, 'Message email failed; will retry');

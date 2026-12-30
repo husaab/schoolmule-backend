@@ -162,6 +162,17 @@ describe('Integration: student account requests', () => {
       expect(await requests()).toHaveLength(1);
     });
 
+    it('a suspended school takes none, stores none and emails nobody', async () => {
+      const { setSchoolStatus } = require('../../../services/schools/schools');
+      await setSchoolStatus('ALHAADIACADEMY', { status: 'suspended' });
+      const res = await submit(form());
+      expect([res.status, res.body.code]).toEqual([403, 'SCHOOL_SUSPENDED']);
+      expect((await pool.query('SELECT 1 FROM student_account_requests')).rows).toHaveLength(0);
+      expect(await settle(0)).toHaveLength(0);
+      await setSchoolStatus('ALHAADIACADEMY', { status: 'active' });
+      expect((await submit(form())).status).toBe(200);
+    });
+
     it('a full queue (300 waiting) takes no more', async () => {
       await pool.query(
         `INSERT INTO student_account_requests (school, first_name, last_name, grade, email)

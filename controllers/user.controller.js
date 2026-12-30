@@ -5,6 +5,7 @@ const logger = require("../logger");
 const { can, isFullAdmin } = require("../services/access/access");
 const { checkTouch } = require("../services/access/escalation");
 const { invalidateUser } = require("../services/access/accessStore");
+const { keepingAnAdmin, refusedLastAdmin } = require("../services/schools/lastAdmin");
 const { addressTaken } = require("../services/account/addressTaken");
 const { isPlatformOwner } = require("../middleware/requirePlatformOwner");
 
@@ -124,12 +125,13 @@ const deleteUser = async (req, res) => {
       });
     }
 
-    await db.query(userQueries.deleteUser, [id]);
+    await keepingAnAdmin({ school: target.school, userId: id }, (client) => client.query(userQueries.deleteUser, [id]));
     invalidateUser(id);
 
     logger.info({ status: "success", message: "User deleted" });
     return res.status(200).json({ status: "success", message: "User deleted successfully" });
   } catch (error) {
+    if (refusedLastAdmin(res, error)) return undefined;
     // Records still point at them (check-ins are never deleted, for one).
     if (error.code === "23503") {
       return res.status(409).json({
@@ -186,12 +188,14 @@ const updateUser = async (req, res) => {
       if (await addressTaken(email, { account: target, editorId: req.user.userId })) return emailTaken(res);
     }
 
-    await db.query(userQueries.updateUserById, [email, username, firstName, lastName, school, role, id]);
+    const save = (client) => client.query(userQueries.updateUserById, [email, username, firstName, lastName, school, role, id]);
+    await (role === "ADMIN" ? save(db) : keepingAnAdmin({ school, userId: id }, save));
     invalidateUser(id);
 
     logger.info({ status: "success", message: "User updated" });
     return res.status(200).json({ status: "success", message: "User updated successfully" });
   } catch (error) {
+    if (refusedLastAdmin(res, error)) return undefined;
     // Another save took the address after it was checked.
     if (error.code === "23505") return emailTaken(res);
     logger.error(error);

@@ -31,6 +31,7 @@ const { getGradesDigestEmailHTML } = require('../templates/emailTemplate');
 const { getResend } = require('../utils/emailUtils');
 const { schoolSender } = require('../services/email/senderIdentity');
 const { getSchoolName } = require('../utils/schoolUtils');
+const nameCache = require('../services/schools/nameCache');
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -132,6 +133,7 @@ async function main() {
   }
   console.log(`Database: ${String(process.env.PG_HOST || '').replace(/^[^.]*/, '***')}   mode: ${args.send ? 'SEND' : args.previewTo ? 'preview' : 'dry run'}`);
 
+  await nameCache.warm(); // the emails are signed with the school's own name
   const { rows: missed } = await db.query(MISSED_PAIRS, [args.school || null]);
   const pairs = missed.map((r) => ({
     batchId: r.batch_id, classId: r.class_id, studentId: r.student_id, assessmentIds: r.assessment_ids, triggeredBy: r.triggered_by, school: r.school,

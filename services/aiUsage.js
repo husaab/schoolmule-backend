@@ -6,6 +6,9 @@
 //   a person:  AI_USER_DAILY_REQUESTS   requests a day (default 400)
 //   a school:  AI_SCHOOL_MONTHLY_TOKENS tokens a month (default 40,000,000)
 //
+// A school that made itself on the website and is on a trial has a month of its
+// own, AI_TRIAL_SCHOOL_MONTHLY_TOKENS (default 2,000,000; zero allows none).
+//
 // A day and a month are the school day and month in America/Toronto, the
 // same clock the weekly summary uses. The defaults are far above ordinary use
 // (a teacher drafting a comment for every student in every class stays well
@@ -14,10 +17,13 @@
 //
 // Everything here fails open. Usage is counted in ai_usage_daily; if that
 // table can't be read or written (an older database, an outage) the AI
-// feature still runs and the failure is logged.
+// feature still runs and the failure is logged. The one exception is a trial
+// school: when its usage can't be read it is refused.
 
 const db = require('../config/database');
 const logger = require('../logger');
+const { standingOf } = require('./schools/standing');
+const { trialAiTokens } = require('./schoolSignup/rules');
 
 const TIMEZONE = 'America/Toronto';
 const TODAY = `(NOW() AT TIME ZONE '${TIMEZONE}')::date`;
@@ -42,9 +48,12 @@ const isFeature = (feature) => FEATURES.includes(feature);
 
 const USER_DAILY = 'AI_LIMIT_USER_DAILY';
 const SCHOOL_MONTHLY = 'AI_LIMIT_SCHOOL_MONTHLY';
+// The web server stops a request only for a code that starts with AI_LIMIT_.
+const UNREADABLE = 'AI_LIMIT_UNREADABLE';
 const MESSAGES = {
   [USER_DAILY]: "You've reached today's limit for AI features. It resets tomorrow.",
   [SCHOOL_MONTHLY]: "Your school has reached this month's limit for AI features. It resets next month.",
+  [UNREADABLE]: "AI features aren't available right now. Try again in a few minutes.",
 };
 
 const numberFrom = (value, fallback) => {
@@ -88,14 +97,16 @@ const tokens = (value) => {
 
 /** Whether the school is still under its monthly token limit. */
 async function checkSchool(school) {
+  if (!school) return OK;
+  const { onTrial } = await standingOf(school);
   const { schoolMonthlyTokens } = limits();
-  if (!(schoolMonthlyTokens > 0) || !school) return OK;
+  if (!onTrial && !(schoolMonthlyTokens > 0)) return OK;
   try {
     const { rows } = await db.query(selectSchoolMonth, [school]);
-    return Number(rows[0]?.tokens || 0) >= schoolMonthlyTokens ? refusal(SCHOOL_MONTHLY) : OK;
+    return Number(rows[0]?.tokens || 0) >= (onTrial ? trialAiTokens() : schoolMonthlyTokens) ? refusal(SCHOOL_MONTHLY) : OK;
   } catch (err) {
     logger.warn({ err }, 'AI usage could not be read; the school limit was not checked');
-    return OK;
+    return onTrial ? refusal(UNREADABLE) : OK;
   }
 }
 
@@ -108,6 +119,7 @@ async function check({ school, userId }) {
       if (Number(rows[0]?.requests || 0) >= userDailyRequests) return refusal(USER_DAILY);
     } catch (err) {
       logger.warn({ err }, 'AI usage could not be read; the daily limit was not checked');
+      if ((await standingOf(school)).onTrial) return refusal(UNREADABLE);
     }
   }
   return checkSchool(school);
@@ -140,4 +152,4 @@ async function start({ school, userId, feature }) {
   return OK;
 }
 
-module.exports = { FEATURES, isFeature, limits, check, checkSchool, record, start, USER_DAILY, SCHOOL_MONTHLY };
+module.exports = { FEATURES, isFeature, limits, check, checkSchool, record, start, USER_DAILY, SCHOOL_MONTHLY, UNREADABLE };

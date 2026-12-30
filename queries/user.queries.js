@@ -17,7 +17,7 @@ const userQueries = {
       SELECT user_id, email, username, password, first_name, last_name,
             school, role, email_token, is_verified, is_verified_school, is_archived,
             avatar, photo_path, created_at, last_modified_at,
-            google_sub, apple_sub, password_set_at
+            google_sub, apple_sub, password_set_at, last_login_at
       FROM users
       WHERE LOWER(email) = LOWER($1)
     `,
@@ -202,7 +202,12 @@ const userQueries = {
       FROM users
     `,
   
+    // A new address ends every invite and reset link: they were sent to the old one.
     updateUserById: `
+      WITH old_links AS (
+        DELETE FROM password_reset_tokens t USING users u
+        WHERE t.user_id = $7 AND u.user_id = t.user_id AND u.email <> $1::text
+      )
       UPDATE users 
       SET email = $1,
           username = $2,

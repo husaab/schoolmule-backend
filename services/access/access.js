@@ -17,6 +17,7 @@
 const perms = require('../../config/permissions');
 const store = require('./accessStore');
 const { isTeachingStaffRow } = require('./teaching');
+const { SCHOOL_SUSPENDED, isExempt } = require('../schools/standing');
 const logger = require('../../logger');
 
 const STAFF_BASES = new Set(['ADMIN', 'TEACHER']);
@@ -26,9 +27,21 @@ class AccessRevokedError extends Error {
   constructor(code = 'SESSION_REVOKED') {
     super(code);
     this.code = code;
-    this.status = code === 'ACCOUNT_NOT_VERIFIED' ? 403 : 401;
+    this.status = code === 'SESSION_REVOKED' ? 401 : 403;
   }
 }
+
+// What each code tells the person.
+const MESSAGES = {
+  SESSION_REVOKED: 'Your session is no longer valid. Please sign in again.',
+  ACCOUNT_NOT_VERIFIED: 'Access denied: account not fully verified.',
+  SCHOOL_SUSPENDED: SCHOOL_SUSPENDED.message,
+};
+
+/** A suspended school's sessions stop, except the platform owner's own. */
+const refuseSuspended = async (row, user) => {
+  if (row?.school_status === 'suspended' && !(await isExempt(user))) throw new AccessRevokedError(SCHOOL_SUSPENDED.code);
+};
 
 const make = (fields) => Object.freeze({
   userId: null,
@@ -74,11 +87,13 @@ async function ensureAccess(req) {
     // and erased) account's session still ends here, as a staff one does.
     const row = await store.fetchAccessRow(req.user);
     if (row?.is_archived) throw new AccessRevokedError();
+    await refuseSuspended(row, req.user);
     req.access = buildAccess(null, req.user.role);
     return req.access;
   }
   const row = await store.fetchAccessRow(req.user);
   if (!row || row.is_archived || row.school !== req.user.school) throw new AccessRevokedError();
+  await refuseSuspended(row, req.user);
   if (row.base_role !== 'ADMIN' && !row.is_verified_school) throw new AccessRevokedError('ACCOUNT_NOT_VERIFIED');
   req.access = buildAccess(row, req.user.role);
   return req.access;
@@ -144,9 +159,7 @@ const accessErrorResponse = (res, err) => {
       success: false,
       status: 'failed',
       code: err.code,
-      message: err.code === 'ACCOUNT_NOT_VERIFIED'
-        ? 'Access denied: account not fully verified.'
-        : 'Your session is no longer valid. Please sign in again.',
+      message: MESSAGES[err.code],
     });
   }
   logger.error({ err }, 'Access resolution failed');

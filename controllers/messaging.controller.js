@@ -32,6 +32,7 @@ const adminUserQueries = require('../queries/adminUser.queries');
 const schoolQueries = require('../queries/school.queries');
 const { getResend, sendOrThrow } = require('../utils/emailUtils');
 const { schoolSender } = require('../services/email/senderIdentity');
+const { takeInvite, INVITES_FULL } = require('../services/invites/inviteCap');
 const { getSchoolName } = require('../utils/schoolUtils');
 const { getGuardianInviteEmailHTML } = require('../templates/emailTemplate');
 const { accessRowToConversation } = require('../middleware/requireConversationAccess');
@@ -270,6 +271,12 @@ async function inviteUnlinkedGuardians(conv, user, { invite, includePreview, bod
         // it is a platform owner's: the contact stays on file, with no account.
         if (await addressTaken(email)) {
           skip();
+          continue;
+        }
+        // The message is in the thread by now, so only the invite is refused. The
+        // guardian stays unlinked: the next message, on a day with room, invites them.
+        if (!(await takeInvite(conv.school))) {
+          results.push({ linkId: link.parent_student_link_id, name, ...INVITES_FULL });
           continue;
         }
         const [firstName, ...rest] = name.split(/\s+/);
@@ -966,6 +973,7 @@ const resendInvite = async (req, res) => {
     if (link.invited_at && Date.now() - new Date(link.invited_at).getTime() < RESEND_INVITE_COOLDOWN_MS) {
       return failed(res, 429, 'An invite was sent less than an hour ago');
     }
+    if (!(await takeInvite(user.school))) return res.status(429).json(INVITES_FULL);
     await db.query(adminUserQueries.deleteTokensForUser, [link.parent_id]);
     const { rows: tok } = await db.query(adminUserQueries.createInviteToken, [link.parent_id]);
     await sendGuardianInvite({

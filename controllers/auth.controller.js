@@ -9,7 +9,7 @@ const logger = require("../logger");
 const { sessionAccess } = require('../services/access/access');
 const { recipientEmails } = require('../services/access/recipients');
 const { getVerificationEmailHTML, getConfirmedEmailHTML, getApprovalEmailHTML, getAdminNotifyEmailHTML,
-  getResetEmailHTML } = require('../templates/emailTemplate');
+  getResetEmailHTML, resetSubject } = require('../templates/emailTemplate');
 const approvalActions = require('../services/approvalActions');
 const { SIGNUP_ROLES } = approvalActions;
 
@@ -25,12 +25,14 @@ const { GoogleSignInError } = googleSignInService;
 const appleSignInService = require('../services/apple/appleSignIn');
 const appleTokens = require('../services/apple/appleTokens');
 const { eraseAccount } = require('../services/account/eraseAccount');
+const { refusedLastAdmin } = require('../services/schools/lastAdmin');
 const { AppleSignInError } = appleSignInService;
 const {
   assertStudentCanSignIn, parseQrToken, secretMatches, qrCardFingerprint, qrCardLive, sessionRevoked, MESSAGES: STUDENT_MESSAGES,
 } = require('../services/classroom/studentLogin');
 const { photoUrlFor } = require('../services/profile/photos');
 const { sessionExtras } = require('../services/account/sessionExtras');
+const { isSuspended, isShutOut, SCHOOL_SUSPENDED } = require('../services/schools/standing');
 const { logoUrlsFor } = require('../services/schools/brand');
 const { getSchoolName } = require('../utils/schoolUtils');
 const studentAccountQueries = require('../queries/studentAccount.queries');
@@ -161,15 +163,20 @@ const recordLogin = (req, { email, user, outcome }) => {
 
 // Everything after "this person proved who they are", shared by the password,
 // Google and QR-card sign-ins so all apply the same rules: the archive gate,
-// the student gate, the admin flag repair, the login_events row and the
-// session payload. Throws a { status, message, code? } verdict for an
-// archived account or a student who may not sign in now. `via` is 'qr' for a
-// QR card (only the youngest grades may use one).
+// the suspended school, the student gate, the admin flag repair, the
+// login_events row and the session payload. Throws a { status, message, code? }
+// verdict for an archived account, a suspended school or a student who may not
+// sign in now. `via` is 'qr' for a QR card (only the youngest grades may use one).
 const openSession = async (req, user, { email, message, via = 'password', qrCard = null }) => {
   // Archived accounts keep their history but can't sign in.
   if (user.is_archived) {
     recordLogin(req, { email, user, outcome: 'archived' });
     throw { status: 403, message: ARCHIVED_MESSAGE };
+  }
+
+  if (await isShutOut(user)) {
+    recordLogin(req, { email, user, outcome: 'school_suspended' });
+    throw { ...SCHOOL_SUSPENDED };
   }
 
   // Students also need classrooms on, a link to this year's row, consent and
@@ -266,7 +273,13 @@ const unusablePasswordHash = () => bcrypt.hash(crypto.randomBytes(32).toString('
 // its old one, so the wording never says there is no password. null = the
 // plain answer.
 const passwordNotSetMessage = (user) => {
-  if (user.password === '!') {
+  // The founder of a school that made itself has '!' too, but no invite: they
+  // got in with Google (below) or an emailed code. No invited admin has signed
+  // in with '!': taking the invite up replaces it.
+  if (user.password === '!' && user.role === 'ADMIN' && user.last_login_at && !user.google_sub) {
+    return "You haven't chosen a password yet. Tap Forgot password and we'll email you a link to choose one.";
+  }
+  if (user.password === '!' && !user.google_sub) {
     return "You haven't set a password yet. Use the link in your invite email, or tap Forgot password to get a new one.";
   }
   if (user.password_set_at != null) return null;
@@ -297,6 +310,7 @@ const passwordNotSetMessage = (user) => {
     if (!SIGNUP_ROLES.includes(role)) {
       return { status: 400, message: "Please sign up as a teacher or a parent." };
     }
+    if (await isSuspended(school)) return { ...SCHOOL_SUSPENDED };
 
     const client = await db.connect();
 
@@ -610,6 +624,7 @@ const namesFromIdentity = (identity) => {
 };
 
 const createProviderAccount = async ({ identity, school, role, provider }) => {
+  if (await isSuspended(school)) throw { ...SCHOOL_SUSPENDED };
   const [firstName, lastName] = namesFromIdentity(identity);
   try {
     const { rows } = await db.query(SIGN_IN_PROVIDERS[provider].create, [
@@ -1099,6 +1114,7 @@ const deleteUserAccount = async (req, res) => {
       message: "User account deleted",
     });
   } catch (error) {
+    if (refusedLastAdmin(res, error)) return undefined;
     logger.error({ err: error }, "Failed to delete user account");
     return res.status(500).json({
       success: false,
@@ -1161,11 +1177,13 @@ const requestPasswordReset = async (req, res) => {
 };
 
 const sendResetEmail = async (user, url) => {
-  const html = getResetEmailHTML({ name: user.first_name?.trim() || 'there', url });
+  // '!': they never chose a password, so there is none to reset.
+  const first = Boolean(user.invite_pending);
+  const html = getResetEmailHTML({ name: user.first_name?.trim() || 'there', url, first });
   await sendOrThrow(getResend(), {
     ...platformSender('reset'),
     to: user.email,
-    subject: 'Reset your password',
+    subject: resetSubject({ first }),
     html
   });
 };
@@ -1319,6 +1337,12 @@ const validateSession = async (req, res) => {
         success: false,
         message: 'This account has been archived'
       });
+    }
+
+    // Suspended mid-session: the client signs out and says why.
+    if (await isShutOut({ ...user, impersonator: decoded.impersonator })) {
+      const { status, code, message } = SCHOOL_SUSPENDED;
+      return res.status(status).json({ success: false, code, message });
     }
 
     // The sign-in gate again: a school that turns classrooms off, an

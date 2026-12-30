@@ -71,6 +71,12 @@ function defaultCommentRules(sql, params) {
   return { rows, rowCount: rows.length };
 }
 
+// A school's standing (services/schools/standing.js) and the email queues' gate
+// (services/email/sendingGate.js) are looked up on the way to almost
+// everything: answered "an ordinary school, nothing held" without consuming a
+// slot, like the lookups above.
+const isStandingQuery = (sql) => typeof sql === 'string' && /^\/\* (school:standing|email:held-schools|email:count-sent) \*\//.test(sql);
+
 // Whether an account is the one that holds a platform owner address
 // (middleware/requirePlatformOwner.js) is asked before an owner's request
 // reaches its controller. As above, it is answered without consuming a slot:
@@ -114,6 +120,7 @@ function baseImplementation(sql, params) {
     }
     return Promise.resolve(defaultCommentRules(sql, params));
   }
+  if (isStandingQuery(sql)) return Promise.resolve({ rows: [], rowCount: 0 });
   if (isOwnerAccountQuery(sql)) {
     if (ownerAccountQueue.length > 0) {
       return runNext(ownerAccountQueue.shift(), sql, params);
