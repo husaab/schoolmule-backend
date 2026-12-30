@@ -4,7 +4,7 @@ jest.mock('../../../../logger', () => ({ warn: jest.fn(), error: jest.fn(), info
 const db = require('../../../../config/database');
 const limits = require('../../../../services/timetable/limits');
 const { LIMITS } = require('../../../../config/timetableLimits');
-const { timetableLimit } = require('../../../../middleware/timetableLimit');
+const { timetableLimit, limitIp } = require('../../../../middleware/timetableLimit');
 
 const okRow = (count, windowStart = new Date('2026-01-01T00:00:00Z')) => ({
   rows: [{ count, window_start: windowStart, retry_after: 100 }],
@@ -179,6 +179,22 @@ describe('timetableLimit middleware', () => {
     expect(keys()).toEqual(['read:ip:203.0.113.7', 'read:ip@86400:203.0.113.7', 'read:global:all']);
   });
 
+  it('counts an IPv6 visitor by their /64, so rotating within it shares one counter', async () => {
+    db.query.mockResolvedValue(okRow(1));
+    for (const ip of ['2001:db8:85a3:12:1::7', '2001:DB8:85A3:0012:ffff:0:0:1', '2001:db8:85a3:12:abcd:ef01:2345:6789']) {
+      await timetableLimit('check')(reqWith({ ip }), makeRes(), jest.fn());
+    }
+    expect(keys()).toEqual(Array(3).fill('check:ip:2001:db8:85a3:12::/64'));
+  });
+
+  it('keeps an IPv4 address, and an IPv4-mapped IPv6 one, as the IPv4 address', async () => {
+    db.query.mockResolvedValue(okRow(1));
+    for (const ip of ['203.0.113.7', '::ffff:203.0.113.7', '::FFFF:cb00:7107']) {
+      await timetableLimit('check')(reqWith({ ip }), makeRes(), jest.fn());
+    }
+    expect(keys()).toEqual(Array(3).fill('check:ip:203.0.113.7'));
+  });
+
   it('keeps a second window on the same scope in its own counter', async () => {
     // An hour and a day start together at midnight UTC: one shared key would
     // count both windows in one row for that hour.
@@ -263,5 +279,33 @@ describe('timetableLimit middleware', () => {
     await timetableLimit('revise', {}, { failOpen: false })(reqWith(), res, next);
     expect(next).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(503);
+  });
+});
+
+describe('limitIp: the address a per-address limit counts', () => {
+  it('is an IPv4 address as it is', () => {
+    expect(limitIp('198.51.100.23')).toBe('198.51.100.23');
+  });
+
+  it('is an IPv6 address by its first 64 bits, however it is written', () => {
+    const net = '2001:db8:0:5::/64';
+    for (const ip of ['2001:db8:0:5::1', '2001:0db8:0000:0005:0000:0000:0000:0001', '2001:DB8::5:aaaa:bbbb:cccc:dddd', '2001:db8:0:5:1:2:3:4%en0']) {
+      expect(limitIp(ip)).toBe(net);
+    }
+    expect(limitIp('2001:db8:0:6::1')).toBe('2001:db8:0:6::/64');
+    expect(limitIp('::1')).toBe('0:0:0:0::/64');
+    expect(limitIp('fe80::1:2:3:4')).toBe('fe80:0:0:0::/64');
+  });
+
+  it('is an IPv4-mapped IPv6 address as the IPv4 address, dotted or in hex', () => {
+    expect(limitIp('::ffff:192.0.2.33')).toBe('192.0.2.33');
+    expect(limitIp('::ffff:c000:221')).toBe('192.0.2.33');
+    expect(limitIp('0:0:0:0:0:ffff:c000:0221')).toBe('192.0.2.33');
+  });
+
+  it('keeps anything that is not an address as it is, and nothing as nothing', () => {
+    expect(limitIp('not-an-ip')).toBe('not-an-ip');
+    expect(limitIp(undefined)).toBeUndefined();
+    expect(limitIp(null)).toBeNull();
   });
 });

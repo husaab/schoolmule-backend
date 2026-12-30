@@ -1,11 +1,13 @@
 // Fixes for "nothing fits", each checked before it is shown.
 //
 //   proposeFixes(setup, core, idMap) -> Fix[]    candidates, best first, not yet checked
-//   verifyFixes(setup, fixes, { solve?, pins?, compile? }) -> Fix[]  only those whose setup
-//                                                      builds, with the build's pins kept.
-//                                                      compile(setup, { budgetMs, candidateCount })
+//   verifyFixes(setup, fixes, { solve?, pins?, compile?, logFields? }) -> Fix[]  only those
+//                                                      whose setup builds, with the build's pins
+//                                                      kept. compile(setup, { budgetMs, candidateCount })
 //                                                      -> { input } is compileSetup unless the
-//                                                      caller builds its own way (the planner)
+//                                                      caller builds its own way (the planner).
+//                                                      Checks the solver was too busy for are
+//                                                      logged once, with logFields (no names).
 //
 // Fix: { id, title, detail, patch } where patch is a SetupPatch on `setup`
 // (the setup nothing fitted in). Ids are stable, from the kind and target.
@@ -453,15 +455,22 @@ async function works(setup, fix, solve, pins, compile) {
   return validator.screenCandidates(input, envelope.candidates).kept.length > 0;
 }
 
-async function verifyFixes(setup, fixes, { solve = require('./solverClient').solve, pins = [], compile = compileSetup } = {}) {
+async function verifyFixes(setup, fixes, { solve = require('./solverClient').solve, pins = [], compile = compileSetup, logFields = {} } = {}) {
   const queue = list(fixes).map((fix, i) => ({ fix, i }));
   const passed = [];
+  // A busy solver means a fix that may work wasn't offered: counted, said once.
+  let fixChecksBusy = 0;
+  const counted = async (input, opts) => {
+    const envelope = await solve(input, opts);
+    if (envelope && envelope.phase === 'busy') fixChecksBusy += 1;
+    return envelope;
+  };
   const worker = async () => {
     while (queue.length && passed.length < MAX_FIXES) {
       const { fix, i } = queue.shift();
       let ok = false;
       try {
-        ok = await works(setup, fix, solve, pins, compile);
+        ok = await works(setup, fix, counted, pins, compile);
       } catch (err) {
         // A patch that doesn't fit, or a setup the planner can't hold, is a
         // fix that doesn't work. Anything else is a bug: said, not offered.
@@ -478,6 +487,9 @@ async function verifyFixes(setup, fixes, { solve = require('./solverClient').sol
     }
   };
   await Promise.all(Array.from({ length: PARALLEL }, worker));
+  if (fixChecksBusy) {
+    logger.info({ ...logFields, reason: 'busy', fixChecksBusy }, 'Some fixes were not checked: the solver was busy');
+  }
   return passed.sort((x, y) => x.i - y.i).slice(0, MAX_FIXES).map(({ fix }) => fix);
 }
 

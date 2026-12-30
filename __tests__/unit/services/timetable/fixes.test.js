@@ -8,6 +8,7 @@ const { validateSetup } = require('../../../../services/timetable/setupSchema');
 const validator = require('../../../../services/scheduleSolver/validator');
 const { FIX_CHECK_BUDGET_MS } = require('../../../../config/timetableLimits');
 const { k8Setup, birchSetup, at } = require('./setupFixtures');
+const logger = require('../../../../logger');
 
 // Ms. Chen teaches French to all 8 classes 3 times a week, but only comes
 // Monday, Tuesday and Thursday mornings: 15 periods for 24 lessons.
@@ -163,6 +164,24 @@ describe('verifyFixes', () => {
     expect(seen.every((p) => JSON.stringify(p) === JSON.stringify(pins))).toBe(true);
     // Gym once a week has no lesson 1 to pin: that fix is dropped without a build.
     expect(seen.length).toBe(birchFixes.length - 1);
+  });
+
+  it('says once how many checks the solver was too busy for, with what the caller names', async () => {
+    const info = jest.spyOn(logger, 'info').mockImplementation(() => {});
+    try {
+      const results = [{ ok: false, phase: 'busy' }, { ok: false, phase: 'search' }, { ok: false, phase: 'busy' }, { ok: false, phase: 'busy' }];
+      const solve = jest.fn(async () => results.shift() || { ok: false, phase: 'search' });
+      expect(await verifyFixes(setup, fixes.slice(0, 4), { solve, logFields: { workspaceId: 'ws-1' } })).toEqual([]);
+      const said = info.mock.calls.filter(([fields]) => fields && 'fixChecksBusy' in fields);
+      expect(said).toEqual([[{ workspaceId: 'ws-1', reason: 'busy', fixChecksBusy: 3 }, expect.any(String)]]);
+
+      // Nothing said when the solver was never busy.
+      info.mockClear();
+      await verifyFixes(setup, fixes.slice(0, 2), { solve: async () => ({ ok: false, phase: 'search' }) });
+      expect(info.mock.calls.filter(([fields]) => fields && 'fixChecksBusy' in fields)).toEqual([]);
+    } finally {
+      info.mockRestore();
+    }
   });
 
   it('drops a fix whose patch leaves an invalid setup, without building it', async () => {

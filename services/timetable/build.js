@@ -311,7 +311,9 @@ async function attempt(ws, { pins, instruction }, state) {
     fixChecksSkipped += 1;
     return Promise.resolve({ ok: false, phase: 'deadline' });
   };
-  const fixes = core ? await verifyFixes(setup, proposeFixes(setup, core, idMap), { pins: pinList, solve: solveInTime }) : [];
+  const fixes = core
+    ? await verifyFixes(setup, proposeFixes(setup, core, idMap), { pins: pinList, solve: solveInTime, logFields: { workspaceId: ws.id } })
+    : [];
   if (fixChecksSkipped) {
     logger.info({ workspaceId: ws.id, reason: 'deadline', fixChecksSkipped }, 'Some fixes were not checked: no time left');
   }

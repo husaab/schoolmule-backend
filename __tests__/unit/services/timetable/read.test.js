@@ -24,6 +24,11 @@ const userParts = (body) => {
 };
 const systemText = (body) => body.messages.find((m) => m.role === 'system').content;
 const fenceOf = (text) => /<<<SCHEDULE_TEXT_([0-9a-f]+)>>>/.exec(text);
+/** What one fence holds, between its two lines (the nonce lines aside). */
+const fencedBlock = (text, name) => {
+  const m = new RegExp(`<<<${name}_[0-9a-f]+>>>\\n([\\s\\S]*?)\\n<<<END_${name}_[0-9a-f]+>>>`).exec(text);
+  return m ? m[1] : null;
+};
 
 const EMPTY_SUMMARY =
   "We couldn't find a timetable in that. Try describing your classes, teachers and subjects, or start from a blank form.";
@@ -604,6 +609,9 @@ describe('readSchool: what it tells the caller', () => {
 
   it("uses the names of a half-edited setup that doesn't validate, and passes over what isn't a name", async () => {
     stubModel(grade4Reply());
+    // The fences' nonce is random hex: here it is one with "42" in it, as it
+    // sometimes is, so only the names are looked at for the 42 left out.
+    const nonce = jest.spyOn(require('crypto'), 'randomBytes').mockReturnValueOnce(Buffer.from('424242424242', 'hex'));
     const draft = {
       groups: [{ name: 'Grade 9 Blue' }, { name: 42 }, null, 'loose'],
       people: 'not a list',
@@ -612,10 +620,13 @@ describe('readSchool: what it tells the caller', () => {
     const result = await readSchool({ text: GRADE4_TEXT, template: 'school', setup: draft });
     expect(result.setup.groups).toHaveLength(1);
     const user = userText(sentBodies()[0]);
-    expect(user).toContain('Grade 9 Blue');
-    expect(user).toContain(`Robotics ${'r'.repeat(111)}`);
-    expect(user).not.toContain('r'.repeat(112));
-    expect(user).not.toContain('42');
+    expect(fenceOf(user)[1]).toBe('424242424242');
+    const names = fencedBlock(user, 'KNOWN_NAMES');
+    expect(names).toContain('Grade 9 Blue');
+    expect(names).toContain(`Robotics ${'r'.repeat(111)}`);
+    expect(names).not.toContain('r'.repeat(112));
+    expect(names).not.toContain('42');
+    nonce.mockRestore();
   });
 
   it('keeps the names already known short: 120 characters each, 4,000 in all', async () => {
@@ -678,5 +689,24 @@ describe('readSchool: files', () => {
     expect(parts.filter((p) => p.type === 'image_url')).toHaveLength(1);
     const rule = result.setup.rules.find((r) => r.text === 'Gym is never twice a day');
     expect(rule.source).toEqual({ assumed: 'We read this from your file.' });
+  });
+});
+
+describe('readSchool: what it says has no em dashes', () => {
+  it("makes the model's notes plain, and keeps the person's quote as they wrote it", async () => {
+    const reply = grade4Reply();
+    reply.unhandled = [
+      { text: 'Assembly \u2014 every other Friday', reason: "Assemblies rotate \u2014 we can't place them yet" },
+      { text: 'Chess club', reason: 'Not a lesson \u2014 Clubs run after school' },
+    ];
+    stubModel(reply);
+    const result = await readSchool({ text: GRADE4_TEXT, template: 'school' });
+    const notes = result.unhandled.filter((u) => /Assembly|Chess/.test(u.quote));
+    expect(notes).toEqual([
+      { quote: 'Assembly \u2014 every other Friday', reason: "Assemblies rotate, we can't place them yet" },
+      { quote: 'Chess club', reason: 'Not a lesson. Clubs run after school' },
+    ]);
+    const said = JSON.stringify([result.questions, result.assumptions, result.unhandled.map((u) => u.reason), result.summary]);
+    expect(said).not.toContain('\u2014');
   });
 });

@@ -37,4 +37,29 @@ function cleanSchoolName(raw) {
 
 const isSchoolCode = (code) => typeof code === 'string' && CODE_RE.test(code);
 
-module.exports = { CODE_RE, NAME_MIN, NAME_MAX, codeFromName, slugFromName, cleanSchoolName, isSchoolCode };
+// A school's public pages (registration forms, its schedule, its shop) live
+// at /<slug> on the website, so a slug must never be a top-level path the
+// website serves itself: that page would hide the school's. Kept in step with
+// the web (schoolmule): WEBSITE_SECTIONS in src/lib/publicRoutes.ts, the
+// top-level folders of src/app (the (prelogin), (public) and (user) groups
+// included), and the folders of public/.
+const RESERVED_SLUGS = new Set([
+  // WEBSITE_SECTIONS
+  'for', 'about', 'product', 'demo', 'contact', 'privacy', 'terms', 'delete-account', 'bell',
+  'timetable-generator', 'timetable',
+  // Other public pages
+  'pay', 'signup', 'login', 'forgot-password', 'reset-password', 'verify-email', 'verify-email-token',
+  'email-login', 'school-approval', 'student-invite', 'forbidden',
+  // Signed-in pages
+  'admin-panel', 'analytics', 'attendance', 'classes', 'contact-us', 'dashboard', 'finance', 'gradebook',
+  'media-library', 'messages', 'my-attendance', 'my-meetings', 'my-schedule', 'observe', 'parent', 'qr',
+  'report-cards', 'reports', 'school-schedule', 'settings', 'staff-attendance', 'student', 'student-views',
+  'students', 'support', 'whats-new',
+  // The web's own routes and files
+  'api', '_next',
+  'avatars', 'badges', 'bells', 'certificate-fonts', 'class-banners', 'class-icons', 'email', 'images', 'logo',
+  'marketing', 'report-assets', 'report-fonts', 'schools', 'videos',
+]);
+const isReservedSlug = (slug) => RESERVED_SLUGS.has(String(slug ?? '').toLowerCase());
+
+module.exports = { CODE_RE, NAME_MIN, NAME_MAX, RESERVED_SLUGS, codeFromName, slugFromName, cleanSchoolName, isSchoolCode, isReservedSlug };

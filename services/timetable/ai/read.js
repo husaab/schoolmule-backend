@@ -15,6 +15,8 @@
 //   5. defaults.js: the template's own rules, marked as assumed.
 //   6. Questions: the same name twice, a rule's strength, periods left over.
 //   7. quickCheck.
+//   8. plainWords.js: no em dashes in anything it says (questions, notes,
+//      assumptions, the summary). Quotes stay as the person wrote them.
 //
 //   readSchool({ text, files, template, setup, ctx }) -> ReadResult
 //     setup: the person's current setup, if any, valid or not: its names are
@@ -46,6 +48,7 @@ const { addDefaultRules } = require('./defaults');
 const { leftoverQuestions, notAskedText } = require('./leftovers');
 const { duplicateQuestions, strengthQuestions } = require('./questions');
 const { repairSetup } = require('./repair');
+const { plainReading } = require('./plainWords');
 
 const MAX_QUESTIONS = 3;
 const READ_MAX_TOKENS = 8000;
@@ -186,7 +189,11 @@ function build(reply, { template, text, fileTexts, fromPictures, notes }) {
   };
 }
 
-async function readSchool({ text = '', files = [], template = 'school', setup: current = null, ctx = {} } = {}) {
+async function readSchool(args = {}) {
+  return plainReading(await readAll(args));
+}
+
+async function readAll({ text = '', files = [], template = 'school', setup: current = null, ctx = {} } = {}) {
   const tpl = TEMPLATES[template] ? template : 'school';
   const pasted = stripFences(typeof text === 'string' ? text : '');
   const uploads = await prepareUploads(files);

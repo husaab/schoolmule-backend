@@ -15,7 +15,7 @@ const db = require('../../config/database');
 const logger = require('../../logger');
 const schoolYearQueries = require('../../queries/schoolYear.queries');
 const termQueries = require('../../queries/term.queries');
-const { codeFromName, slugFromName, cleanSchoolName, isSchoolCode } = require('./schoolCode');
+const { codeFromName, slugFromName, cleanSchoolName, isSchoolCode, isReservedSlug } = require('./schoolCode');
 const { defaultYear, defaultTerms } = require('./defaults');
 const { logoUrlsFor } = require('./brand');
 
@@ -125,10 +125,16 @@ async function withTransaction(fn) {
   }
 }
 
+/**
+ * The school's slug: the name's, or, when the website serves that path
+ * itself (isReservedSlug), the name's with "-school"; when that is taken, the
+ * name's with the code.
+ */
 async function uniqueSlug(client, name, code) {
   const base = slugFromName(name) || code.toLowerCase();
-  const { rows } = await client.query('SELECT 1 FROM schools WHERE slug = $1', [base]);
-  return rows.length === 0 ? base : `${base}-${code.toLowerCase()}`.slice(0, 100);
+  const first = isReservedSlug(base) ? `${base}-school` : base;
+  const { rows } = await client.query('SELECT 1 FROM schools WHERE slug = $1', [first]);
+  return rows.length === 0 ? first : `${base}-${code.toLowerCase()}`.slice(0, 100);
 }
 
 /**
@@ -297,4 +303,5 @@ module.exports = {
   deleteSchool,
   listDirectory,
   ensureSchoolEnumValue,
+  uniqueSlug,
 };

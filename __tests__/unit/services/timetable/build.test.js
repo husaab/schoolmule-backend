@@ -740,8 +740,10 @@ describe('the closest timetable when nothing fits', () => {
     it('starts no fix check that could not finish by the deadline', async () => {
       nothingFits({ main: mainTakes(BUILD_DEADLINE_MS - SOLVER_GRACE_MS - FIX_CHECK_BUDGET_MS + 1) });
       await buildForWorkspace(french());
-      const [, , { solve, pins }] = verifyFixes.mock.calls[0];
+      const [, , { solve, pins, logFields }] = verifyFixes.mock.calls[0];
       expect(pins).toEqual([]);
+      // A busy solver's dropped checks are said with the workspace (fixes.js).
+      expect(logFields).toEqual({ workspaceId: WS_ID });
       const check = { config: { timeBudgetMs: FIX_CHECK_BUDGET_MS, candidateCount: 1 } };
       solverClient.solve.mockClear();
       expect(await solve(check, { publicTool: true })).toMatchObject({ ok: false });
