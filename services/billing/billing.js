@@ -80,6 +80,7 @@ function sessionView(row, now = new Date()) {
 /** What Observe → Schools shows of a school. */
 const ownerView = (row, now = new Date()) => ({
   state: billingOf(row, now).state,
+  firstChargeOn: billingOf(row, now).firstChargeOn,
   ...planNow(row),
   charged: chargedNow(row),
   currentPeriodEnd: row.current_period_end,

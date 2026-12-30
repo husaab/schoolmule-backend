@@ -278,12 +278,25 @@ describe('Integration: a school and its plan', () => {
     it('makes the customer anew when somebody deleted it in Stripe', async () => {
       await choose('admin', 'small', 'month');
       const { stripe_customer_id: gone } = await t.school(SCHOOL);
-      t.stripe.customers.delete(gone);
+      t.stripe.deleteCustomer(gone);
       t.stripe.sessions.clear();
       expect((await choose('admin', 'small', 'month')).status).toBe(200);
       const { stripe_customer_id: made } = await t.school(SCHOOL);
       expect(made).not.toBe(gone);
       expect(t.stripe.customers.get(made).metadata).toEqual({ school: SCHOOL });
+    });
+
+    it("a key of another account makes no second customer: the school's own stays on record, and the owner is told", async () => {
+      await t.subscribe();
+      const before = await t.school(SCHOOL);
+      expect(before.stripe_customer_id).toEqual(expect.any(String));
+      t.stripe.wrongAccount();
+      expect(refusal(await choose('admin', 'small', 'month'))).toEqual([503, 'failed', 'BILLING_NOT_READY']);
+      expect(await t.school(SCHOOL)).toEqual(before);
+      expect(t.stripe.called('POST', '/v1/customers')).toHaveLength(1);
+      expect(t.stripe.customers.size).toBe(0);
+      await require('../../../services/billing/events').settled();
+      expect(await t.notices()).toEqual([`${SCHOOL} stripe_customer_unknown`]);
     });
 
     it('one person can press so many times, and another school can go on', async () => {
@@ -335,6 +348,21 @@ describe('Integration: a school and its plan', () => {
       charge(sub, false);
       await t.deliver(eventOf('invoice.payment_failed', { id: 'in_1', subscription: sub.id }));
       expect(await t.school(SCHOOL)).toMatchObject({ subscription_status: 'past_due', subscription_first_paid_at: first });
+    });
+
+    it('changing the plan in the hour before the card is tried lifts nothing', async () => {
+      const sub = await t.subscribe();
+      await t.setSchool(SCHOOL, { trial_ends_at: inDays(-0.02) });
+      endTrial(sub);
+      const change = async (status, paid) => {
+        sub.latest_invoice = { id: 'in_change', status, billing_reason: 'subscription_update', amount_paid: paid };
+        await t.deliver(eventOf('customer.subscription.updated', sub));
+        return (await standing()).onTrial;
+      };
+      expect(await change('open', 0)).toBe(true);
+      expect(await change('paid', 0)).toBe(true); // nothing to pay for the change itself
+      expect(await change('paid', 4200)).toBe(false);
+      expect(await change('open', 0)).toBe(false); // once paid, it stays
     });
 
     it('a first charge that fails is a payment that failed: a week to fix the card', async () => {
@@ -407,6 +435,16 @@ describe('Integration: a school and its plan', () => {
       expect((await refresh()).status).toBe(200);
       expect(refusal(await refresh())).toEqual([429, 'failed', 'TOO_MANY_TRIES']);
       expect((await refresh('otherAdmin')).status).toBe(200);
+    });
+
+    it("a key of another account changes nothing", async () => {
+      await t.setSchool(SCHOOL, { trial_ends_at: inDays(-60) });
+      const sub = await t.subscribe();
+      await t.deliver(eventOf('customer.subscription.created', sub));
+      const before = await t.school(SCHOOL);
+      t.stripe.wrongAccount();
+      expect((await refresh()).body).toMatchObject({ enabled: true, state: 'active', plan: 'small' });
+      expect(await t.school(SCHOOL)).toEqual(before);
     });
 
     it('answers with what is known when Stripe or its key is missing', async () => {

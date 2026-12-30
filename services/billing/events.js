@@ -8,18 +8,21 @@
 // Stripe is asked first, with no database connection held; what it said is then
 // written in one short transaction. One that failed because Stripe or the
 // database didn't answer stays unhandled, and Stripe sends it again for three
-// days. One that would fail every time is put aside, and the owner told.
+// days, and so does one that finds a key of another account: nothing Stripe says
+// with that is believed. One that would fail every time is put aside, and the
+// owner told.
 
 const db = require('../../config/database');
 const logger = require('../../logger');
 const { bareError } = require('../../utils/bareError');
 const standing = require('../schools/standing');
 const { syncSubscription, CHANGED } = require('./subscriptions');
-const { StripeError, StripeIdError } = require('./stripe');
+const { isMissing, StripeError, StripeIdError, WrongAccountError } = require('./stripe');
 const { hasLiveSubscription, billingStateOf } = require('./state');
 const { getSchoolBilling } = require('./billing');
 const { sendDueNotices } = require('./notices');
 const { noticeProblem, PROBLEMS } = require('./emails');
+const unknownCustomers = require('./unknownCustomers');
 
 const idOf = (value) => (typeof value === 'string' ? value : value?.id ?? null);
 const itself = (object) => idOf(object);
@@ -83,6 +86,9 @@ function follow(work) {
 /** Resolves once everything started so far is done (tests). */
 const settled = async () => { while (pending.size) await Promise.all(pending); };
 
+/** A key that isn't for a school's account: written nowhere at the school, and the owner hears of it. */
+const reportWrongAccount = (stripe, school) => follow(() => unknownCustomers.report(stripe, school));
+
 /** After a look at a subscription is committed: it counts at once on this server, and people are told. */
 function afterSync({ school, problem }, subscriptionId) {
   if (school) standing.refresh(school);
@@ -102,7 +108,8 @@ const nameOf = (err) => String(err.code ?? err.name).slice(0, 100);
 async function handleEvent(event, stripe) {
   const { rows: [{ handled_at: before }] } = await db.query(insertEvent, [event.id, event.type]);
   if (before) return 'repeat';
-  const subscriptionId = SUBSCRIPTION_OF[event.type](event.data?.object ?? {});
+  const object = event.data?.object ?? {};
+  const subscriptionId = SUBSCRIPTION_OF[event.type](object);
 
   // The event's own row is held while its outcome is written, and handled once:
   // of two deliveries at the same moment the second finds it done.
@@ -117,11 +124,12 @@ async function handleEvent(event, stripe) {
   let result;
   try {
     result = subscriptionId
-      ? await syncSubscription(stripe, subscriptionId, once)
+      ? await syncSubscription(stripe, subscriptionId, once, idOf(object.customer))
       : await once(async () => ({ school: null, problem: null }));
   } catch (err) {
     if (!failsEveryTime(err)) {
       await db.query(markFailed, [event.id, nameOf(err)]).catch(() => {});
+      if (err instanceof WrongAccountError) reportWrongAccount(stripe, err.school);
       throw err;
     }
     logger.error({ err: bareError(err), eventId: event.id, type: event.type }, 'Billing: an event can never be handled; it is put aside');
@@ -145,6 +153,17 @@ async function lookAt(stripe, subscriptionId) {
 const isSettledWith = (row, now) => new Date(row.current_period_end ?? 0) > now
   && (row.subscription_status === 'trialing' || (row.subscription_status === 'active' && Boolean(row.subscription_first_paid_at)));
 
+/** A customer's subscriptions that have not ended; none when the customer was deleted. */
+async function subscriptionsOf(stripe, code, customer) {
+  try {
+    return await stripe.listSubscriptions(customer);
+  } catch (err) {
+    if (!isMissing(err)) throw err;
+    if (!(await stripe.findCustomer(customer))) throw new WrongAccountError(code);
+    return [];
+  }
+}
+
 /**
  * Ask Stripe about a school whose bill doesn't look right from here: it was
  * once at checkout, and isn't recorded as paid up. An event that never arrived
@@ -155,24 +174,18 @@ const isSettledWith = (row, now) => new Date(row.current_period_end ?? 0) > now
  * @param {{ now?: Date, always?: boolean }} [options] `always`: also when it looks right (the school asked)
  */
 async function checkSchool(code, stripe, { now = new Date(), always = false } = {}) {
-  let customer = null;
   try {
     const row = await getSchoolBilling(code);
-    customer = row?.stripe_customer_id;
+    const customer = row?.stripe_customer_id;
     if (!customer || billingStateOf(row, now) === 'exempt' || (!always && isSettledWith(row, now))) return;
-    const ids = new Set((await stripe.listSubscriptions(customer)).map((s) => s.id));
+    const ids = new Set((await subscriptionsOf(stripe, code, customer)).map((s) => s.id));
     // One that has ended is not in that list, and its row may not know.
     if (hasLiveSubscription(row)) ids.add(row.stripe_subscription_id);
     for (const id of ids) await lookAt(stripe, id);
   } catch (err) {
     logger.warn({ err: bareError(err), school: code }, 'Billing: a school could not be checked with Stripe');
-    // Not written down as an ended subscription: a key for the wrong mode, or
-    // another account's, knows none of our customers, and would lock every
-    // school out.
-    if (err instanceof StripeError && err.code === 'resource_missing' && err.param === 'customer') {
-      follow(() => noticeProblem('customer_gone', { customerId: customer, school: code }));
-    }
+    if (err instanceof WrongAccountError) reportWrongAccount(stripe, code);
   }
 }
 
-module.exports = { handles, handleEvent, lookAt, checkSchool, settled, failsEveryTime };
+module.exports = { handles, handleEvent, lookAt, checkSchool, reportWrongAccount, settled, failsEveryTime };

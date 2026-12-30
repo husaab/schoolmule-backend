@@ -244,21 +244,43 @@ describe('billing notices', () => {
       expect(sent()).toContain(`${ADMIN}: Playground School is now read-only`);
     });
 
-    it("a customer Stripe doesn't know changes nothing: the owner is told, once", async () => {
-      // A key for the other mode, or another account, knows none of our customers.
-      const row = { stripe_customer_id: 'cus_elsewhere', stripe_subscription_id: 'sub_elsewhere', subscription_status: 'active', plan: 'small', current_period_end: inDays(-1), trial_ends_at: inDays(-60), subscription_first_paid_at: inDays(-50) };
-      await t.setSchool(SCHOOL, row);
-      await sendDueNotices(SCHOOL);
+    it("schools whose customer Stripe doesn't know are left as they are, and the owner is told once, not every day", async () => {
+      // A key of another account, or the other mode, knows none of our customers.
+      const row = (n) => ({ stripe_customer_id: `cus_elsewhere${n}`, stripe_subscription_id: `sub_elsewhere${n}`, subscription_status: 'active', plan: 'small', current_period_end: inDays(-1), trial_ends_at: inDays(-60), subscription_first_paid_at: inDays(-50) });
+      await t.setSchool(SCHOOL, row(1));
+      await t.setSchool(OTHER, { ...row(2), billing_exempt: false });
+      for (const code of [SCHOOL, OTHER]) await sendDueNotices(code);
       sent();
-      const was = await t.school(SCHOOL);
-      const real = t.stripe.fetch;
-      globalThis.fetch.mockImplementation(async (url, init) => (String(url).includes('/v1/subscriptions?')
-        ? { ok: false, status: 400, text: async () => JSON.stringify({ error: { type: 'invalid_request_error', code: 'resource_missing', param: 'customer', message: 'No such customer' } }) }
-        : real(url, init)));
+      const was = [await t.school(SCHOOL), await t.school(OTHER)];
+      const nextDay = () => t.pool().query('UPDATE owner_notices SET day = day - 1');
+      const NOTICE = `${OWNER}: Stripe doesn't know the customers of 2 schools`;
+      for (let day = 0; day < 3; day += 1) { await worker.sweep(); await nextDay(); }
+      expect([await t.school(SCHOOL), await t.school(OTHER)]).toEqual(was);
+      expect(sent()).toEqual([NOTICE]);
+
+      // The right key again for a day, and then the wrong one: that is news.
+      for (const [n, school] of [[1, SCHOOL], [2, OTHER]]) {
+        t.stripe.customers.set(`cus_elsewhere${n}`, { id: `cus_elsewhere${n}`, object: 'customer', metadata: { school } });
+        t.stripe.addSubscription(`cus_elsewhere${n}`, { school, id: `sub_elsewhere${n}` });
+      }
       await worker.sweep();
+      expect((await t.notices()).filter((k) => k.includes('unknown'))).toEqual([]);
+      expect(sent()).toEqual([]);
+      t.stripe.wrongAccount();
+      for (const code of [SCHOOL, OTHER]) await t.setSchool(code, { current_period_end: inDays(-1) });
       await worker.sweep();
-      expect(await t.school(SCHOOL)).toEqual(was);
-      expect(sent()).toEqual([`${OWNER}: Stripe doesn't know a school's customer`]);
+      expect(sent()).toEqual([NOTICE]);
+    });
+
+    it('a school whose customer was deleted in Stripe has no plan any more, and no key is in doubt', async () => {
+      const sub = await t.subscribe('admin', { plan: 'small', interval: 'month' });
+      await t.deliver(eventOf('customer.subscription.created', sub));
+      await t.setSchool(SCHOOL, { trial_ends_at: inDays(-60), current_period_end: inDays(-1) });
+      t.stripe.deleteCustomer(sub.customer); // and its event is lost
+      sent();
+      await worker.sweep();
+      expect(await t.school(SCHOOL)).toMatchObject({ subscription_status: 'canceled' });
+      expect(sent().filter((m) => m.includes("doesn't know"))).toEqual([]);
     });
 
     it('a school that is paid up is not asked about, and Stripe being away stops nothing', async () => {

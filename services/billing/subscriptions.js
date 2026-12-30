@@ -18,7 +18,7 @@ const { WITH } = require('./columns');
 const { skipStale } = require('../email/staleEmail');
 const { billingStateOf, hasLiveSubscription } = require('./state');
 const { planOf, readLookupKey, INTERVALS } = require('./rules');
-const { StripeError } = require('./stripe');
+const { isMissing, WrongAccountError } = require('./stripe');
 const { isSchoolCode } = require('../schools/schoolCode');
 
 const date = (seconds) => (typeof seconds === 'number' ? new Date(seconds * 1000) : null);
@@ -45,11 +45,18 @@ const statusOf = (sub) => (sub.status === 'active' && sub.pause_collection ? 'pa
  * renewal date. Stripe moves the period on when it sends the renewal's invoice,
  * paid or not, so one that stopped with that invoice unpaid was paid for only
  * to where the period began. One cancelled at once ends at once, whatever was
- * paid: the money may have been given back, and Stripe doesn't say so here.
+ * paid: the money may have been given back, and Stripe doesn't say so here. One
+ * that is to end on a day before all that ends on that day.
  */
 function paidTo(sub, item, row) {
   const end = date(item?.current_period_end);
-  if (!STOPPED.has(statusOf(sub)) || !end) return end;
+  if (!end) return end;
+  const days = [paidPeriodTo(sub, item, row, end), date(sub.cancel_at), sub.status === 'canceled' ? date(sub.ended_at) : null];
+  return new Date(Math.min(...days.filter(Boolean)));
+}
+
+function paidPeriodTo(sub, item, row, end) {
+  if (!STOPPED.has(statusOf(sub))) return end;
   const same = row.stripe_subscription_id === sub.id;
   // Already found unpaid: its periods may go on, what was paid for doesn't.
   const before = same && STOPPED.has(row.subscription_status) && row.current_period_end && new Date(row.current_period_end) < end
@@ -58,9 +65,7 @@ function paidTo(sub, item, row) {
   const paid = PERIOD_INVOICES.has(invoice?.billing_reason)
     ? invoice.status === 'paid'
     : !before && !(same && OWES.has(row.subscription_status));
-  const to = paid ? end : before ?? date(item.current_period_start);
-  const ended = sub.status === 'canceled' ? date(sub.ended_at) : null;
-  return ended && ended < to ? ended : to;
+  return paid ? end : before ?? date(item.current_period_start);
 }
 
 /**
@@ -69,11 +74,13 @@ function paidTo(sub, item, row) {
  * is tried, so neither says so: a paid invoice for a period after the trial does.
  */
 function hasBeenPaid(sub) {
-  const { status, billing_reason: reason } = sub.latest_invoice ?? {};
+  const { status, billing_reason: reason, amount_paid: amount } = sub.latest_invoice ?? {};
   if (sub.status === 'trialing') return false;
   if (PERIOD_INVOICES.has(reason)) return status === 'paid' && !(sub.trial_end && reason === 'subscription_create');
-  // The last invoice was for a change: it can only go on because the ones before were paid.
-  return sub.status === 'active' && Boolean(reason);
+  if (sub.status !== 'active' || !reason) return false;
+  // The last invoice was for a change. Without a free trial it is active because
+  // the first one was paid; after one, only money that came in says so.
+  return !sub.trial_end || (status === 'paid' && amount > 0);
 }
 
 const dollars = (cents) => `$${cents % 100 ? (cents / 100).toFixed(2) : cents / 100}`;
@@ -136,6 +143,7 @@ const selectSchool = (where) => `
   SELECT s.school_code::text AS code, s.xmin::text AS version, s.stripe_customer_id, ${WITH.state} FROM schools s WHERE ${where}`;
 const byCode = selectSchool('s.school_code::text = $1');
 const bySubscription = selectSchool('s.stripe_subscription_id = $1');
+const byCustomer = selectSchool('s.stripe_customer_id = $1');
 const selectHolder = `
   SELECT 1 FROM schools WHERE (stripe_customer_id = $2 OR stripe_subscription_id = $3) AND school_code::text <> $1`;
 const update = `
@@ -161,12 +169,12 @@ function belongsTo(sub, row) {
   return customer.deleted ? row.stripe_customer_id === customer.id : customer.metadata?.school === row.code;
 }
 
-/** A subscription as it is now, or null when Stripe has no such one. */
+/** A subscription as it is now, or null when Stripe knows of none: gone, or the key is another account's. */
 async function read(stripe, id) {
   try {
     return await stripe.retrieveSubscription(id);
   } catch (err) {
-    if (err instanceof StripeError && err.code === 'resource_missing') return null;
+    if (isMissing(err)) return null;
     throw err;
   }
 }
@@ -175,18 +183,23 @@ async function read(stripe, id) {
  * Everything there is to ask before writing: the school as it was, and then
  * what Stripe says. In that order: an answer is only as new as the row it is
  * read after. Holds no database connection while Stripe is asked.
+ * @param {string|null} customer whose it may be, as an event says: only to find the school's row by
+ * @throws {WrongAccountError} Stripe has neither the subscription nor the school's customer
  * @returns {{ sub: object|null, row: object|null, kept: object|null }} `kept`: the subscription the school
  *   has, when this is another one and that may still be charged for
  */
-async function look(stripe, id) {
-  const { rows: [known] } = await db.query(bySubscription, [id]);
-  let row = known ?? null;
+async function look(stripe, id, customer) {
+  const first = async (sql, value) => (value ? (await db.query(sql, [value])).rows[0] ?? null : null);
+  let row = await first(bySubscription, id) ?? await first(byCustomer, customer);
   let sub = await read(stripe, id);
   const code = sub?.metadata?.school;
   if (sub && row?.code !== code) {
-    row = isSchoolCode(code) ? (await db.query(byCode, [code])).rows[0] ?? null : null;
+    row = isSchoolCode(code) ? await first(byCode, code) : null;
     if (row) sub = await read(stripe, id);
   }
+  // Gone, or not this account's to know? Only a customer it does know tells.
+  if (!sub && row?.stripe_customer_id && !(await stripe.findCustomer(row.stripe_customer_id))) throw new WrongAccountError(row.code);
+  // From here, a subscription of this school's customer has been seen: `other` missing is `other` gone.
   const other = row?.stripe_subscription_id;
   const kept = sub && row && other !== sub.id && hasLiveSubscription(row) ? await read(stripe, other) : null;
   return { sub, row, kept };
@@ -202,7 +215,7 @@ async function write(client, id, { sub, row, kept }) {
   const { code } = row;
 
   if (!sub) {
-    if (row.stripe_subscription_id !== id || row.subscription_status === 'canceled') return { school: code, problem: 'subscription_missing' };
+    if (row.stripe_subscription_id !== id || !row.stripe_customer_id || row.subscription_status === 'canceled') return { school: code, problem: 'subscription_missing' };
     await client.query(updateGone, [code]);
     return { school: code, problem: 'subscription_gone' };
   }
@@ -236,17 +249,18 @@ const TRIES = 5;
  * @param {string} id
  * @param {(work: (client) => Promise<T>) => Promise<T>} inTransaction runs the write, and nothing else:
  *   Stripe has answered by then
+ * @param {string|null} [customer] the customer an event names
  * @returns {Promise<{ school: string|null, problem: string|null }>} `problem`, for the owner:
  *   subscription_missing      nothing was written: Stripe has no such subscription, and no school here had it
  *   subscription_gone         Stripe no longer has the school's subscription; it is written down as ended
  *   unknown_school, customer_mismatch   nothing was written
  *   second_subscription       nothing was written: the school has another that is live
  *   not_needed                written, but the school is exempt and is being charged
- *   Throws when Stripe or the database can't be asked.
+ *   Throws when Stripe or the database can't be asked, and WrongAccountError.
  */
-async function syncSubscription(stripe, id, inTransaction) {
+async function syncSubscription(stripe, id, inTransaction, customer = null) {
   for (let i = 0; i < TRIES; i += 1) {
-    const found = await look(stripe, id);
+    const found = await look(stripe, id, customer);
     // Written by somebody else meanwhile, who may have had a newer answer: asked again.
     const result = await inTransaction(async (client) => write(client, id, found));
     if (result !== CHANGED) return result;

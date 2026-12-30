@@ -18,8 +18,8 @@ const { siteUrl } = require('../../utils/siteQr');
 const { getSchoolBilling } = require('./billing');
 const { billingOf, hasLiveSubscription } = require('./state');
 const { planOf, priceCents, lookupKey, productId, billingTax, INTERVALS, CURRENCY } = require('./rules');
-const { StripeError } = require('./stripe');
-const { lookAt } = require('./events');
+const { StripeError, isMissing } = require('./stripe');
+const { lookAt, reportWrongAccount } = require('./events');
 
 const PAGE_MINUTES = 60;
 // Stripe takes the end of a free trial only when it is this far off
@@ -154,7 +154,7 @@ async function paymentPage(stripe, school, customer, choice, item) {
   return session.url;
 }
 
-const isGone = (err) => err instanceof StripeError && err.code === 'resource_missing' && err.param === 'customer';
+const isGone = (err) => isMissing(err) && err.param === 'customer';
 
 /**
  * Where to send this administrator to pay.
@@ -186,8 +186,16 @@ async function startCheckout({ school: code, email, plan, interval, stripe }) {
     try {
       return await open(school.stripe_customer_id);
     } catch (err) {
-      // Somebody deleted the customer in Stripe, and its subscriptions with it.
       if (!isGone(err)) throw err;
+      const customer = await stripe.findCustomer(school.stripe_customer_id);
+      if (!customer) {
+        // Not deleted: this account never had it. The school may be paying in
+        // the right one, so its customer stays on record.
+        reportWrongAccount(stripe, code);
+        throw refuse('BILLING_NOT_READY');
+      }
+      if (!customer.deleted) throw err;
+      // Somebody deleted the customer in Stripe, and its subscriptions with it.
       return open(await makeCustomer(client, stripe, school, email));
     }
   });

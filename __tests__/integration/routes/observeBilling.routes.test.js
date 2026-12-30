@@ -3,7 +3,7 @@
 jest.mock('resend', () => ({ Resend: jest.fn(() => ({ emails: { send: jest.fn().mockResolvedValue({ data: { id: 'sent' }, error: null }) } })) }));
 const { torontoDay } = require('../../../services/schools/defaults');
 const { addDays } = require('../../../services/staffCheckIn/clock');
-const { billingSetup, FOUNDER, SCHOOL, OTHER, inDays } = require('../../helpers/billingSetup');
+const { billingSetup, eventOf, FOUNDER, SCHOOL, OTHER, inDays } = require('../../helpers/billingSetup');
 
 describe('Integration: Observe and the bill', () => {
   const t = billingSetup();
@@ -24,10 +24,20 @@ describe('Integration: Observe and the bill', () => {
     const schools = await list();
     expect(schools[SCHOOL].billing).toEqual({
       state: 'active', plan: 'medium', interval: 'year', charged: { amountCents: 179000, interval: 'year', discountNote: '20% off' },
-      currentPeriodEnd: end.toISOString(), trialEndsAt: schools[SCHOOL].trialEndsAt, customMonthlyCents: 9900, exempt: false, students: 3,
+      currentPeriodEnd: end.toISOString(), trialEndsAt: schools[SCHOOL].trialEndsAt, firstChargeOn: null, customMonthlyCents: 9900, exempt: false, students: 3,
     });
     expect(schools[OTHER].billing).toMatchObject({ state: 'trial', plan: null, interval: null, charged: null, students: 0 });
     expect(schools[FOUNDER].billing).toMatchObject({ state: 'exempt', exempt: false, trialEndsAt: null });
+  });
+
+  it('says when a school that chose a plan in its trial is charged first, as the school itself is told', async () => {
+    const sub = await t.subscribe('admin', { plan: 'small', interval: 'month' });
+    await t.deliver(eventOf('customer.subscription.created', sub));
+    const { firstChargeOn } = (await t.as('admin', 'get', '/api/billing')).body;
+    expect(firstChargeOn).toBe(new Date(sub.trial_end * 1000).toISOString());
+    const schools = await list();
+    expect(schools[SCHOOL].billing).toMatchObject({ state: 'active', plan: 'small', firstChargeOn });
+    expect(schools[OTHER].billing).toMatchObject({ state: 'trial', firstChargeOn: null });
   });
 
   it("is the owner's alone", async () => {

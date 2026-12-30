@@ -37,6 +37,9 @@ describe('what is kept of a subscription', () => {
     expect(columnsOf(sub('active', { cancel_at_period_end: true }), NO_ROW).cancel_at_period_end).toBe(true);
     expect(columnsOf(sub('active', { cancel_at: sec(END) }), NO_ROW).cancel_at_period_end).toBe(true); // what the portal does
     expect(columnsOf(sub('active', { cancel_at: sec('2027-09-01T00:00:00Z') }), NO_ROW).cancel_at_period_end).toBe(true);
+    // On a day before the period is over: that day, whatever is paid for after it.
+    const EARLY = '2027-05-09T10:00:00.000Z';
+    expect(columnsOf(sub('active', { cancel_at: sec(EARLY) }), NO_ROW)).toMatchObject({ cancel_at_period_end: true, current_period_end: new Date(EARLY) });
     // More than a period away: it renews first, and says nothing until then.
     expect(columnsOf(sub('active', { cancel_at: sec(END) + 1 }), NO_ROW).cancel_at_period_end).toBe(false);
   });
@@ -177,6 +180,9 @@ describe('whether it has been paid for', () => {
     ['paid at checkout', 'active', { latest_invoice: invoice('paid', 'subscription_create') }, true],
     ['the first payment never went through', 'incomplete', { latest_invoice: invoice('open', 'subscription_create') }, false],
     ['active, and changed since', 'active', { latest_invoice: invoice('open', 'subscription_update') }, true],
+    ['changed before the first charge, the change not paid', 'active', { ...TRIAL, latest_invoice: invoice('open', 'subscription_update') }, false],
+    ['changed before the first charge, for nothing', 'active', { ...TRIAL, latest_invoice: { ...invoice('paid', 'subscription_update'), amount_paid: 0 } }, false],
+    ['changed after its trial, and the change paid', 'active', { ...TRIAL, latest_invoice: { ...invoice('paid', 'subscription_update'), amount_paid: 4200 } }, true],
     ['changed during the trial', 'trialing', { ...TRIAL, latest_invoice: invoice('paid', 'subscription_update') }, false],
     ['a renewal that failed', 'past_due', { latest_invoice: invoice('open') }, false],
   ])('%s', (_name, status, fields, expected) => expect(paid(status, fields)).toBe(expected));

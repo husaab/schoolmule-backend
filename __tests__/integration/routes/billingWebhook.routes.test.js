@@ -208,7 +208,7 @@ describe("Integration: Stripe's billing webhook", () => {
         held.push(n);
       });
       expect((await t.deliver(about('customer.subscription.created', sub))).status).toBe(200);
-      expect(held).toEqual([0, 0]);
+      expect(held).toEqual([0]);
       expect((await t.school(SCHOOL)).subscription_status).toBe('active');
     });
 
@@ -295,7 +295,7 @@ describe("Integration: Stripe's billing webhook", () => {
       let newer;
       t.stripe.intercept(() => {
         asked += 1;
-        if (asked !== 2) return undefined;
+        if (asked !== 1) return undefined;
         // Stripe has answered "active". Before it arrives the subscription ends, and that event is delivered.
         return async () => {
           sub.status = 'canceled';
@@ -460,8 +460,7 @@ describe("Integration: Stripe's billing webhook", () => {
     it("a school whose customer was deleted in Stripe still learns that its subscription ended", async () => {
       const sub = await paying(SCHOOL, { days: -1 });
       await t.deliver(about('customer.subscription.created', sub));
-      t.stripe.customers.delete(sub.customer);
-      sub.status = 'canceled';
+      t.stripe.deleteCustomer(sub.customer);
       await t.deliver(about('customer.subscription.deleted', sub));
       expect((await t.school(SCHOOL)).subscription_status).toBe('canceled');
     });
@@ -474,6 +473,116 @@ describe("Integration: Stripe's billing webhook", () => {
       expect(mailTo(OWNER)).toEqual(['A school that pays nothing has a subscription']);
       expect(mailTo('founderadmin@example.test')).toEqual([]);
     });
+  });
+
+  // A key of another account answers "no such thing" to everything we ask, as it
+  // does for something that is really gone. The school's own customer tells which.
+  describe("a key that is another account's", () => {
+    const PAID = async () => {
+      await t.setSchool(SCHOOL, { trial_ends_at: inDays(-400) });
+      const sub = await paying();
+      await t.deliver(about('customer.subscription.created', sub));
+      mockSend.mockClear();
+      return sub;
+    };
+    const UNKNOWN = "Stripe doesn't know a school's customer";
+
+    it('cuts nobody off: nothing is written, the event is asked for again, and the owner is told once', async () => {
+      const sub = await PAID();
+      const row = await t.school(SCHOOL);
+      const events = [about('customer.subscription.updated', sub), about('invoice.paid', sub), about('customer.subscription.deleted', sub)];
+      const [customers, subscriptions] = [new Map(t.stripe.customers), new Map(t.stripe.subscriptions)];
+      t.stripe.wrongAccount();
+      for (const event of events) for (let i = 0; i < 2; i += 1) expect((await t.deliver(event)).status).toBe(500);
+      expect(await t.school(SCHOOL)).toEqual(row);
+      expect((await standing.standingOf(SCHOOL)).billing).toBe('active');
+      expect((await t.billingEvents()).slice(1).map((e) => [e.handled, e.error])).toEqual(events.map(() => [false, 'wrong_account']));
+      expect(mailTo(OWNER)).toEqual([UNKNOWN]);
+      expect(mailTo('admin@example.test')).toEqual([]);
+
+      // The right key is back: Stripe sends them again, and they are handled.
+      customers.forEach((c, id) => t.stripe.customers.set(id, c));
+      subscriptions.forEach((s, id) => t.stripe.subscriptions.set(id, s));
+      for (const event of events) expect(answer(await t.deliver(event))).toEqual(OK);
+      expect((await t.billingEvents()).every((e) => e.handled && e.error === null)).toBe(true);
+      expect(await t.school(SCHOOL)).toMatchObject({ subscription_status: 'active' });
+    });
+
+    it('loses no first payment either: a subscription we had not heard of is asked for again', async () => {
+      const event = about('checkout.session.completed', await paying());
+      t.stripe.wrongAccount();
+      expect((await t.deliver(event)).status).toBe(500);
+      expect(await t.billingEvents()).toEqual([expect.objectContaining({ handled: false, error: 'wrong_account' })]);
+      expect(await t.school(SCHOOL)).toMatchObject(EMPTY);
+      expect(mailTo(OWNER)).toEqual([UNKNOWN]);
+    });
+
+    it('a subscription gone from a customer that was deleted is over: the account is the right one', async () => {
+      const sub = await PAID();
+      t.stripe.deleteCustomer(sub.customer);
+      t.stripe.subscriptions.delete(sub.id);
+      expect(answer(await t.deliver(about('customer.subscription.updated', sub)))).toEqual(OK);
+      expect(await t.school(SCHOOL)).toMatchObject({ subscription_status: 'canceled' });
+      expect((await t.billingEvents()).at(-1)).toMatchObject({ handled: true, error: 'subscription_gone' });
+    });
+
+    it('one notice names every school it is about, and there is a new one only when more schools are', async () => {
+      const [mine, theirs] = [await paying(SCHOOL), await paying(OTHER)];
+      for (const sub of [mine, theirs]) await t.deliver(about('customer.subscription.created', sub));
+      mockSend.mockClear();
+      const kept = t.stripe.customers.get(theirs.customer);
+      t.stripe.wrongAccount();
+      t.stripe.customers.set(theirs.customer, kept); // only one is unknown so far
+      await t.deliver(about('customer.subscription.updated', mine));
+      expect(mailTo(OWNER)).toEqual([UNKNOWN]);
+      t.stripe.customers.clear();
+      for (let i = 0; i < 3; i += 1) for (const sub of [mine, theirs]) await t.deliver(about('customer.subscription.updated', sub));
+      expect(mailTo(OWNER)).toEqual([UNKNOWN, "Stripe doesn't know the customers of 2 schools"]);
+      const [mail] = mockSend.mock.calls.map(([m]) => m).filter((m) => m.subject.includes('2 schools'));
+      for (const said of ['2 of the 2 schools', 'playground', 'maplegrove', 'Nothing was changed']) expect(mail.html).toContain(said);
+    });
+  });
+
+  // Told once, when it happens: so what it says has to be true then.
+  describe('what the owner is told of a plan that is cancelled', () => {
+    const CANCELLED = 'Playground School cancelled its plan';
+    const textOf = () => mockSend.mock.calls.map(([m]) => m).find((m) => m.subject === CANCELLED)?.html ?? '';
+    const KEEPS = 'It keeps working until the end of what it paid for';
+
+    it.each([
+      ['set to end with the period', {}, (sub) => { sub.cancel_at = sub.items.data[0].current_period_end; }, KEEPS, null],
+      ['ended at once', {}, (sub) => end(sub), 'Its plan is over and it is read-only now', KEEPS],
+      ['gone from Stripe', {}, (sub) => { t.stripe.subscriptions.delete(sub.id); }, 'Its plan is over and it is read-only now', KEEPS],
+      ['ended at once, with trial days left', { trial_ends_at: inDays(10) }, (sub) => end(sub), 'It is back on its free trial, which ends on', KEEPS],
+      ['given up on by Stripe, never paid, in the week after the trial', { trial_ends_at: inDays(-2) }, async (sub) => {
+        await t.setSchool(SCHOOL, { subscription_first_paid_at: null });
+        sub.latest_invoice = { id: 'in_2', status: 'open', billing_reason: 'subscription_cycle' };
+        end(sub);
+      }, 'It had not been charged yet. Its free trial is over, and it becomes read-only on', KEEPS],
+    ])('%s', async (_name, fields, cancel, said, notSaid) => {
+      await t.setSchool(SCHOOL, { trial_ends_at: inDays(-400), ...fields });
+      const sub = await paying(SCHOOL, { days: 12 });
+      await t.deliver(about('customer.subscription.created', sub));
+      mockSend.mockClear();
+      await cancel(sub);
+      await t.deliver(about('customer.subscription.updated', sub));
+      expect(textOf()).toContain(said);
+      if (notSaid) expect(textOf()).not.toContain(notSaid);
+    });
+  });
+
+  it('a day set in Stripe to end the plan, before what was paid for is used up, is the day it ends', async () => {
+    await t.setSchool(SCHOOL, { trial_ends_at: inDays(-400) });
+    const sub = await paying(SCHOOL, { days: 25 });
+    sub.cancel_at = Math.floor(inDays(6) / 1000);
+    await t.deliver(about('customer.subscription.updated', sub));
+    const day = new Date(sub.cancel_at * 1000).toISOString();
+    const view = async () => (await t.as('admin', 'get', '/api/billing')).body;
+    expect(await view()).toMatchObject({ state: 'active', ending: true, currentPeriodEnd: day, readOnlyFrom: day });
+    end(sub, sub.cancel_at); // and so it does
+    sub.cancel_at = Math.floor(inDays(-1) / 1000); sub.ended_at = sub.cancel_at;
+    await t.deliver(about('customer.subscription.deleted', sub));
+    expect((await view()).state).toBe('read_only');
   });
 
   describe('a second subscription', () => {

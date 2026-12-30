@@ -6,6 +6,7 @@
 // When each one goes, and that it goes once, is notices.js's business. Every
 // function answers whether it was sent, and none throws.
 
+const { createHash } = require('crypto');
 const { getResend, sendSafely } = require('../../utils/emailUtils');
 const { siteUrl } = require('../../utils/siteQr');
 const { platformSender } = require('../email/senderIdentity');
@@ -137,13 +138,24 @@ const news = (school, kind, title, text, extra) => tellOwner({
   kind: `billing-${kind}:${school.code}`, pushKind: 'school_billing', title, preheader: text, content: paragraph(escapeHtml(text)) + schoolFacts(school, extra), push: text,
 });
 
+// Where a school that cancelled stands, by billingOf's state: at the end of what
+// it paid for or at once, with days of its own trial left or not.
+const WHAT_NOW = {
+  active: () => 'It keeps working until the end of what it paid for.',
+  trial: ({ until }) => `It is back on its free trial, which ends on ${day(until)}.`,
+  grace: ({ until }) => `Its free trial is over, and it becomes read-only on ${day(until)} unless it chooses a plan.`,
+  past_due: () => "It asked to stop at the end of this period, and its last payment didn't go through.",
+  read_only: () => 'Its plan is over and it is read-only now.',
+};
+
 const OWNER_NEWS = {
   chose: (school, { firstChargeOn }) => news(school, 'chose', `${school.name} chose a plan (first charge on ${day(firstChargeOn)})`, 'Its free trial goes on until then, with the limits of a trial.'),
   paid: (school) => news(school, 'paid', `${school.name} paid`, 'Its first payment went through.'),
-  canceled: (school) => (school.subscription_first_paid_at
-    ? news(school, 'canceled', `${school.name} cancelled its plan`, 'It keeps working until the end of what it paid for.',
-      school.current_period_end ? [['Paid until', day(school.current_period_end)]] : [])
-    : news(school, 'canceled', `${school.name} cancelled its plan`, 'It had not been charged yet, and is back on its free trial.')),
+  canceled: (school, billing) => {
+    const paid = Boolean(school.subscription_first_paid_at);
+    return news(school, 'canceled', `${school.name} cancelled its plan`, `${paid ? '' : 'It had not been charged yet. '}${WHAT_NOW[billing.state](billing)}`,
+      paid && billing.state === 'active' && billing.until ? [['Paid until', day(billing.until)]] : []);
+  },
   read_only: (school) => news(school, 'read-only', `${school.name} is now read-only`, school.hasPlan ? "Its payment didn't go through." : 'It has no plan. You can extend its trial.'),
   over_plan: (school) => news(school, 'over-plan', `${school.name} outgrew its plan`, `It has ${school.billing_students} students. Nothing is blocked, and its administrators are asked to move up.`),
 };
@@ -161,10 +173,6 @@ const PROBLEMS = {
     title: "A school's subscription is gone from Stripe",
     text: 'Stripe no longer has it, so nothing is charged. SchoolMule has written it down as ended today, and the school can choose a plan again.',
   },
-  customer_gone: {
-    title: "Stripe doesn't know a school's customer",
-    text: 'SchoolMule asked about this school and Stripe has no such customer. Nothing was changed. Check that the Stripe key is for the right account and mode, and that nobody deleted the customer.',
-  },
   event_failed: {
     title: 'A Stripe event could not be handled',
     text: 'It would fail every time, so it was put aside and Stripe will not send it again. Look it up in Stripe by its id and check that the school it is about looks right in SchoolMule.',
@@ -180,20 +188,46 @@ const PROBLEMS = {
 };
 
 /** Something about money the owner has to look at: not held back by the hour's limit. */
-const noticeProblem = (problem, { subscriptionId = null, customerId = null, eventId = null, school = null }) => {
+const noticeProblem = (problem, { subscriptionId = null, eventId = null, school = null }) => {
   const { title, text } = PROBLEMS[problem];
   return tellOwner({
-    kind: `billing-problem:${problem}:${subscriptionId ?? customerId ?? eventId}`,
+    kind: `billing-problem:${problem}:${subscriptionId ?? eventId}`,
     pushKind: 'school_billing',
     title,
     preheader: text,
     content: paragraph(escapeHtml(text)) + facts([
       ['School', school && escapeHtml(school.toLowerCase())], ['Subscription', subscriptionId && escapeHtml(subscriptionId)],
-      ['Customer', customerId && escapeHtml(customerId)], ['Event', eventId && escapeHtml(eventId)],
+      ['Event', eventId && escapeHtml(eventId)],
     ]),
     push: text,
     urgent: true,
   });
 };
 
-module.exports = { SCHOOL_EMAILS, OWNER_NEWS, PROBLEMS, noticeProblem };
+const NAMED = 20;
+
+/**
+ * Stripe has never had these schools' customers (unknownCustomers.js).
+ * @param {{ schools: string[], news: string[], of: number }} what all of them, those not told of yet, and
+ *   how many schools have a customer
+ */
+const noticeUnknownCustomers = ({ schools, news: added, of }) => {
+  const one = schools.length === 1;
+  const text = `Nothing was changed at ${one ? 'the school' : 'these schools'}. Check that the Stripe key is for the right account and mode. Until then nobody's payments are noticed.`;
+  const names = schools.slice(0, NAMED).map((code) => code.toLowerCase()).join(', ');
+  return tellOwner({
+    // Other schools are other news, also on the same day.
+    kind: `billing-problem:unknown_customers:${createHash('sha256').update(added.join()).digest('hex').slice(0, 16)}`,
+    pushKind: 'school_billing',
+    title: one ? "Stripe doesn't know a school's customer" : `Stripe doesn't know the customers of ${schools.length} schools`,
+    preheader: text,
+    content: paragraph(escapeHtml(text)) + facts([
+      ['Affected', `${schools.length} of the ${of} ${of === 1 ? 'school' : 'schools'} with a customer in Stripe`],
+      ['Link names', escapeHtml(schools.length > NAMED ? `${names} and ${schools.length - NAMED} more` : names)],
+    ]),
+    push: text,
+    urgent: true,
+  });
+};
+
+module.exports = { SCHOOL_EMAILS, OWNER_NEWS, PROBLEMS, noticeProblem, noticeUnknownCustomers };

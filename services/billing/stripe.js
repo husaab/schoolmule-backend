@@ -34,6 +34,27 @@ class StripeIdError extends Error {
   }
 }
 
+/**
+ * Does Stripe say there is no such thing? It says the same when the key belongs
+ * to another account, so on its own this never means that something is gone:
+ * see findCustomer.
+ */
+const isMissing = (err) => err instanceof StripeError && ['resource_missing', 'livemode_mismatch'].includes(err.code);
+
+/**
+ * Stripe has never had the customer a school is recorded with: the key isn't for
+ * the account, or the mode, the school pays in. Nothing may be concluded from
+ * what it says about that school.
+ */
+class WrongAccountError extends Error {
+  constructor(school) {
+    super("Stripe doesn't know this school's customer");
+    this.name = 'WrongAccountError';
+    this.code = 'wrong_account';
+    this.school = school;
+  }
+}
+
 const isSecretKey = (key) => /^(sk|rk)_(test|live)_./.test(key ?? '');
 
 /** { a: [{ b: 1 }] } -> a[0][b]=1. Nothing is written for null or undefined. */
@@ -86,6 +107,20 @@ function createClient({ secretKey, fetchImpl = (...args) => globalThis.fetch(...
 
     createCustomer: ({ name, email, school }, key) => post('/v1/customers', { name, email, metadata: { school } }, key),
 
+    /**
+     * A customer, also one that was deleted (`deleted`: Stripe keeps those to be
+     * read); null when this account never had it. So what comes back, of either
+     * kind, proves that the key is for the account the customer was made in.
+     */
+    findCustomer: async (id) => {
+      try {
+        return await get(`/v1/customers/${idOf('cus', id)}`);
+      } catch (err) {
+        if (isMissing(err)) return null;
+        throw err;
+      }
+    },
+
     /** With its customer, last invoice and coupons: whose it is, whether it is paid and what is taken off are read from them. */
     retrieveSubscription: async (id) => get(`/v1/subscriptions/${idOf('sub', id)}`, { expand: ['customer', 'latest_invoice', 'discounts.source.coupon'] }),
     /** A customer's subscriptions, without the canceled ones. */
@@ -119,4 +154,4 @@ function clientFromEnv({ timeoutMs } = {}) {
   return createClient({ secretKey, timeoutMs, ...(standIn ? { base: standIn.replace(/\/+$/, '') } : {}) });
 }
 
-module.exports = { createClient, clientFromEnv, StripeError, StripeIdError, API_VERSION };
+module.exports = { createClient, clientFromEnv, isMissing, StripeError, StripeIdError, WrongAccountError, API_VERSION };

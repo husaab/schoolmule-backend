@@ -143,7 +143,7 @@ async function enqueue(client, rows) {
  * Sends one claimed row (and its siblings, never a held school's).
  * @returns {Promise<'sent'|'skipped'>}; throws when the send fails.
  */
-async function processJob(job, { now = new Date(), held = [] } = {}) {
+async function processJob(job, { now = new Date(), held = { held: [], readOnly: [] } } = {}) {
   const resolve = HANDLERS[job.kind];
   if (!resolve) {
     await db.query(q.finishSkipped, [[job.id], 'Unknown kind']);

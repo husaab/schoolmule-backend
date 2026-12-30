@@ -10,11 +10,13 @@
 
 const db = require('../../config/database');
 const logger = require('../../logger');
+const { bareError } = require('../../utils/bareError');
 const { torontoNow } = require('../staffCheckIn/clock');
 const { billingOn } = require('./rules');
 const { clientFromEnv } = require('./stripe');
 const { checkSchool, settled } = require('./events');
 const { sendDueNotices } = require('./notices');
+const unknownCustomers = require('./unknownCustomers');
 
 const CHECK_MS = 30 * 60 * 1000;
 const FROM_MINUTE = 8 * 60;
@@ -32,6 +34,7 @@ const selectSchools = `
 /** One pass over every school there is a bill for. */
 async function sweep(now = new Date()) {
   const stripe = clientFromEnv();
+  if (stripe) await unknownCustomers.recheck(stripe).catch((err) => logger.warn({ err: bareError(err) }, "Billing: the schools' customers could not be checked with Stripe"));
   const { rows } = await db.query(selectSchools);
   for (const { code } of rows) {
     if (stripe) await checkSchool(code, stripe, { now });

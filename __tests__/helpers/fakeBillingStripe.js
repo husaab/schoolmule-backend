@@ -30,6 +30,7 @@ function fakeBillingStripe() {
   const id = (prefix) => `${prefix}_test${(n += 1)}`;
   /** Set to change or delay answers: (method, path, params) => undefined, a promise, or a function to run once the answer is made. May throw. */
   let before = null;
+  const usable = (key) => state.customers.has(key) && !state.customers.get(key).deleted;
 
   const routes = [
     ['POST', /^\/v1\/customers$/, (_m, p) => {
@@ -37,13 +38,16 @@ function fakeBillingStripe() {
       state.customers.set(c.id, c);
       return c;
     }],
-    ['GET', /^\/v1\/subscriptions$/, (_m, p) => ({
-      data: [...state.subscriptions.values()].filter((s) => s.customer === p.customer && !['canceled', 'incomplete_expired'].includes(s.status)),
-    })],
+    // A deleted customer is still answered; one of another account or mode is not known.
+    ['GET', /^\/v1\/customers\/(\w+)$/, ([, key]) => { if (!state.customers.has(key)) throw missing('id'); return state.customers.get(key); }],
+    ['GET', /^\/v1\/subscriptions$/, (_m, p) => {
+      if (!usable(p.customer)) throw missing('customer');
+      return { data: [...state.subscriptions.values()].filter((s) => s.customer === p.customer && !['canceled', 'incomplete_expired'].includes(s.status)) };
+    }],
     ['GET', /^\/v1\/subscriptions\/(\w+)$/, ([, key]) => {
       const s = state.subscriptions.get(key);
       if (!s) throw missing('id');
-      return { ...s, customer: state.customers.get(s.customer) ?? { id: s.customer, object: 'customer', deleted: true } };
+      return { ...s, customer: state.customers.get(s.customer) };
     }],
     ['GET', /^\/v1\/prices$/, (_m, p) => ({ data: [...state.prices.values()].filter((x) => x.active && Object.values(p.lookup_keys).includes(x.lookup_key)) })],
     ['POST', /^\/v1\/prices$/, (_m, p) => {
@@ -58,7 +62,7 @@ function fakeBillingStripe() {
     ['POST', /^\/v1\/products$/, (_m, p) => { const product = { active: true, ...p }; state.products.set(p.id, product); return product; }],
     ['GET', /^\/v1\/checkout\/sessions$/, (_m, p) => ({ data: [...state.sessions.values()].filter((s) => s.customer === p.customer && s.status === p.status).reverse() })],
     ['POST', /^\/v1\/checkout\/sessions$/, (_m, p) => {
-      if (!state.customers.has(p.customer)) throw missing('customer');
+      if (!usable(p.customer)) throw missing('customer');
       const s = { id: id('cs'), object: 'checkout.session', status: 'open', subscription: null, ...p, expires_at: Number(p.expires_at) };
       s.url = `https://checkout.stripe.test/${s.id}`;
       state.sessions.set(s.id, s);
@@ -70,7 +74,7 @@ function fakeBillingStripe() {
       return Object.assign(s, { status: 'expired', url: null });
     }],
     ['POST', /^\/v1\/billing_portal\/sessions$/, (_m, p) => {
-      if (!state.customers.has(p.customer)) throw missing('customer');
+      if (!usable(p.customer)) throw missing('customer');
       const portal = { id: id('bps'), ...p, url: `https://billing.stripe.test/${p.customer}` };
       state.portals.push(portal);
       return portal;
@@ -120,6 +124,13 @@ function fakeBillingStripe() {
       state.customers.set(c.id, c);
       return c.id;
     },
+    /** As in the Dashboard: gone for every use, its subscriptions ended, and still there to be read. */
+    deleteCustomer(key) {
+      state.customers.set(key, { id: key, object: 'customer', deleted: true });
+      for (const s of state.subscriptions.values()) if (s.customer === key && s.status !== 'canceled') Object.assign(s, { status: 'canceled', ended_at: now() });
+    },
+    /** From now on the key is another account's: it has never heard of anything here. */
+    wrongAccount() { state.customers.clear(); state.subscriptions.clear(); state.sessions.clear(); },
     addSubscription(customer, { school, plan = 'small', interval = 'month', status = 'active', days = 30, invoice = 'paid', reason = 'subscription_create', price, ...fields } = {}) {
       const s = {
         id: id('sub'), object: 'subscription', status, customer, metadata: school ? { school } : {}, created: now(), cancel_at_period_end: false, cancel_at: null, ended_at: null, trial_end: null, pause_collection: null,
