@@ -210,7 +210,7 @@ describe('Integration: a founder school at an agreed price', () => {
       mockSend.mockClear();
       const { sub, done } = await addCard();
       expect(sub.latest_invoice).toMatchObject({ status: 'draft', total: 7500, lines: { data: [{ period: { start: anchorOf('2027-03'), end: anchorOf('2027-04') } }] } });
-      expect(done.body).toMatchObject({ state: 'active', chargePending: true });
+      expect(done.body).toMatchObject({ state: 'active', chargePending: true, firstChargeOn: null, nextCharge: { on: '2027-04-01' } }); // the first one is under way
       expect(mails()).toEqual([[OWNER, expect.stringMatching(/ set up payment$/)]]);
       expect(mockSend.mock.calls[0][0].html).toContain('January 2027, February 2027: there was no card yet');
       t.stripe.take(sub);

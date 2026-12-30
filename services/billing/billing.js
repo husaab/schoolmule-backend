@@ -51,7 +51,8 @@ const TAX_NOTE = 'Prices are in Canadian dollars, plus applicable taxes.';
 function agreedView(row, now) {
   const terms = row.billing_terms ?? [];
   const next = terms.length ? nextCharge(terms, now) : null;
-  const waiting = hasLiveSubscription(row) && !everPaid(row) && row.subscription_status === 'active';
+  // In a month that isn't billed; in one that is, the first charge is under way.
+  const waiting = hasLiveSubscription(row) && !everPaid(row) && row.subscription_status === 'active' && row.subscription_amount_cents === 0;
   return {
     ownerSet: true, terms, nextCharge: next, enforced: row.billing_enforced,
     firstChargeOn: waiting && next ? new Date(anchorOf(next.on.slice(0, 7)) * 1000) : null,
