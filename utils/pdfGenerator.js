@@ -196,13 +196,16 @@ async function createPDFBuffers(htmls, options = {}) {
 
 // A picture of the page's first screen (a certificate preview for the app,
 // which can't show the HTML). `width` and `height` are CSS pixels.
-async function createPNGBuffer(html, { width, height, scale = 1 } = {}) {
+// `fullPage` takes the whole document instead, however tall (a statement
+// that runs past one page).
+async function createPNGBuffer(html, { width, height, scale = 1, fullPage = false } = {}) {
   const browser = await launch();
   try {
     const page = await openPage(browser);
     await page.setViewport({ width, height, deviceScaleFactor: scale });
     await fill(page, html);
-    return Buffer.from(await page.screenshot({ type: 'png', clip: { x: 0, y: 0, width, height } }));
+    const shot = fullPage ? { type: 'png', fullPage: true } : { type: 'png', clip: { x: 0, y: 0, width, height } };
+    return Buffer.from(await page.screenshot(shot));
   } finally {
     await browser.close();
   }

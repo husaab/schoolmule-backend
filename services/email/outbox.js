@@ -63,6 +63,7 @@ const HANDLERS = {
   shop_low_stock: () => require('../shop/orderEmails').lowStockHandler,
   media_share: () => require('../media/shareEmail').mediaShareHandler,
   media_album: () => require('../media/albumNotices').mediaAlbumHandler,
+  tuition_statement: () => require('../tuitionStatements').tuitionStatementHandler,
 };
 
 // Refusals that a retry can't fix (a bad address, a misconfigured sender or key).
