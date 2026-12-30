@@ -76,6 +76,7 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       expect(await check(batch.batchId)).toEqual({
         counts: { students: { create: 3, already: 0, problems: 0 }, staff: { create: 3, already: 0, problems: 0 }, classes: { create: 3, already: 0, problems: 0 } },
         problems: [{ sheetId: batch.sheets[1].sheetId, row: 4, field: 'homeroomTeacher', code: 'HOMEROOM_NOT_FOUND', message: expect.stringContaining('Nobody Known'), value: 'Nobody Known', rowComesIn: true }],
+        problemCounts: { HOMEROOM_NOT_FOUND: 1 },
         ready: true,
         admins: [{ sheetId: batch.sheets[0].sheetId, row: 3, name: 'Yusuf Sample', email: 'yusuf@example.test' }],
         enrolSummary: 'New students join 1 class each in Term 1.', checkToken: expect.stringMatching(/^[0-9a-f]{64}$/),
@@ -98,11 +99,12 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       expect(await check(people.batchId)).toMatchObject({ ready: false, problems: [{ code: 'NO_MAPPING_FOR_REQUIRED', row: null, field: 'email' }] });
     });
 
-    it('sends the first 200 problems and counts them all', async () => {
-      const batch = await drop([text('students.csv', ['Student Name,Grade', ...Array.from({ length: 250 }, (_, i) => `Test Person${i},`)])]);
+    it('sends the first 200 problems, those that matter before the others, and counts them all', async () => {
+      const batch = await drop([text('students.csv', ['Student Name,Grade,OEN', ...Array.from({ length: 250 }, (_, i) => `Test Person${i},4,K-${i}0`), 'Omar Ali,4,', 'Ali Omar,4,', 'Late Row,,'])]);
       const checked = await check(batch.batchId);
       expect(checked.problems).toHaveLength(200);
-      expect(checked.counts.students.problems).toBe(250);
+      expect(checked.problems.slice(0, 4).map((p) => [p.row, p.code])).toEqual([[254, 'MISSING_GRADE'], [252, 'POSSIBLE_DUPLICATE'], [253, 'POSSIBLE_DUPLICATE'], [2, 'OEN_UNUSUAL']]);
+      expect(checked.problemCounts).toEqual({ MISSING_GRADE: 1, POSSIBLE_DUPLICATE: 2, OEN_UNUSUAL: 250 });
     });
   });
 
@@ -244,7 +246,7 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       const add = (email, school) => pool.query("INSERT INTO users (email, username, password, first_name, last_name, school, role, is_verified, is_verified_school) VALUES ($1, 'Test Person', '!', 'Test', 'Person', $2, 'TEACHER', true, true)", [email, school]);
       await add('Away@Example.test', OTHER);
       await add('Here@Example.test', SCHOOL);
-      const batch = await drop([text('staff.csv', ['Name,Email,Role', 'Test Away,away@example.test,Teacher', 'Test Here,here@example.test,Teacher', `Test Owner,${OWNER.toUpperCase()},Teacher`, 'Test Office,office@example.test,Office Secretary', 'Test Head,head@example.test,Director'])]);
+      const batch = await drop([text('staff.csv', ['Name,Email,Role', 'Test Away,away@example.test,Teacher', 'Test Person,here@example.test,Teacher', `Test Owner,${OWNER.toUpperCase()},Teacher`, 'Test Office,office@example.test,Office Secretary', 'Test Head,head@example.test,Director'])]);
       const checked = await check(batch.batchId);
       expect(checked.problems.map((p) => [p.row, p.code, p.rowComesIn])).toEqual([[2, 'EMAIL_OTHER_SCHOOL', false], [4, 'EMAIL_NOT_ALLOWED', false], [5, 'ROLE_NOT_READ', false]]);
       expect(checked.counts.staff).toEqual({ create: 1, already: 1, problems: 3 });
@@ -255,6 +257,19 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       expect(await rows(`SELECT LOWER(email) AS email, school::text, role::text FROM users WHERE ${newStaff} AND first_name = 'Test' ORDER BY 1`)).toEqual([
         { email: 'away@example.test', school: OTHER, role: 'TEACHER' }, { email: 'head@example.test', school: SCHOOL, role: 'ADMIN' }, { email: 'here@example.test', school: SCHOOL, role: 'TEACHER' }, { email: 'office@example.test', school: SCHOOL, role: 'TEACHER' },
       ]);
+    });
+
+    it('an administrator who is here and does not teach is who is meant by the name, and the class waits', async () => {
+      const add = (email, first, role) => pool.query("INSERT INTO users (email, username, password, first_name, last_name, school, role, is_verified, is_verified_school) VALUES ($1, 'Test Person', '!', $2, 'Khan', $3, $4, true, true)", [email, first, SCHOOL, role]);
+      await add('noor@example.test', 'Noor', 'ADMIN');
+      const read = async (taughtBy) => { const batch = await drop([text('classes.csv', ['Subject,Grade,Teacher', `Math,4,${taughtBy}`])]); const { counts, problems } = await check(batch.batchId); await ok(call('delete', `/batches/${batch.batchId}`)); return [counts.classes.create, problems.map((p) => p.code)]; };
+      expect(await read('Ms. Khan')).toEqual([0, ['TEACHER_DOES_NOT_TEACH']]);
+      await add('omar@example.test', 'Omar', 'TEACHER');
+      expect(await read('Ms. Khan')).toEqual([0, ['TEACHER_NOT_FOUND']]);
+      expect(await read('Omar Khan')).toEqual([1, []]);
+      expect(await read('omar@example.test')).toEqual([1, []]);
+      await pool.query("UPDATE users SET is_archived = TRUE WHERE email = 'omar@example.test'");
+      expect(await read('Omar Khan')).toEqual([0, ['TEACHER_NOT_FOUND']]);
     });
 
     it("an email on somebody else's account is said, and their classes are not handed to that person", async () => {
@@ -304,7 +319,9 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       return one(`INSERT INTO students (school, school_year_id, ${Object.keys(f).join(', ')}) VALUES ($1, $2, ${Object.keys(f).map((_, i) => `$${i + 3}`).join(', ')}) RETURNING *`, [SCHOOL, year.school_year_id, ...Object.values(f)]);
     };
 
-    const untouched = async (...students) => { for (const child of students) expect(await one('SELECT * FROM students_all WHERE student_id = $1', [child.student_id])).toEqual(child); };
+    /** A student as they are: their row, and the classes they are in. */
+    const asTheyAre = async (child) => ({ row: await one('SELECT * FROM students_all WHERE student_id = $1', [child.student_id]), classes: (await rows('SELECT class_id FROM class_students WHERE student_id = $1 ORDER BY class_id', [child.student_id])).map((r) => r.class_id) });
+    const untouched = async (...students) => { for (const child of students) expect(await asTheyAre(child)).toEqual({ row: child, classes: [] }); };
 
     it('are said to be, and are never written on, whatever is sent', async () => {
       const before = await here();
@@ -319,6 +336,24 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       expect(await rows('SELECT entity_id FROM import_records WHERE entity_id = $1', [before.student_id])).toEqual([]);
       await ok(post(batch.batchId, 'undo'));
       await untouched(before);
+    });
+
+    it('a new class takes the students of its grade who are here, which is said first, and never an archived one', async () => {
+      await bringIn([text('staff.csv', STAFF)]);
+      const [kept, gone, other] = [await here({ name: 'Kept Test' }), await here({ name: 'Gone Test', is_archived: true }), await here({ name: 'Other Test', grade: '5' })];
+      const teacher = (await one("SELECT user_id FROM users WHERE email = 'amina@example.test'")).user_id;
+      const { class_id: art } = await one("INSERT INTO classes (school, grade, subject, teacher_id, teacher_name, term_id, term_name, school_year_id) SELECT $1, '4', 'Art', $2, 'Amina Test', term_id, name, school_year_id FROM terms WHERE is_active RETURNING class_id", [SCHOOL, teacher]);
+      const batch = await drop([text('students.csv', ['Student Name,Grade', 'New Test,4', 'Kept Test,4', 'Gone Test,4']), text('classes.csv', ['Subject,Grade,Teacher', 'Math,4,Ms. Test'])]);
+      const checked = await check(batch.batchId);
+      expect(checked.enrolSummary).toBe('New students join 2 classes each in Term 1. The new class “Math” will also take 1 Grade 4 student who is here already.');
+      expect(checked.problems.map((p) => [p.row, p.code])).toEqual([[4, 'POSSIBLE_DUPLICATE']]); // the archived one's name
+      await ok(post(batch.batchId, 'apply', { checkToken: checked.checkToken }));
+      const math = (await one("SELECT class_id FROM classes WHERE subject = 'Math'")).class_id;
+      expect(await asTheyAre(kept)).toEqual({ row: kept, classes: [math] }); // not Art, which was here before
+      await untouched(gone, other);
+      expect((await rows('SELECT s.name FROM class_students JOIN students s USING (student_id) WHERE class_id = $1 ORDER BY 1', [art])).map((r) => r.name)).toEqual(['Gone Test', 'New Test']); // the new ones
+      await ok(post(batch.batchId, 'undo'));
+      await untouched(kept, gone, other);
     });
 
     it("another child with the same name and grade is another child, and nothing of theirs lands on the first", async () => {

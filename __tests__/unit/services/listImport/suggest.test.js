@@ -34,6 +34,8 @@ describe('students', () => {
     expect(fits('students', 'grade', grade)).toBe(true);
     expect(fits('students', 'healthCardNumber', { filled: 9, type: 'phone' })).toBe(true);
     expect(fits('students', 'nothing', { filled: 0, type: 'text' })).toBe(false);
+    // Who teaches may be said by their address.
+    expect([fits('classes', 'teacher', { filled: 9, type: 'email' }), fits('students', 'homeroomTeacher', { filled: 9, type: 'email' }), fits('classes', 'subject', { filled: 9, type: 'email' })]).toEqual([true, true, false]);
   });
 });
 

@@ -8,7 +8,7 @@
 const crypto = require('crypto');
 const db = require('../../config/database');
 const { selectCurrentTerm, inCurrentTerm } = require('../../queries/termScope');
-const { TEACHING_STAFF } = require('../../queries/teachingStaff');
+const { TEACHING_STAFF, STAFF_ACCOUNT } = require('../../queries/teachingStaff');
 const { addressHolders } = require('../account/addressTaken');
 const { loadBatch, notADraft, expired } = require('./batches');
 const { planImport, staffEmails } = require('./plan');
@@ -18,8 +18,9 @@ const MAX_PROBLEMS = 200;
 // Archived students as well: nobody else may be given their OEN. $1 school, $2 school_year_id
 const selectStudents = `SELECT student_id, name, grade::text AS grade, oen, date_of_birth, student_email, mother_email, father_email, is_archived IS TRUE AS archived
   FROM students WHERE school::text = $1 AND school_year_id = $2 ORDER BY student_id`;
-const selectTeachers = `SELECT user_id AS id, first_name AS first, last_name AS last, email FROM users
-  WHERE school::text = $1 AND ${TEACHING_STAFF('users')} AND is_archived = FALSE`;
+// Everyone with a staff account: "Ms. Khan" may be any of them, also one who doesn't teach or has left (people.js). $1 school
+const selectStaff = `SELECT user_id AS id, first_name AS first, last_name AS last, email, ${TEACHING_STAFF('users')} AS teaches, is_archived IS TRUE AS archived
+  FROM users WHERE school::text = $1 AND ${STAFF_ACCOUNT('users')} ORDER BY user_id`;
 // Older classes carry only their term's name, which every year has: those of this year. $1 school, $2 term_id, $3 its name, $4 school_year_id
 const selectTermClasses = `SELECT c.class_id, c.subject, c.grade::text AS grade, c.teacher_id FROM classes c
   WHERE c.school::text = $1 AND ${inCurrentTerm('c', '$2', '$3')} AND (c.term_id IS NOT NULL OR c.school_year_id = $4) ORDER BY c.class_id`;
@@ -33,7 +34,7 @@ const holderFor = (school) => ({ owner, accounts = [] }) => {
   if (owner) return { owner: true };
   const mine = accounts.filter((a) => a.school === school);
   const colleague = mine.find((a) => a.worksThere);
-  if (colleague) return { userId: colleague.userId, name: colleague.name };
+  if (colleague) return { userId: colleague.userId };
   return mine.length ? { otherRole: true } : {};
 };
 
@@ -42,7 +43,7 @@ async function planBatch(batch, client) {
   const { school, schoolYearId, sheets } = batch;
   const emails = staffEmails(sheets);
   const { rows: students } = await client.query(selectStudents, [school, schoolYearId]);
-  const { rows: people } = await client.query(selectTeachers, [school]);
+  const { rows: people } = await client.query(selectStaff, [school]);
   const { rows: [term = null] } = await client.query(selectCurrentTerm, [school, schoolYearId]);
   const { rows: classes } = term ? await client.query(selectTermClasses, [school, term.term_id, term.name, schoolYearId]) : { rows: [] };
   const held = emails.length ? await addressHolders(emails, client) : new Map();
@@ -71,7 +72,7 @@ async function checkBatch(school, batchId) {
   const checkToken = tokenOf(batch.sheets, plan);
   await db.query("UPDATE import_batches SET checked_as = $2, checked_at = NOW() WHERE batch_id = $1 AND status = 'draft'", [batchId, checkToken]);
   return {
-    counts: plan.counts, problems: plan.problems.slice(0, MAX_PROBLEMS), ready: plan.ready, admins: plan.admins, enrolSummary: plan.enrolSummary, checkToken,
+    counts: plan.counts, problems: plan.problems.slice(0, MAX_PROBLEMS), problemCounts: plan.problemCounts, ready: plan.ready, admins: plan.admins, enrolSummary: plan.enrolSummary, checkToken,
   };
 }
 

@@ -22,6 +22,7 @@ const CANT_BE = Object.freeze({
   textarea: [],
 });
 const ID_NUMBERS = new Set(['oen', 'healthCardNumber']); // ten bare digits can look like a phone number
+const BY_EMAIL = new Set(['teacher', 'homeroomTeacher']); // a list may say who by their address
 const NAMES = new Set(['name', 'firstName', 'lastName', 'fullName', 'motherName', 'fatherName', 'homeroomTeacher', 'subject']);
 
 /** Could this column's content be that field at all? Stops "Grade" over health card numbers. */
@@ -30,6 +31,7 @@ function fits(kind, name, column) {
   if (!field) return false;
   if (!column.filled) return true;
   if (ID_NUMBERS.has(name)) return !['email', 'date', 'postal_code'].includes(column.type);
+  if (BY_EMAIL.has(name) && column.type === 'email') return true;
   if (CANT_BE[field.type].includes(column.type)) return false;
   if (NAMES.has(name) && column.type === 'number') return false;
   return field.type !== 'enum' || !column.long;

@@ -27,7 +27,7 @@ async function addressTaken(email, { account = null, editorId = null } = {}, cli
   return rows.some((r) => r.user_id !== account?.user_id);
 }
 
-const selectHolders = `SELECT user_id, LOWER(email) AS email, school::text AS school, TRIM(CONCAT_WS(' ', first_name, last_name)) AS name,
+const selectHolders = `SELECT user_id, LOWER(email) AS email, school::text AS school,
     (role::text IN ('ADMIN', 'TEACHER') AND NOT is_archived AND is_verified_school IS TRUE) AS works_here
   FROM users WHERE LOWER(email) = ANY($1::text[])`;
 
@@ -38,7 +38,7 @@ const selectHolders = `SELECT user_id, LOWER(email) AS email, school::text AS sc
  *
  * @param {string[]} emails
  * @param {object} [client] the caller's transaction, when it has one open
- * @returns {Promise<Map<string, { owner: true } | { accounts: Array<{ userId: string, school: string, name: string, worksThere: boolean }> }>>} by address in lower case; a free one isn't in it
+ * @returns {Promise<Map<string, { owner: true } | { accounts: Array<{ userId: string, school: string, worksThere: boolean }> }>>} by address in lower case; a free one isn't in it
  */
 async function addressHolders(emails, client = db) {
   const asked = [...new Set(emails.map(plain))];
@@ -46,7 +46,7 @@ async function addressHolders(emails, client = db) {
   const { rows } = await client.query(selectHolders, [asked]);
   for (const r of rows) {
     if (holders.get(r.email)?.owner) continue;
-    holders.set(r.email, { accounts: [...(holders.get(r.email)?.accounts || []), { userId: r.user_id, school: r.school, name: r.name, worksThere: r.works_here }] });
+    holders.set(r.email, { accounts: [...(holders.get(r.email)?.accounts || []), { userId: r.user_id, school: r.school, worksThere: r.works_here }] });
   }
   return holders;
 }
