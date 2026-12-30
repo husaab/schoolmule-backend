@@ -4,11 +4,11 @@
 // may still ask for with a POST, PUT, PATCH or DELETE. Everything else that
 // isn't a GET is refused by middleware/readOnlySchool.js.
 //
-// A line belongs here only when the request changes nothing the school would
-// call its data: it reads, prints or exports and is a POST because it carries a
-// long list, or it is the person's own note about themselves. Whatever queues
-// work (new report runs), sends an email or saves a file stays refused, however
-// it is called. Read the handler before adding one.
+// A line belongs in AREAS or ROUTES only when the request changes nothing the
+// school would call its data: it reads, prints or exports and is a POST because
+// it carries a long list, or it is the person's own note about themselves.
+// Whatever queues work (new report runs), sends an email, saves a file or asks
+// an AI stays refused, however it is called. Read the handler before adding one.
 //
 // __tests__/unit/middleware/readOnlySchool.test.js checks that each path is a
 // real route and lets through that one alone.
@@ -16,15 +16,13 @@
 /** Whole areas: everything under them. */
 const AREAS = Object.freeze([
   ['/api/billing', 'choosing a plan and updating the card is the way out'],
-  ['/api/auth', 'signing out and switching view; mounted ahead of the check, listed so it stays open wherever it is mounted'],
   ['/api/profile', "the person's own phone, photo, signature and notifications: every route is keyed on req.user"],
 ]);
 
 /** Single routes; ':x' stands for one part of the path. */
 const ROUTES = Object.freeze([
-  // Printing and exporting
-  ['POST', '/api/admin/student-accounts/cards.pdf', "prints students' QR sign-in cards (a new card replaces the old one, as every printing does)"],
-  ['POST', '/api/classroom/classes/:classId/qr-cards.pdf', 'the same cards, for one class'],
+  // Printing and exporting. Not the sheets of QR sign-in cards: printing one
+  // makes new cards, and those the students hold stop working.
   ['POST', '/api/reports/student-summary/:studentId', "draws a student's term summary as a PDF, kept nowhere"],
   ['POST', '/api/reports/student-summary/:studentId/:classId', 'the same for one class'],
   ['POST', '/api/meetings/events/:eventId/print', "prints a teacher's day of meetings"],
@@ -34,7 +32,7 @@ const ROUTES = Object.freeze([
   // Reading
   ['POST', '/api/student-views/preview', 'lists the students who match'],
   ['POST', '/api/student-views/:viewId/evaluate', 'lists the students of a saved view'],
-  ['POST', '/api/media-library/links', 'links to open or download files'],
+  ['POST', '/api/media-library/links', "links to open or download files; adds their size to the month's downloads, SchoolMule's own count"],
   ['POST', '/api/media-library/manifest', 'the names and sizes for downloading a folder'],
   ['POST', '/api/media-library/sharing/look', 'who has access'],
   ['POST', '/api/media-library/duplicates', 'which files are there already'],
@@ -51,16 +49,10 @@ const ROUTES = Object.freeze([
   ['POST', '/api/admin/student-accounts/emails/preview', 'shows what an import would do'],
   ['POST', '/api/analytics/invalidate-cache', "works the numbers out again from what is there"],
   ['POST', '/api/dashboard/refresh-grade-cache', "works the average out again from what is there"],
-
-  // Asking the AI. Its answers are saved nowhere at the school, and the trial's monthly limit holds.
-  ['POST', '/api/ai-usage/start', 'whether the AI may answer, counted against the limit'],
-  ['POST', '/api/ai-usage/record', 'what an answer that was already given used'],
-  ['POST', '/api/assistant/turns', 'a question to Muley, whose tools can only read; saving a change is a route of its own, and refused'],
-  ['POST', '/api/assistant/transcribe', 'turns a spoken question into text, kept nowhere'],
-  ['POST', '/api/assistant/notice', "the person's own yes to Muley's note, asked before a first question"],
+  ['POST', '/api/ai-usage/record', "what an AI answer already given used, SchoolMule's own count; asking for a new one is refused"],
 
   // The person's own note that they read something. Refused, opening a message would be an error.
-  ['POST', '/api/messaging/conversations/:id/read', 'opening a conversation'],
+  ['POST', '/api/messaging/conversations/:id/read', 'opening a conversation; the email about it, no longer needed, is dropped'],
   ['POST', '/api/announcements/:id/read', 'opening an announcement'],
   ['POST', '/api/student/conversations/:conversationId/read', 'a student opening a conversation'],
   ['POST', '/api/student/announcements/:id/read', 'a student opening an announcement'],
@@ -69,4 +61,14 @@ const ROUTES = Object.freeze([
   ['POST', '/api/tours/:tourId/event', 'closing a guided tour, which would come back on every page'],
 ]);
 
-module.exports = { AREAS, ROUTES };
+/**
+ * What the apps send on their own, with nobody pressing "save": answered as if
+ * it were done, and not done. Refused, a teacher who only opened SchoolMule
+ * would be told that something wasn't saved. Full paths, no ':x'.
+ */
+const QUIET = Object.freeze([
+  ['POST', '/api/staff-check-in/seen', "sent when SchoolMule opens: the office's board would note the person as seen at school that day"],
+  ['POST', '/api/school-setup/shared', 'sent when the sign-up link is copied: would tick that step of Get started'],
+]);
+
+module.exports = { AREAS, ROUTES, QUIET };

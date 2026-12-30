@@ -45,7 +45,8 @@ defineTool({
     // Get started is a page only a new school's full admins have, until they hide it.
     const hasSetup = Boolean(ctx.access && ctx.access.isFullAdmin && ctx.user) && (await isSetupOpen(ctx.user.school).catch(() => false));
     // Nor does a school billing never touches, or any school while BILLING is off, have a plan.
-    const { billing } = ctx.user ? await standingOf(ctx.user.school) : { billing: null };
+    // Nobody is told about it in the app: the stores allow no word there of paying elsewhere.
+    const { billing } = ctx.user && !ctx.fromApp ? await standingOf(ctx.user.school) : { billing: null };
     const hasPlan = billing !== null && billing !== 'exempt';
     const hits = guide
       .find(String(args.query).slice(0, 200), {

@@ -7,7 +7,7 @@ const standing = require('../../../services/schools/standing');
 const fs = require('fs');
 const path = require('path');
 const readOnlySchool = require('../../../middleware/readOnlySchool');
-const { AREAS, ROUTES } = require('../../../config/readOnlyAllowed');
+const { AREAS, ROUTES, QUIET } = require('../../../config/readOnlyAllowed');
 const { inventory } = require('../../helpers/routeInventory');
 
 const { isOpen } = readOnlySchool;
@@ -17,7 +17,7 @@ const OTHER = '550e8400-e29b-41d4-a716-446655440002';
 const OVER = { status: 'active', origin: 'self_serve', billing_exempt: false, trial_ends_at: new Date('2020-01-01T04:59:59.999Z'), subscription_status: null };
 const REFUSED = {
   success: false, status: 'failed', code: 'SCHOOL_READ_ONLY',
-  message: "Your school's plan has ended, so SchoolMule is read-only. An administrator can choose a plan to carry on.",
+  message: "SchoolMule is read-only for your school right now, so this wasn't saved.",
 };
 
 const answer = (row) => db.query.mockImplementation(async (sql) => (
@@ -95,7 +95,6 @@ describe('readOnlySchool', () => {
   it("lets through paying, signing out and the person's own account", async () => {
     for (const [method, url] of [
       ['POST', '/api/billing/checkout'], ['POST', '/api/billing/portal'],
-      ['POST', '/api/auth/logout'], ['POST', '/api/auth/view'],
       ['PUT', `/api/users/${ME}`], ['PUT', `/api/users/${ME}/password`], ['DELETE', `/api/users/${ME}`], ['PUT', `/api/users/${ME}/password?x=1`],
       ['PUT', '/api/profile/phone'], ['POST', '/api/profile/photo'], ['DELETE', '/api/profile/photo'], ['PUT', '/api/profile/push-device'],
     ]) expect([method, url, await run(method, url)]).toEqual([method, url, 'next']);
@@ -119,6 +118,14 @@ describe('readOnlySchool', () => {
 
     it('found the whole API (parser sanity)', () => expect(writes.length).toBeGreaterThan(300));
 
+    it('what is answered quietly is real routes too, and none of the open ones', () => {
+      const real = new Set(writes.map((r) => shape(r.method, r.path)));
+      for (const [method, route] of QUIET) {
+        expect(real.has(shape(method, route))).toBe(true);
+        expect(isOpen({ method, user: { userId: ME } }, route)).toBe(false);
+      }
+    });
+
     it('of all the routes that are not a GET, opens exactly the ones it lists: each is real, and none comes along', () => {
       const open = writes
         .filter((r) => !inArea(r.path) && !AHEAD.includes(`${r.method} ${r.path}`))
@@ -137,12 +144,42 @@ describe('readOnlySchool', () => {
     });
   });
 
+  // server.js mounts /api/auth ahead of the check. What there changes a
+  // school's people asks it itself; signing in, out and up must not.
+  it('/api/auth: exactly the routes that decide about a school\'s people ask the check', () => {
+    const source = fs.readFileSync(path.join(__dirname, '../../../routes/auth.routes.js'), 'utf8');
+    const asking = [...source.matchAll(/router\.(\w+)\(\s*['"]([^'"]+)['"][^;]*\breadOnlySchool\b/g)].map((m) => `${m[1]} ${m[2]}`);
+    expect(asking.sort()).toEqual(['post /approve-school', 'post /decline-school', 'post /resend-approval-email']);
+    expect(AREAS.map(([area]) => area)).not.toContain('/api/auth');
+    for (const [, route] of [...ROUTES, ...QUIET]) expect(route.startsWith('/api/auth')).toBe(false);
+  });
+
+  describe('what the apps send on their own', () => {
+    it('is answered as done, without reaching its handler, at a read-only school alone', async () => {
+      expect(QUIET.length).toBeGreaterThan(0);
+      for (const [method, route, why] of QUIET) {
+        expect(why.length).toBeGreaterThan(5);
+        expect(await run(method, route)).toEqual({ status: 200, body: { status: 'success', data: null } });
+        expect(await run('PUT', route)).toEqual(refused);
+        expect(await run(method, `${route}/more`)).toEqual(refused);
+      }
+      answer({ ...OVER, trial_ends_at: new Date('2100-01-01T04:59:59.999Z') });
+      standing.refresh();
+      for (const [method, route] of QUIET) expect(await run(method, route)).toBe('next');
+    });
+  });
+
   it('lets nothing through that only looks like one of those', async () => {
     for (const [method, url] of [
       ['PUT', `/api/users/${OTHER}`], ['PUT', `/api/users/${OTHER}/password`], ['DELETE', `/api/users/${OTHER}`],
       ['PUT', `/api/users/${ME}x`], ['PUT', `/api/users/${OTHER}/${ME}`], ['POST', '/api/users'],
       ['POST', '/api/billingx'], ['POST', '/api/students/api/billing'], ['POST', '/api/students?next=/api/billing'], ['POST', '/api/students#/api/billing'],
       ['POST', '/api/authx/logout'], ['POST', '/api/profiles'],
+      // Spends money on answers, and there is none coming in.
+      ['POST', '/api/ai-usage/start'], ['POST', '/api/assistant/turns'], ['POST', '/api/assistant/transcribe'], ['POST', '/api/assistant/notice'],
+      // Printing a sheet of sign-in cards makes new ones: the cards in use would stop working.
+      ['POST', '/api/admin/student-accounts/cards.pdf'], ['POST', `/api/classroom/classes/${OTHER}/qr-cards.pdf`],
+      ['POST', '/api/staff-check-in/tap'], ['POST', '/api/staff-check-in/seen/x'],
       ['POST', '/api/ai-usage/record/more'],
       ['POST', '/api/patch-notes/create'], ['PATCH', '/api/patch-notes/dismiss'],
       ['POST', '/api/reports'], ['POST', `/api/student-views/${OTHER}/email`], ['POST', '/api/student-views'],

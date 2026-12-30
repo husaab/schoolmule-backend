@@ -101,8 +101,8 @@ describe('Muley: turns, tools and who it answers', () => {
     provider.__setAdapterForTests(fake);
     return fake;
   };
-  const turn = async (body, token = TEACHER_A) => {
-    const res = await authenticatedRequest('post', '/api/assistant/turns', token).set(MULEY_CLIENT).send(body);
+  const turn = async (body, token = TEACHER_A, headers = {}) => {
+    const res = await authenticatedRequest('post', '/api/assistant/turns', token).set({ ...MULEY_CLIENT, ...headers }).send(body);
     const events = res.status === 200 && res.text ? res.text.split('\n').filter(Boolean).map((line) => JSON.parse(line)) : [];
     return { res, events, of: (t) => events.filter((e) => e.t === t), done: events.find((e) => e.t === 'done') };
   };
@@ -446,9 +446,9 @@ describe('Muley: turns, tools and who it answers', () => {
     });
 
     it('points to Plan and billing only at a school that has a plan to choose, and only while billing is on', async () => {
-      const ask = async (token = {}) => {
+      const ask = async (token = {}, headers = {}) => {
         const fake = script([[toolCall('find_feature', { query: 'choose a plan', class: null }, 'find')], [text('Here.')]]);
-        const { of } = await turn({ message: 'where do I choose a plan?' }, token);
+        const { of } = await turn({ message: 'where do I choose a plan?' }, token, headers);
         const { results } = JSON.parse(fake.calls.at(-1).messages.at(-1).content);
         return { offered: results.some((r) => r.title === 'Plan and billing'), button: of('card')[0]?.card.href ?? null };
       };
@@ -461,9 +461,16 @@ describe('Muley: turns, tools and who it answers', () => {
         await set("origin = 'self_serve', trial_ends_at = NOW() + interval '9 days'");
         expect(await ask()).toEqual({ offered: true, button: '/admin-panel/billing' });
         expect((await ask(TEACHER_A)).button).toBeNull();
-        // Read-only: Muley still answers, and still says where the way out is.
+        // Not to anyone in the app, whose store rules allow no word of paying there.
+        const inTheApp = [['X-App-Client', 'ios/1.0.5'], ['X-App-Client', 'android/1.0.5']];
+        for (const [name, value] of inTheApp) expect(await ask({}, { [name]: value })).toMatchObject(NOT);
+        expect(await ask({}, { 'User-Agent': 'Mozilla/5.0 (Macintosh) Safari/605.1.15' })).toEqual({ offered: true, button: '/admin-panel/billing' });
+        // Read-only: Muley, which costs money for every answer, waits too.
         await set("trial_ends_at = NOW() - interval '90 days'");
-        expect(await ask()).toEqual({ offered: true, button: '/admin-panel/billing' });
+        const fake = script([[text('Hello.')]]);
+        const res = await authenticatedRequest('post', '/api/assistant/turns', {}).set(MULEY_CLIENT).send({ message: 'where do I choose a plan?' });
+        expect([res.status, res.body.code]).toEqual([402, 'SCHOOL_READ_ONLY']);
+        expect(fake.calls).toHaveLength(0);
         await set('billing_exempt = true');
         expect(await ask()).toMatchObject(NOT);
         await set('billing_exempt = false');

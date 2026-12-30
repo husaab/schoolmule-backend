@@ -65,10 +65,12 @@ const SCHOOL_SUSPENDED = Object.freeze({
   message: "This school's account is paused. Contact SchoolMule to restore it.",
 });
 
+// Shown to anybody at the school, a parent or a student too, and in the app,
+// where no word about plans or paying may stand.
 const SCHOOL_READ_ONLY = Object.freeze({
   status: 402,
   code: 'SCHOOL_READ_ONLY',
-  message: "Your school's plan has ended, so SchoolMule is read-only. An administrator can choose a plan to carry on.",
+  message: "SchoolMule is read-only for your school right now, so this wasn't saved.",
 });
 
 /** @param {string} code */

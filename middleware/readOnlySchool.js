@@ -3,8 +3,10 @@
 // A school that stopped paying (services/billing/state.js: read_only) keeps
 // everything it has and can't change it: signed-in requests that would are
 // answered 402 SCHOOL_READ_ONLY. Reading, printing and exporting go on; the ones
-// that are sent as a POST are listed in config/readOnlyAllowed.js. Global, right
-// after attachAccess. It asks the cached standing (services/schools/standing.js),
+// that are sent as a POST are listed in config/readOnlyAllowed.js, and what the
+// apps send on their own is answered as done without being done. Global, right
+// after attachAccess; three routes of /api/auth, which stands ahead of it, ask it
+// themselves (routes/auth.routes.js). It asks the cached standing (services/schools/standing.js),
 // so a request costs no query of its own, and lets the request go ahead whenever
 // that can't say.
 //
@@ -13,11 +15,12 @@
 
 const { billingOn } = require('../services/billing/rules');
 const { isReadOnly, isExempt, SCHOOL_READ_ONLY } = require('../services/schools/standing');
-const { AREAS, ROUTES } = require('../config/readOnlyAllowed');
+const { AREAS, ROUTES, QUIET } = require('../config/readOnlyAllowed');
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const patternOf = (path) => new RegExp(`^${path.replace(/[.]/g, '\\.').replace(/:\w+/g, '[^/]+')}$`);
 const OPEN = ROUTES.map(([method, path]) => ({ method, pattern: patternOf(path) }));
+const isQuiet = (req, path) => QUIET.some(([method, quiet]) => method === req.method && quiet === path);
 
 const under = (path, area) => path === area || path.startsWith(`${area}/`);
 const pathOf = (req) => String(req.originalUrl || req.url || '').split(/[?#]/)[0].replace(/\/+$/, '');
@@ -29,8 +32,11 @@ const isOpen = (req, path) => (
 );
 
 const readOnlySchool = async (req, res, next) => {
-  if (!billingOn() || READ_METHODS.has(req.method) || isOpen(req, pathOf(req))) return next();
+  if (!billingOn() || READ_METHODS.has(req.method)) return next();
+  const path = pathOf(req);
+  if (isOpen(req, path)) return next();
   if (!(await isReadOnly(req.user.school)) || (await isExempt(req.user))) return next();
+  if (isQuiet(req, path)) return res.status(200).json({ status: 'success', data: null });
   const { status, code, message } = SCHOOL_READ_ONLY;
   return res.status(status).json({ success: false, status: 'failed', code, message });
 };

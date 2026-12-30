@@ -12,7 +12,7 @@ describe('Integration: a read-only school', () => {
   const t = billingSetup();
   const REFUSED = {
     success: false, status: 'failed', code: 'SCHOOL_READ_ONLY',
-    message: "Your school's plan has ended, so SchoolMule is read-only. An administrator can choose a plan to carry on.",
+    message: "SchoolMule is read-only for your school right now, so this wasn't saved.",
   };
   beforeEach(() => t.setSchool(SCHOOL, { trial_ends_at: inDays(-30) }));
 
@@ -53,14 +53,17 @@ describe('Integration: a read-only school', () => {
       return studentId;
     };
 
-    it('can print its QR card sheet', async () => {
+    it('keeps the sign-in cards it printed: a sheet would make new ones, and those in use would stop working', async () => {
       const studentId = await addStudentLogin();
-      const res = await t.as('admin', 'post', '/api/admin/student-accounts/cards.pdf').send({ studentIds: [studentId] });
-      expect([res.status, res.headers['content-type']]).toEqual([200, 'application/pdf']);
-      expect(res.body.subarray(0, 5).toString()).toBe('%PDF-');
-      // Taking a card away is a change.
-      expect((await t.as('admin', 'post', '/api/admin/student-accounts/qr/void').send({ studentIds: [studentId] })).status).toBe(402);
-    }, 30_000);
+      const { rows: [{ user_id: userId }] } = await t.pool().query('SELECT user_id FROM student_account_links WHERE student_id = $1', [studentId]);
+      await t.pool().query("UPDATE student_accounts SET qr_secret_hash = 'in-use', qr_issued_at = NOW() WHERE user_id = $1", [userId]);
+      for (const path of ['/api/admin/student-accounts/cards.pdf', '/api/admin/student-accounts/qr/void']) {
+        const res = await t.as('admin', 'post', path).send({ studentIds: [studentId] });
+        expect([path, res.status, res.body]).toEqual([path, 402, REFUSED]);
+      }
+      const { rows: [row] } = await t.pool().query('SELECT qr_secret_hash FROM student_accounts WHERE user_id = $1', [userId]);
+      expect(row.qr_secret_hash).toBe('in-use');
+    });
 
     it('can download a report it already has, and not make a new one', async () => {
       const studentId = await addStudentLogin();
@@ -84,11 +87,57 @@ describe('Integration: a read-only school', () => {
     expect((await t.as('admin', 'post', '/api/billing/portal')).status).toBe(200);
     expect((await t.as('admin', 'put', mine).send({ email: PEOPLE.admin.email, username: 'New Name', school: SCHOOL, role: 'ADMIN' })).status).toBe(200);
     expect((await t.as('admin', 'put', '/api/profile/phone').send({ phone: '' })).status).not.toBe(402);
-    expect((await t.as('teacher', 'post', '/api/ai-usage/start').send({ feature: 'generate_comment' })).status).toBe(200);
     expect((await t.as('teacher', 'post', '/api/ai-usage/record').send({ feature: 'generate_comment', inputTokens: 5 })).status).toBe(200);
     expect((await t.as('teacher', 'post', '/api/email/ticket').send({ subject: 'Hi', description: 'Hello' })).status).not.toBe(402);
     // Not somebody else's account.
     expect((await t.as('admin', 'put', `/api/users/${PEOPLE.teacher.userId}`).send({ email: 'x@example.test', username: 'X Y', school: SCHOOL, role: 'TEACHER' })).status).toBe(402);
+  });
+
+  it('spends no AI: not a comment, not Muley, not a voice, not a summary made for a parent', async () => {
+    for (const [path, body] of [
+      ['/api/ai-usage/start', { feature: 'generate_comment' }], ['/api/assistant/turns', { message: 'Hello' }], ['/api/assistant/transcribe', {}], ['/api/assistant/notice', {}],
+    ]) {
+      const res = await t.as('teacher', 'post', path).send(body);
+      expect([path, res.status, res.body]).toEqual([path, 402, REFUSED]);
+    }
+    // The weekly summary is made on a GET, which the check above never sees.
+    const aiUsage = require('../../../services/aiUsage');
+    const verdict = await aiUsage.checkSchool(SCHOOL);
+    expect(verdict).toEqual({ ok: false, code: 'AI_LIMIT_SCHOOL_PAUSED', message: "AI features aren't available at your school right now." });
+    expect((await aiUsage.checkSchool(OTHER)).ok).toBe(true);
+    expect((await aiUsage.checkSchool(FOUNDER)).ok).toBe(true);
+  });
+
+  it('answers what the apps send on their own as if it were done, and writes nothing', async () => {
+    // On the school's network, where a school that can write would note it.
+    const OFFICE_IP = '203.0.113.7';
+    for (const school of [SCHOOL, OTHER]) await t.pool().query("INSERT INTO staff_check_in_networks (school, label, network_key, family) VALUES ($1, 'Office', $2, 'v4')", [school, OFFICE_IP]);
+    const seenBy = (who) => t.as(who, 'post', '/api/staff-check-in/seen').set('X-Real-IP', OFFICE_IP);
+    const seen = async () => (await t.pool().query('SELECT school::text AS school FROM staff_seen_days')).rows.map((r) => r.school);
+    const shared = async (code) => (await t.pool().query('SELECT signup_link_shared_at AS at FROM schools WHERE school_code = $1', [code])).rows[0].at;
+    expect((await seenBy('teacher')).body).toEqual({ status: 'success', data: null });
+    const res = await t.as('admin', 'post', '/api/school-setup/shared');
+    expect([res.status, res.body]).toEqual([200, { status: 'success', data: null }]);
+    expect([await seen(), await shared(SCHOOL)]).toEqual([[], null]);
+    // At a school that can write, both are kept.
+    expect((await seenBy('otherAdmin')).status).toBe(200);
+    expect(await seen()).toEqual([OTHER]);
+    expect((await t.as('otherAdmin', 'post', '/api/school-setup/shared')).status).toBe(200);
+    expect(await shared(OTHER)).toEqual(expect.any(Date));
+    // Not a way past the check for anything beside them.
+    for (const path of ['/api/staff-check-in/tap', '/api/school-setup/dismiss']) expect([path, (await t.as('admin', 'post', path).send({ action: 'in' })).status]).toEqual([path, 402]);
+  });
+
+  it('takes in nobody new, though those routes stand ahead of the check', async () => {
+    const { rows: [pending] } = await t.pool().query(
+      `INSERT INTO users (email, username, password, first_name, last_name, school, role, is_verified, is_verified_school)
+       VALUES ('pending@example.test', 'Test Person', '!', 'Test', 'Person', $1, 'TEACHER', true, false) RETURNING user_id`, [SCHOOL]);
+    for (const path of ['/api/auth/approve-school', '/api/auth/resend-approval-email', '/api/auth/decline-school']) {
+      const res = await t.as('admin', 'post', path).send({ userId: pending.user_id, email: 'pending@example.test', role: 'TEACHER' });
+      expect([path, res.status, res.body]).toEqual([path, 402, REFUSED]);
+    }
+    const { rows } = await t.pool().query('SELECT is_verified_school FROM users WHERE user_id = $1', [pending.user_id]);
+    expect(rows).toEqual([{ is_verified_school: false }]);
   });
 
   it('its people can sign in and out, and are told', async () => {
@@ -98,7 +147,9 @@ describe('Integration: a read-only school', () => {
       return (token ? req.set('Authorization', `Bearer ${token}`) : req).send(body);
     };
     const signIn = await post('/api/auth/login', { email: 'teacher@example.test', password: 'test-password-1' });
-    expect([signIn.status, signIn.body.data.schoolBilling]).toEqual([200, { state: 'read_only', daysLeft: null, until: null, ending: false }]);
+    expect([signIn.status, signIn.body.data.schoolBilling]).toEqual([200, {
+      state: 'read_only', daysLeft: null, until: null, ending: false, firstChargeOn: null, readOnlyFrom: expect.any(String),
+    }]);
     const me = await request(getApp()).get('/api/auth/me').set('Authorization', `Bearer ${signIn.body.data.token}`);
     expect(JSON.stringify(me.body)).toContain('"schoolBilling":{"state":"read_only"');
     expect((await post('/api/auth/logout', {}, signIn.body.data.token)).status).toBe(200);
@@ -116,7 +167,7 @@ describe('Integration: a read-only school', () => {
     for (const fields of [
       { trial_ends_at: inDays(-6) },
       { trial_ends_at: inDays(-90), stripe_subscription_id: 'sub_1', subscription_status: 'past_due', past_due_since: inDays(-6) },
-      { subscription_status: 'canceled', current_period_end: inDays(1) },
+      { subscription_status: 'canceled', current_period_end: inDays(1), subscription_first_paid_at: inDays(-40) },
       { subscription_status: null, stripe_subscription_id: null, billing_exempt: true },
     ]) {
       await t.setSchool(SCHOOL, fields);

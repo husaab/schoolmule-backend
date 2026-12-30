@@ -72,7 +72,7 @@ const MESSAGES = {
  *   emit: (event: object) => void, signal: AbortSignal }} turn
  * @returns {Promise<'end'|'choices'|'limit'|'error'|'aborted'>} why the turn ended
  */
-async function runTurn({ who, access, token, schoolYear, conversation, turnId, text: typed, choice = null, attached = [], pageContext = null, allowWrites = false, emit, signal }) {
+async function runTurn({ who, access, token, schoolYear, conversation, turnId, text: typed, choice = null, attached = [], pageContext = null, allowWrites = false, fromApp = false, emit, signal }) {
   const caps = config.caps();
   // Anything shaped like an education number is taken out of what the person
   // typed before it is stored or sent to the model.
@@ -116,7 +116,7 @@ async function runTurn({ who, access, token, schoolYear, conversation, turnId, t
     const tools = registry.definitionsFor(view, { allowWrites });
     const offered = new Set(tools.map((tool) => tool.name));
     // offers(name): whether this conversation has that tool (a change tool only where the school allows changes).
-    const baseCtx = { read, refs, access, user: { userId: who.userId, school: who.school }, today: today.date, pageContext: page, offers: (name) => offered.has(name) };
+    const baseCtx = { read, refs, access, user: { userId: who.userId, school: who.school }, today: today.date, pageContext: page, fromApp, offers: (name) => offered.has(name) };
     // A tool that prepares a change records it here; nothing is written to school data.
     const contextFor = (toolCallId) => ({
       ...baseCtx,
