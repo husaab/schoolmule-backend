@@ -8,6 +8,11 @@ const ACCESS_ROLE_COLS = `staff_role_id,
       (SELECT r.name FROM staff_roles r WHERE r.role_id = users.staff_role_id) AS staff_role_name,
       also_teaches`;
 
+// Not in yet: still the invitation's unusable password, and never signed in.
+// The founder of a school that made itself signs in with a code or Google
+// before they choose a password (services/schools/admins.js asks the same).
+const INVITE_PENDING = "(password = '!' AND last_login_at IS NULL)";
+
 const adminUserQueries = {
   //  $1 = school. Student logins are managed on Student accounts, not here.
   //  role::text so the filter parses even before the enum has 'STUDENT'.
@@ -16,7 +21,7 @@ const adminUserQueries = {
       user_id, email, username, first_name, last_name, school, role, staff_title, honorific, phone,
       is_verified, is_verified_school, is_archived, archived_at,
       avatar, photo_path, created_at, last_modified_at,
-      (password = '!') AS invite_pending,
+      ${INVITE_PENDING} AS invite_pending,
       ${ACCESS_ROLE_COLS}
     FROM users
     WHERE school = $1 AND role::text <> 'STUDENT'
@@ -44,7 +49,7 @@ const adminUserQueries = {
       user_id, email, username, first_name, last_name, school, role, staff_title, honorific, phone,
       is_verified, is_verified_school, is_archived, archived_at,
       avatar, photo_path, created_at, last_modified_at,
-      (password = '!') AS invite_pending,
+      ${INVITE_PENDING} AS invite_pending,
       ${ACCESS_ROLE_COLS}
     FROM users
     WHERE user_id = $1 AND school = $2
@@ -138,7 +143,7 @@ const adminUserQueries = {
     RETURNING user_id, email, username, first_name, last_name, school, role, staff_title, honorific, phone,
               is_verified, is_verified_school, is_archived, archived_at,
               created_at, last_modified_at,
-              (password = '!') AS invite_pending,
+              ${INVITE_PENDING} AS invite_pending,
               ${ACCESS_ROLE_COLS}
   `,
 
@@ -193,7 +198,7 @@ const adminUserQueries = {
     RETURNING user_id, email, username, first_name, last_name, school, role, staff_title, honorific, phone,
               is_verified, is_verified_school, is_archived, archived_at,
               created_at, last_modified_at,
-              (password = '!') AS invite_pending,
+              ${INVITE_PENDING} AS invite_pending,
               ${ACCESS_ROLE_COLS}
   `,
 
@@ -211,7 +216,7 @@ const adminUserQueries = {
     RETURNING user_id, email, username, first_name, last_name, school, role, staff_title, honorific, phone,
               is_verified, is_verified_school, is_archived, archived_at,
               created_at, last_modified_at,
-              (password = '!') AS invite_pending,
+              ${INVITE_PENDING} AS invite_pending,
               ${ACCESS_ROLE_COLS}
   `,
 
