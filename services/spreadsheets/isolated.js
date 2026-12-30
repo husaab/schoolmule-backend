@@ -88,4 +88,4 @@ function readInChild(job, file, { timeoutMs = TIMEOUT_MS, heapMb = MAX_HEAP_MB, 
  */
 const inTurn = (job, work) => QUEUES[job](() => work((file, limits) => readInChild(job, file, limits)));
 
-module.exports = { inTurn, IsolatedError, MAX_WAITING };
+module.exports = { inTurn, IsolatedError, MAX_WAITING, TIMEOUT_MS };

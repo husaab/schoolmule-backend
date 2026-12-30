@@ -40,7 +40,16 @@ function readStaffName(raw, order) {
   return { first: titled.rest, last: lastName, honorific: start.honorific ?? titled.honorific, titled: start.titled || titled.titled };
 }
 
-const keysOf = ({ first, last }) => ({ first: nameKey(first), last: nameKey(last), whole: nameKey(`${first ?? ''} ${last ?? ''}`) });
+const keysOf = ({ first, last }) => { const whole = nameKey(`${first ?? ''} ${last ?? ''}`); return { first: nameKey(first), last: nameKey(last), whole, spaced: ` ${whole} ` }; };
+/** "sara hadley" and "sarah hadley": one letter more, less or other, or two turned round. */
+function oneLetterApart(a, b) {
+  if (a === b || Math.abs(a.length - b.length) > 1) return false;
+  let at = 0;
+  while (a[at] === b[at]) at += 1; // they differ, so this ends
+  const [restA, restB] = [a.slice(at), b.slice(at)];
+  if (a.length !== b.length) return a.length > b.length ? restA.slice(1) === restB : restB.slice(1) === restA;
+  return restA.slice(1) === restB.slice(1) || (restA[0] === restB[1] && restA[1] === restB[0] && restA.slice(2) === restB.slice(2));
+}
 /** One email, two names: the same person? The same first name, and the same last name or none in the list. */
 const isSamePerson = (person, name) => {
   const given = keysOf(name);
@@ -75,8 +84,13 @@ function staffDirectory(accounts) {
     everyone.push({ planned, names: [keysOf(name)], email, row: true, leftOut });
   };
   const byAccount = (id) => everyone.find((p) => p.account?.id === id);
-  /** Does somebody with an account already have exactly this name? */
-  const isNamed = (name) => everyone.some((p) => p.account && p.names[0].whole !== '' && p.names[0].whole === keysOf(name).whole);
+  /** Somebody with an account of exactly this name, or of nearly this name: { exactly, name }, or null. */
+  const like = (name) => {
+    const { whole } = keysOf(name);
+    const accounts = everyone.filter((p) => p.account && p.names[0].whole !== '');
+    const same = accounts.find((p) => p.names[0].whole === whole) ?? accounts.find((p) => oneLetterApart(p.names[0].whole, whole));
+    return same ? { exactly: same.names[0].whole === whole, name: `${same.account.first ?? ''} ${same.account.last ?? ''}`.trim() } : null;
+  };
   /** The person the lists bring in with this email, if there is one. */
   const planned = (email) => everyone.find((p) => p.planned && p.email === address(email));
 
@@ -108,13 +122,13 @@ function staffDirectory(accounts) {
       const [one, other] = [nameKey(first), nameKey(last)];
       return only(named((n) => n.first === one && n.last === other));
     }
-    if (titled) return only(named((n) => ` ${n.whole} `.includes(` ${whole} `)));
+    if (titled) return only(named((n) => n.spaced.includes(` ${whole} `)));
     // A last name or half a name may be anybody's: it makes a full name doubtful, and is no answer by itself.
     const meant = named((n) => n.whole === whole || n.last === whole);
     return meant.length === 1 && !meant[0].names.some((n) => n.whole === whole && n.first && n.last) ? { why: 'NOBODY' } : only(meant);
   };
 
-  return { add, byAccount, isNamed, planned, find };
+  return { add, byAccount, like, planned, find };
 }
 
 module.exports = { staffDirectory, splitHonorific, readStaffName, isSamePerson };

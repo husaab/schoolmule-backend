@@ -19,8 +19,12 @@ const { MAX_FILES, MAX_FILE_BYTES, listImportOn } = require('../services/listImp
 // `file`: the place in the drop of the file it is about, from 0. Its name stays out of the message, which request history keeps.
 const refuse = (res, { status, code, message, file }) => res.status(status).json({ status: 'failed', code, message, ...(file === undefined ? {} : { file }) });
 
-/** Where LIST_IMPORT isn't on there is no such tool. */
-const requireListImport = (req, res, next) => (listImportOn() ? next() : refuse(res, { status: 404, code: 'NOT_FOUND', message: 'Not found.' }));
+/** Where LIST_IMPORT isn't on there is no such tool. Every admin page asks GET / whether there is, so that one says no without an error. */
+const requireListImport = (req, res, next) => {
+  if (listImportOn()) return next();
+  if (req.method === 'GET' && req.path === '/') return res.json({ status: 'success', data: { enabled: false } });
+  return refuse(res, { status: 404, code: 'NOT_FOUND', message: 'Not found.' });
+};
 
 const answer = (what, fn, status = 200) => async (req, res) => {
   try {

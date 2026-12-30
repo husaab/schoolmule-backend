@@ -16,7 +16,7 @@ const refused = (code) => expect.objectContaining({ status: 400, code, message: 
 describe('a CSV', () => {
   it('keeps every cell as typed: leading zeros, dates, long numbers', async () => {
     const [sheet] = await csv('\ufeffName,OEN,DOB,Phone\n"Test, Amina",012345678,2016-05-01,4165550100\n');
-    expect(sheet).toEqual({ fileName: 'list.csv', sheetName: null, rows: [['Name', 'OEN', 'DOB', 'Phone'], ['Test, Amina', '012345678', '2016-05-01', '4165550100']] });
+    expect(sheet).toEqual({ fileName: 'list.csv', sheetName: null, size: expect.any(Number), rows: [['Name', 'OEN', 'DOB', 'Phone'], ['Test, Amina', '012345678', '2016-05-01', '4165550100']] });
   });
 
   it('keeps blank rows in place, so row 5 of the file is row 5 here', async () => {
@@ -30,6 +30,13 @@ describe('a CSV', () => {
     expect((await csv(Buffer.from('Pr\xe9nom,Classe\nJos\xe9e,4\n', 'latin1')))[0].rows).toEqual([['Prénom', 'Classe'], ['Josée', '4']]);
     expect((await csv(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('Name,Grade\nAmina,4\n', 'utf16le')])))[0].rows[1]).toEqual(['Amina', '4']);
     expect((await csv('OEN\n="012345678"\n'))[0].rows[1]).toEqual(['012345678']);
+  });
+
+  it('Arabic from an Arabic Windows; and a list whose encoding nobody can tell says so', async () => {
+    const [arabic] = await csv(Buffer.from([...Buffer.from('Name,Grade\n'), 0xe3, 0xcd, 0xe3, 0xcf, 0x20, 0xda, 0xe1, 0xed, ...Buffer.from(',4')]));
+    expect([arabic.rows[1], arabic.textUnsure]).toEqual([['محمد علي', '4'], undefined]);
+    const [polish] = await csv(Buffer.from('Name,Grade\nPaw\xb3owski,4', 'latin1'));
+    expect([polish.rows[1][1], polish.textUnsure]).toEqual(['4', true]);
   });
 
   it('quotes, line breaks inside a cell, every kind of line ending, and no last line break', async () => {

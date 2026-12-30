@@ -10,13 +10,14 @@
 
 const db = require('../../config/database');
 const { inTransaction } = require('../../utils/transaction');
-const { MAX_OPEN_DRAFTS, KINDS, BATCHES_LISTED, KEEP_ROWS_DAYS } = require('./rules');
+const { MAX_OPEN_DRAFTS, MAX_DROP_ROWS, KINDS, BATCHES_LISTED, KEEP_ROWS_DAYS } = require('./rules');
 const { ImportError, readUploads } = require('./readFiles');
-const { describeGently } = require('./headings');
+const { describeGently, dataRows } = require('./headings');
 const { FIELDS, fieldOf } = require('./fields');
 const { remapSheet, nameColumn, nameOrderOf, IMPORTED_KINDS, NAME_ORDERS } = require('./mapper');
 const { flat } = require('./profile');
 const { ALLOWED } = require('./values');
+const { ENCODING_UNSURE } = require('./plan');
 const { understand } = require('./understand');
 
 const SAMPLE_ROWS = 5;
@@ -29,35 +30,35 @@ const bad = (code, message) => new ImportError(400, code, message);
 
 // ── Reading a batch ───
 
-const BATCH = `b.batch_id, b.school::text AS school, b.school_year_id, b.created_by, b.status, b.summary, b.created_at, b.checked_as, b.checked_columns, b.applied_at, b.undone_at`;
-const SHEET = `s.sheet_id, s.file_name, s.sheet_name, s.kind, s.kind_source, s.header_row, s.skipped_above, s.columns, s.mapping, s.value_maps, s.name_order, s.row_count, s.ai`;
-// The first rows that hold something, without fetching everyone's details to show five.
-const SAMPLE = `(SELECT COALESCE(jsonb_agg(t.r ORDER BY t.n), '[]') FROM (
-    SELECT e.r, e.n FROM jsonb_array_elements(s.rows) WITH ORDINALITY AS e(r, n)
-     WHERE e.n > s.header_row AND jsonb_array_length(e.r) > 0 ORDER BY e.n LIMIT ${SAMPLE_ROWS}) t) AS sample`;
+const BATCH = `b.batch_id, b.school::text AS school, b.school_year_id, b.created_by, b.status, b.summary, b.created_at, b.checked_as, b.checked_columns, b.applied_at, b.undone_at, COALESCE(b.busy_until > NOW(), FALSE) AS busy`;
+// Without its rows, which may be megabytes: asking whether they are there doesn't read them.
+const SHEET = `s.sheet_id, s.file_name, s.sheet_name, s.kind, s.kind_source, s.header_row, s.skipped_above, s.columns, s.mapping, s.value_maps, s.name_order, s.row_count, s.text_unsure, s.ai, s.rows IS NULL AS cleared`;
+/** The first rows under the headings, for the admin's screen. */
+const sampleOf = ({ rows, headerRow }) => dataRows(rows, headerRow).slice(0, SAMPLE_ROWS);
 
 const toBatch = (row) => ({
   batchId: row.batch_id, school: row.school, schoolYearId: row.school_year_id, createdBy: row.created_by,
-  status: row.status, summary: row.summary, createdAt: row.created_at, checkedAs: row.checked_as, checkedColumns: row.checked_columns, appliedAt: row.applied_at, undoneAt: row.undone_at,
+  status: row.status, summary: row.summary, createdAt: row.created_at, checkedAs: row.checked_as, checkedColumns: row.checked_columns, appliedAt: row.applied_at, undoneAt: row.undone_at, busy: row.busy,
 });
 const toSheet = (row) => ({
   sheetId: row.sheet_id, fileName: row.file_name, sheetName: row.sheet_name, kind: row.kind, kindSource: row.kind_source,
-  headerRow: row.header_row, skippedAbove: row.skipped_above, columns: row.columns, mapping: row.mapping, valueMaps: row.value_maps, nameOrder: row.name_order, rowCount: row.row_count, ai: row.ai,
+  headerRow: row.header_row, skippedAbove: row.skipped_above, columns: row.columns, mapping: row.mapping, valueMaps: row.value_maps, nameOrder: row.name_order, rowCount: row.row_count, textUnsure: row.text_unsure, ai: row.ai, cleared: row.cleared,
 });
 
+/** @param {{ lock?: boolean|'NOWAIT' }} [how]  hold it for the rest of the transaction; NOWAIT: or fail at once (55P03) when somebody has it */
 async function batchRow(client, school, batchId, { lock = false } = {}) {
   if (!UUID_RE.test(String(batchId))) throw notFound();
   const { rows: [row] } = await client.query(
-    `SELECT ${BATCH} FROM import_batches b WHERE b.batch_id = $1 AND b.school::text = $2${lock ? ' FOR UPDATE' : ''}`, [batchId, school]);
+    `SELECT ${BATCH} FROM import_batches b WHERE b.batch_id = $1 AND b.school::text = $2${lock ? ` FOR UPDATE${lock === 'NOWAIT' ? ' NOWAIT' : ''}` : ''}`, [batchId, school]);
   if (!row) throw notFound();
   return toBatch(row);
 }
 
 /**
- * A batch with everything on its sheets, the rows included.
- * @returns {Promise<{ batchId, school, schoolYearId, createdBy, status, summary, createdAt, checkedAs, checkedColumns, appliedAt, undoneAt, sheets: Array<{
- *   sheetId, fileName, sheetName, kind, kindSource, headerRow, skippedAbove, rowCount, columns, mapping, valueMaps, nameOrder, ai, rows: string[][]|null }> }>}
- *   `rows` is null once they were cleared. `lock` holds the batch for the rest of `client`'s transaction.
+ * A batch with everything on its sheets, and the rows of those that are brought in.
+ * @returns {Promise<{ batchId, school, schoolYearId, createdBy, status, summary, createdAt, checkedAs, checkedColumns, appliedAt, undoneAt, busy, sheets: Array<{
+ *   sheetId, fileName, sheetName, kind, kindSource, headerRow, skippedAbove, rowCount, columns, mapping, valueMaps, nameOrder, textUnsure, ai, cleared, rows?: string[][] }> }>}
+ *   `cleared`: the rows are gone. `lock` holds the batch for the rest of `client`'s transaction.
  * @throws {ImportError} 404 NOT_FOUND, another school's batch included
  */
 async function loadBatch(school, batchId, { client = db, lock = false } = {}) {
@@ -65,8 +66,9 @@ async function loadBatch(school, batchId, { client = db, lock = false } = {}) {
   const { rows } = await client.query(`SELECT ${SHEET} FROM import_sheets s WHERE s.batch_id = $1 ORDER BY s.position`, [batchId]);
   const sheets = [];
   for (const row of rows) { // one full sheet at a time: each is read on its own, with other requests in between
-    const { rows: [held] } = await client.query('SELECT rows FROM import_sheets WHERE sheet_id = $1', [row.sheet_id]);
-    sheets.push({ ...toSheet(row), rows: held.rows });
+    const wanted = IMPORTED_KINDS.includes(row.kind) && !row.cleared;
+    const { rows: [held] } = wanted ? await client.query('SELECT rows FROM import_sheets WHERE sheet_id = $1', [row.sheet_id]) : { rows: [{}] };
+    sheets.push({ ...toSheet(row), ...held });
   }
   return { ...batch, sheets };
 }
@@ -81,6 +83,7 @@ const sheetView = (sheet, sample) => ({
   valueMaps: sheet.valueMaps,
   nameOrder: sheet.nameOrder,
   sampleRows: sample,
+  notes: sheet.textUnsure ? [{ code: 'ENCODING_UNSURE', message: ENCODING_UNSURE }] : [],
   fields: FIELDS[sheet.kind],
 });
 
@@ -99,7 +102,7 @@ async function getBatch(school, batchId) {
   const batch = await batchRow(db, school, batchId);
   const { undone = null, ...summary } = batch.summary;
   const [{ rows }, { rows: [year] }, uninvited] = await Promise.all([
-    db.query(`SELECT ${SHEET}, ${SAMPLE} FROM import_sheets s WHERE s.batch_id = $1 ORDER BY s.position`, [batchId]),
+    db.query(`SELECT ${SHEET}, s.sample FROM import_sheets s WHERE s.batch_id = $1 ORDER BY s.position`, [batchId]),
     db.query('SELECT school_year_id AS id, label FROM school_years WHERE school_year_id = $1', [batch.schoolYearId]),
     batch.status === 'applied' ? uninvitedStaff(school, batchId) : [],
   ]);
@@ -115,7 +118,7 @@ async function getBatch(school, batchId) {
 /** GET /: the latest imports of the school, without the lists of rows and people each keeps. */
 async function listBatches(school) {
   const { rows } = await db.query(
-    `SELECT b.batch_id, b.status, b.created_at, b.applied_at, b.undone_at, b.summary #- '{leftOut,problems}' #- '{undone,kept}' AS summary
+    `SELECT b.batch_id, b.status, b.created_at, b.applied_at, b.undone_at, (b.summary #- '{leftOut,problems}' #- '{undone,kept}') - '{makeSure,withoutValue}'::text[] AS summary
        FROM import_batches b WHERE b.school::text = $1 ORDER BY b.created_at DESC, b.batch_id LIMIT ${BATCHES_LISTED}`, [school]);
   return rows.map(toBatch).map(({ batchId, status, createdAt, appliedAt, undoneAt, summary }) => ({ batchId, status, createdAt, appliedAt, undoneAt, summary }));
 }
@@ -128,6 +131,14 @@ const draftSummary = (sheets) => ({
   rows: Object.fromEntries(IMPORTED_KINDS.map((kind) => [kind, sheets.filter((s) => s.kind === kind).reduce((n, s) => n + s.rowCount, 0)])),
 });
 
+/** A list that is brought in is read row by row, and again when it comes in: a drop has room for so many of each kind. */
+function assertRoomForRows(sheets) {
+  for (const [kind, most] of Object.entries(MAX_DROP_ROWS)) {
+    const rows = sheets.filter((s) => s.kind === kind).reduce((n, s) => n + s.rowCount, 0);
+    if (rows > most) throw bad('TOO_MANY_ROWS', `These lists have ${rows.toLocaleString('en-CA')} rows of ${kind}. Bring in up to ${most.toLocaleString('en-CA')} at a time.`);
+  }
+}
+
 /** Lists are families' details: a school keeps only a few it hasn't finished with. */
 async function assertRoomForDraft(school, client = db) {
   const { rows: [{ open }] } = await client.query("SELECT count(*)::int AS open FROM import_batches WHERE school::text = $1 AND status = 'draft'", [school]);
@@ -138,16 +149,26 @@ async function assertRoomForDraft(school, client = db) {
 /** One at a time for a school, until the caller's transaction ends. */
 const lockImports = (client, school) => client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`list-import:${school}`]);
 
+const dropping = new Set(); // schools whose files are being read now, by this process, as its readers are (spreadsheets/isolated.js)
 /**
  * POST /batches: read the files, work out every sheet, keep a draft.
- * One file that can't be read refuses the whole drop, and says which.
+ * One file that can't be read refuses the whole drop, and says which. A school
+ * has one drop at a time, so that it can't hold up every other school's.
  * @param {{ school: string, schoolYearId: string, userId: string, files: Array<{ buffer: Buffer, originalname: string }> }} drop
  */
-async function createBatch({ school, schoolYearId, userId, files }) {
+async function createBatch(drop) {
+  const { school } = drop;
+  if (dropping.has(school)) throw new ImportError(409, 'DROP_IN_PROGRESS', 'Your school is bringing in other files right now. Wait a minute until they are read, then try again.');
+  dropping.add(school);
+  try { return await readDrop(drop); } finally { dropping.delete(school); }
+}
+
+async function readDrop({ school, schoolYearId, userId, files }) {
   await assertRoomForDraft(school);
   const sheets = await readUploads(files.map((file) => ({ buffer: file.buffer, fileName: file.originalname })));
 
   const understood = await understand(sheets, { school, userId });
+  assertRoomForRows(understood);
   const batchId = await inTransaction(async (client) => {
     await lockImports(client, school);
     await assertRoomForDraft(school, client); // several drops at once
@@ -156,10 +177,10 @@ async function createBatch({ school, schoolYearId, userId, files }) {
       [school, schoolYearId, userId, JSON.stringify(draftSummary(understood))]);
     for (const [position, s] of understood.entries()) {
       await client.query(
-        `INSERT INTO import_sheets (batch_id, position, file_name, sheet_name, kind, kind_source, header_row, skipped_above, columns, mapping, value_maps, name_order, rows, row_count, ai)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+        `INSERT INTO import_sheets (batch_id, position, file_name, sheet_name, kind, kind_source, header_row, skipped_above, columns, mapping, value_maps, name_order, rows, row_count, ai, sample, text_unsure)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
         [batch.batch_id, position, s.fileName, s.sheetName, s.kind, s.kindSource, s.headerRow, s.skippedAbove, JSON.stringify(s.columns), JSON.stringify(s.mapping),
-          JSON.stringify(s.valueMaps), s.nameOrder, JSON.stringify(s.rows), s.rowCount, JSON.stringify(s.ai)]);
+          JSON.stringify(s.valueMaps), s.nameOrder, JSON.stringify(s.rows), s.rowCount, JSON.stringify(s.ai), JSON.stringify(sampleOf(s)), Boolean(s.textUnsure)]);
     }
     return batch.batch_id;
   });
@@ -256,11 +277,12 @@ async function updateSheet(school, batchId, sheetId, changes) {
 
     const next = await changeSheet({ ...toSheet(row), rows: row.rows }, isObject(changes) ? changes : {});
     await client.query(
-      `UPDATE import_sheets SET kind = $2, kind_source = $3, header_row = $4, columns = $5, mapping = $6, value_maps = $7, row_count = $8, skipped_above = $9, name_order = $10 WHERE sheet_id = $1`,
-      [sheetId, next.kind, next.kindSource, next.headerRow, JSON.stringify(next.columns), JSON.stringify(next.mapping), JSON.stringify(next.valueMaps), next.rowCount, next.skippedAbove, next.nameOrder]);
+      `UPDATE import_sheets SET kind = $2, kind_source = $3, header_row = $4, columns = $5, mapping = $6, value_maps = $7, row_count = $8, skipped_above = $9, name_order = $10, sample = $11 WHERE sheet_id = $1`,
+      [sheetId, next.kind, next.kindSource, next.headerRow, JSON.stringify(next.columns), JSON.stringify(next.mapping), JSON.stringify(next.valueMaps), next.rowCount, next.skippedAbove, next.nameOrder, JSON.stringify(sampleOf(next))]);
     const { rows: all } = await client.query('SELECT file_name, kind, row_count FROM import_sheets WHERE batch_id = $1 ORDER BY position', [batchId]);
-    await client.query('UPDATE import_batches SET summary = summary || $2, checked_as = NULL, checked_at = NULL WHERE batch_id = $1',
-      [batchId, JSON.stringify(draftSummary(all.map((s) => ({ fileName: s.file_name, kind: s.kind, rowCount: s.row_count }))))]);
+    const sheets = all.map((s) => ({ fileName: s.file_name, kind: s.kind, rowCount: s.row_count }));
+    assertRoomForRows(sheets);
+    await client.query('UPDATE import_batches SET summary = summary || $2, checked_as = NULL, checked_at = NULL WHERE batch_id = $1', [batchId, JSON.stringify(draftSummary(sheets))]);
   });
   return getBatch(school, batchId);
 }
@@ -297,7 +319,7 @@ async function clearOldRows() {
         WHERE rows IS NOT NULL AND batch_id IN (SELECT batch_id FROM import_batches WHERE ${old}) LIMIT ${CLEAR_AT_ONCE}`);
     for (const row of rows) {
       // The tab, the headings and the values an admin matched may all name someone.
-      await db.query("UPDATE import_sheets SET rows = NULL, file_name = $2, sheet_name = NULL, columns = $3, value_maps = '{}' WHERE sheet_id = $1",
+      await db.query("UPDATE import_sheets SET rows = NULL, sample = '[]', file_name = $2, sheet_name = NULL, columns = $3, value_maps = '{}' WHERE sheet_id = $1",
         [row.sheet_id, plainFile(row.file_name), JSON.stringify(row.columns.map(plainColumn))]);
     }
     sheets += rows.length;
@@ -306,8 +328,8 @@ async function clearOldRows() {
   await db.query(
     `UPDATE import_batches b SET summary = jsonb_set(b.summary, '{files}', COALESCE((SELECT jsonb_agg(DISTINCT s.file_name) FROM import_sheets s WHERE s.batch_id = b.batch_id), '[]'))
       WHERE ${old} AND b.summary ? 'files' AND NOT b.summary->'files' <@ '["list.csv", "list.xlsx"]'`);
-  // What it left out and what an undo kept name people as well.
-  await db.query(`UPDATE import_batches SET summary = summary #- '{leftOut,problems}' WHERE ${old} AND summary #> '{leftOut,problems}' IS NOT NULL`);
+  // What it left out, what there is to make sure of and what an undo kept name people as well.
+  await db.query(`UPDATE import_batches SET summary = (summary #- '{leftOut,problems}') - '{makeSure,withoutValue}'::text[] WHERE ${old} AND (summary #> '{leftOut,problems}' IS NOT NULL OR summary ?| '{makeSure,withoutValue}')`);
   await db.query(`UPDATE import_batches SET summary = summary #- '{undone,kept}' WHERE undone_at < NOW() - make_interval(days => ${KEEP_ROWS_DAYS}) AND summary #> '{undone,kept}' IS NOT NULL`);
   return { drafts: drafts || 0, sheets };
 }

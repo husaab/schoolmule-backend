@@ -103,9 +103,9 @@ async function undoBatch({ school, batchId, userId }) {
     const batch = await batchRow(client, school, batchId, { lock: true });
     if (batch.status === 'undone') throw refusal('ALREADY_UNDONE', 'This import was undone already.');
     if (batch.status !== 'applied') throw refusal('NOT_APPLIED', 'This import has not been brought in.');
+    if (batch.busy) throw refusal('BUSY_WITH_BATCH', 'Invitations for this import are going out right now. Undo it once they are sent.');
     if (Date.now() - new Date(batch.appliedAt).getTime() > UNDO_DAYS * DAY_MS) throw refusal('TOO_LATE', `An import can be undone for ${UNDO_DAYS} days.`);
 
-    // Locked, so an invitation on its way out is finished first or doesn't start.
     const { rows: records } = await client.query('SELECT entity, entity_id, enrolled, invited_at FROM import_records WHERE batch_id = $1 ORDER BY entity, entity_id FOR UPDATE', [batchId]);
     const made = (entity) => new Map(records.filter((r) => r.entity === entity).map((r) => [r.entity_id, r.enrolled || []]));
 

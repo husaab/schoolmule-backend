@@ -10,13 +10,13 @@ const db = require('../../config/database');
 const { selectCurrentTerm, inCurrentTerm } = require('../../queries/termScope');
 const { TEACHING_STAFF, STAFF_ACCOUNT } = require('../../queries/teachingStaff');
 const { addressHolders } = require('../account/addressTaken');
+const { invitesLeft } = require('../invites/inviteCap');
 const { loadBatch, notADraft, expired } = require('./batches');
-const { planImport, staffEmails } = require('./plan');
+const { planImport, staffEmails, LOOK_AT } = require('./plan');
 const { FIELDS } = require('./fields');
 const { nameColumn } = require('./mapper');
 
-const MAX_PROBLEMS = 200;
-const MAX_CLASSES = 200;
+const MAX_LISTED = 200; // of anything the check lists
 
 // Archived students as well: nobody else may be given their OEN. $1 school, $2 school_year_id
 const selectStudents = `SELECT student_id, name, grade::text AS grade, oen, date_of_birth, student_email, mother_email, father_email, is_archived IS TRUE AS archived
@@ -52,14 +52,16 @@ async function planBatch(batch, client) {
   const held = emails.length ? await addressHolders(emails, client) : new Map();
   const holders = new Map([...held].map(([email, holder]) => [email, holderFor(school)(holder)]));
 
-  return { ...planImport({ sheets, students: students.map((s) => ({ ...s, date_of_birth: isoDay(s.date_of_birth) })), people, classes, holders, term }), term };
+  const staffRoom = emails.length ? await invitesLeft(school, client) : null;
+
+  return { ...planImport({ sheets, students: students.map((s) => ({ ...s, date_of_birth: isoDay(s.date_of_birth) })), people, classes, holders, term, staffRoom }), term };
 }
 
 const sorted = (map) => Object.entries(map || {}).sort(([a], [b]) => (a < b ? -1 : 1));
 /** Everything the admin decided and everything they were told, as one short text. */
 const tokenOf = (sheets, plan) => crypto.createHash('sha256').update(JSON.stringify([
   sheets.map((s) => [s.sheetId, s.kind, s.headerRow, sorted(s.mapping), sorted(s.valueMaps).map(([name, map]) => [name, sorted(map)]), s.nameOrder]),
-  plan.counts, plan.problems, plan.admins, plan.classPlan, plan.enrolSummary, plan.term?.term_id ?? null,
+  plan.counts, plan.problems, plan.newStudents, plan.newStaff, plan.admins, plan.classPlan, plan.enrolSummary, plan.term?.term_id ?? null,
 ])).digest('hex');
 
 const digest = (value) => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16);
@@ -76,7 +78,17 @@ const changedSince = (before, sheets) => {
 
 const assertOpen = (batch) => {
   if (batch.status !== 'draft') throw notADraft();
-  if (batch.sheets.some((s) => !s.rows)) throw expired();
+  if (batch.sheets.some((s) => s.cleared)) throw expired();
+};
+
+const first = (list) => list.slice(0, MAX_LISTED);
+/** What the check said that still matters once the lists are in, for the import's own page: the first 200 of each. */
+const toRemember = ({ leftOut, problems, problemCounts }) => {
+  const comesIn = problems.filter((p) => p.rowComesIn);
+  return {
+    leftOut: { rows: leftOut, problems: first(problems.filter((p) => !p.rowComesIn)) },
+    makeSure: first(comesIn.filter((p) => LOOK_AT.has(p.code))), withoutValue: first(comesIn.filter((p) => !LOOK_AT.has(p.code))), problemCounts,
+  };
 };
 
 /** POST /batches/:id/check. Changes nothing but the note of what was checked. */
@@ -87,10 +99,12 @@ async function checkBatch(school, batchId) {
   const checkToken = tokenOf(batch.sheets, plan);
   await db.query("UPDATE import_batches SET checked_as = $2, checked_columns = $3, checked_at = NOW() WHERE batch_id = $1 AND status = 'draft'", [batchId, checkToken, JSON.stringify(columnsOf(batch.sheets))]);
   return {
-    counts: plan.counts, problems: plan.problems.slice(0, MAX_PROBLEMS), problemCounts: plan.problemCounts, ready: plan.ready, admins: plan.admins,
-    classPlan: plan.classPlan.slice(0, MAX_CLASSES), classPlanTotal: plan.classPlan.length, enrolSummary: plan.enrolSummary, checkToken,
+    counts: plan.counts, problems: first(plan.problems), problemCounts: plan.problemCounts, ready: plan.ready,
+    newStudents: first(plan.newStudents), newStudentsTotal: plan.newStudents.length, newStaff: first(plan.newStaff), newStaffTotal: plan.newStaff.length,
+    admins: first(plan.admins), adminsTotal: plan.admins.length, classPlan: first(plan.classPlan), classPlanTotal: plan.classPlan.length,
+    enrolSummary: plan.enrolSummary, checkToken,
     changedColumns: changedSince(batch.checkedColumns, batch.sheets),
   };
 }
 
-module.exports = { MAX_PROBLEMS, planBatch, tokenOf, assertOpen, checkBatch };
+module.exports = { planBatch, tokenOf, toRemember, assertOpen, checkBatch };

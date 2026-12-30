@@ -129,4 +129,4 @@ function readPersonName(raw, order) {
   return at < 0 ? named(text, '') : named(text.slice(0, at), text.slice(at + 1));
 }
 
-module.exports = { ROLE_VALUES, READERS, ALLOWED, SEVERAL_NAMES, plain, nameKey, readGrade, readGender, readRole, readPersonName };
+module.exports = { READERS, ALLOWED, SEVERAL_NAMES, plain, nameKey, readGrade, readGender, readRole, readPersonName };

@@ -21,7 +21,9 @@ const MAX_TAGS = 800_000; // in all of them: each becomes an object while it is 
 const MAX_MERGES = 5000;
 const MAX_MERGED_CELLS = 200_000;
 const MAX_ROW = 1_048_576;
-const MAX_TAG_CHARS = 20_000;
+const MAX_TAG_CHARS = 2000; // of one we keep
+const MAX_SKIPPED_TAG_CHARS = 20_000; // of one we leave out: a colour rule or a dropdown lists every range it is on
+const SMALL_TAG_CHARS = 200;
 const TIME_MS = 2000; // for all of it
 
 class WorkbookError extends Error {
@@ -74,7 +76,10 @@ function unfold(entry, budget) {
 function budgetOf({ timeMs = TIME_MS } = {}) {
   const until = Date.now() + timeMs;
   let tags = 0;
-  return { spend() { tags += 1; if (tags > MAX_TAGS || (tags % 1024 === 0 && Date.now() > until)) throw tooBig(); } };
+  return {
+    /** One tag more, this long. The clock is read for every tag that takes time to read. */
+    spend(length) { tags += 1; if (tags > MAX_TAGS || ((length > SMALL_TAG_CHARS || tags % 256 === 0) && Date.now() > until)) throw tooBig(); },
+  };
 }
 
 /**
@@ -89,17 +94,18 @@ function* tagsOf(xml, budget) {
   for (;;) {
     const open = xml.indexOf('<', at);
     if (open < 0) return;
-    budget.spend();
     text += xml.slice(at, open);
     if (xml.startsWith('<!--', open)) {
       const end = xml.indexOf('-->', open + 4);
       if (end < 0) throw unreadable();
+      budget.spend(end - open);
       at = end + 3;
       continue;
     }
     if (xml.startsWith('<![CDATA[', open)) {
       const end = xml.indexOf(']]>', open + 9);
       if (end < 0) throw unreadable();
+      budget.spend(end - open);
       text += xml.slice(open + 9, end).replace(/&/g, '&amp;').replace(/</g, '&lt;');
       at = end + 3;
       continue;
@@ -110,9 +116,10 @@ function* tagsOf(xml, budget) {
     for (; end < xml.length; end += 1) {
       const ch = xml[end];
       if (quote) { if (ch === quote) quote = ''; } else if (ch === '"' || ch === "'") quote = ch; else if (ch === '>') break; else if (ch === '<') throw unreadable();
-      if (end - open > MAX_TAG_CHARS) throw unreadable();
+      if (end - open > MAX_SKIPPED_TAG_CHARS) throw unreadable();
     }
     if (end >= xml.length) throw unreadable();
+    budget.spend(end - open);
     const source = xml.slice(open, end + 1);
     at = end + 1;
     if (source[1] === '?') continue;
@@ -123,10 +130,22 @@ function* tagsOf(xml, budget) {
   }
 }
 
-/** An attribute of a tag, or undefined. */
-function attribute(source, wanted) {
-  for (const [, name, double, single] of source.matchAll(/([\w.:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) if (name === wanted) return double ?? single;
-  return undefined;
+/** The source of a tag that goes on into what we write. */
+const kept = ({ source }) => { if (source.length > MAX_TAG_CHARS) throw unreadable(); return source; };
+
+const ATTRIBUTE = /\s+([^\s=/>"']+)\s*=\s*(?:"([^"]*)"|'([^']*)')/y;
+/** An attribute of a tag we keep, or undefined. Read from the first on, each once; anything else between them is not XML anyone writes. */
+function attribute(tag, wanted) {
+  const source = kept(tag);
+  ATTRIBUTE.lastIndex = tag.name.length + 1;
+  for (let at = ATTRIBUTE.lastIndex; ; at = ATTRIBUTE.lastIndex) {
+    const found = ATTRIBUTE.exec(source);
+    if (!found) {
+      if (!/^\s*\/?>$/.test(source.slice(at, at + 200))) throw unreadable();
+      return undefined;
+    }
+    if (found[1] === wanted) return found[2] ?? found[3];
+  }
 }
 
 const columnNumber = (letters) => [...letters].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0);
@@ -159,7 +178,7 @@ function cellsOnly(xml, { maxColumns }, budget) {
   for (const tag of tagsOf(xml, budget)) {
     if (root === null) {
       if (tag.kind === 'close' || tag.plainName !== 'worksheet') throw unreadable();
-      root = tag.kind === 'single' ? tag.source.replace(/\/>$/, '>') : tag.source;
+      root = tag.kind === 'single' ? kept(tag).replace(/\/>$/, '>') : kept(tag);
     } else if (skipping) {
       if (tag.name === skipping.name && tag.kind !== 'single') skipping.depth += tag.kind === 'open' ? 1 : -1;
       if (!skipping.depth) skipping = null;
@@ -170,9 +189,9 @@ function cellsOnly(xml, { maxColumns }, budget) {
         continue;
       }
       if (!OF_CELLS.has(tag.name) && tag.name !== 'sheetData') throw unreadable();
-      out.push(tag.source);
+      out.push(kept(tag));
       if (tag.name === 'row' && tag.kind !== 'close') {
-        const row = Number(attribute(tag.source, 'r') ?? lastRow + 1);
+        const row = Number(attribute(tag, 'r') ?? lastRow + 1);
         if (!Number.isInteger(row) || row < 1 || row > MAX_ROW) throw unreadable();
         lastRow = Math.max(lastRow, row);
       }
@@ -182,7 +201,7 @@ function cellsOnly(xml, { maxColumns }, budget) {
       dataSeen = true;
       out.push('<sheetData>');
       if (tag.kind === 'single') out.push('</sheetData>'); else inData = true;
-    } else if (tag.plainName === 'mergeCell' && tag.kind !== 'close') refs.push(attribute(tag.source, 'ref'));
+    } else if (tag.plainName === 'mergeCell' && tag.kind !== 'close') refs.push(attribute(tag, 'ref'));
   }
   if (root === null || inData || skipping) throw unreadable();
   const merged = refs.map((ref) => cutMerge(ref, { maxColumns, lastRow })).filter(Boolean);
@@ -198,7 +217,7 @@ function withoutNames(xml, budget) {
   for (const tag of tagsOf(xml, budget)) {
     if (!inside) out.push(tag.before);
     if (/^definedNames?$/.test(tag.plainName)) { if (tag.kind === 'open') inside += 1; else if (tag.kind === 'close') { if (!inside) throw unreadable(); inside -= 1; } continue; }
-    if (!inside) out.push(tag.source);
+    if (!inside) out.push(kept(tag));
   }
   if (inside) throw unreadable();
   return out.join('');
@@ -206,8 +225,7 @@ function withoutNames(xml, budget) {
 
 /** Counts a part's tags against the budget; it goes on as it is. */
 function wellFormed(xml, budget) {
-  const tags = tagsOf(xml, budget);
-  while (!tags.next().done);
+  for (const tag of tagsOf(xml, budget)) kept(tag);
   return xml;
 }
 

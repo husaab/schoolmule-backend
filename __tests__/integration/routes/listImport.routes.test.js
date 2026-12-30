@@ -64,7 +64,9 @@ describe('Integration: bring in your lists', () => {
     it('nobody where LIST_IMPORT is not exactly "on", and Get started says so', async () => {
       for (const value of [undefined, 'true', 'ON', '1']) {
         if (value === undefined) delete process.env.LIST_IMPORT; else process.env.LIST_IMPORT = value;
-        for (const [method, url] of ROUTES) await refused(call(method, url), 404, 'NOT_FOUND');
+        // Every admin page asks whether there is such a tool: that is no error.
+        for (const [method, url] of ROUTES) if (method === 'get' && !url) expect((await call(method, url)).body).toEqual({ status: 'success', data: { enabled: false } }); else await refused(call(method, url), 404, 'NOT_FOUND');
+        for (const what of ['check', 'apply', 'invites', 'undo']) await refused(call('post', `/batches/${NOBODY}/${what}`), 404, 'NOT_FOUND');
         expect((await ok(authenticatedRequest('get', '/api/school-setup'))).features).toEqual({ listImport: false });
       }
       process.env.LIST_IMPORT = 'on';
@@ -94,7 +96,8 @@ describe('Integration: bring in your lists', () => {
         schoolYear: { id: expect.any(String), label: '2025-2026' }, summary: { files: [CLEAN], rows: { students: 24, staff: 0, classes: 0 } }, sheets: [expect.any(Object)],
       });
       const [sheet] = batch.sheets;
-      expect(Object.keys(sheet)).toEqual(['sheetId', 'fileName', 'sheetName', 'kind', 'kindSource', 'headerRow', 'skippedAbove', 'rowCount', 'columns', 'valueMaps', 'nameOrder', 'sampleRows', 'fields']);
+      expect(Object.keys(sheet)).toEqual(['sheetId', 'fileName', 'sheetName', 'kind', 'kindSource', 'headerRow', 'skippedAbove', 'rowCount', 'columns', 'valueMaps', 'nameOrder', 'sampleRows', 'notes', 'fields']);
+      expect(sheet.notes).toEqual([]);
       expect(sheet).toMatchObject({ fileName: CLEAN, sheetName: null, kind: 'students', kindSource: 'rules', headerRow: 1, rowCount: 24 });
       expect(sheet.columns[8]).toEqual({ index: 8, heading: 'Mother Email', type: 'email', filled: 24, distinct: 24, mappedTo: 'motherEmail', confidence: 0.9 });
       expect(sheet.valueMaps.gender).toEqual({ F: 'female', M: 'male' });
@@ -179,6 +182,49 @@ describe('Integration: bring in your lists', () => {
       await refused(drop(Array.from({ length: 7 }, (_, i) => text(`f${i}.csv`, ['Name,Grade', 'Test Person,4']))), 400, 'TOO_MANY_FILES');
       expect(await stored()).toEqual([]);
       expect((await pool.query('SELECT count(*)::int AS n FROM import_batches')).rows[0].n).toBe(0);
+    });
+
+    it('only so many rows of each kind in one drop, whatever sheets they are on, or later become', async () => {
+      const list = (name, heading, n, row) => text(name, [heading, ...Array.from({ length: n }, (_, i) => row(i))]);
+      const students = (name, n) => list(name, 'Student Name,Grade', n, (i) => `Test Person${i},4`);
+      expect(await refused(drop([students('a.csv', 1000), students('b.csv', 1000), students('c.csv', 1)]), 400, 'TOO_MANY_ROWS')).toBe('These lists have 2,001 rows of students. Bring in up to 2,000 at a time.');
+      expect(await refused(drop([list('staff.csv', 'Name,Email,Role', 301, (i) => `Test Person${i},p${i}@example.test,Teacher`)]), 400, 'TOO_MANY_ROWS')).toContain('301 rows of staff');
+      expect(await refused(drop([list('classes.csv', 'Subject,Grade,Teacher', 501, (i) => `Math ${i},4,Ms. Hadley`)]), 400, 'TOO_MANY_ROWS')).toContain('501 rows of classes');
+      expect(await stored()).toEqual([]);
+
+      const batch = await ok(drop([students('a.csv', 1000), students('b.csv', 1000), list('other.csv', 'Item,Shelf', 5, (i) => `Box ${i},4`)]), 201);
+      const url = `/batches/${batch.batchId}/sheets/${batch.sheets[2].sheetId}`;
+      expect(batch.sheets.map((s) => s.kind)).toEqual(['students', 'students', 'unknown']);
+      await refused(call('patch', url, { kind: 'students' }), 400, 'TOO_MANY_ROWS');
+      expect((await ok(call('get', `/batches/${batch.batchId}`))).sheets[2].kind).toBe('unknown');
+      await ok(call('patch', `/batches/${batch.batchId}/sheets/${batch.sheets[0].sheetId}`, { kind: 'skip' }));
+      await ok(call('patch', url, { kind: 'students' }));
+    });
+
+    it('5 MB of rows in all, and nothing is kept of more', async () => {
+      const heavy = (name) => text(name, ['Name,Notes', ...Array.from({ length: 900 }, (_, i) => `Test Person${i},${'n'.repeat(1900)}`)]);
+      expect(await refused(drop([heavy('a.csv'), heavy('b.csv'), heavy('c.csv')]), 400, 'FILES_TOO_BIG')).toBe('These files hold more than we can read together. Bring in fewer at a time.');
+      expect(await stored()).toEqual([]);
+    });
+
+    it('a school has one drop at a time; another school is not kept waiting, and a refused one is over', async () => {
+      await otherSchool();
+      const [mine, again, theirs] = await Promise.all([drop(fixtures(CLEAN)), drop(fixtures(CLEAN)), drop(fixtures(CLEAN), OTHER_ADMIN)]);
+      expect([mine, again].map((r) => r.body.code ?? r.status).sort()).toEqual([201, 'DROP_IN_PROGRESS']);
+      expect([mine, again].map((r) => r.status).sort()).toEqual([201, 409]);
+      expect(theirs.status).toBe(201);
+      await refused(drop([text('blank.csv', [''])]), 400, 'EMPTY_FILE', 0);
+      await ok(drop(fixtures(CLEAN)), 201);
+    });
+
+    it('a .csv from an Arabic Windows is read; one whose encoding nobody can tell carries a note', async () => {
+      const arabic = Buffer.from([...Buffer.from('Student Name,Grade\n'), 0xe3, 0xcd, 0xe3, 0xcf, 0x20, 0xda, 0xe1, 0xed, ...Buffer.from(',4')]);
+      const polish = Buffer.from('Student Name,Grade\nPaw\xb3owski Test,4', 'latin1');
+      const batch = await ok(drop([[arabic, 'a.csv'], [polish, 'b.csv']]), 201);
+      expect(batch.sheets.map((s) => s.sampleRows)[0]).toEqual([['محمد علي', '4']]);
+      const note = { code: 'ENCODING_UNSURE', message: 'Some names may not have been read correctly. Save the file as .xlsx or UTF-8 and bring it in again.' };
+      expect(batch.sheets.map((s) => s.notes)).toEqual([[], [note]]);
+      expect(await ok(call('post', `/batches/${batch.batchId}/check`))).toMatchObject({ ready: true, counts: { students: { create: 2 } }, problems: [{ ...note, sheetId: batch.sheets[1].sheetId, row: null, rowComesIn: true }] });
     });
 
     it('takes 1,000 rows under a title, and a file of exactly 2 MB', async () => {
@@ -300,6 +346,26 @@ describe('Integration: bring in your lists', () => {
     expect(await ok(call('delete', `/batches/${batch.batchId}`))).toEqual({ batchId: batch.batchId });
     await refused(call('get', `/batches/${batch.batchId}`), 404, 'NOT_FOUND');
     expect(await stored()).toEqual([]);
+  });
+
+  it('showing a draft reads none of its rows, and checking it none of a sheet that is skipped', async () => {
+    const { batch, url } = await sheetOf(CLEAN);
+    await pool.query("UPDATE import_sheets SET rows = '\"not read\"'");
+    expect((await ok(call('get', `/batches/${batch.batchId}`))).sheets[0].sampleRows).toEqual(batch.sheets[0].sampleRows);
+    await pool.query("UPDATE import_sheets SET kind = 'skip'");
+    const { sheets: [sheet] } = await batches.loadBatch(SCHOOL, batch.batchId);
+    expect([sheet.cleared, 'rows' in sheet]).toEqual([false, false]);
+    expect(await ok(call('post', `/batches/${batch.batchId}/check`))).toMatchObject({ ready: true, problems: [] });
+    // Once they are gone the draft can't be checked, whatever is on it.
+    await pool.query('UPDATE import_sheets SET rows = NULL');
+    await refused(call('post', `/batches/${batch.batchId}/check`), 409, 'EXPIRED');
+    await refused(call('patch', url, { kind: 'students' }), 409, 'EXPIRED');
+  });
+
+  it('the rows shown follow the heading row', async () => {
+    const { sheet, url } = await sheetOf(CLEAN);
+    const [moved] = (await ok(call('patch', url, { headerRow: 0 }))).sheets;
+    expect(moved.sampleRows.slice(1)).toEqual(sheet.sampleRows.slice(0, 4));
   });
 
   it('loadBatch gives the sheets with every row, for checking and applying', async () => {

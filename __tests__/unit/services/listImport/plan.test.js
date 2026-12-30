@@ -1,5 +1,6 @@
 // What a checked list would do, row by row, without a database: the plan that
 // both Check and Bring them in are made from. Made-up people only.
+const { performance } = require('perf_hooks');
 const { dateReader } = require('../../../../services/listImport/dates');
 const { staffDirectory } = require('../../../../services/listImport/people');
 const { planImport, staffEmails, SENTENCES } = require('../../../../services/listImport/plan');
@@ -166,7 +167,7 @@ Quiet, Sara|5|n/a|none|-|n/a||TBD||`)], { people: [{ id: 'a', first: 'Amina', la
     for (const rows of orders('Omar Test|4||2016-01-01||', 'Omar Test|5||2016-01-01||')) expect(said(rows, here({ date_of_birth: null }))[0]).toBe(1);
     for (const rows of orders('Omar Test|4|123456789|||', 'Omar Test|5|123456789|||')) {
       const p = plan(list(...rows), { students: here({ date_of_birth: null }) });
-      expect([count(p), p.problems.map((x) => [x.code, rows[x.row - 2].split('|')[1]]).sort()]).toEqual([[1, 1, 0], [['OEN_SHARED', '4'], ['OEN_SHARED', '5'], ['POSSIBLE_DUPLICATE', '5']]]);
+      expect([count(p), p.problems.map((x) => [x.code, rows[x.row - 2].split('|')[1]]).sort()]).toEqual([[1, 1, 0], [['OEN_SHARED', '4'], ['OEN_SHARED', '5'], ['POSSIBLE_DUPLICATE', '5'], ['SAME_NAME_OTHER_GRADE', '5']]]);
     }
   });
 
@@ -327,6 +328,16 @@ Quiet, Sara|5|n/a|none|-|n/a||TBD||`)], { people: [{ id: 'a', first: 'Amina', la
       expect(turned('El Haddad Sara Amina|4||||')[2]).toEqual(['Sara Amina El Haddad']);
     });
 
+    it('what one row fills in, the next one is known by, in whatever order an OEN and a birth date come', () => {
+      const came = (...rows) => { const p = plan([sheet('students', ['Student Name|Grade|OEN|DOB', ...rows.map((r) => `Omar Ali|4|${r}`)].join('\n'))]); return p.students.create.map((r) => r.row); };
+      const [one, two, first, second] = ['123456789', '987654321', '2016-01-01', '2016-02-02'];
+      expect(came(`${one}|`, `${one}|${first}`, `|${first}`)).toEqual([2]); // the third has the birth date the second told of the first
+      expect(came(`|${first}`, `${one}|`)).toEqual([2]);
+      expect(came(`|${first}`, `${one}|`, `${two}|${second}`, `|${second}`, `${one}|`)).toEqual([2, 4]);
+      expect(came(`${one}|${first}`, `${two}|`, `|${second}`, `${two}|${second}`)).toEqual([2, 3]);
+      expect(came(`${one}|${first}`, `${two}|${second}`, `|${second}`, `|${first}`, '|')).toEqual([2, 3]);
+    });
+
     it('an OEN on two children born on different days goes to neither, nor to a row without a birth date that could be either', () => {
       const p = plan([sheet('students', 'Student Name|Grade|OEN|DOB\nOmar Ali|4|123456789|\nOmar Ali|4|123456789|2016-02-02\nOmar Ali|4|123456789|2016-01-01')]);
       expect(p.students.create.map((r) => [r.row, r.values.oen ?? null])).toEqual([[2, null], [4, null]]);
@@ -430,6 +441,10 @@ Quiet, Sara|5|n/a|none|-|n/a||TBD||`)], { people: [{ id: 'a', first: 'Amina', la
             const direct = here.some((s) => isLinked(r, s)) || rows.some((o) => o !== r && !repeated(o) && isLinked(r, o));
             const through = them(r).some((x) => here.some((s) => isLinked(x, s)) || rows.some((o) => o !== r && !repeated(o) && them(o).some((y) => y !== x && isLinked(x, y))));
             if (direct || (through && saidOf(r.row).includes('POSSIBLE_DUPLICATE true'))) want.push('POSSIBLE_DUPLICATE true');
+            // The same name in another grade, unless a student who is here was named already.
+            const linkedHere = (x) => here.some((s) => !s.archived && isLinked(x, s));
+            const otherGrade = here.some((s) => !s.archived && s.name === r.name && s.grade !== r.grade);
+            if (otherGrade && !linkedHere(r) && !(them(r).some(linkedHere) && !saidOf(r.row).includes('SAME_NAME_OTHER_GRADE true'))) want.push('SAME_NAME_OTHER_GRADE true');
             if (holders.length) want.push(holders.length > 1 ? 'OEN_SHARED true' : 'OEN_OF_ANOTHER true');
             else if (contested) want.push('OEN_SHARED true');
             if (r.beside === '?') want.push('SECTION_NOT_READ true');
@@ -458,7 +473,7 @@ Quiet, Sara|5|n/a|none|-|n/a||TBD||`)], { people: [{ id: 'a', first: 'Amina', la
         const who = (q) => q.students.already.map((r) => r.studentId).filter(Boolean).sort();
         agree('the same students', who(look([...lines].reverse())), who(p));
       }
-      expect(Object.keys(seen).sort()).toEqual(['ALREADY_HERE_UNSURE false', 'DUPLICATE_IN_FILE false', 'OEN_OF_ANOTHER true', 'OEN_SHARED true', 'OEN_UNUSUAL true', 'POSSIBLE_DUPLICATE true', 'QUIET', 'SECTION_CONFLICT true', 'SECTION_NOT_READ true']);
+      expect(Object.keys(seen).sort()).toEqual(['ALREADY_HERE_UNSURE false', 'DUPLICATE_IN_FILE false', 'OEN_OF_ANOTHER true', 'OEN_SHARED true', 'OEN_UNUSUAL true', 'POSSIBLE_DUPLICATE true', 'QUIET', 'SAME_NAME_OTHER_GRADE true', 'SECTION_CONFLICT true', 'SECTION_NOT_READ true']);
       for (const [what, n] of Object.entries(seen)) expect({ what, often: n > 500 }).toEqual({ what, often: true });
     }, 60_000);
   });
@@ -601,6 +616,9 @@ Amina Test|amina@example.test|Teacher|`);
     const TITLES = ['Ms.', 'Ms', 'Mrs.', 'Miss', 'Mr.', 'Mr', 'Dr.', 'Br.', 'Sr.', 'Ustadh', 'Ustadha', 'Sheikh', 'Mme', 'M.', 'Prof.', 'Imam', 'Sister'];
     const low = (text) => text.toLowerCase().replace(/\s+/g, ' ').trim();
     const whole = (who) => low(`${who.first} ${who.last}`);
+    const without = (text, at) => text.slice(0, at) + text.slice(at + 1);
+    /** One letter more, less or other, or two turned round: tried out, one by one. */
+    const nearly = (a, b) => [...a, ...b].some((_, at) => without(a, at) === b || without(b, at) === a || (a.length === b.length && at < a.length && without(a, at) === without(b, at)) || (at + 1 < a.length && a.slice(0, at) + a[at + 1] + a[at] + a.slice(at + 2) === b));
     const seen = { made: 0, refused: 0, notTeaching: 0, state: 0 };
     for (let i = 0; i < 10000; i += 1) {
       const people = some(0, 3, (n) => { const state = rnd(); return { id: `u${n}`, first: pick(FIRST), last: pick(LAST), email: MAIL[n], teaches: rnd() < 0.8, archived: state < 0.12, waiting: state > 0.88 }; });
@@ -637,7 +655,7 @@ Amina Test|amina@example.test|Teacher|`);
       const about = { people, rows, elsewhere, taught };
       const agree = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) expect({ about, what, got }).toEqual({ about, what, got: want }); };
       agree('the rows that come in', p.staff.create.map((r) => r.row), comesIn);
-      const twice = comesIn.filter((row) => people.some((q) => whole(q) === whole(rows[row - 2])));
+      const twice = comesIn.filter((row) => people.some((q) => whole(q) === whole(rows[row - 2]) || nearly(whole(q), whole(rows[row - 2]))));
       agree('a second account for one name', p.problems.filter((x) => x.code === 'POSSIBLE_DUPLICATE_STAFF').map((x) => x.row), twice);
 
       /** Whom the text can mean, and whether it says enough. */
@@ -891,6 +909,92 @@ it('a problem says whom its row is about, when the row does', () => {
   const p = plan([sheet('students', 'Student Name|Grade\n"Test, Amina|\nTest, Yusuf|\n|4'.replace('"', '')), sheet('staff', 'Name|Email|Role\nMs. Sara Khan||Teacher\n|a@example.test|Teacher'), sheet('classes', 'Subject|Grade|Teacher\nMath||Ms. X\n|4|Ms. X')]);
   expect(p.problems.map((x) => [x.code, x.name ?? null])).toEqual(expect.arrayContaining([['MISSING_GRADE', 'Amina Test'], ['MISSING_GRADE', 'Yusuf Test'], ['MISSING_NAME', null], ['MISSING_EMAIL', 'Sara Khan'], ['MISSING_GRADE', 'Math'], ['MISSING_SUBJECT', null]]));
   for (const x of p.problems) expect('name' in x).toBe(Boolean(x.name));
+});
+
+describe('what an admin has to see before anything is made', () => {
+  it('every new student and staff member, by name', () => {
+    const p = plan([sheet('students', 'Student Name|Grade\n"Test, Amina|4A\nYusuf Test|SK\nNo Grade|'.replace('"', '')), sheet('staff', 'Name|Email|Role\nMs. Sara Khan|S@example.test|Teacher\nBad Row||Teacher')]);
+    expect(p.newStudents.map(({ sheetId, ...x }) => x)).toEqual([{ row: 2, name: 'Amina Test', grade: '4' }, { row: 3, name: 'Yusuf Test', grade: 'SK' }]);
+    expect(p.newStaff.map(({ sheetId, ...x }) => x)).toEqual([{ row: 2, name: 'Sara Khan', email: 's@example.test' }]);
+    for (const x of [...p.newStudents, ...p.newStaff]) expect(typeof x.sheetId).toBe('string');
+  });
+
+  it("next year's list: a name that is here in another grade is said, and the row comes in", () => {
+    const here = (grade, more = {}) => ({ student_id: `s${grade}`, name: 'Amina Test', grade, date_of_birth: null, oen: null, ...more });
+    const said = (row, students) => plan([sheet('students', `Student Name|Grade|DOB\n${row}`)], { students }).problems.map((x) => [x.code, x.rowComesIn, x.message]);
+    const note = (where) => [['SAME_NAME_OTHER_GRADE', true, `A student with this name is already here in ${where}. If this is the same child, change their grade there instead.`]];
+    expect(said('"Test, Amina|5|'.replace('"', ''), [here('4')])).toEqual(note('Grade 4'));
+    expect(said('AMINA  Test|1|', [here('SK')])).toEqual(note('SK'));
+    expect(said('Amina Test|6|', [here('4'), here('5')])).toEqual(note('Grade 4 and Grade 5'));
+    // Nothing where the child is found, where the name is only alike, or where the other one has left.
+    expect([said('Amina Test|4|', [here('4'), here('5')]), said('Amina B. Test|5|', [here('4')]), said('Amina Test|5|', [here('4', { archived: true })])]).toEqual([[], [], []]);
+    // With the same birth date it is said once, by the stronger note.
+    expect(said('Amina Test|5|2016-01-01', [here('4', { date_of_birth: '2016-01-01' })]).map((x) => x[0])).toEqual(['POSSIBLE_DUPLICATE']);
+  });
+
+  it('a staff name one letter from that of an account', () => {
+    const people = [{ id: 'a', first: 'Sara', last: 'Hadley', email: 'sara@example.test', teaches: true }];
+    const said = (name) => plan([sheet('staff', `Name|Email|Role\n${name}|new@example.test|Teacher`)], { people }).problems.map((x) => [x.code, x.rowComesIn, x.message.includes('nearly the same name')]);
+    for (const name of ['Sarah Hadley', 'Sar Hadley', 'Zara Hadley', 'Sara Hadely', 'Ms. Sara Hadlay', 'Hadley, Sarah']) expect([name, said(name)]).toEqual([name, [['POSSIBLE_DUPLICATE_STAFF', true, true]]]);
+    expect(said('Sara Hadley')).toEqual([['POSSIBLE_DUPLICATE_STAFF', true, false]]);
+    for (const name of ['Sarahh Hadley', 'Saar Hadely', 'Hana Hadley', 'Sara Khan']) expect([name, said(name)]).toEqual([name, []]);
+    people.push({ id: 'b', first: 'Sarah', last: 'Hadley', email: 'sarah@example.test', teaches: true }); // the very name comes before one that is near
+    expect(said('Sarah Hadley')).toEqual([['POSSIBLE_DUPLICATE_STAFF', true, false]]);
+  });
+
+  it('a school on trial makes only so many accounts a day', () => {
+    const three = sheet('staff', `Name|Email|Role\n${[1, 2, 3].map((n) => `Test Person${n}|p${n}@example.test|Teacher`).join('\n')}`);
+    const look = (staffRoom) => { const p = plan([three], { staffRoom }); return [p.ready, p.problems.map((x) => [x.code, x.row, x.value, x.rowComesIn, x.message])]; };
+    expect([look(null), look(undefined), look(3)]).toEqual([[true, []], [true, []], [true, []]]);
+    expect(look(2)).toEqual([false, [['STAFF_LIMIT', null, '2', false, 'Your school can add 2 more staff today, and these lists have 3 new ones. Bring in 2 now, and the others tomorrow.']]]);
+    expect(look(0)).toEqual([false, [['STAFF_LIMIT', null, '0', false, "Your school can't add more staff today. Leave the staff list out for now, and bring it in tomorrow."]]]);
+  });
+
+  it('a list whose letters may be wrong', () => {
+    const p = plan([{ ...sheet('students', 'Student Name|Grade\nAmina Test|4'), textUnsure: true }]);
+    expect([p.ready, p.counts.students.create, p.problems.map((x) => [x.code, x.row, x.field, x.rowComesIn])]).toEqual([true, 1, [['ENCODING_UNSURE', null, null, true]]]);
+  });
+});
+
+describe('the longest lists a drop may hold are planned in under a second', () => {
+  const HERE = 5000;
+  const many = (n, make) => Array.from({ length: n }, (_, i) => make(i));
+  const kids = (row) => sheet('students', ['Student Name|Grade|DOB|OEN|Homeroom Teacher|Section', ...many(2000, row)].join('\n'));
+  const people = many(1000, (i) => ({ id: `u${i}`, first: `Teacher${i}`, last: 'Khan', email: `t${i}@example.test`, teaches: true }));
+  const others = [sheet('staff', ['Name|Email|Role', ...many(300, (i) => `Teacher${i}x Khan|n${i}@example.test|Teacher`)].join('\n')), sheet('classes', ['Subject|Grade|Teacher|Section', ...many(500, (i) => `Math ${i}|4|Ms. Khan ${i}|S${i % 90}`)].join('\n'))];
+  const here = (make) => many(HERE, (i) => ({ student_id: `x${i}`, grade: '4', oen: null, date_of_birth: null, ...make(i) }));
+  const WORDS = ['ali', 'bin', 'omar', 'sara', 'test', 'khan', 'musa', 'noor', 'adam', 'zayd', 'hana'];
+  const mix = (i) => WORDS.filter((_, bit) => (i * 7919 + 13) & (1 << bit)).join(' ') || 'ali bin';
+  /** The quickest of three: how long the work takes, not how busy the computer is. */
+  const quickest = (work) => Math.min(...many(3, () => { const from = performance.now(); work(); return performance.now() - from; }));
+
+  it.each([
+    ['one name, an OEN each', (i) => `Same Name|4|2016-01-01|${1000 + i}|Ms. Khan ${i}|S${i % 90}`, () => []],
+    ['one name that thousands have here', (i) => `Same Name|4||${1000 + i}||`, () => here((i) => ({ name: 'Same Name', oen: String(900000 + i), date_of_birth: '2016-01-01' }))],
+    ['one name and nothing else, here and in the list', () => 'Same Name|4||||', () => here(() => ({ name: 'Same Name' }))],
+    ['names made of the same few words, on one birth date', (i) => `${mix(i)}|4|2016-01-01|||`, () => here((i) => ({ name: mix(i * 3), date_of_birth: '2016-01-01' }))],
+    ['two words that all of them share, and one OEN', (i) => `Same Name X${i}|4||1001||`, () => here((i) => ({ name: `Same Name Y${i}`, oen: '1001' }))],
+  ])('%s', (_what, row, students) => {
+    const [list, school] = [kids(row), students()];
+    expect(quickest(() => plan([list, ...others], { students: school, people }))).toBeLessThan(1000);
+  });
+
+  // Each once took seconds, 2,000 characters at a time.
+  it.each([
+    ['students', 'studentEmail', `a@${'.'.repeat(1990)}@`], ['students', 'section', `A${'.'.repeat(1990)}@`], ['students', 'homeroomTeacher', `${'al '.repeat(660)}x y`], ['students', 'motherName', `${'al '.repeat(660)}x y`],
+    ['staff', 'fullName', `${'ع '.repeat(990)}x`], ['staff', 'fullName', `${'1 '.repeat(990)}x`], ['staff', 'email', `a@${'.'.repeat(1990)}@`], ['classes', 'teacher', `${'al '.repeat(660)}x y`],
+  ])('a long text on every row: %s, %s %#', (kind, field, text) => {
+    const base = { students: { name: (i) => `Test Person${i}`, grade: () => '4' }, staff: { fullName: (i) => `Test Person${i}`, email: (i) => `t${i}@example.test` }, classes: { subject: (i) => `Math ${i}`, grade: () => '4', teacher: () => 'Ms. Khan' } }[kind];
+    const cells = { ...base, [field]: (i) => `${i}${text}` };
+    const names = Object.keys(cells);
+    const rows = [names, ...many({ students: 2000, staff: 300, classes: 500 }[kind], (i) => names.map((n) => cells[n](i)))];
+    const one = { sheetId: 's', kind, headerRow: 1, nameOrder: 'first_last', valueMaps: {}, mapping: Object.fromEntries(names.map((n, i) => [i, n])), columns: [], rows };
+    expect(quickest(() => planImport({ sheets: [one], students: [], people, classes: [], holders: new Map(), term: null }))).toBeLessThan(1000);
+  });
+
+  it('an email too long to be one is none, however it is cut', () => {
+    for (const email of [`a@${'b'.repeat(400)}.test`, `a@b.${'c'.repeat(400)}`]) expect(plan([sheet('staff', `Name|Email|Role\nSara Test|${email}|Teacher`)]).problems.map((x) => x.code)).toEqual(['BAD_EMAIL']);
+  });
 });
 
 it('rows with nothing in a chosen column are counted and said once for the sheet, and hold nothing up', () => {

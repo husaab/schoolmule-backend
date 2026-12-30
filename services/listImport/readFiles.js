@@ -10,10 +10,11 @@
 
 const ExcelJS = require('exceljs');
 const { cleanWorkbook, WorkbookError } = require('../spreadsheets/workbook');
-const { inTurn, IsolatedError } = require('../spreadsheets/isolated');
+const { inTurn, IsolatedError, TIMEOUT_MS } = require('../spreadsheets/isolated');
 const { describeSheet, otherHeadingRows } = require('./headings');
 const { clip } = require('./profile');
-const { MAX_SHEETS, MAX_ROWS, MAX_COLUMNS, MAX_FILLED_CELLS, MAX_CELL_CHARS, MAX_SHEET_CHARS } = require('./rules');
+const { decodeText } = require('./decode');
+const { MAX_SHEETS, MAX_ROWS, MAX_COLUMNS, MAX_FILLED_CELLS, MAX_CELL_CHARS, MAX_DROP_CHARS, DROP_READ_MS } = require('./rules');
 
 const MAX_ROW_NUMBER = MAX_ROWS * 20; // blank rows and titles included
 const TITLE_ROWS = 20; // above the headings
@@ -32,6 +33,8 @@ const badType = () => refuse('BAD_FILE_TYPE', "This file isn't a list we can rea
 const unreadable = () => refuse('UNREADABLE_FILE', "We couldn't read this file. Save it as .xlsx or .csv and try again.");
 const empty = () => refuse('EMPTY_FILE', 'This file is empty.');
 const tooBig = () => refuse('FILE_TOO_BIG', 'This file holds more than we can read. Copy the list on its own into a new file and try again.');
+const tooBigTogether = () => refuse('FILES_TOO_BIG', 'These files hold more than we can read together. Bring in fewer at a time.');
+const tooSlowTogether = () => refuse('FILES_TOO_BIG', 'These files take too long to read together. Bring in fewer at a time.');
 const tooManyRows = () => refuse('TOO_MANY_ROWS', `This file has more than ${MAX_ROWS.toLocaleString('en-CA')} rows. Split it and bring in each part.`);
 
 /** The last part of a path, without control characters. Multer hands an accented name over as latin1. */
@@ -53,10 +56,10 @@ const extensionOf = (name) => (/\.([a-z0-9]+)$/i.exec(name)?.[1] || '').toLowerC
 /** A cell's text as it is kept: no control characters (Postgres refuses some), trimmed, not endless. */
 const tidy = (text) => clip(String(text).toWellFormed().replace(/\r\n?/g, '\n').replace(/[^\P{Cc}\n\t]/gu, '').trim(), MAX_CELL_CHARS);
 
-/** Rows by their place in the sheet -> rows[] with [] for the blank ones, or null when all are. */
+/** Rows by their place in the sheet -> { rows, size }, with [] for the blank ones, or null when all are. `size`: how many characters they are stored as, near enough. */
 function finish(placed) {
   const rows = [];
-  let chars = 0;
+  let size = 0;
   let filled = 0;
   let held = 0;
   for (const [number, cells] of placed) {
@@ -66,27 +69,15 @@ function finish(placed) {
     if (!row.length) continue;
     held += 1;
     if (held > MAX_ROWS + TITLE_ROWS) throw tooManyRows(); // before anything looks at them
-    for (const cell of row) if (cell) { filled += 1; chars += cell.length; }
-    if (chars > MAX_SHEET_CHARS || filled > MAX_FILLED_CELLS) throw tooBig();
+    for (const cell of row) { size += cell.length + 3; if (cell) filled += 1; }
+    if (size > MAX_DROP_CHARS || filled > MAX_FILLED_CELLS) throw tooBig();
     while (rows.length < number - 1) rows.push([]);
     rows.push(row);
   }
-  return rows.length ? rows : null;
+  return rows.length ? { rows, size: size + rows.length * 3 } : null;
 }
 
 // ── CSV ───
-
-/** UTF-8, UTF-16 with its mark, or the Windows encoding Excel still writes. null when it isn't text. */
-function decode(buffer) {
-  if (buffer[0] === 0xff && buffer[1] === 0xfe) return new TextDecoder('utf-16le').decode(buffer);
-  if (buffer[0] === 0xfe && buffer[1] === 0xff) return new TextDecoder('utf-16be').decode(buffer);
-  if (buffer.includes(0) || /^(?:PK\u0003\u0004|%PDF-|\{\\rtf|\xd0\xcf\x11\xe0)/.test(buffer.toString('latin1', 0, 8))) return null;
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(buffer);
-  } catch {
-    return new TextDecoder('windows-1252').decode(buffer);
-  }
-}
 
 /** The separator found most in the first lines, outside quotes. A comma unless another clearly is. */
 function delimiterOf(text) {
@@ -149,10 +140,11 @@ function parseCsv(text, delimiter) {
 }
 
 async function readCsv(buffer, name) {
-  const text = decode(buffer);
-  if (text === null) throw unreadable();
-  const rows = finish(parseCsv(text, delimiterOf(text)));
-  return rows ? [{ fileName: name, sheetName: null, rows }] : [];
+  const decoded = decodeText(buffer);
+  if (!decoded) throw unreadable();
+  const { text, unsure } = decoded;
+  const read = finish(parseCsv(text, delimiterOf(text)));
+  return read ? [{ fileName: name, sheetName: null, ...read, ...(unsure ? { textUnsure: true } : {}) }] : [];
 }
 
 // ── Workbooks ───
@@ -199,8 +191,8 @@ async function readWorkbook(buffer, name) {
       for (let c = 1; c <= Math.min(row.cellCount, MAX_COLUMNS); c += 1) cells.push(cellText(row.getCell(c)));
       placed.push([number, cells]);
     });
-    const rows = finish(placed);
-    if (rows) sheets.push({ fileName: name, sheetName: tidy(sheet.name), rows });
+    const read = finish(placed);
+    if (read) sheets.push({ fileName: name, sheetName: tidy(sheet.name), ...read });
   }
   return sheets;
 }
@@ -209,7 +201,7 @@ async function readWorkbook(buffer, name) {
  * Reads the file here and now. Only for the child process (readAndDescribe) and
  * for files we made ourselves: see readUploads.
  * @param {{ buffer: Buffer, fileName: string }} file  the name decides the format and the content has to agree
- * @returns {Promise<Array<{ fileName: string, sheetName: string|null, rows: string[][] }>>} one or more sheets
+ * @returns {Promise<Array<{ fileName: string, sheetName: string|null, rows: string[][], size: number, textUnsure?: true }>>} one or more sheets
  * @throws {ImportError}
  */
 async function readFile({ buffer, fileName }) {
@@ -222,12 +214,16 @@ async function readFile({ buffer, fileName }) {
   return sheets;
 }
 
+const sizeOf = (sheets) => sheets.reduce((sum, sheet) => sum + sheet.size, 0);
+
 /**
  * What the child process does with a file (spreadsheets/child.js): its sheets,
  * each with everything the server needs to know about it already worked out.
  */
 async function readAndDescribe(file) {
-  return (await readFile(file)).map((sheet) => {
+  const sheets = await readFile(file);
+  if (sizeOf(sheets) > MAX_DROP_CHARS) throw tooBig();
+  return sheets.map((sheet) => {
     const described = describeSheet(sheet.rows);
     if (described.rowCount > MAX_ROWS) throw tooManyRows();
     return { ...sheet, described, others: otherHeadingRows(sheet.rows, described.headerRow) };
@@ -245,17 +241,28 @@ function refusalOf(err) {
 /**
  * All the files of one drop, each read in a process of its own: whatever is in
  * them, the server goes on. Either every file is read or the drop is refused,
- * and it is refused as busy before the first one is opened.
+ * and it is refused as busy before the first one is opened. They have one time
+ * limit and one size limit together: slow files hold up the next school's.
  * @param {Array<{ buffer: Buffer, fileName: string }>} files
- * @returns {Promise<Array<{ fileName, sheetName, rows, described, others }>>}
+ * @param {{ dropMs?: number }} [limits]  and isolated.js's own, for tests
+ * @returns {Promise<Array<{ fileName, sheetName, rows, size, textUnsure?, described, others }>>}
  * @throws {ImportError}  with `file`, the place in the drop of the one it is about (from 0)
  */
-async function readUploads(files, limits) {
+async function readUploads(files, { dropMs = DROP_READ_MS, timeoutMs = TIMEOUT_MS, ...limits } = {}) {
   try {
     return await inTurn('list', async (read) => {
+      const until = Date.now() + dropMs;
       const sheets = [];
       for (const [place, { buffer, fileName }] of files.entries()) {
-        try { sheets.push(...await read({ buffer, fileName: cleanFileName(fileName) }, limits)); } catch (err) { throw Object.assign(refusalOf(err), { file: place }); }
+        const left = until - Date.now();
+        if (left <= 0) throw tooSlowTogether();
+        try {
+          sheets.push(...await read({ buffer, fileName: cleanFileName(fileName) }, { ...limits, timeoutMs: Math.min(timeoutMs, left) }));
+        } catch (err) {
+          if (err.reason === 'TIMEOUT' && left < timeoutMs) throw tooSlowTogether();
+          throw Object.assign(refusalOf(err), { file: place });
+        }
+        if (sizeOf(sheets) > MAX_DROP_CHARS) throw tooBigTogether();
       }
       return sheets;
     });
@@ -264,4 +271,4 @@ async function readUploads(files, limits) {
   }
 }
 
-module.exports = { ImportError, readFile, readAndDescribe, readUploads, cleanFileName, extensionOf, badType, tooManyRows };
+module.exports = { ImportError, readFile, readAndDescribe, readUploads, cleanFileName, extensionOf, badType };

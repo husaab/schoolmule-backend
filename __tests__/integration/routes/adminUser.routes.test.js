@@ -208,9 +208,12 @@ describe('Integration: Admin Users Routes', () => {
       expect(rows).toEqual([{ valid: true }]);
     });
 
-    it('400s once the user has set a password', async () => {
-      const res = await authenticatedRequest('post', `/api/admin/users/${TEACHER_ID}/resend-invite`);
-      expect(res.status).toBe(400);
+    it('400s once the user has set a password, or has signed in without one', async () => {
+      const again = async () => { const { status, body } = await authenticatedRequest('post', `/api/admin/users/${TEACHER_ID}/resend-invite`); return [status, body.message]; };
+      expect(await again()).toEqual([400, 'This user has already set a password']);
+      // With Google or a code: there is no password to speak of.
+      await pool.query("UPDATE users SET password = '!', last_login_at = NOW() WHERE user_id = $1", [TEACHER_ID]);
+      expect(await again()).toEqual([400, 'This person has already signed in.']);
     });
   });
 

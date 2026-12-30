@@ -49,7 +49,7 @@ const adminUserQueries = {
       user_id, email, username, first_name, last_name, school, role, staff_title, honorific, phone,
       is_verified, is_verified_school, is_archived, archived_at,
       avatar, photo_path, created_at, last_modified_at,
-      ${INVITE_PENDING} AS invite_pending,
+      ${INVITE_PENDING} AS invite_pending, password <> '!' AS has_password,
       ${ACCESS_ROLE_COLS}
     FROM users
     WHERE user_id = $1 AND school = $2

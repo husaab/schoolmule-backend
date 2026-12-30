@@ -14,16 +14,19 @@ const bulkQueries = require('../../queries/bulk.queries');
 const { insertStudent } = require('../students/insertStudent');
 const { insertClass } = require('../classes/insertClass');
 const { addressTaken } = require('../account/addressTaken');
+const { takeInvite } = require('../invites/inviteCap');
 const { ImportError } = require('./readFiles');
 const { clip } = require('./profile');
 const { loadBatch, lockImports, uninvitedStaff } = require('./batches');
-const { planBatch, tokenOf, assertOpen, MAX_PROBLEMS } = require('./check');
+const { planBatch, tokenOf, toRemember, assertOpen } = require('./check');
 const { enrolmentsOf } = require('./enrolment');
 
 const MAX_STAFF_TITLE = 60; // as the Users page
 const checkAgain = () => new ImportError(409, 'CHECK_AGAIN', 'Something changed since the check. Check again, then bring them in.');
 
 async function makeStaff(client, people, school) {
+  // An account is an invitation to be sent: a school on trial makes so many a day, here as on the Users page.
+  if (people.length && !(await takeInvite(school, client, people.length))) throw checkAgain();
   for (const person of people) {
     if (await addressTaken(person.email, {}, client)) throw checkAgain(); // the rule itself, asked last
     const { rows: [account] } = await client.query(adminUserQueries.insertInvitedUser, [
@@ -105,7 +108,7 @@ async function applyBatch({ school, batchId, checkToken }) {
       ])]);
 
       const created = { students: students.length, staff: plan.staff.create.length, classes: classIds.length };
-      const { rowCount } = await client.query(markApplied, [batchId, JSON.stringify({ created, leftOut: { rows: plan.leftOut, problems: plan.problems.slice(0, MAX_PROBLEMS) } })]);
+      const { rowCount } = await client.query(markApplied, [batchId, JSON.stringify({ created, ...toRemember(plan) })]);
       if (rowCount !== 1) throw checkAgain();
       return {
         counts: Object.fromEntries(Object.entries(created).map(([kind, n]) => [kind, { created: n }])),

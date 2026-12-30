@@ -4467,8 +4467,8 @@ CREATE TABLE IF NOT EXISTS import_batches (
   school         public.school NOT NULL,
   school_year_id UUID NOT NULL REFERENCES school_years(school_year_id) ON DELETE CASCADE,
   created_by     UUID REFERENCES users(user_id) ON DELETE SET NULL,
-  status         TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'applied', 'undone', 'failed')),
-  -- { files, rows, created, leftOut: { rows, problems }, undone: { removed, kept } }
+  status         TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'applied', 'undone')),
+  -- { files, rows, created, leftOut: { rows, problems }, makeSure, withoutValue, problemCounts, undone: { removed, kept } }
   summary        JSONB NOT NULL DEFAULT '{}',
   created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   -- What the last check showed (its checkToken). Only that may be brought in; a
@@ -4479,7 +4479,9 @@ CREATE TABLE IF NOT EXISTS import_batches (
   checked_columns JSONB,
   checked_at     TIMESTAMPTZ,
   applied_at     TIMESTAMPTZ,
-  undone_at      TIMESTAMPTZ
+  undone_at      TIMESTAMPTZ,
+  -- Its invitations are going out until then, one email at a time: it can't be undone meanwhile.
+  busy_until     TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS import_batches_school_idx ON import_batches (school, created_at DESC);
 CREATE INDEX IF NOT EXISTS import_batches_created_idx ON import_batches (created_at);
@@ -4497,7 +4499,8 @@ CREATE TABLE IF NOT EXISTS import_sheets (
   header_row  INT NOT NULL CHECK (header_row >= 0),
   -- Rows with something in them above the headings: they aren't brought in.
   skipped_above INT NOT NULL DEFAULT 0,
-  -- [{ index, heading, type, filled, distinct, confidence, holds?, long? }]
+  -- [{ index, heading, type, filled, distinct, confidence }], and where they say something: holds, what most
+  -- of the cells read as (a grade, a role), and long: true, ten digits or more (services/listImport/profile.js)
   columns     JSONB NOT NULL,
   -- { "0": "name", "3": "motherEmail" }: column index -> field
   mapping     JSONB NOT NULL DEFAULT '{}',
@@ -4508,7 +4511,11 @@ CREATE TABLE IF NOT EXISTS import_sheets (
   name_order  TEXT CHECK (name_order IN ('first_last', 'last_first')),
   -- rows[i] is row i + 1 of the file, as text. Cleared 30 days on.
   rows        JSONB,
+  -- The first five of them, for the screen: showing a draft reads no list. Emptied with the rows.
+  sample      JSONB NOT NULL DEFAULT '[]',
   row_count   INT NOT NULL,
+  -- A .csv whose encoding nobody could tell: some names may be misread.
+  text_unsure BOOLEAN NOT NULL DEFAULT FALSE,
   -- The model, its tokens and time, or why it wasn't used.
   ai          JSONB NOT NULL DEFAULT '{}',
   UNIQUE (batch_id, position)
