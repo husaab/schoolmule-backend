@@ -5,7 +5,7 @@
 
 const ExcelJS = require('exceljs');
 const { timetableXlsx, sheetNames, safeText } = require('../../../../services/timetable/exportXlsx');
-const { birchSetup, birchWeek, at } = require('./setupFixtures');
+const { birchSetup, birchWeek, campSetup, at } = require('./setupFixtures');
 
 async function read(buffer) {
   const book = new ExcelJS.Workbook();
@@ -87,6 +87,21 @@ describe('timetableXlsx', () => {
     expect(all.getCell('A2').text).toBe('');
     expect(rowValues(all, 4)).toEqual(['Day', 'Start', 'End', 'Activity', 'Group', 'Leader', 'Place']);
     expect(book.getWorksheet('Mr. Patel').getCell('A2').text).toBe('Leader: Mr. Patel');
+  });
+
+  it('lists the days by their number, as the web and the PDF do, whatever their order in the setup', async () => {
+    // A camp whose Day 3 was deleted and a day added after it: the list is 1, 3, 2.
+    const setup = campSetup();
+    setup.days = [setup.days[0], { ...setup.days[2], id: 'day-3', label: 'Day 3', iso: 3 }, setup.days[1]];
+    const swim = (sessionIndex, day) => ({ courseId: 'otters-swim', sessionIndex, courseName: 'Swimming', classGroupId: 'otters', teacherId: 'sam', roomId: 'pool', day, startMin: at(10), endMin: at(11) });
+    const sessions = [swim(0, 3), swim(1, 1), swim(2, 2)];
+    const book = await read(await timetableXlsx({ title: 'Week 1', schoolName: null, setup, sessions, view: 'class' }));
+    const all = book.getWorksheet('All');
+    expect([5, 6, 7].map((r) => rowValues(all, r)[0])).toEqual(['Day 1', 'Day 2', 'Day 3']);
+    // The class's own sheet has its days across in the same order.
+    const otters = texts(book.getWorksheet('Otters'));
+    expect(otters.indexOf('Day 1')).toBeLessThan(otters.indexOf('Day 2'));
+    expect(otters.indexOf('Day 2')).toBeLessThan(otters.indexOf('Day 3'));
   });
 
   it('never makes a sheet for a lesson nobody leads', async () => {

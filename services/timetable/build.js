@@ -288,13 +288,17 @@ async function attempt(ws, { pins, instruction }, state) {
   const core = usableCore(explanation);
   const causes = core ? describeCore(core, { input, n }) : [];
   // Each fix is built with the same locked lessons as this build, and only
-  // when its check can finish by the deadline.
+  // when its check can finish by the deadline (said once, with how many weren't).
+  let fixChecksSkipped = 0;
   const solveInTime = (check, opts) => {
     if (inTime(Number(check && check.config && check.config.timeBudgetMs) || FIX_CHECK_BUDGET_MS)) return solverClient.solve(check, opts);
-    logger.info({ workspaceId: ws.id, reason: 'deadline' }, 'A fix was not checked: no time left');
+    fixChecksSkipped += 1;
     return Promise.resolve({ ok: false, phase: 'deadline' });
   };
   const fixes = core ? await verifyFixes(setup, proposeFixes(setup, core, idMap), { pins: pinList, solve: solveInTime }) : [];
+  if (fixChecksSkipped) {
+    logger.info({ workspaceId: ws.id, reason: 'deadline', fixChecksSkipped }, 'Some fixes were not checked: no time left');
+  }
   const closest = await closestAsked;
   const body = {
     ok: false,

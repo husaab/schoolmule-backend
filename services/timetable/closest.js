@@ -24,12 +24,21 @@
 //   3. Every lesson is accounted for: placed + left out = perWeek, for every
 //      activity. Short only where a dropped item was is 'unmapped'; anywhere
 //      else it is the solver's mistake, 'oracle'.
-//   4. The validator checks the placed lessons against the input with each
+//   4. Lesson numbers: an activity's placed lessons are numbered within its
+//      week, each number once. A split lesson's partners are lined up the
+//      way the solver lines them up (schedule-solver model.py _build_parallel,
+//      _line_up): lesson k of every partner is placed with the others' lesson
+//      k, at one day and start, or left out with them. So every partner
+//      places the same lesson numbers, and each of those lessons runs side by
+//      side. Else 'oracle' (PARALLEL_MISMATCH, or SESSION_INDEX).
+//   5. The validator checks the placed lessons against the input with each
 //      activity's perWeek lowered by what is left out, so exactly that
 //      shortfall is allowed and every lesson that is placed must keep every
-//      Must, pin and split pairing. A split lesson left out may also be one
-//      the validator says "can't be paired" (its lessons aren't numbered 0 to
-//      n-1 once some are left out). Anything else is 'oracle'.
+//      Must, pin and split pairing. Its copy of the lessons is numbered 0,
+//      1, 2... in each activity's own order, as it pairs split lessons only
+//      when they are numbered in full; the lessons shown keep the solver's
+//      numbers (a locked split lesson may leave a gap: the solver doesn't put
+//      a bundle with a pin in order). Anything it finds is 'oracle'.
 
 const { validateCandidate } = require('../scheduleSolver/validator');
 const { parallelTag } = require('../scheduleSolver/rules');
@@ -60,19 +69,44 @@ function lessonOf(s) {
 
 const itemOf = (u) => (isObj(u) && isStr(u.courseId) && isStr(u.classGroupId) && isWhole(u.count, 1) ? u : null);
 
-/** "3 French lessons for Grade 4"; a game is its own name: "1 Lions vs Tigers game". */
-function leftOutText(info, count, n) {
-  const word = count === 1 ? n.words.lesson.one : n.words.lesson.many;
-  const who = n.groupsText(info.groupIds);
-  return info.pairing || !who ? `${count} ${info.name} ${word}` : `${count} ${info.name} ${word} for ${who}`;
+// Step 4 -> the codes it refuses with, or [].
+function numberingProblems(courses, sessions) {
+  const own = new Map(courses.map((c) => [c.courseId, []]));
+  for (const s of sessions) if (own.has(s.courseId)) own.get(s.courseId).push(s);
+  const numbers = (c) => own.get(c.courseId).map((s) => s.sessionIndex);
+  const codes = new Set();
+  for (const c of courses) {
+    const ks = numbers(c);
+    if (new Set(ks).size !== ks.length || ks.some((k) => k >= c.sessionsPerWeek)) codes.add('SESSION_INDEX');
+  }
+  const bundles = new Map();
+  for (const c of courses) {
+    const tag = parallelTag(c);
+    if (tag !== null) bundles.set(tag, [...(bundles.get(tag) || []), c]);
+  }
+  for (const members of bundles.values()) {
+    if (members.length < 2) continue;
+    const [lead, ...rest] = members;
+    const at = (c) => new Map(own.get(c.courseId).map((s) => [s.sessionIndex, s]));
+    const leads = at(lead);
+    for (const c of rest) {
+      const theirs = at(c);
+      const sameLessons = theirs.size === leads.size && [...leads.keys()].every((k) => theirs.has(k));
+      const sideBySide = sameLessons && [...leads].every(([k, s]) => theirs.get(k).day === s.day && theirs.get(k).startMin === s.startMin);
+      if (!sideBySide) codes.add('PARALLEL_MISMATCH');
+    }
+  }
+  return [...codes].sort();
 }
 
-// The validator's words for a split lesson it can't pair
-// (services/scheduleSolver/validator.js parallelViolations), for `course` as
-// lowered. If those words change, a closest week with such a lesson is
-// refused (fail closed) and the split-lesson test in build.test.js says so.
-const cantPair = (course, tag) =>
-  `Split lesson "${course.name}" in "${tag}" can't be paired with its partners: its sessions need sessionIndex 0 to ${course.sessionsPerWeek - 1}, each once.`;
+// The validator's copy (step 5): each activity's lessons numbered 0, 1, 2...
+// in the order of the solver's numbers, so split partners still pair k with k.
+function numberedInOrder(sessions) {
+  const byCourse = new Map();
+  for (const s of sessions) byCourse.set(s.courseId, [...(byCourse.get(s.courseId) || []), s.sessionIndex]);
+  const rank = new Map([...byCourse].map(([id, ks]) => [id, [...ks].sort((a, b) => a - b)]));
+  return sessions.map((s) => ({ ...s, sessionIndex: rank.get(s.courseId).indexOf(s.sessionIndex) }));
+}
 
 function readClosest(answer, { input, idMap, n }) {
   if (!isObj(answer)) return { ok: false, outcome: 'malformed' };
@@ -113,35 +147,23 @@ function readClosest(answer, { input, idMap, n }) {
     return { ok: false, outcome: 'oracle', codes: ['WRONG_SESSION_COUNT'], dropped };
   }
 
+  // Lesson numbers, and split lessons lined up as the solver lines them up.
+  const misnumbered = numberingProblems(input.courses, sessions);
+  if (misnumbered.length) return { ok: false, outcome: 'oracle', codes: misnumbered, dropped };
+
   // The oracle, with each week lowered by what is left out.
   const lowered = {
     ...input,
     courses: input.courses.map((c) => (short.has(c.courseId) ? { ...c, sessionsPerWeek: c.sessionsPerWeek - leftOut(c.courseId) } : c)),
   };
-  const members = new Map();
-  for (const c of lowered.courses) {
-    const tag = parallelTag(c);
-    if (tag !== null) members.set(tag, [...(members.get(tag) || []), c]);
-  }
-  const allowed = new Map(); // a "can't be paired" message -> how many times it may come
-  for (const c of lowered.courses) {
-    const tag = parallelTag(c);
-    if (tag === null || !short.has(c.courseId) || members.get(tag).length < 2) continue;
-    const message = cantPair(c, tag);
-    allowed.set(message, (allowed.get(message) || 0) + 1);
-  }
-  const refused = validateCandidate(lowered, { sessions }).filter((v) => {
-    if (v.code !== 'PARALLEL_MISMATCH' || !allowed.get(v.message)) return true;
-    allowed.set(v.message, allowed.get(v.message) - 1);
-    return false;
-  });
+  const refused = validateCandidate(lowered, { sessions: numberedInOrder(sessions) });
   if (refused.length) return { ok: false, outcome: 'oracle', codes: [...new Set(refused.map((v) => v.code))].sort(), dropped };
 
-  const unplaced = [...short.values()].map(({ info, groupId, count }) => ({
+  const unplaced = [...short.values()].map(({ course, info, groupId, count }) => ({
     activityId: info.id,
     groupId,
     count,
-    text: leftOutText(info, count, n),
+    text: n.courseLessons(course.courseId, count),
   }));
   const placedCount = sessions.length;
   const unplacedCount = unplaced.reduce((sum, u) => sum + u.count, 0);
@@ -150,4 +172,4 @@ function readClosest(answer, { input, idMap, n }) {
   return { ok: true, dropped, closest: { sessions, unplaced, placedCount, unplacedCount, best } };
 }
 
-module.exports = { readClosest, leftOutText };
+module.exports = { readClosest };

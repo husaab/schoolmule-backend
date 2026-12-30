@@ -3,7 +3,7 @@
 //
 //   naming({ input, idMap?, setup? }) -> {
 //     words, school, person(id), group(id), room(id), course(id), courseLabel(id),
-//     day(iso), onDays(iso), clock(min), span(start, end), ruleText(solverRuleId),
+//     courseLessons(id, count), day(iso), onDays(iso), clock(min), span(start, end), ruleText(solverRuleId),
 //     setupRule(solverRuleId), isStandIn(teacherId)
 //   }
 //
@@ -65,12 +65,21 @@ function naming({ input, idMap = null, setup = null }) {
     return { id, name: c.name || id, groupIds, pairing: false };
   };
   const groupsText = (ids) => listText(ids.map(group).filter(Boolean));
+  // An activity's name and who it is for: a game is for no one (its name
+  // says who plays), and neither is an activity with no group named.
+  const forWho = (what, info) => {
+    const who = info.pairing ? '' : groupsText(info.groupIds);
+    return who ? `${what} for ${who}` : what;
+  };
   /** "French for Grade 1", or a game's own name. */
   const courseLabel = (id) => {
     const info = course(id);
-    if (!info) return null;
-    const who = groupsText(info.groupIds);
-    return info.pairing || !who ? info.name : `${info.name} for ${who}`;
+    return info ? forWho(info.name, info) : null;
+  };
+  /** "3 French lessons for Grade 1" in the template's words, or "1 Lions vs Tigers game". */
+  const courseLessons = (id, count) => {
+    const info = course(id);
+    return info ? forWho(`${count} ${info.name} ${count === 1 ? words.lesson.one : words.lesson.many}`, info) : null;
   };
   const day = (iso) => dayLabels.get(iso) || (idMap && idMap.days && idMap.days[iso] && idMap.days[iso].label) || WEEKDAYS[iso - 1] || `day ${iso}`;
   /** "on Wednesdays" for a school's weekday, "on Day 2" otherwise. */
@@ -90,7 +99,7 @@ function naming({ input, idMap = null, setup = null }) {
 
   return {
     words, template, weekdays, input, idMap, setup,
-    person, group, room, course, courseLabel, groupsText, day, onDays, clock, span, ruleText, setupRule, isStandIn,
+    person, group, room, course, courseLabel, courseLessons, groupsText, day, onDays, clock, span, ruleText, setupRule, isStandIn,
     lessons: (n) => `${n} ${n === 1 ? words.lesson.one : words.lesson.many}`,
     slots: (n) => `${n} ${n === 1 ? words.slot.one : words.slot.many}`,
   };

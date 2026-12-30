@@ -542,17 +542,22 @@ describe('the closest timetable when nothing fits', () => {
       meta: { optimal: true, timedOut: false },
     });
 
-    it('lets a split lesson left out be one that "can\'t be paired", and keeps the pair side by side', async () => {
-      const build = async (langs) => {
-        nothingFits({ main: infeasible({ core: [], minimal: false }), closest: splitAnswer(langs) });
-        return buildForWorkspace(workspace({ setup: splitSetup() }));
-      };
-      const together = await build([lang('g4-french', 0, 1, at(10, 30)), lang('g4-spanish', 0, 1, at(10, 30))]);
+    const buildSplit = async (langs) => {
+      nothingFits({ main: infeasible({ core: [], minimal: false }), closest: splitAnswer(langs) });
+      return buildForWorkspace(workspace({ setup: splitSetup() }));
+    };
+
+    it('shows a split lesson left out of both partners, with the pair that is placed side by side', async () => {
+      const together = await buildSplit([lang('g4-french', 0, 1, at(10, 30)), lang('g4-spanish', 0, 1, at(10, 30))]);
+      expect(together.closest).toMatchObject({ placedCount: 10, unplacedCount: 2 });
       expect(together.closest.unplaced.map((u) => u.text)).toEqual(['1 French lesson for Grade 4', '1 Spanish lesson for Grade 4']);
-      // Spanish keeps lesson 1, not lesson 0: the validator can't pair it, which is the shortfall.
-      const renumbered = await build([lang('g4-french', 0, 1, at(10, 30)), lang('g4-spanish', 1, 1, at(10, 30))]);
-      expect(renumbered.closest).toMatchObject({ placedCount: 10, unplacedCount: 2 });
       expect(logger.error).not.toHaveBeenCalled();
+    });
+
+    it('drops a week whose partners place different lessons, even side by side', async () => {
+      // French's lesson 0 with Spanish's lesson 1: the solver pairs lesson k with lesson k only.
+      expect(await buildSplit([lang('g4-french', 0, 1, at(10, 30)), lang('g4-spanish', 1, 1, at(10, 30))])).not.toHaveProperty('closest');
+      mismatch(['PARALLEL_MISMATCH']);
     });
 
     it('drops a week where a split lesson runs without its partner', async () => {
@@ -679,6 +684,28 @@ describe('the closest timetable when nothing fits', () => {
       solverClient.solve.mockResolvedValue({ ok: true, candidates: [] });
       expect(await solve(check, { publicTool: true })).toEqual({ ok: true, candidates: [] });
       expect(solverClient.solve).toHaveBeenCalledWith(check, { publicTool: true });
+    });
+
+    it('says once per build how many fix checks the deadline stopped, not once per check', async () => {
+      const check = { config: { timeBudgetMs: FIX_CHECK_BUDGET_MS, candidateCount: 1 } };
+      verifyFixes.mockImplementation(async (_setup, fixes, { solve }) => {
+        for (let i = 0; i < 4; i += 1) await solve(check, { publicTool: true });
+        return fixes.slice(0, 1);
+      });
+      nothingFits({ main: mainTakes(BUILD_DEADLINE_MS - SOLVER_GRACE_MS - FIX_CHECK_BUDGET_MS + 1) });
+      await buildForWorkspace(french());
+      const said = info.mock.calls.filter(([fields]) => fields && fields.reason === 'deadline');
+      expect(said).toEqual([[{ workspaceId: WS_ID, reason: 'deadline', fixChecksSkipped: 4 }, expect.any(String)]]);
+    });
+
+    it('says nothing of fix checks when every one had the time', async () => {
+      verifyFixes.mockImplementation(async (_setup, fixes, { solve }) => {
+        await solve({ config: { timeBudgetMs: FIX_CHECK_BUDGET_MS, candidateCount: 1 } }, { publicTool: true });
+        return fixes.slice(0, 1);
+      });
+      nothingFits({ main: mainTakes(1000) });
+      await buildForWorkspace(french());
+      expect(info.mock.calls.filter(([fields]) => fields && 'fixChecksSkipped' in fields)).toEqual([]);
     });
 
     it('does not ask why when the answer could not come back before the deadline', async () => {

@@ -108,7 +108,6 @@ function allSheet(book, { title, schoolName, setup, sessions, view, words }) {
   const places = byId(names.places);
   const activities = new Map(names.activities.map((a) => [a.id, a]));
   const days = new Map(setupDays(setup).map((d) => [d.iso, d.label]));
-  const dayOrder = [...days.keys()];
   const groupsOf = (s) => {
     if (s.classGroupIds && s.classGroupIds.length) return s.classGroupIds;
     const a = activities.get(s.courseId);
@@ -130,10 +129,10 @@ function allSheet(book, { title, schoolName, setup, sessions, view, words }) {
       ],
     };
   });
-  // By day, then time, then the view's own column (class, teacher or room).
+  // By day number (as the web's grid and the PDF order days, whatever their
+  // order in the setup), then time, then the view's own column (class, teacher or room).
   const key = { class: 4, teacher: 5, room: 6 }[view] ?? 4;
-  const dayRank = (d) => (dayOrder.includes(d) ? dayOrder.indexOf(d) : dayOrder.length + d);
-  rows.sort((a, b) => dayRank(a.day) - dayRank(b.day) || a.startMin - b.startMin
+  rows.sort((a, b) => a.day - b.day || a.startMin - b.startMin
     || a.values[key].localeCompare(b.values[key]) || a.values[3].localeCompare(b.values[3]));
   rows.forEach((r, i) => writeRow(sheet, 5 + i, r.values));
 }
