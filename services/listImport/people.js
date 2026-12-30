@@ -9,15 +9,17 @@
 // says it in one of three ways, is it an answer:
 //
 //   an email
-//   a full name       first and last as they are, whatever the capitals and accents
-//   a title and a last name
+//   a full name        first and last as they are, whatever the capitals and accents
+//   a title and words  "Ms. Khan", "Mr. Garcia Lopez": everybody counts with those words
+//                      anywhere in their name, and the title never picks one of them
 //
-// Nothing is ever a near match.
+// Nothing is ever a near match, and nobody whose account is archived or waits
+// for approval is given anything.
 
 const { flat } = require('./profile');
 const { readPersonName, nameKey, SEVERAL_NAMES } = require('./values');
 
-const TITLES = 'mr|mrs|ms|miss|mme|mlle|mx|dr|prof|sr|br|sister|brother|imam|sheikh|shaykh|ustadh\\w*|ustaz\\w*';
+const TITLES = 'mr|mrs|ms|miss|mx|sir|madam|mme|madame|mlle|mademoiselle|monsieur|dr|prof|professor|rev|sr|sis|sister|br|bro|brother|imam|sheik|sheikha?|shaykha?|ustadh\\w*|ustaz\\w*|maulana|moulana|mufti';
 const HONORIFIC = new RegExp(`^(?:${TITLES})(?:\\.\\s*|\\s+)(?=\\S)|^m\\.\\s*`, 'i');
 // What an account may carry (users.honorific).
 const KEPT = { mr: 'Mr.', ms: 'Ms.', mrs: 'Mrs.', dr: 'Dr.' };
@@ -39,16 +41,18 @@ function readStaffName(raw, order) {
 }
 
 const keysOf = ({ first, last }) => ({ first: nameKey(first), last: nameKey(last), whole: nameKey(`${first ?? ''} ${last ?? ''}`) });
-/** One email, two names: the same person? The same first name, and the same last name or none on one side. */
+/** One email, two names: the same person? The same first name, and the same last name or none in the list. */
 const isSamePerson = (person, name) => {
   const given = keysOf(name);
-  return person.names.some((n) => (n.whole !== '' && n.whole === given.whole) || (n.first !== '' && n.first === given.first && (!n.last || !given.last || n.last === given.last)));
+  return person.names.some((n) => (n.whole !== '' && n.whole === given.whole) || (n.first !== '' && n.first === given.first && (!given.last || n.last === given.last)));
 };
-const address = (email) => String(email ?? '').trim().toLowerCase();
+const address = (email) => String(email ?? '').trim().replace(/^mailto:/i, '').toLowerCase();
+/** Why an account can't be given anything, or null. */
+const stateOf = (account) => (account?.archived ? 'ARCHIVED' : account?.waiting ? 'WAITING' : null);
 
 /**
  * Everybody a list could mean.
- * @param {Array<{ id, first, last, email, teaches, archived }>} accounts  every staff account of the school
+ * @param {Array<{ id, first, last, email, teaches, archived, waiting }>} accounts  every staff account of the school
  */
 function staffDirectory(accounts) {
   const everyone = accounts.map((account) => ({ account, names: [keysOf(account)], email: address(account.email), row: false, leftOut: false }));
@@ -61,7 +65,7 @@ function staffDirectory(accounts) {
    */
   const add = (name, { planned = null, account = null } = {}) => {
     const email = address(name.email);
-    const known = account ? everyone.find((p) => p.account?.id === account) : everyone.find((p) => p.row && email && p.email === email && isSamePerson(p, name));
+    const known = account ? everyone.find((p) => p.account?.id === account) : everyone.find((p) => email && p.email === email && isSamePerson(p, name));
     const leftOut = !planned && !account;
     if (known) {
       known.names.push(keysOf(name));
@@ -71,21 +75,26 @@ function staffDirectory(accounts) {
     everyone.push({ planned, names: [keysOf(name)], email, row: true, leftOut });
   };
   const byAccount = (id) => everyone.find((p) => p.account?.id === id);
+  /** Does somebody with an account already have exactly this name? */
+  const isNamed = (name) => everyone.some((p) => p.account && p.names[0].whole !== '' && p.names[0].whole === keysOf(name).whole);
   /** The person the lists bring in with this email, if there is one. */
   const planned = (email) => everyone.find((p) => p.planned && p.email === address(email));
 
   /**
-   * @returns {{ person: { id, first, last, … } | { planned } } | { why: 'NOBODY'|'SEVERAL'|'LEFT_OUT'|'ARCHIVED'|'NOT_TEACHING' }}
+   * @returns {{ person: { id, first, last, … } | { planned } } | { why: 'NOBODY'|'SEVERAL'|'LEFT_OUT'|'ARCHIVED'|'WAITING'|'NOT_TEACHING' }}
    */
   const find = (raw) => {
-    const typed = flat(raw);
+    const typed = flat(raw).replace(/^mailto:\s*/i, '');
     const only = (meant) => {
       if (!meant.length) return { why: 'NOBODY' };
-      if (meant.some((p) => p.leftOut)) return { why: meant.length > 1 && !typed.includes('@') ? 'SEVERAL' : 'LEFT_OUT' };
+      // An account that can't be used, and perhaps its own row in the list under the same name: that is the reason.
+      const [stuck, ...others] = meant.filter((p) => stateOf(p.account));
+      const itsOwn = (p) => p === stuck || (p.leftOut && p.names.some((n) => n.whole === stuck.names[0].whole));
+      if (stuck && !others.length && meant.every(itsOwn)) return { why: stateOf(stuck.account) };
+      if (meant.some((p) => p.leftOut) && (meant.length === 1 || typed.includes('@'))) return { why: 'LEFT_OUT' };
       if (meant.length > 1) return { why: 'SEVERAL' };
       const [{ account, planned: made }] = meant;
       if (made) return { person: { planned: made } };
-      if (account.archived) return { why: 'ARCHIVED' };
       return account.teaches ? { person: account } : { why: 'NOT_TEACHING' };
     };
     if (typed.includes('@')) return only(everyone.filter((p) => p.email !== '' && p.email === address(typed)));
@@ -93,24 +102,19 @@ function staffDirectory(accounts) {
 
     const { first, last, titled } = readStaffName(typed);
     const { whole } = keysOf({ first, last });
-    if (!whole) return { why: 'NOBODY' };
-    if (/,/.test(readPersonName(typed).name)) return { why: 'NOBODY' }; // more than one comma: not a name we can read
-    const inFields = /[,\u060C\uFF0C\uFE50\u3001]/.test(typed);
-    const [one, other] = [nameKey(first), nameKey(last)];
-    const fits = (n) => {
-      if (inFields) return n.first === one && n.last === other ? 'full' : null;
-      if (n.whole === whole) return n.first && n.last ? 'full' : 'part';
-      return n.last === whole ? 'last' : null;
-    };
-    const how = new Map();
-    for (const person of everyone) for (const n of person.names) { const fit = fits(n); if (fit && how.get(person) !== 'full') how.set(person, fit); }
-    const found = only([...how.keys()]);
-    const [fit] = how.values();
-    // One person, but a last name with no title, or half a name, could be anything.
-    return how.size === 1 && fit !== 'full' && !(titled && fit === 'last') ? { why: 'NOBODY' } : found;
+    if (!whole || /,/.test(readPersonName(typed).name)) return { why: 'NOBODY' }; // more than one comma: not a name we can read
+    const named = (fits) => everyone.filter((p) => p.names.some(fits));
+    if (/[,\u060C\uFF0C\uFE50\u3001]/.test(typed)) { // "Khan, Sara" says which is which
+      const [one, other] = [nameKey(first), nameKey(last)];
+      return only(named((n) => n.first === one && n.last === other));
+    }
+    if (titled) return only(named((n) => ` ${n.whole} `.includes(` ${whole} `)));
+    // A last name or half a name may be anybody's: it makes a full name doubtful, and is no answer by itself.
+    const meant = named((n) => n.whole === whole || n.last === whole);
+    return meant.length === 1 && !meant[0].names.some((n) => n.whole === whole && n.first && n.last) ? { why: 'NOBODY' } : only(meant);
   };
 
-  return { add, byAccount, planned, find };
+  return { add, byAccount, isNamed, planned, find };
 }
 
 module.exports = { staffDirectory, splitHonorific, readStaffName, isSamePerson };

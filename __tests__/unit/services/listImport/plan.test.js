@@ -27,15 +27,18 @@ describe('dateReader', () => {
 describe('whom a list means', () => {
   const account = (id, first, last, more = {}) => ({ id, first, last, email: `${id}@example.test`, teaches: true, archived: false, ...more });
   const people = [account('a', 'Amina', 'Haddad'), account('b', 'Yusuf', 'Khalil'), account('c', 'Sara', 'Khalil'), account('d', 'José Luis', 'Test-Sample'), account('e', 'Hana', 'Al Haddad'),
-    account('p', 'Noor', 'Head', { teaches: false }), account('g', 'Gone', 'Person', { archived: true }), account('m', 'Madonna', '')];
+    account('p', 'Noor', 'Head', { teaches: false }), account('g', 'Gone', 'Person', { archived: true }), account('m', 'Madonna', ''), account('w', 'Wait', 'Ing', { waiting: true })];
   const find = (raw, rows = []) => { const all = staffDirectory(people); for (const [name, as] of rows) all.add(name, as); const { person, why } = all.find(raw); return person ? person.id ?? person.planned.id : why; };
 
   it.each([
     ['a@example.test', 'a'], ['A@Example.test', 'a'], ['Amina Haddad', 'a'], ['Haddad, Amina', 'a'], ['Haddad، Amina', 'a'], ['ms. AMINA  haddad', 'a'], ['Haddad, Ms. Amina', 'a'], ['Jose Luis Test Sample', 'd'],
-    ['Ms. Haddad', 'a'], ['Ms.Haddad', 'a'], ['Mme Haddad', 'a'], ['Ms. Al Haddad', 'e'], ['Hana Al Haddad', 'e'], ['Al Haddad, Hana', 'e'], ['Mr. Head', 'NOT_TEACHING'], ['Noor Head', 'NOT_TEACHING'], ['p@example.test', 'NOT_TEACHING'],
+    ['Ms. Haddad', 'SEVERAL'], ['Ms. Al Haddad', 'e'], ['Ms.Al Haddad', 'e'], ['Ms. Amina', 'a'], ['Ms. Luis', 'd'], ['Mr. Test Sample', 'd'], ['Ms. Amina Haddad', 'a'], ['Mr. Yusuf', 'b'], ['Ms. Madonna', 'm'],
+    ...['Mr.', 'Mrs', 'Ms', 'Miss', 'Mx.', 'Dr.', 'Prof.', 'Sir', 'Mme', 'Mlle', 'M.', 'Br.', 'Sr.', 'Brother', 'Sister', 'Ustadh', 'Ustadha', 'Ustaz', 'Sheikh', 'Shaykh', 'Sheikha', 'Imam', 'Moulana'].flatMap((t) => [[`${t} Yusuf`, 'b'], [`${t} Khalil`, 'SEVERAL']]),
+    ['Mr. Wait Ing', 'WAITING'], ['Wait Ing', 'WAITING'], ['w@example.test', 'WAITING'], ['mailto:a@example.test', 'a'], ['MAILTO: a@example.test', 'a'],
+    ['Hana Al Haddad', 'e'], ['Al Haddad, Hana', 'e'], ['Mr. Head', 'NOT_TEACHING'], ['Noor Head', 'NOT_TEACHING'], ['p@example.test', 'NOT_TEACHING'],
     ['Gone Person', 'ARCHIVED'], ['Mr. Khalil', 'SEVERAL'], ['Sara Khalil', 'c'],
     // Nothing near, half or turned round.
-    ['Haddad', 'NOBODY'], ['Amina', 'NOBODY'], ['Ms. Amina', 'NOBODY'], ['A. Haddad', 'NOBODY'], ['Amina Layla Haddad', 'NOBODY'], ['Haddad Amina', 'NOBODY'], ['Aminah Haddad', 'NOBODY'], ['Haddad, Hana Al', 'NOBODY'], ['Madonna', 'NOBODY'],
+    ['Haddad', 'NOBODY'], ['Amina', 'NOBODY'], ['Ms. Amin', 'NOBODY'], ['Ms. Haddad Amina', 'NOBODY'], ['Mr. Luis Sample', 'NOBODY'], ['A. Haddad', 'NOBODY'], ['Amina Layla Haddad', 'NOBODY'], ['Haddad Amina', 'NOBODY'], ['Aminah Haddad', 'NOBODY'], ['Haddad, Hana Al', 'NOBODY'], ['Madonna', 'NOBODY'],
     ['Nobody Here', 'NOBODY'], ['', 'NOBODY'], ['x@example.test', 'NOBODY'], ['TBD', 'NOBODY'], ['Amina Haddad / Sara Khalil', 'NOBODY'], ['Amina & Haddad', 'NOBODY'], ['Haddad, Amina, Ms.', 'NOBODY'],
   ])('%s: %s', (raw, who) => expect(find(raw)).toBe(who));
 
@@ -44,12 +47,25 @@ describe('whom a list means', () => {
     expect([find('Ms. Haddad', [left]), find('Amina Haddad', [left]), find('Omar Haddad', [left])]).toEqual(['SEVERAL', 'a', 'LEFT_OUT']);
     // Left out, with an address another person has: the address is nobody's.
     const wrong = [{ first: 'Omar', last: 'Other', email: 'a@example.test' }];
-    expect([find('a@example.test', [wrong]), find('Ms. Other', [wrong]), find('Ms. Haddad', [wrong])]).toEqual(['LEFT_OUT', 'LEFT_OUT', 'a']);
+    expect([find('a@example.test', [wrong]), find('Ms. Other', [wrong]), find('Ms. Amina', [wrong])]).toEqual(['LEFT_OUT', 'LEFT_OUT', 'a']);
     const made = [{ first: 'Dina', last: 'New', email: 'n@example.test' }, { planned: { id: 'new' } }];
     expect([find('Ms. New', [made]), find('n@example.test', [made]), find('New, Dina', [made])]).toEqual(['new', 'new', 'new']);
     // The same person twice is one, and the account's own row is no second person.
     expect(find('Ms. New', [[made[0]], made, [made[0]]])).toBe('new');
-    expect(find('Ms. Haddad', [[{ first: 'Amina', last: 'Haddad', email: 'a@example.test' }, { account: 'a' }]])).toBe('a');
+    expect(find('Ms. Amina', [[{ first: 'Amina', last: 'Haddad', email: 'a@example.test' }, { account: 'a' }]])).toBe('a');
+    // An account that can't be used and its own row are one, and the account is the reason; anybody else is another.
+    for (const email of ['w@example.test', '']) expect([find('Ms. Ing', [[{ first: 'Wait', last: 'Ing', email }]]), find('Wait Ing', [[{ first: 'Wait', last: 'Ing', email }]])]).toEqual(['WAITING', 'WAITING']);
+    expect(find('Ms. Ing', [[{ first: 'Sara', last: 'Ing', email: '' }]])).toBe('SEVERAL');
+    // Everybody with the words in their name, wherever a list put them.
+    const only = (accounts, rows, raw) => { const all = staffDirectory(accounts); for (const row of rows) all.add(row); const { person, why } = all.find(raw); return person?.id ?? why; };
+    const omar = account('o', 'Omar', 'Khan');
+    expect(only([account('s', 'Sara', 'Ali'), account('h', 'Ali', 'Hassan')], [], 'Mr. Ali')).toBe('SEVERAL');
+    expect(only([omar], [{ first: 'Khan', last: 'Sara', email: '' }], 'Ms. Khan')).toBe('SEVERAL');
+    expect(only([omar], [{ first: 'Khan', last: '', email: '' }], 'Ms. Khan')).toBe('SEVERAL');
+    expect(only([account('g', 'Omar', 'Garcia Lopez')], [{ first: 'Maria Garcia', last: 'Lopez', email: '' }], 'Ms. Garcia Lopez')).toBe('SEVERAL');
+    expect(only([omar], [], 'Ms. Khan')).toBe('o');
+    // An account without a last name is no "Sara Khan".
+    expect([only([account('x', 'Sara', '')], [], 'Sara Khan'), only([account('x', 'Sara', '')], [], 'Sara')]).toEqual(['NOBODY', 'NOBODY']);
     // A second person of one full name.
     expect(find('Amina Haddad', [[{ first: 'Amina', last: 'Haddad', email: '' }]])).toBe('SEVERAL');
   });
@@ -215,7 +231,7 @@ Quiet, Sara|5|n/a|none|-|n/a||TBD||`)], { people: [{ id: 'a', first: 'Amina', la
       expect(said('Child B. Test|4|111 111 111|2016-01-01||', one()).slice(0, 3)).toEqual([[1, 0, 0], [[2, 'POSSIBLE_DUPLICATE', 'name', true], [2, 'OEN_OF_ANOTHER', 'oen', true]], { 'Child B. Test': null }]);
       expect(said('Sara Twin|4|s 1001|||', one({ oen: 'S-1001' }))).toEqual([[1, 0, 0], [[2, 'OEN_OF_ANOTHER', 'oen', true]], { 'Sara Twin': null }, LEFT_OFF]);
       const sara = (more) => [...one(), { student_id: '2', name: 'Sara Twin', grade: '4', ...more }];
-      expect(said('Sara Twin|4|111111111|||', sara({}))).toEqual([[0, 1, 0], [], {}, undefined]);
+      expect(said('Sara Twin|4|111111111|||', sara({}))).toEqual([[0, 1, 0], [[2, 'OEN_OF_ANOTHER', 'oen', true]], {}, 'This OEN is on another student at your school, so your list has it wrong here. Nothing was changed.']);
       expect(said('Sara Twin|4|111111111|||', sara({ oen: '333333333' })).slice(0, 2)).toEqual(UNSURE.slice(0, 2)); // hers says otherwise
       // On somebody who was archived, and on two at once.
       expect(said('Sara Twin|4|111111111|||', one({ archived: true }))).toEqual([[1, 0, 0], [[2, 'OEN_OF_ANOTHER', 'oen', true]], { 'Sara Twin': null }, 'This OEN is already on an archived student, so it was left off this one. Check both.']);
@@ -223,6 +239,22 @@ Quiet, Sara|5|n/a|none|-|n/a||TBD||`)], { people: [{ id: 'a', first: 'Amina', la
       const shared = [...one(), { student_id: '2', name: 'Other Test', grade: '4', oen: '111-111-111' }];
       expect(said('Third Test|4|111111111|||', shared)).toEqual([[1, 0, 0], [[2, 'OEN_SHARED', 'oen', true]], { 'Third Test': null }, 'This OEN is already on more than one student, so it was left off this one. Check them all.']);
       expect(said('Other Test|4|111111111|||', shared).slice(0, 2)).toEqual([[0, 1, 0], []]);
+    });
+
+    it('two children with one name and grade and two OENs are two, also when one of the OENs is somebody else\'s', () => {
+      for (const lines of orders('Sara Test|4|111111111|||', 'Sara Test|4|222222222|||')) {
+        const p = plan(list(...lines), { students: one() });
+        expect([count(p), p.students.create.map((r) => r.values.oen ?? null).sort(), p.problems.map((x) => [x.code, lines[x.row - 2].split('|')[2]]).sort()]).toEqual([
+          [2, 0, 0], ['222222222', null], [['OEN_OF_ANOTHER', '111111111'], ['POSSIBLE_DUPLICATE', '111111111'], ['POSSIBLE_DUPLICATE', '222222222']],
+        ]);
+      }
+      // Or when one of them is on two children of the lists.
+      for (const lines of orders('Sara Test|4|333333333|||', 'Sara Test|4|222222222|||')) {
+        const p = plan(list(...lines, 'Omar Test|4|333333333|||'));
+        expect([count(p), p.students.create.map((r) => r.values.oen ?? null).sort()]).toEqual([[3, 0, 0], ['222222222', null, null]]);
+      }
+      // The same child twice is still one.
+      expect(count(plan(list('Sara Test|4|111111111|||', 'Sara Test|4|111 111 111|||', 'Sara Test|4||||'), { students: one() }))).toEqual([1, 0, 2]);
     });
 
     it('two children in the lists with one OEN, in any order: neither gets it, and both are told', () => {
@@ -267,7 +299,7 @@ Quiet, Sara|5|n/a|none|-|n/a||TBD||`)], { people: [{ id: 'a', first: 'Amina', la
     });
 
     it('what stands for no OEN is none, in the list and at the school', () => {
-      for (const oen of ['N/A', 'na', '-', '--', '0', '000', '000 000 000', '0.0', 'TBD', 'None', 'nil', 'UNKNOWN', 'x', '?', '??', '٠٠٠']) {
+      for (const oen of ['N/A', 'na', '-', '--', '0', '000', '000 000 000', '0.0', 'TBD', 'None', 'nil', 'UNKNOWN', 'x', '?', '??', '٠٠٠', 'pending', 'TBC', 'Applied', 'applied for', 'not yet', 'Not available', 'new', 'No', 'n.a.']) {
         const p = plan(list(`Sara Test|4|${oen}|||`, `Omar Test|4|${oen}|||`), { students: one({ oen }) });
         expect([oen, codes(p), oens(p)]).toEqual([oen, [], { 'Sara Test': null, 'Omar Test': null }]);
       }
@@ -362,6 +394,17 @@ Quiet, Sara|5|n/a|none|-|n/a||TBD||`)], { people: [{ id: 'a', first: 'Amina', la
         const isHere = new Map(p.students.already.map((r) => [r.row, r.studentId]));
         const saidOf = (row) => p.problems.filter((x) => x.row === row).map((x) => `${x.code} ${x.rowComesIn}`).sort();
         const repeated = (r) => !isNew.has(r.row) && !isHere.has(r.row);
+        // Which rows have to come in, or be found, whatever the plan thinks: decided from the lists alone.
+        const odd = (r) => /[;/&]/.test(r.written);
+        const isOther = (a, b) => a.name !== b.name || differ(a.key, b.key) || differ(a.born, b.born) || odd(a) || odd(b);
+        for (const r of rows) {
+          const mates = rows.filter((o) => o !== r && o.grade === r.grade && o.name === r.name);
+          const ofTheirs = here.filter((s) => !s.archived && sorted(s.name) === sorted(r.name) && (s.grade === r.grade || (r.key && s.key === r.key)));
+          if (!ofTheirs.length && mates.every((o) => isOther(r, o))) agree(`row ${r.row} comes in`, isNew.has(r.row), true);
+          if (ofTheirs.length === 1 && isCertain(r, ofTheirs[0]) && !rows.some((o) => o !== r && sorted(o.name) === sorted(r.name))) agree(`row ${r.row} is found`, isHere.get(r.row), ofTheirs[0].id);
+          const twin = mates.find((o) => isNew.has(o.row) && o.row < r.row && !odd(o) && !odd(r) && (!r.key || r.key === o.key) && (!r.born || r.born === o.born));
+          if (twin) agree(`row ${r.row} is row ${twin.row} again`, isNew.has(r.row), false);
+        }
         for (const r of rows) {
           const holders = here.filter((s) => r.key && s.key === r.key);
           const contested = rows.some((o) => o.key && o.key === r.key && (o.name !== r.name || o.grade !== r.grade || differ(o.born, r.born) || (o !== r && /[;/&]/.test(o.written + r.written))));
@@ -381,13 +424,13 @@ Quiet, Sara|5|n/a|none|-|n/a||TBD||`)], { people: [{ id: 'a', first: 'Amina', la
             const s = here.find((one) => one.id === isHere.get(r.row));
             agree(`row ${r.row} is certainly them`, isCertain(r, s), true);
             const keeps = s.key && s.key === r.key;
-            want = (keeps ? rows.some((o) => o.key === r.key && isNew.has(o.row)) : contested && !holders.length) ? ['OEN_SHARED true'] : [];
+            want = holders.length && !keeps ? ['OEN_OF_ANOTHER true'] : (keeps ? rows.some((o) => o.key === r.key && isNew.has(o.row)) : contested) ? ['OEN_SHARED true'] : [];
           } else if (isHere.has(r.row)) {
             want = ['ALREADY_HERE_UNSURE false'];
             agree(`somebody like row ${r.row}`, here.some((s) => !s.archived && sorted(s.name) === sorted(r.name)), true);
           } else {
             want = ['DUPLICATE_IN_FILE false'];
-            agree(`another row like ${r.row}`, rows.some((o) => o !== r && !repeated(o) && o.name === r.name && !/[;/&]/.test(o.written + r.written)), true);
+            agree(`another row like ${r.row}`, rows.some((o) => o !== r && !repeated(o) && (o.name === r.name && !odd(o) && !odd(r)) && (!isOther(r, o) || (r.key && r.key === o.key))), true);
           }
           agree(`what is said of row ${r.row}`, saidOf(r.row), want.sort());
           for (const code of want.length ? want : ['QUIET']) seen[code] = (seen[code] || 0) + 1;
@@ -461,7 +504,7 @@ Amina Test|amina@example.test|Teacher|`);
 
   it('a last name of two words stays whole, in one column or two', () => {
     for (const rows of ['Name|Email|Role\nSara Al Haddad|s@example.test|Teacher\nOmar van der Test|o@example.test|Teacher', 'First Name|Last Name|Email|Role\nSara|Al Haddad|s@example.test|Teacher\nOmar|van der Test|o@example.test|Teacher']) {
-      const p = plan([sheet('staff', rows), sheet('classes', 'Subject|Grade|Teacher\nMath|4|Ms. Al Haddad\nArt|4|Ms. Haddad\nGym|4|Al Haddad, Sara\nMusic|4|Mr. van der Test')]);
+      const p = plan([sheet('staff', rows), sheet('classes', 'Subject|Grade|Teacher\nMath|4|Ms. Al Haddad\nArt|4|Haddad, Sara Al\nGym|4|Al Haddad, Sara\nMusic|4|Mr. van der Test')]);
       expect(p.staff.create.map((x) => [x.first, x.last])).toEqual([['Sara', 'Al Haddad'], ['Omar', 'van der Test']]);
       expect([p.classes.create.map((c) => [c.subject, c.teacher.planned.first]), codes(p)]).toEqual([[['Math', 'Sara'], ['Gym', 'Sara'], ['Music', 'Omar']], [[3, 'TEACHER_NOT_FOUND', 'teacher', false]]]);
     }
@@ -512,66 +555,104 @@ Amina Test|amina@example.test|Teacher|`);
     expect(plan([sheet('students', 'Student Name|Grade|Homeroom Teacher\nZayd Test|4|Noor Khan')], { people: [head] }).problems.map((x) => [x.code, x.field, x.rowComesIn])).toEqual([['TEACHER_DOES_NOT_TEACH', 'homeroomTeacher', true]]);
   });
 
+  it('somebody with an account under another email is said, and a waiting or archived account says why', () => {
+    const sara = (more) => ({ id: 's', first: 'Sara', last: 'Khan', email: 's@example.test', teaches: true, ...more });
+    const read = (staff, taughtBy, account, held = {}) => {
+      const p = plan([sheet('staff', `Name|Email|Role\n${staff}`), sheet('classes', `Subject|Grade|Teacher\nMath|4|${taughtBy}`)], { people: [account], holders: new Map(Object.entries(held)) });
+      return [p.counts.staff.create, p.problems.map((x) => [x.code, x.rowComesIn]), p.problems.find((x) => x.code === 'TEACHER_NOT_FOUND')?.message];
+    };
+    const again = [['TEACHER_NOT_FOUND', false], ['POSSIBLE_DUPLICATE_STAFF', true]];
+    expect(read('Sara Khan|other@example.test|Teacher', 'Sara Khan', sara())).toEqual([1, again, '“Sara Khan” could be more than one person at your school or in your lists. Write their email or full name.']);
+    expect(read('KHAN, Sara|other@example.test|Teacher', 'other@example.test', sara())).toEqual([1, [['POSSIBLE_DUPLICATE_STAFF', true]], undefined]);
+    expect(read('Sara Khalil|other@example.test|Teacher', 'Ms. Khan', sara())).toEqual([1, [], undefined]);
+    const row = 'Sara Khan|s@example.test|Teacher';
+    const out = [['ALREADY_AS_OTHER_ROLE', false], ['TEACHER_NOT_FOUND', false]];
+    for (const taughtBy of ['Sara Khan', 'Ms. Khan', 's@example.test']) {
+      expect(read(row, taughtBy, sara({ waiting: true }), { 's@example.test': { otherRole: true } })).toEqual([0, out, `“${taughtBy}” has an account that is waiting for approval.`]);
+      expect(read(row, taughtBy, sara({ archived: true }), { 's@example.test': { otherRole: true } })).toEqual([0, out, `“${taughtBy}” has an account that is archived.`]);
+    }
+  });
+
+  // The judge knows everybody and every list, and works out by itself who comes in and whom a name can mean.
   it('for any staff and any lists: a class goes to the one person it can mean, or to nobody', () => {
     let seed = 777;
     const rnd = () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
     const pick = (from) => from[Math.floor(rnd() * from.length)];
     const some = (from, to, make) => Array.from({ length: from + Math.floor(rnd() * (to - from + 1)) }, (_, i) => make(i));
-    const [FIRST, LAST, MAIL] = [['Sara', 'Hana', 'Omar', 'Al'], ['Khan', 'Haddad', 'Al Haddad', 'Khan', ''], ['a@x.test', 'b@x.test', 'c@x.test', 'd@x.test']];
+    const FIRST = ['Sara', 'Ali', 'Khan', 'Omar', 'Maria Garcia', 'Al']; // some are others' last names
+    const LAST = ['Khan', 'Ali', 'Haddad', 'Al Haddad', 'Garcia Lopez', 'Lopez', 'Khan', ''];
+    const MAIL = ['a@x.test', 'b@x.test', 'c@x.test', 'd@x.test'];
+    const TITLES = ['Ms.', 'Ms', 'Mrs.', 'Miss', 'Mr.', 'Mr', 'Dr.', 'Br.', 'Sr.', 'Ustadh', 'Ustadha', 'Sheikh', 'Mme', 'M.', 'Prof.', 'Imam', 'Sister'];
     const low = (text) => text.toLowerCase().replace(/\s+/g, ' ').trim();
     const whole = (who) => low(`${who.first} ${who.last}`);
-    const seen = { made: 0, refused: 0, notTeaching: 0 };
-    for (let i = 0; i < 8000; i += 1) {
-      const people = some(0, 3, (n) => ({ id: `u${n}`, first: pick(FIRST), last: pick(LAST), email: MAIL[n], teaches: rnd() < 0.8, archived: rnd() < 0.15 }));
-      const held = new Map(people.map((p) => [p.email, p.archived ? { otherRole: true } : { userId: p.id }]));
-      if (rnd() < 0.3) held.set('d@x.test', {}); // another school's
+    const seen = { made: 0, refused: 0, notTeaching: 0, state: 0 };
+    for (let i = 0; i < 10000; i += 1) {
+      const people = some(0, 3, (n) => { const state = rnd(); return { id: `u${n}`, first: pick(FIRST), last: pick(LAST), email: MAIL[n], teaches: rnd() < 0.8, archived: state < 0.12, waiting: state > 0.88 }; });
+      const usable = (who) => !who.archived && !who.waiting;
+      const held = new Map(people.map((p) => [p.email, usable(p) ? { userId: p.id } : { otherRole: true }]));
+      const elsewhere = rnd() < 0.3;
+      if (elsewhere) held.set('d@x.test', {}); // another school's
       const rows = some(0, 4, () => ({ first: pick(FIRST), last: pick(LAST), email: pick([...MAIL, ...MAIL, '', 'nope']), role: pick(['Teacher', 'Teacher', 'Teacher', 'Principal', 'Bookkeeper']) }));
       const known = [...people, ...rows];
-      const mention = () => { const who = known.length && rnd() < 0.9 ? pick(known) : { first: pick(FIRST), last: pick(LAST), email: pick(MAIL) }; return pick([who.email, `${who.first} ${who.last}`, `${who.first} ${who.last}`.toUpperCase(), `${who.last}, ${who.first}`, `Ms. ${who.last}`, `Mr. ${who.last}`, `Ms. ${who.first} ${who.last}`, who.last, `Ms. ${who.first}`, `${who.first[0]}. ${who.last}`]); };
-      const taught = some(1, 3, mention).map((text) => text.replace(/^, |, $/g, '').trim() || 'Nobody Here');
+      const mention = () => {
+        const who = known.length && rnd() < 0.9 ? pick(known) : { first: pick(FIRST), last: pick(LAST), email: pick(MAIL) };
+        const [t, short] = [pick(TITLES), who.last.split(' ').pop()];
+        return pick([who.email, `mailto:${who.email}`, `${who.first} ${who.last}`, `${who.first} ${who.last}`.toUpperCase(), `${who.last}, ${who.first}`, `${t} ${who.last}`, `${t} ${who.last}`, `${t} ${who.first}`, `${t} ${short}`, `${t} ${who.first} ${who.last}`, who.last, who.first, `${who.first[0]}. ${who.last}`]);
+      };
+      const taught = some(1, 3, mention).map((text) => text.replace(/^, |, $|^mailto:$/g, '').trim() || 'Nobody Here').map((text) => (TITLES.includes(text) ? 'Nobody Here' : text));
       const p = plan([
         ...(rows.length ? [sheet('staff', ['First Name|Last Name|Email|Role', ...rows.map((r) => `${r.first}|${r.last}|${r.email}|${r.role}`)].join('\n'))] : []),
         sheet('classes', ['Subject|Grade|Teacher', ...taught.map((t, n) => `Math ${n}x|4|${t}`)].join('\n')),
         sheet('students', ['Student Name|Grade|Homeroom Teacher', ...taught.map((t, n) => `Kid${'abc'[n]} Test|4|${t}`)].join('\n')),
       ], { people, holders: held });
 
-      // Who there is, by the judge: an account and its own row are one, and so are two rows of one person with one email.
-      const made = new Map(p.staff.create.map((r) => [r.row, r]));
-      const one = (a, b) => a.email && low(a.email) === low(b.email) && (whole(a) === whole(b) || (low(a.first) === low(b.first) && (!a.last || !b.last || low(a.last) === low(b.last))));
-      const everyone = people.map((who) => ({ names: [who], emails: [who.email], fate: who.archived ? 'archived' : who.teaches ? 'fine' : 'idle', id: who.id }));
+      // Everybody there is. One email and one name are one person; the same first name will do when the list has no last one.
+      const isThem = (one, row) => row.email && one.email === row.email && one.names.some((n) => whole(n) === whole(row) || (n.first === row.first && (!row.last || n.last === row.last)));
+      const everyone = people.map((who) => ({ names: [who], email: who.email, id: who.id, fate: who.archived ? 'archived' : who.waiting ? 'waiting' : who.teaches ? 'fine' : 'idle' }));
+      const comesIn = [];
       rows.forEach((row, n) => {
-        const mine = everyone.find((e) => (e.id && !people.find((q) => q.id === e.id).archived || e.row) && e.names.some((name) => one({ ...name, email: e.emails[0] }, row)));
-        const comes = made.has(n + 2);
-        if (mine) { mine.names.push(row); if (comes) Object.assign(mine, { fate: 'fine', row: n + 2 }); } else everyone.push({ names: [row], emails: [row.email], fate: comes ? 'fine' : 'out', row: n + 2 });
+        const mine = everyone.find((one) => isThem(one, row));
+        const account = people.find((q) => q.email === row.email);
+        const taken = account || (elsewhere && row.email === 'd@x.test') || everyone.some((one) => one.row && one.fate === 'fine' && one.email === row.email);
+        const comes = row.email.includes('@') && !taken && Boolean(row.last) && row.role !== 'Bookkeeper';
+        if (comes) comesIn.push(n + 2);
+        if (mine) { mine.names.push(row); if (comes) Object.assign(mine, { fate: 'fine', row: n + 2 }); } else everyone.push({ names: [row], email: row.email, fate: comes ? 'fine' : 'out', row: n + 2 });
       });
+      const about = { people, rows, elsewhere, taught };
+      const agree = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) expect({ about, what, got }).toEqual({ about, what, got: want }); };
+      agree('the rows that come in', p.staff.create.map((r) => r.row), comesIn);
+      const twice = comesIn.filter((row) => people.some((q) => whole(q) === whole(rows[row - 2])));
+      agree('a second account for one name', p.problems.filter((x) => x.code === 'POSSIBLE_DUPLICATE_STAFF').map((x) => x.row), twice);
+
+      /** Whom the text can mean, and whether it says enough. */
       const meant = (text) => {
-        const t = low(text);
-        if (t.includes('@')) return everyone.filter((e) => e.emails.some((m) => low(m) === t));
-        const titled = /^m[rs]\. /.test(t);
-        const rest = t.replace(/^m[rs]\. /, '');
-        const [last, first] = rest.split(', ');
-        const full = (name) => name.first && name.last && (first ? low(name.first) === first && low(name.last) === last : whole(name) === rest);
-        const could = everyone.filter((e) => e.names.some((name) => full(name) || (!first && (low(name.last) === rest || whole(name) === rest))));
-        const sure = could.length === 1 && could[0].names.some((name) => full(name) || (titled && !first && name.last && low(name.last) === rest));
-        return sure || could.length !== 1 ? could : [];
+        const t = low(text).replace(/^mailto:/, '');
+        if (t.includes('@')) return [everyone.filter((one) => one.email === t), true];
+        const title = TITLES.map((x) => `${x.toLowerCase()} `).find((x) => t.startsWith(x));
+        const rest = title ? t.slice(title.length) : t;
+        if (rest.includes(', ')) { const [last, first] = rest.split(', '); return [everyone.filter((one) => one.names.some((n) => low(n.first) === first && low(n.last) === last)), true]; }
+        if (title) return [everyone.filter((one) => one.names.some((n) => ` ${whole(n)} `.includes(` ${rest} `))), true];
+        const could = everyone.filter((one) => one.names.some((n) => whole(n) === rest || low(n.last) === rest));
+        return [could, could.some((one) => one.names.some((n) => whole(n) === rest && n.first && n.last))];
       };
-      const expected = (text) => {
-        const could = meant(text);
-        if (could.length !== 1 || could[0].fate === 'out' || could[0].fate === 'archived') return 'NOT_FOUND';
-        return could[0].fate === 'idle' ? 'NOT_TEACHING' : could[0].id ?? `row ${could[0].row}`;
-      };
-      const about = { people, rows, held: [...held], taught };
       const who = (teacher) => teacher.id ?? `row ${teacher.planned.row}`;
       taught.forEach((text, n) => {
+        const [could, enough] = meant(text);
+        const [one] = could;
+        const want = could.length !== 1 || !enough || ['out', 'archived', 'waiting'].includes(one.fate) ? 'NOT_FOUND' : one.fate === 'idle' ? 'NOT_TEACHING' : one.id ?? `row ${one.row}`;
         const cls = p.classes.create.find((c) => c.row === n + 2);
         const kid = p.students.create.find((r) => r.row === n + 2);
         const said = (field) => p.problems.filter((x) => x.row === n + 2 && x.field === field).map((x) => [x.code, x.rowComesIn]);
-        const want = expected(text);
-        const [byClass, byRoom] = [cls ? who(cls.teacher) : said('teacher'), kid.homeroom ? who(kid.homeroom) : said('homeroomTeacher')];
         const none = (code, comesIn) => (want === 'NOT_FOUND' ? [[code, comesIn]] : want === 'NOT_TEACHING' ? [['TEACHER_DOES_NOT_TEACH', comesIn]] : want);
-        expect({ about, text, byClass, byRoom }).toEqual({ about, text, byClass: none('TEACHER_NOT_FOUND', false), byRoom: none('HOMEROOM_NOT_FOUND', true) });
+        agree(`the class of "${text}"`, cls ? who(cls.teacher) : said('teacher'), none('TEACHER_NOT_FOUND', false));
+        agree(`the homeroom of "${text}"`, kid.homeroom ? who(kid.homeroom) : said('homeroomTeacher'), none('HOMEROOM_NOT_FOUND', true));
+        if (could.length === 1 && enough && ['archived', 'waiting'].includes(one.fate)) {
+          agree(`why nobody for "${text}"`, p.problems.find((x) => x.row === n + 2 && x.field === 'teacher').message.includes(one.fate), true);
+          seen.state += 1;
+        }
         seen[want === 'NOT_FOUND' ? 'refused' : want === 'NOT_TEACHING' ? 'notTeaching' : 'made'] += 1;
       });
+      agree('the list of who gets what', p.classPlan.map((c) => [c.row, c.teacher.email]), p.classes.create.map((c) => [c.row, (c.teacher.planned ?? c.teacher).email]));
     }
     for (const [what, n] of Object.entries(seen)) expect({ what, often: n > 300 }).toEqual({ what, often: true });
   }, 60_000);
@@ -625,13 +706,33 @@ math|Gr. 4||Amina Haddad`), staff], { people });
 
   it('already here: the same subject, grade and teacher in the current term', () => {
     const p = plan([sheet('classes', 'Subject|Grade|Teacher\nMATH |4|Ms. Haddad\nArt|4|Ms. Haddad')], { people, classes: [{ class_id: 'c1', subject: 'Math', grade: '4', teacher_id: 'a' }, { class_id: 'c2', subject: 'Art', grade: '4', teacher_id: 'z' }] });
-    expect(p.counts.classes).toEqual({ create: 1, already: 1, problems: 0 });
+    expect([p.counts.classes, codes(p)]).toEqual([{ create: 0, already: 1, problems: 1 }, [[3, 'CLASS_EXISTS_OTHER_TEACHER', 'teacher', false]]]);
   });
 
-  it('a staff row for someone who is here already gives them the last name their account has not', () => {
+  it('an account without a last name is not somebody with that first name and a last one', () => {
     const staff = sheet('staff', 'Name|Email|Role\nAmina Haddad|a@example.test|Teacher');
-    const p = plan([sheet('classes', 'Subject|Grade|Teacher\nMath|4|Ms. Haddad'), staff], { people: [{ ...people[0], last: '' }], holders: new Map([['a@example.test', { userId: 'a' }]]) });
-    expect(p.classes.create.map((c) => c.teacher.id)).toEqual(['a']);
+    const p = plan([sheet('classes', 'Subject|Grade|Teacher\nMath|4|Amina Haddad'), staff], { people: [{ ...people[0], last: '' }], holders: new Map([['a@example.test', { userId: 'a' }]]) });
+    expect([p.classes.create, codes(p).map((c) => c[1])]).toEqual([[], ['TEACHER_NOT_FOUND', 'EMAIL_HELD_BY_OTHER']]);
+  });
+
+  it('a class the school has already is not made again, whoever teaches it and however it is written', () => {
+    const [omar, noor] = [{ id: 'o', first: 'Omar', last: 'Khan', email: 'o@example.test', teaches: true }, { id: 'n', first: 'Noor', last: 'Test', email: 'n@example.test', teaches: true }];
+    const have = (subject, grade = '4', teacher_id = 'o') => ({ class_id: subject, subject, grade, teacher_id });
+    const read = (row, classes) => { const p = plan([sheet('classes', `Subject|Grade|Section|Teacher\n${row}`)], { people: [omar, noor], classes }); return [p.classes.create.length, p.counts.classes.already, codes(p)]; };
+    for (const [row, was] of [['Math|4||Omar Khan', 'MATH'], ['Math|4|A|Omar Khan', 'Math A'], ['Math|4A||Omar Khan', '4A Math'], ['Math|4|A|Omar Khan', 'Math 4A'], ['Math|4||Omar Khan', 'Grade 4 Math'], ['Math|4|A|Omar Khan', 'Math (Section A)'], ['Math|4|Blue|Omar Khan', 'Math Blue']]) expect([row, was, read(row, [have(was)])]).toEqual([row, was, [0, 1, []]]);
+    expect(read('Language|JK-A||Omar Khan', [have('JKA Language', 'JK')])).toEqual([0, 1, []]);
+    expect(read('Math|4|A|Noor Test', [have('Math 4A')])).toEqual([0, 0, [[2, 'CLASS_EXISTS_OTHER_TEACHER', 'teacher', false]]]);
+    expect(read('Math|4|A|Noor Test', [have('Math 4A'), have('Math A', '4', 'n')])).toEqual([0, 1, []]);
+    // Another section, subject or grade is another class.
+    for (const [row, was, grade] of [['Math|4|B|Omar Khan', 'Math A', '4'], ['Math|4||Omar Khan', 'Math A', '4'], ['Math|4|A|Omar Khan', 'Math', '4'], ['Maths Club|4||Omar Khan', 'Math', '4'], ['Math|5||Omar Khan', 'Math', '4']]) expect([row, was, read(row, [have(was, grade)])]).toEqual([row, was, [1, 0, []]]);
+  });
+
+  it('says who gets which class', () => {
+    const p = plan([sheet('staff', 'Name|Email|Role\nYusuf Khalil|y@example.test|Teacher'), sheet('classes', 'Subject|Grade|Section|Teacher\nMath|4|A|Ms. Haddad\nArt|JK||Yusuf Khalil')], { people });
+    expect(p.classPlan).toEqual([
+      { sheetId: expect.any(String), row: 2, name: 'Math A', grade: '4', section: 'A', teacher: { name: 'Amina Haddad', email: 'a@example.test' } },
+      { sheetId: expect.any(String), row: 3, name: 'Art', grade: 'JK', section: null, teacher: { name: 'Yusuf Khalil', email: 'y@example.test' } },
+    ]);
   });
 });
 

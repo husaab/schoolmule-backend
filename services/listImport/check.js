@@ -14,16 +14,17 @@ const { loadBatch, notADraft, expired } = require('./batches');
 const { planImport, staffEmails } = require('./plan');
 
 const MAX_PROBLEMS = 200;
+const MAX_CLASSES = 200;
 
 // Archived students as well: nobody else may be given their OEN. $1 school, $2 school_year_id
 const selectStudents = `SELECT student_id, name, grade::text AS grade, oen, date_of_birth, student_email, mother_email, father_email, is_archived IS TRUE AS archived
   FROM students WHERE school::text = $1 AND school_year_id = $2 ORDER BY student_id`;
 // Everyone with a staff account: "Ms. Khan" may be any of them, also one who doesn't teach or has left (people.js). $1 school
-const selectStaff = `SELECT user_id AS id, first_name AS first, last_name AS last, email, ${TEACHING_STAFF('users')} AS teaches, is_archived IS TRUE AS archived
+const selectStaff = `SELECT user_id AS id, first_name AS first, last_name AS last, email, ${TEACHING_STAFF('users')} AS teaches, is_archived IS TRUE AS archived, is_verified_school IS NOT TRUE AS waiting
   FROM users WHERE school::text = $1 AND ${STAFF_ACCOUNT('users')} ORDER BY user_id`;
-// Older classes carry only their term's name, which every year has: those of this year. $1 school, $2 term_id, $3 its name, $4 school_year_id
+// Not the archived ones, which nobody joins any more. Older classes carry only their term's name, which every year has: those of this year. $1 school, $2 term_id, $3 its name, $4 school_year_id
 const selectTermClasses = `SELECT c.class_id, c.subject, c.grade::text AS grade, c.teacher_id FROM classes c
-  WHERE c.school::text = $1 AND ${inCurrentTerm('c', '$2', '$3')} AND (c.term_id IS NOT NULL OR c.school_year_id = $4) ORDER BY c.class_id`;
+  WHERE c.school::text = $1 AND ${inCurrentTerm('c', '$2', '$3')} AND (c.term_id IS NOT NULL OR c.school_year_id = $4) AND c.archived_at IS NULL ORDER BY c.class_id`;
 
 const two = (n) => String(n).padStart(2, '0');
 /** A DATE as pg hands it over (that day, local midnight) -> 'YYYY-MM-DD' */
@@ -56,7 +57,7 @@ const sorted = (map) => Object.entries(map || {}).sort(([a], [b]) => (a < b ? -1
 /** Everything the admin decided and everything they were told, as one short text. */
 const tokenOf = (sheets, plan) => crypto.createHash('sha256').update(JSON.stringify([
   sheets.map((s) => [s.sheetId, s.kind, s.headerRow, sorted(s.mapping), sorted(s.valueMaps).map(([name, map]) => [name, sorted(map)]), s.nameOrder]),
-  plan.counts, plan.problems, plan.admins, plan.enrolSummary, plan.term?.term_id ?? null,
+  plan.counts, plan.problems, plan.admins, plan.classPlan, plan.enrolSummary, plan.term?.term_id ?? null,
 ])).digest('hex');
 
 const assertOpen = (batch) => {
@@ -72,7 +73,8 @@ async function checkBatch(school, batchId) {
   const checkToken = tokenOf(batch.sheets, plan);
   await db.query("UPDATE import_batches SET checked_as = $2, checked_at = NOW() WHERE batch_id = $1 AND status = 'draft'", [batchId, checkToken]);
   return {
-    counts: plan.counts, problems: plan.problems.slice(0, MAX_PROBLEMS), problemCounts: plan.problemCounts, ready: plan.ready, admins: plan.admins, enrolSummary: plan.enrolSummary, checkToken,
+    counts: plan.counts, problems: plan.problems.slice(0, MAX_PROBLEMS), problemCounts: plan.problemCounts, ready: plan.ready, admins: plan.admins,
+    classPlan: plan.classPlan.slice(0, MAX_CLASSES), classPlanTotal: plan.classPlan.length, enrolSummary: plan.enrolSummary, checkToken,
   };
 }
 
