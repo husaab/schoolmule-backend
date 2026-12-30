@@ -264,19 +264,19 @@ function getContactEmailHTML({ name, email, message }) {
   });
 }
 
-function getTicketEmailHTML({ username, school, issueType, description, contactEmail }) {
+function getTicketEmailHTML({ username, role, school, topic, description, contactEmail, accountEmail }) {
   return renderEmail({
     brand: SCHOOLMULE_BRAND,
-    heading: 'New support ticket',
-    preheader: `${issueType} from ${username} (${school})`,
+    heading: topic,
+    preheader: `${username}, ${school}`,
     content: [
       facts([
-        ['From', escapeHtml(username)],
+        ['From', escapeHtml(ROLE_WORDS[role] ? `${username} (${ROLE_WORDS[role]})` : username)],
         ['School', escapeHtml(school)],
-        ['Contact email', escapeHtml(contactEmail)],
-        ['Issue type', escapeHtml(issueType)],
+        ['Reply to', escapeHtml(contactEmail)],
+        ['Account', escapeHtml(accountEmail)],
       ]),
-      note('Description', multiline(description)),
+      note('Message', multiline(description)),
     ].join(''),
   });
 }

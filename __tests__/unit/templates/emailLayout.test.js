@@ -69,7 +69,7 @@ describe('emailTemplate – every template uses the shared layout', () => {
     getResetEmailHTML: { name: 'there', url: 'https://example.com/r' },
     getInviteEmailHTML: { name: 'Test User', schoolName: 'Test School', invitedBy: 'Admin User', role: 'TEACHER', url: 'https://example.com/i' },
     getContactEmailHTML: { name: 'Test User', email: 'test@example.com', message: 'Line 1\nLine 2' },
-    getTicketEmailHTML: { username: 'testuser', school: 'Test School', issueType: 'Bug', description: 'Broken', contactEmail: 'test@example.com' },
+    getTicketEmailHTML: { username: 'testuser', role: 'TEACHER', school: 'Test School', topic: "Something isn't working", description: 'Broken', contactEmail: 'test@example.com', accountEmail: 'account@example.com' },
     getConversationDigestEmailHTML: {
       recipientFirstName: 'Test', studentName: 'Test Student', className: 'Math', title: 'Quiz 1', contextLine: null,
       messages: [{ senderName: 'Test Teacher', body: 'Hi', sentAtLabel: 'Oct 7, 2:14 PM', attachmentCount: 0 }],

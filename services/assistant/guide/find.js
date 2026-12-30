@@ -41,6 +41,9 @@ const stem = (word) => {
   return word.length > 3 && word.endsWith('s') && !word.endsWith('ss') ? word.slice(0, -1) : word;
 };
 
+// "SchoolMule" is a name, not a longer way to say "school": "contact the school" is not "contact SchoolMule".
+const PRODUCT = stem('schoolmule');
+
 const termsOf = (entry) => ({ title: new Set(wordsOf(entry.title).map(stem)), others: new Set(entry.words.flatMap(wordsOf).map(stem)) });
 
 /**
@@ -73,7 +76,7 @@ function score(entry, queryWords, rarity, verbs = []) {
     else if (others.has(word)) total += 2 * rarity(word);
     else {
       // A word cut short ("gradeb", "timetab"); "fee" is too short to be "feedback".
-      const near = word.length > 3 && [...title, ...others].find((known) => known.length > 3 && (known.startsWith(word) || word.startsWith(known)));
+      const near = word.length > 3 && word !== PRODUCT && [...title, ...others].find((known) => known.length > 3 && known !== PRODUCT && (known.startsWith(word) || word.startsWith(known)));
       if (!near) continue;
       total += rarity(near);
     }

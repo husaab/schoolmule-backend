@@ -126,6 +126,21 @@ describe('the site guide', () => {
     expect(guide.find('school shop').map((h) => h.entry.id)).not.toContain('parent-shop');
   });
 
+  it('keeps "contact SchoolMule" apart from contacting the school, a teacher or a parent', () => {
+    expect(top('how do i contact schoolmule')).toBe('support');
+    expect(top('contact support')).toBe('support');
+    expect(top('contact a parent')).toBe('messages');
+    expect(top('how do i text a parent')).toBe('messages');
+    expect(top('can i whatsapp the parents')).toBe('messages');
+    expect(top('text schoolmule')).toBe('support');
+    const parentTop = (query) => guide.find(query, { parent: true })[0].entry.id;
+    expect(parentTop('contact schoolmule')).toBe('parent-support');
+    expect(parentTop('contact support')).toBe('parent-support');
+    expect(parentTop('contact the school')).toBe('parent-messages');
+    expect(parentTop('contact the teacher')).toBe('parent-messages');
+    expect(parentTop('report an absence')).toBe('parent-attendance');
+  });
+
   it('gives a button only for a clear match, and never matches on filler words', () => {
     // "all" sent "mark everyone present in all my classes" to All Messages.
     const hits = guide.find('mark everyone present in all my classes');
@@ -276,8 +291,8 @@ describe('the site guide', () => {
         // A parent page names a tool a parent has, a staff page one staff have.
         expect(registry._tools.get(tool).views).toContain(entry.needs === 'parent' ? 'PARENT' : 'TEACHER');
       }
-      // A parent page is in the parent portal, or is the Settings page parents share with staff.
-      if (entry.needs === 'parent') expect(entry.path).toMatch(/^(?:\/parent\/.+|\/settings)$/);
+      // A parent page is in the parent portal, or is a page parents share with staff (Settings, Help and contact).
+      if (entry.needs === 'parent') expect(entry.path).toMatch(/^(?:\/parent\/.+|\/settings|\/support)$/);
       if (entry.classPath) expect(entry.classPath).toContain(':classId');
       // A button names the page it opens.
       for (const label of [entry.button, entry.classButton].filter(Boolean)) expect(label).toMatch(/^Open [A-Za-z]/);
