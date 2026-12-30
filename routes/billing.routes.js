@@ -21,9 +21,21 @@ const stripeLimiter = rateLimit({
   message: { status: 'failed', code: 'TOO_MANY_TRIES', message: 'Too many tries. Wait a few minutes and try again.' },
 });
 
+// Asking Stripe again, once every ten seconds a school, whoever asks.
+const refreshLimiter = rateLimit({
+  windowMs: 10 * 1000,
+  max: 1,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => req.user.school,
+  message: { status: 'failed', code: 'TOO_MANY_TRIES', message: 'Wait a few seconds and try again.' },
+});
+
 router.get('/', c.getBilling);
+router.post('/refresh', refreshLimiter, c.refresh);
 router.post('/checkout', stripeLimiter, c.checkout);
 router.post('/portal', stripeLimiter, c.portal);
 
 module.exports = router;
 module.exports.stripeLimiter = stripeLimiter;
+module.exports.refreshLimiter = refreshLimiter;

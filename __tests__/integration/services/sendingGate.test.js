@@ -291,7 +291,9 @@ describe('the email queues and the sending gate', () => {
       const set = async (change) => { await pool.query(`UPDATE schools SET ${change} WHERE school_code = $1`, [TRIAL]); standing.refresh(); };
       await noteSent(db, TRIAL, 5);
       expect(await HELD()).toEqual([TRIAL]);
-      await set("stripe_subscription_id = 'sub_1', subscription_status = 'active'");
+      await set("stripe_subscription_id = 'sub_1', subscription_status = 'trialing', current_period_end = NOW() + interval '9 days'");
+      expect(await HELD()).toEqual([TRIAL]); // a plan is chosen, and nothing paid yet
+      await set("subscription_status = 'active', subscription_first_paid_at = NOW()");
       expect(await HELD()).toEqual([]);
       await noteSent(db, TRIAL);
       expect(await counted()).toEqual([{ school: TRIAL, sent: 5 }]);

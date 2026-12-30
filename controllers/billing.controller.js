@@ -8,6 +8,7 @@ const { billingOn } = require('../services/billing/rules');
 const { getSchoolBilling, schoolView } = require('../services/billing/billing');
 const { startCheckout, openPortal, BillingError } = require('../services/billing/checkout');
 const { clientFromEnv, StripeError } = require('../services/billing/stripe');
+const { checkSchool } = require('../services/billing/events');
 
 const refuse = (res, status, code, message) => res.status(status).json({ status: 'failed', code, message });
 
@@ -29,11 +30,22 @@ const answer = (what, fn) => async (req, res) => {
   }
 };
 
-// GET /api/billing
-const getBilling = answer('load your plan', async (req) => {
-  const row = await getSchoolBilling(req.user.school);
+const viewOf = async (school) => {
+  const row = await getSchoolBilling(school);
   if (!row) throw new BillingError(404, 'SCHOOL_NOT_FOUND', "That school doesn't exist.");
   return schoolView(row);
+};
+
+// GET /api/billing
+const getBilling = answer('load your plan', (req) => viewOf(req.user.school));
+
+// POST /api/billing/refresh: the same, after asking Stripe. For coming back
+// from Stripe's pages, whose event may be on its way or lost. When Stripe
+// doesn't answer, it is what is known here.
+const refresh = answer('load your plan', async (req) => {
+  const stripe = clientFromEnv();
+  if (stripe) await checkSchool(req.user.school, stripe, { always: true });
+  return viewOf(req.user.school);
 });
 
 // POST /api/billing/checkout { plan, interval }
@@ -44,4 +56,4 @@ const checkout = answer('open the payment page', (req) => startCheckout({
 // POST /api/billing/portal
 const portal = answer('open your billing page', (req) => openPortal({ school: req.user.school, stripe: clientFromEnv() }));
 
-module.exports = { requireBilling, getBilling, checkout, portal };
+module.exports = { requireBilling, getBilling, refresh, checkout, portal };

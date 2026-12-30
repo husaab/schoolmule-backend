@@ -16,13 +16,17 @@ const db = require('../../config/database');
 const logger = require('../../logger');
 const { siteUrl } = require('../../utils/siteQr');
 const { getSchoolBilling } = require('./billing');
-const { billingStateOf, hasLiveSubscription } = require('./state');
+const { billingOf, hasLiveSubscription } = require('./state');
 const { planOf, priceCents, lookupKey, productId, billingTax, INTERVALS, CURRENCY } = require('./rules');
 const { StripeError } = require('./stripe');
 const { lookAt } = require('./events');
-const { lockKey } = require('./subscriptions');
 
 const PAGE_MINUTES = 60;
+// Stripe takes the end of a free trial only when it is this far off
+// (subscription_data.trial_end). The minutes are for the request to get there.
+const MIN_TRIAL_MS = 48 * 3_600_000 + 5 * 60_000;
+// How long Stripe gives a first payment that is still going through.
+const PENDING_SECONDS = 23 * 3_600;
 const billingPage = () => `${siteUrl()}/admin-panel/billing`;
 
 /** Why a school can't be sent to Stripe, as the API answers it. */
@@ -42,10 +46,14 @@ const REFUSALS = {
   ALREADY_SUBSCRIBED: [409, 'Your school already has a plan. Open "Manage billing" to change it.'],
   CUSTOM_PRICE_NEEDED: [400, 'Contact SchoolMule for a price for your school.'],
   CHECKOUT_BUSY: [409, 'Someone at your school is paying right now. Wait a minute and try again.'],
+  PAYMENT_PENDING: [409, 'A payment for your school is still going through. Try again later today, or contact SchoolMule.'],
   NO_CUSTOMER: [409, 'There is nothing to manage yet. Choose a plan first.'],
   BILLING_NOT_READY: [503, "Paying online isn't ready yet. Contact SchoolMule."],
 };
-const refuse = (code) => new BillingError(REFUSALS[code][0], code, REFUSALS[code][1]);
+const refuse = (code, why = code) => new BillingError(REFUSALS[why][0], code, REFUSALS[why][1]);
+
+/** One request at a time opens a school's payment page, on any server. */
+const lockKey = (code) => `billing-checkout:${code}`;
 
 /** Run `work(client)` while no other request of this school is at it; refused, not queued, when one is. */
 async function withSchoolLock(code, work) {
@@ -97,8 +105,18 @@ async function makeCustomer(client, stripe, school, email) {
   return id;
 }
 
-const wanted = (session, { plan, interval, cents }) => session.metadata?.plan === plan
-  && session.metadata?.interval === interval && session.metadata?.cents === String(cents);
+/**
+ * When the card is charged first, in Stripe's seconds: when the school's free
+ * trial ends, or null for at once (the trial is over, or about to be).
+ */
+function firstCharge(school, now = new Date()) {
+  const { state, trialEndsAt } = billingOf(school, now);
+  return state === 'trial' && trialEndsAt - now >= MIN_TRIAL_MS ? Math.floor(trialEndsAt / 1000) : null;
+}
+
+/** What makes two payment pages the same one. */
+const labelOf = ({ plan, interval, cents, trialEnd }) => ({ plan, interval, cents: String(cents), first_charge: trialEnd ? String(trialEnd) : 'now' });
+const wanted = (session, choice) => Object.entries(labelOf(choice)).every(([key, value]) => session.metadata?.[key] === value);
 
 /** The one page the school may pay on: the open one when it is for the same thing, or a new one. */
 async function paymentPage(stripe, school, customer, choice, item) {
@@ -117,16 +135,16 @@ async function paymentPage(stripe, school, customer, choice, item) {
   }
   if (page) return page.url;
 
-  const { plan, interval, cents } = choice;
   const session = await stripe.createCheckoutSession({
     mode: 'subscription',
     customer,
     client_reference_id: school.code,
-    metadata: { school: school.code, plan, interval, cents },
+    metadata: { school: school.code, ...labelOf(choice) },
     line_items: [item],
     allowed_payment_method_types: ['card'],
     allow_promotion_codes: true,
-    subscription_data: { metadata: { school: school.code }, description: `${planOf(plan).name} plan` },
+    // A card is always asked for (payment_method_collection), also when nothing is charged today.
+    subscription_data: { metadata: { school: school.code }, description: `${planOf(choice.plan).name} plan`, trial_end: choice.trialEnd },
     // Tax goes by the address the school types there.
     ...(billingTax() ? { automatic_tax: { enabled: true }, customer_update: { address: 'auto' }, billing_address_collection: 'required' } : {}),
     success_url: `${billingPage()}?done=1`,
@@ -149,16 +167,19 @@ async function startCheckout({ school: code, email, plan, interval, stripe }) {
   const { url, paid } = await withSchoolLock(code, async (client) => {
     const school = await getSchoolBilling(code, client);
     if (!school) throw refuse('SCHOOL_NOT_FOUND');
-    if (billingStateOf(school) === 'exempt') throw refuse('BILLING_NOT_NEEDED');
+    if (billingOf(school).state === 'exempt') throw refuse('BILLING_NOT_NEEDED');
     if (hasLiveSubscription(school)) throw refuse('ALREADY_SUBSCRIBED');
     const cents = priceCents(plan, interval, school.custom_monthly_cents);
     if (cents === null) throw refuse('CUSTOM_PRICE_NEEDED');
-    const choice = { plan, interval, cents };
+    const choice = { plan, interval, cents, trialEnd: firstCharge(school) };
     const item = await lineItem(stripe, choice);
 
     const open = async (customer) => {
-      const live = (await stripe.listSubscriptions(customer)).filter((s) => !['incomplete', 'incomplete_expired', 'canceled'].includes(s.status));
-      if (live.length) return { paid: live[0].id };
+      const subscriptions = await stripe.listSubscriptions(customer);
+      const live = subscriptions.find((s) => !['incomplete', 'incomplete_expired', 'canceled'].includes(s.status));
+      if (live) return { paid: live.id };
+      const pending = subscriptions.some((s) => s.status === 'incomplete' && s.created > Date.now() / 1000 - PENDING_SECONDS);
+      if (pending) throw refuse('CHECKOUT_BUSY', 'PAYMENT_PENDING');
       return { url: await paymentPage(stripe, school, customer, choice, item) };
     };
     if (!school.stripe_customer_id) return open(await makeCustomer(client, stripe, school, email));

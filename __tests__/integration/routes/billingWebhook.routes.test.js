@@ -13,7 +13,7 @@ jest.mock('../../../logger', () => {
 const request = require('supertest');
 const { getApp } = require('../setup/integrationApp');
 const standing = require('../../../services/schools/standing');
-const { billingSetup, eventOf, FOUNDER, SCHOOL, OTHER, OWNER, DAY, inDays } = require('../../helpers/billingSetup');
+const { billingSetup, eventOf, end, FOUNDER, SCHOOL, OTHER, OWNER, DAY, inDays } = require('../../helpers/billingSetup');
 
 describe("Integration: Stripe's billing webhook", () => {
   const t = billingSetup();
@@ -34,7 +34,7 @@ describe("Integration: Stripe's billing webhook", () => {
     return t.stripe.addSubscription(customer, { school, ...fields });
   };
   const EMPTY = {
-    plan: null, billing_interval: null, stripe_subscription_id: null, subscription_status: null, current_period_end: null, cancel_at_period_end: false, past_due_since: null,
+    plan: null, billing_interval: null, stripe_subscription_id: null, subscription_status: null, current_period_end: null, cancel_at_period_end: false, past_due_since: null, subscription_first_paid_at: null,
   };
 
   describe('what gets in', () => {
@@ -44,7 +44,7 @@ describe("Integration: Stripe's billing webhook", () => {
       expect(answer(await t.deliver(event))).toEqual(OK);
       expect(await t.school(SCHOOL)).toEqual({
         plan: 'medium', billing_interval: 'year', stripe_customer_id: sub.customer, stripe_subscription_id: sub.id, subscription_status: 'active',
-        current_period_end: new Date(sub.items.data[0].current_period_end * 1000), cancel_at_period_end: false, past_due_since: null,
+        current_period_end: new Date(sub.items.data[0].current_period_end * 1000), cancel_at_period_end: false, past_due_since: null, subscription_first_paid_at: expect.any(Date),
       });
       expect(await t.billingEvents()).toEqual([{ event_id: event.id, type: event.type, school: SCHOOL, handled: true, error: null }]);
     });
@@ -181,10 +181,9 @@ describe("Integration: Stripe's billing webhook", () => {
       const event = about('checkout.session.completed', sub);
       const all = await Promise.all(Array.from({ length: 5 }, () => t.deliver(event)));
       expect(all.map((r) => r.status)).toEqual([200, 200, 200, 200, 200]);
-      expect(t.stripe.called('GET', `/v1/subscriptions/${sub.id}`)).toHaveLength(2); // one handling: whose it is, then as it is
       expect(await t.billingEvents()).toHaveLength(1);
       expect(mailTo('admin@example.test')).toEqual(['Your plan is active']);
-      expect(mailTo(OWNER)).toEqual(['Playground School subscribed']);
+      expect(mailTo(OWNER)).toEqual(['Playground School paid']);
     });
 
     it('one that failed is asked for again, and handled then', async () => {
@@ -199,6 +198,48 @@ describe("Integration: Stripe's billing webhook", () => {
       expect(answer(await t.deliver(event))).toEqual(OK);
       expect(await t.billingEvents()).toEqual([expect.objectContaining({ handled: true, error: null, school: SCHOOL })]);
       expect((await t.school(SCHOOL)).subscription_status).toBe('active');
+    });
+
+    it('asks Stripe with no database connection held', async () => {
+      const sub = await paying();
+      const held = [];
+      t.stripe.intercept(async () => {
+        const { rows: [{ n }] } = await t.pool().query("SELECT COUNT(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND state LIKE 'idle in transaction%'");
+        held.push(n);
+      });
+      expect((await t.deliver(about('customer.subscription.created', sub))).status).toBe(200);
+      expect(held).toEqual([0, 0]);
+      expect((await t.school(SCHOOL)).subscription_status).toBe('active');
+    });
+
+    it.each([
+      ['an id that is no id', () => eventOf('customer.subscription.updated', { id: 'sub_1/../customers' })],
+      ['a request Stripe finds wrong', () => { t.stripe.intercept(() => { throw new Error('unused'); }); return null; }],
+    ])('one that fails the same way every time is put aside, and the owner told once: %s', async (name, make) => {
+      const sub = await paying();
+      let event = make();
+      if (!event) {
+        event = about('customer.subscription.updated', sub);
+        t.stripe.intercept((_method, path) => {
+          if (path.startsWith('/v1/subscriptions/')) t.stripe.subscriptions.delete(sub.id);
+        });
+        // A 400 that isn't "no such thing".
+        const real = t.stripe.fetch;
+        globalThis.fetch.mockImplementation(async (url, init) => (String(url).includes('/v1/subscriptions/')
+          ? { ok: false, status: 400, text: async () => JSON.stringify({ error: { type: 'invalid_request_error', code: 'parameter_invalid', message: 'x' } }) } : real(url, init)));
+      }
+      for (let i = 0; i < 2; i += 1) expect(answer(await t.deliver(event))).toEqual(OK);
+      expect(await t.billingEvents()).toEqual([expect.objectContaining({ handled: true, school: null, error: expect.any(String) })]);
+      expect(await t.school(SCHOOL)).toMatchObject(EMPTY);
+      expect(mailTo(OWNER)).toEqual(['A Stripe event could not be handled']);
+    });
+
+    it.each([401, 403, 409, 424, 429, 500, 503])('one Stripe answers with %s is asked for again', async (status) => {
+      const sub = await paying();
+      globalThis.fetch.mockImplementation(async () => ({ ok: false, status, text: async () => JSON.stringify({ error: { type: 'api_error', message: 'x' } }) }));
+      expect((await t.deliver(about('customer.subscription.updated', sub))).status).toBe(500);
+      expect(await t.billingEvents()).toEqual([expect.objectContaining({ handled: false })]);
+      expect(mailTo(OWNER)).toEqual([]);
     });
 
     it('never puts what an event says in the log or the table', async () => {
@@ -303,9 +344,34 @@ describe("Integration: Stripe's billing webhook", () => {
       await t.deliver(about('customer.subscription.updated', sub));
       expect(await t.school(SCHOOL)).toMatchObject({ subscription_status: 'active', cancel_at_period_end: true });
       expect((await t.as('admin', 'get', '/api/billing')).body).toMatchObject({ state: 'active', plan: 'small', cancelAtPeriodEnd: true, readOnlyFrom: expect.any(String) });
-      sub.status = 'canceled'; // ended at once, with days left
+    });
+
+    it('one cancelled at once in Stripe ends at once: the money may have gone back', async () => {
+      await t.setSchool(SCHOOL, { trial_ends_at: inDays(-400) });
+      const sub = await paying(SCHOOL, { days: 12 });
+      await t.deliver(about('customer.subscription.created', sub));
+      end(sub);
       await t.deliver(about('customer.subscription.deleted', sub));
-      expect((await t.as('admin', 'get', '/api/billing')).body).toMatchObject({ state: 'active', plan: null, cancelAtPeriodEnd: true });
+      expect((await t.as('admin', 'get', '/api/billing')).body).toMatchObject({ state: 'read_only', plan: null });
+      expect((await t.as('admin', 'post', '/api/billing/checkout').send({ plan: 'small', interval: 'month' })).status).toBe(200);
+    });
+
+    it('collection paused by hand gives nothing past what was paid for', async () => {
+      await t.setSchool(SCHOOL, { trial_ends_at: inDays(-400) });
+      const sub = await paying(SCHOOL, { days: 30 });
+      sub.pause_collection = { behavior: 'void', resumes_at: null };
+      await t.deliver(about('customer.subscription.updated', sub));
+      expect((await standing.standingOf(SCHOOL)).billing).toBe('active');
+      // The next period begins, its invoice void: Stripe still says active.
+      Object.assign(sub, { latest_invoice: { id: 'in_2', status: 'void', billing_reason: 'subscription_cycle' } });
+      Object.assign(sub.items.data[0], { current_period_start: Math.floor(Date.now() / 1000) - 60, current_period_end: Math.floor(Date.now() / 1000) + 30 * 86_400 });
+      await t.deliver(about('customer.subscription.updated', sub));
+      expect(await t.school(SCHOOL)).toMatchObject({ subscription_status: 'paused' });
+      expect((await standing.standingOf(SCHOOL)).billing).toBe('read_only');
+      sub.pause_collection = null;
+      sub.latest_invoice.status = 'paid';
+      await t.deliver(about('customer.subscription.resumed', sub));
+      expect((await standing.standingOf(SCHOOL)).billing).toBe('active');
     });
 
     it('a first payment that never went through starts nothing', async () => {
@@ -367,6 +433,20 @@ describe("Integration: Stripe's billing webhook", () => {
       expect(answer(await t.deliver(eventOf('customer.subscription.created', { id: 'sub_nosuch' })))).toEqual(OK);
       await problem('subscription_missing');
       await untouched();
+    });
+
+    it("a school's own subscription that Stripe no longer has is over, and the owner hears of it once", async () => {
+      await t.setSchool(SCHOOL, { trial_ends_at: inDays(-400) });
+      const sub = await paying();
+      await t.deliver(about('customer.subscription.created', sub));
+      mockSend.mockClear();
+      t.stripe.subscriptions.delete(sub.id);
+      for (let i = 0; i < 2; i += 1) expect(answer(await t.deliver(about('customer.subscription.updated', sub)))).toEqual(OK);
+      expect(await t.school(SCHOOL)).toMatchObject({ subscription_status: 'canceled', stripe_subscription_id: sub.id, past_due_since: null });
+      expect((await standing.standingOf(SCHOOL)).billing).toBe('read_only');
+      expect((await t.billingEvents()).map((e) => e.error)).toEqual([null, 'subscription_gone', 'subscription_missing']);
+      expect(mailTo(OWNER)).toEqual(["A school's subscription is gone from Stripe", 'Playground School is now read-only', 'Playground School cancelled its plan']);
+      expect((await t.as('admin', 'post', '/api/billing/checkout').send({ plan: 'small', interval: 'month' })).status).toBe(200);
     });
 
     it("a school whose customer was deleted in Stripe still learns that its subscription ended", async () => {

@@ -30,6 +30,9 @@ ALTER TABLE schools
   ADD COLUMN IF NOT EXISTS stripe_subscription_id TEXT,
   -- Stripe's own word: active, trialing, past_due, unpaid, canceled, paused.
   ADD COLUMN IF NOT EXISTS subscription_status    TEXT,
+  -- When the first payment for this subscription went through: a plan chosen in
+  -- the free trial isn't charged until that ends, and lifts no limit until then.
+  ADD COLUMN IF NOT EXISTS subscription_first_paid_at TIMESTAMPTZ,
   -- When what the school paid for ends (services/billing/subscriptions.js).
   ADD COLUMN IF NOT EXISTS current_period_end     TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS cancel_at_period_end   BOOLEAN NOT NULL DEFAULT FALSE,
@@ -50,7 +53,7 @@ ALTER TABLE schools
 ALTER TABLE schools
   ADD CONSTRAINT schools_plan_check CHECK (plan IS NULL OR plan IN ('small', 'medium', 'large', 'custom')),
   ADD CONSTRAINT schools_billing_interval_check CHECK (billing_interval IS NULL OR billing_interval IN ('month', 'year')),
-  ADD CONSTRAINT schools_custom_monthly_cents_check CHECK (custom_monthly_cents IS NULL OR custom_monthly_cents BETWEEN 100 AND 10000000);
+  ADD CONSTRAINT schools_custom_monthly_cents_check CHECK (custom_monthly_cents IS NULL OR custom_monthly_cents BETWEEN 100 AND 8000000);
 
 CREATE UNIQUE INDEX IF NOT EXISTS schools_stripe_customer_idx ON schools (stripe_customer_id) WHERE stripe_customer_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS schools_stripe_subscription_idx ON schools (stripe_subscription_id) WHERE stripe_subscription_id IS NOT NULL;

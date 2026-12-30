@@ -13,8 +13,8 @@
 //                  and with BILLING on also for one that pays or was let off
 //   schoolSetupOpen    the Get started checklist is open and this person is a
 //                  full admin, who can use it (services/schoolSetup)
-//   schoolBilling  { state, daysLeft, until, ending } of the school's plan, for
-//                  the banners (services/billing/state.js); null while BILLING
+//   schoolBilling  { state, daysLeft, until, ending, firstChargeOn, readOnlyFrom }
+//                  of the school's plan, for the banners (services/billing/state.js); null while BILLING
 //                  is off and for a school billing never touches
 // Never fails a sign-in: on an error it answers the safe defaults.
 
@@ -22,13 +22,13 @@ const db = require('../../config/database');
 const logger = require('../../logger');
 const { logoUrlsFor } = require('../schools/brand');
 const { SETUP_OPEN } = require('../schoolSetup/setup');
-const { COLUMNS } = require('../billing/state');
+const { withBillingColumns } = require('../billing/columns');
 const { billingOn } = require('../billing/rules');
 const { sessionView } = require('../billing/billing');
 
-const selectExtras = `
+const selectExtras = (columns) => `
   SELECT u.password_set_at IS NOT NULL AS has_password,
-         s.name, s.logo_path, s.logo_email_path, s.last_updated_at, ${COLUMNS},
+         s.name, s.logo_path, s.logo_email_path, s.last_updated_at, ${columns},
          ${SETUP_OPEN} AND u.role = 'ADMIN' AND u.staff_role_id IS NULL AS setup_open
   FROM users u
   LEFT JOIN schools s ON s.school_code = u.school
@@ -44,7 +44,7 @@ async function sessionExtras(user) {
     schoolName: null, schoolLogoUrl: null, hasPassword: true, schoolSlug, schoolTrialEndsAt: null, schoolSetupOpen: false, schoolBilling: null,
   };
   try {
-    const { rows: [row] } = await db.query(selectExtras, [user.user_id]);
+    const { rows: [row] } = await withBillingColumns(({ state }) => db.query(selectExtras(state), [user.user_id]));
     if (!row) return unknown;
     const schoolBilling = billingOn() ? sessionView(row) : null;
     const showTrial = !billingOn() || (schoolBilling && !PAST_TRIAL.has(schoolBilling.state));

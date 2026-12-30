@@ -15,27 +15,23 @@
 const db = require('../../config/database');
 const logger = require('../../logger');
 const { isPlatformOwnerAccount } = require('../../middleware/requirePlatformOwner');
-const { COLUMNS, billingStateOf } = require('../billing/state');
+const { withBillingColumns } = require('../billing/columns');
+const { billingStateOf, onTrialLimits } = require('../billing/state');
 const { billingOn } = require('../billing/rules');
 
 const TTL_MS = 30_000;
 const ORDINARY = Object.freeze({ status: 'active', origin: 'founder', onTrial: false, billing: null });
 const cache = new Map(); // code -> { row, at }
 
-const selectStanding = `/* school:standing */
-  SELECT s.status, ${COLUMNS} FROM schools s WHERE s.school_code::text = $1`;
+const selectStanding = (columns) => `/* school:standing */
+  SELECT s.status, ${columns} FROM schools s WHERE s.school_code::text = $1`;
 
-/**
- * Do the trial limits apply to a school with this billing state? To every one
- * that made itself, also past its trial's last day, until it pays, is let off
- * or somebody clears its trial.
- */
-const isLimited = (state) => state !== 'exempt' && state !== 'active';
-
-/** @param {object} row a schools row with `status` and billing/state.js's COLUMNS */
+/** @param {object} row a schools row with `status` and billing/columns.js's `state` list */
 function standingOfRow(row, { billingKnown = true } = {}) {
-  const state = billingStateOf(row, new Date(Date.now()));
-  return { status: row.status, origin: row.origin, onTrial: isLimited(state), billing: billingKnown && billingOn() ? state : null };
+  const now = new Date(Date.now());
+  return {
+    status: row.status, origin: row.origin, onTrial: onTrialLimits(row, now), billing: billingKnown && billingOn() ? billingStateOf(row, now) : null,
+  };
 }
 
 /**
@@ -47,7 +43,7 @@ async function standingOf(code) {
   const hit = cache.get(code);
   if (hit && Date.now() - hit.at < TTL_MS) return standingOfRow(hit.row);
   try {
-    const { rows: [row] } = await db.query(selectStanding, [code]);
+    const { rows: [row] } = await withBillingColumns(({ state }) => db.query(selectStanding(state), [code]));
     if (!row) return ORDINARY;
     cache.set(code, { row, at: Date.now() });
     return standingOfRow(row);

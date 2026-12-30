@@ -43,7 +43,7 @@ async function extendTrial(code, days, now = new Date()) {
   if (!Number.isInteger(days) || days < 1 || days > MAX_TRIAL_DAYS) throw badInput(`Enter a number of days from 1 to ${MAX_TRIAL_DAYS}.`);
   return change(code, 'trial_ends_at', (row) => {
     if (row.origin !== 'self_serve') throw new BillingError(409, 'BILLING_NOT_NEEDED', 'This school was made by you and has no trial.');
-    if (hasLiveSubscription(row)) throw hasPlan('This school has a subscription, so it has no trial to extend.');
+    if (hasLiveSubscription(row)) throw new BillingError(409, 'HAS_SUBSCRIPTION', 'This school has a subscription, so there is no trial to extend. Its first charge, or its next one, can be moved in Stripe.');
     return trialEnd(new Date(Math.max(now, row.trial_ends_at ?? 0)), days);
   });
 }
@@ -60,7 +60,7 @@ async function setExempt(code, exempt) {
 /** Set what a school pays a month, in cents, on a plan of its own; null takes it away. A subscription already running keeps its price. */
 async function setCustomPrice(code, monthlyCents) {
   if (monthlyCents !== null && !(Number.isInteger(monthlyCents) && monthlyCents >= CUSTOM_MIN_CENTS && monthlyCents <= CUSTOM_MAX_CENTS)) {
-    throw badInput('Enter a monthly price from $1 to $100,000.');
+    throw badInput('Enter a monthly price from $1 to $80,000.');
   }
   return change(code, 'custom_monthly_cents', () => monthlyCents);
 }

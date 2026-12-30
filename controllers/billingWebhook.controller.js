@@ -5,18 +5,21 @@
 // own secret (BILLING_STRIPE_WEBHOOK_SECRET; two, comma-separated, while one is
 // being replaced). Families paying schools have an endpoint of their own.
 //
-// 200: handled, handled before, or none of our business. 400: not Stripe's.
-// 5xx: not handled, so that Stripe sends it again. Nothing of an event but its
-// id and type is ever logged.
+// 200: handled, handled before, impossible to handle, or none of our business.
+// 400: not Stripe's. 5xx: not handled, so that Stripe sends it again. Nothing
+// of an event but its id and type is ever logged.
 
 const logger = require('../logger');
 const { bareError } = require('../utils/bareError');
 const signature = require('../services/payments/webhookSignature'); // the check alone: it holds no secret
 const { billingOn } = require('../services/billing/rules');
+const { columnsMissing } = require('../services/billing/columns');
 const { clientFromEnv } = require('../services/billing/stripe');
 const events = require('../services/billing/events');
 
 const TOLERANCE_SECONDS = 5 * 60;
+// Stripe waits for the answer, and asks again when there is none.
+const STRIPE_TIMEOUT_MS = 6_000;
 const secretsFromEnv = () => String(process.env.BILLING_STRIPE_WEBHOOK_SECRET || '').split(',').map((s) => s.trim()).filter(Boolean);
 
 const received = (res) => res.status(200).json({ received: true });
@@ -31,9 +34,11 @@ function readEvent(rawBody) {
 
 // POST /api/billing/stripe/webhook
 const receive = async (req, res) => {
+  // Switched on, and its migration forgotten: these events will be wanted.
+  if (process.env.BILLING === 'on' && columnsMissing()) return refuse(res, 503, 'Billing is not set up on this server');
   if (!billingOn()) return received(res);
   const secrets = secretsFromEnv();
-  const stripe = clientFromEnv();
+  const stripe = clientFromEnv({ timeoutMs: STRIPE_TIMEOUT_MS });
   if (!stripe || !secrets.length) {
     logger.error({ hasKey: Boolean(stripe), hasSecret: secrets.length > 0 }, 'Billing: a Stripe event arrived but this server is not set up for it');
     return refuse(res, 503, 'Billing is not set up on this server');

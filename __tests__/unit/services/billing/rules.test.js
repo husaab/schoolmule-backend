@@ -58,6 +58,10 @@ describe('billing rules', () => {
     expect(rules.priceCents('custom', 'month', null)).toBeNull();
   });
 
+  it("a year of the highest custom price, with tax, is a charge Stripe takes", () => {
+    expect(rules.priceCents('custom', 'year', rules.CUSTOM_MAX_CENTS) * 1.15).toBeLessThanOrEqual(99_999_999);
+  });
+
   it('names a price the way Stripe finds it, and reads the name back', () => {
     expect(rules.lookupKey('small', 'month')).toBe('schoolmule_small_month');
     expect(rules.readLookupKey('schoolmule_large_year')).toEqual({ plan: 'large', interval: 'year' });

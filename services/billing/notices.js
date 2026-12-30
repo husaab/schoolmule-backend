@@ -23,7 +23,7 @@ const inTrouble = (state) => state === 'past_due' || state === 'read_only';
 
 /** @returns {{ kind: string, email?: string, news?: string }[]} `email` for the school, `news` for the owner. Pure. */
 function due(school, now) {
-  const { state, daysLeft, trialEndsAt, until } = billingOf(school, now);
+  const { state, daysLeft, trialEndsAt, until, firstChargeOn } = billingOf(school, now);
   // A suspended school is the owner's doing, and hears nothing about its bill.
   if (school.status !== 'active' || state === 'exempt') return [];
   const list = [];
@@ -34,8 +34,10 @@ function due(school, now) {
   if (state === 'read_only') list.push({ kind: 'read_only', email: 'read_only' }, { kind: 'owner:read_only', news: 'read_only' });
 
   const id = school.stripe_subscription_id;
-  if (['active', 'trialing'].includes(school.subscription_status)) {
-    list.push({ kind: `plan_started:${id}`, email: 'plan_started' }, { kind: `owner:subscribed:${id}`, news: 'subscribed' });
+  // Chosen in the free trial, and the card not charged yet; then its first payment.
+  if (firstChargeOn) list.push({ kind: `plan_chosen:${id}`, email: 'plan_chosen' }, { kind: `owner:chose:${id}`, news: 'chose' });
+  if (school.subscription_status === 'active' && school.subscription_first_paid_at) {
+    list.push({ kind: `plan_started:${id}`, email: 'plan_started' }, { kind: `owner:paid:${id}`, news: 'paid' });
   }
   if (id && (school.subscription_status === 'canceled' || school.cancel_at_period_end)) list.push({ kind: `owner:canceled:${id}`, news: 'canceled' });
   if (hasLiveSubscription(school) && isOverPlan(school.plan, school.billing_students)) list.push({ kind: `owner:over_plan:${school.plan}`, news: 'over_plan' });
@@ -72,7 +74,7 @@ async function sendDueNotices(code, now = new Date()) {
       }
       const { rows } = await db.query(claim, [code, kind]);
       if (!rows.length) continue;
-      const sent = email ? await SCHOOL_EMAILS[email](admins, school, billing) : await OWNER_NEWS[news](school);
+      const sent = email ? await SCHOOL_EMAILS[email](admins, school, billing) : await OWNER_NEWS[news](school, billing);
       // Not sent: the next look tries again.
       if (!sent) await db.query(release, [code, [kind]]);
     }

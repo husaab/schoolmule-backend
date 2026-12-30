@@ -122,7 +122,7 @@ function fakeBillingStripe() {
     },
     addSubscription(customer, { school, plan = 'small', interval = 'month', status = 'active', days = 30, invoice = 'paid', reason = 'subscription_create', price, ...fields } = {}) {
       const s = {
-        id: id('sub'), object: 'subscription', status, customer, metadata: school ? { school } : {}, cancel_at_period_end: false, cancel_at: null,
+        id: id('sub'), object: 'subscription', status, customer, metadata: school ? { school } : {}, created: now(), cancel_at_period_end: false, cancel_at: null, ended_at: null, trial_end: null, pause_collection: null,
         latest_invoice: { id: id('in'), status: invoice, billing_reason: reason },
         discounts: [],
         items: { data: [{
@@ -144,6 +144,13 @@ function fakeBillingStripe() {
         recurring: { interval: item.price_data.recurring.interval, interval_count: 1 },
       };
       const sub = stripe.addSubscription(session.customer, { price, days: price.recurring.interval === 'year' ? 365 : 30 });
+      const trialEnd = Number(session.subscription_data.trial_end) || null;
+      if (trialEnd) {
+        // As the reference says: refused when it is less than 48 hours off.
+        if (trialEnd < now() + 48 * 3600) throw new Error('trial_end has to be at least 48 hours in the future');
+        Object.assign(sub, { status: 'trialing', trial_end: trialEnd });
+        Object.assign(sub.items.data[0], { current_period_start: now(), current_period_end: trialEnd });
+      }
       sub.metadata = { ...session.subscription_data.metadata };
       Object.assign(session, { status: 'complete', subscription: sub.id, url: null });
       return sub;
@@ -151,6 +158,19 @@ function fakeBillingStripe() {
   };
   return stripe;
 }
+
+/** A trial ends: Stripe makes the first invoice, and tries the card about an hour later (`charge`). */
+function endTrial(sub) {
+  Object.assign(sub, { status: 'active', latest_invoice: { id: `in_${sub.id}_1`, status: 'draft', billing_reason: 'subscription_cycle' } });
+  const item = sub.items.data[0];
+  Object.assign(item, { current_period_start: item.current_period_end, current_period_end: item.current_period_end + (item.price.recurring.interval === 'year' ? 365 : 30) * DAY });
+}
+function charge(sub, ok = true) {
+  sub.latest_invoice.status = ok ? 'paid' : 'open';
+  sub.status = ok ? 'active' : 'past_due';
+}
+/** Cancelled: at once, or by Stripe at the end of its period. */
+const end = (sub, at = now()) => Object.assign(sub, { status: 'canceled', ended_at: at });
 
 let seq = 0;
 /** An event as Stripe would send it about `object`. */
@@ -163,4 +183,4 @@ const signed = (event, secret, timestamp) => {
   return { rawBody, header: sign({ rawBody, secret, ...(timestamp ? { timestamp } : {}) }) };
 };
 
-module.exports = { fakeBillingStripe, eventOf, signed };
+module.exports = { fakeBillingStripe, eventOf, signed, endTrial, charge, end };

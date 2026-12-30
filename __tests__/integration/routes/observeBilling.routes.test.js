@@ -84,9 +84,11 @@ describe('Integration: Observe and the bill', () => {
 
     it('are not for a school of the owner, nor for one that pays', async () => {
       expect((await act(FOUNDER, 'trial', { days: 5 })).body.code).toBe('BILLING_NOT_NEEDED');
-      await t.setSchool(SCHOOL, { stripe_subscription_id: 'sub_1', subscription_status: 'past_due' });
-      const res = await act(SCHOOL, 'trial', { days: 5 });
-      expect([res.status, res.body.code]).toEqual([409, 'ALREADY_SUBSCRIBED']);
+      for (const status of ['trialing', 'active', 'past_due', 'unpaid', 'paused']) {
+        await t.setSchool(SCHOOL, { stripe_subscription_id: 'sub_1', subscription_status: status });
+        const res = await act(SCHOOL, 'trial', { days: 5 });
+        expect([status, res.status, res.body.code, res.body.message]).toEqual([status, 409, 'HAS_SUBSCRIPTION', expect.stringContaining('no trial to extend')]);
+      }
       const { rows: [founder] } = await t.pool().query('SELECT trial_ends_at FROM schools WHERE school_code = $1', [FOUNDER]);
       expect(founder.trial_ends_at).toBeNull();
     });
@@ -127,12 +129,12 @@ describe('Integration: Observe and the bill', () => {
       ]);
     });
 
-    it.each([[99], [10_000_001], [451.5], ['45150'], [undefined], [-45150], [0]])('refuses %p', async (monthlyCents) => {
+    it.each([[99], [8_000_001], [451.5], ['45150'], [undefined], [-45150], [0]])('refuses %p', async (monthlyCents) => {
       const res = await act(SCHOOL, 'custom-price', { monthlyCents });
       expect([res.status, res.body.code]).toEqual([400, 'BAD_INPUT']);
     });
 
-    it.each([[100], [10_000_000]])('takes %p', async (monthlyCents) => expect((await act(SCHOOL, 'custom-price', { monthlyCents })).status).toBe(200));
+    it.each([[100], [8_000_000]])('takes %p', async (monthlyCents) => expect((await act(SCHOOL, 'custom-price', { monthlyCents })).status).toBe(200));
   });
 
   it('a school Stripe goes on charging cannot be deleted', async () => {

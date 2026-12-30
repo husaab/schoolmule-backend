@@ -1,6 +1,6 @@
 // services/billing/stripe.js: what is sent to Stripe, and what comes of its
 // answers. fetch is always a stand-in: nothing here reaches Stripe.
-const { createClient, clientFromEnv, StripeError, API_VERSION } = require('../../../../services/billing/stripe');
+const { createClient, clientFromEnv, StripeError, StripeIdError, API_VERSION } = require('../../../../services/billing/stripe');
 
 const KEY = 'sk_test_unit';
 const ok = (body) => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
@@ -24,7 +24,9 @@ describe('the billing Stripe client', () => {
     await client.listSubscriptions('cus_1');
     expect(last().headers).toMatchObject({ Authorization: `Bearer ${KEY}`, 'Stripe-Version': API_VERSION });
     expect(API_VERSION).toBe('2026-12-16.endive');
-    expect(timeout).toHaveBeenCalledWith(15_000);
+    expect(timeout).toHaveBeenLastCalledWith(15_000);
+    await createClient({ secretKey: KEY, fetchImpl, timeoutMs: 6_000 }).listSubscriptions('cus_1');
+    expect(timeout).toHaveBeenLastCalledWith(6_000);
     timeout.mockRestore();
   });
 
@@ -34,7 +36,7 @@ describe('the billing Stripe client', () => {
       at: 'https://api.stripe.com/v1/customers', method: 'POST',
       form: { name: 'Maple Grove Academy', email: 'admin@example.test', 'metadata[school]': 'MAPLEGROVE' },
     });
-    expect(last().headers).toMatchObject({ 'Idempotency-Key': 'key-1', 'Content-Type': 'application/x-www-form-urlencoded' });
+    expect(last().headers).toMatchObject({ 'Idempotency-Key': 'test-key-1', 'Content-Type': 'application/x-www-form-urlencoded' });
 
     await client.createCheckoutSession({ mode: 'subscription' });
     const first = last().headers['Idempotency-Key'];
@@ -42,13 +44,20 @@ describe('the billing Stripe client', () => {
     const second = last().headers['Idempotency-Key'];
     await client.expireCheckoutSession('cs_test_1');
     const third = last().headers['Idempotency-Key'];
-    for (const key of [first, second, third]) expect(key).toMatch(/^[0-9a-f-]{36}$/);
+    for (const key of [first, second, third]) expect(key).toMatch(/^test-[0-9a-f-]{36}$/);
     expect(new Set([first, second, third]).size).toBe(3);
 
     await client.findPrice('schoolmule_small_month');
     expect(last().method).toBe('GET');
     expect(last().headers['Idempotency-Key']).toBeUndefined();
     expect(last().body).toBeUndefined();
+  });
+
+  it('says the mode in an idempotency key, and nothing else of the Stripe key', async () => {
+    for (const [secretKey, mode] of [['sk_live_SECRETPART', 'live'], ['rk_test_SECRETPART', 'test']]) {
+      await createClient({ secretKey, fetchImpl }).createCustomer({ name: 'x', email: 'x@example.test', school: 'X' }, 'same');
+      expect(last().headers['Idempotency-Key']).toBe(`${mode}-same`);
+    }
   });
 
   it('writes nested bodies the way Stripe reads them, and leaves out what is not there', async () => {
@@ -84,7 +93,7 @@ describe('the billing Stripe client', () => {
 
   it('never puts anything but an id in an address', async () => {
     for (const bad of ['../customers/cus_1', 'cus_1', 'sub_1?x=1', '', null, undefined, { id: 'sub_1' }]) {
-      await expect(async () => client.retrieveSubscription(bad)).rejects.toThrow('Not a Stripe sub id');
+      await expect(async () => client.retrieveSubscription(bad)).rejects.toThrow(StripeIdError);
     }
     expect(fetchImpl).not.toHaveBeenCalled();
   });

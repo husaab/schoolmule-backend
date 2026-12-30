@@ -5,19 +5,19 @@
 // signed in (the banners) and to SchoolMule's owner (Observe → Schools).
 
 const db = require('../../config/database');
-const { COLUMNS, billingOf, hasLiveSubscription } = require('./state');
+const { WITH } = require('./columns');
+const { billingOf, hasLiveSubscription } = require('./state');
 const { PLANS, planForStudents, isOverPlan, priceCents } = require('./rules');
 
 /** How many students a school (alias `s`) has now: this year's, not the archived ones. */
 const STUDENTS = `(SELECT count(*) FROM students st JOIN school_years y ON y.school_year_id = st.school_year_id
           WHERE st.school::text = s.school_code::text AND y.is_active AND NOT st.is_archived)::int`;
 
-/** What ownerView reads, for a query with schools as `s`. */
-const OWNER_COLUMNS = `${COLUMNS}, s.plan, s.billing_interval, s.custom_monthly_cents,
-         s.subscription_amount_cents, s.subscription_interval, s.subscription_discount_note, ${STUDENTS} AS billing_students`;
+/** What ownerView reads, for a query with schools as `s`. `columns`: columns.js's `owner` list. */
+const ownerColumns = (columns) => `${columns}, ${STUDENTS} AS billing_students`;
 
 const selectSchool = `
-  SELECT s.school_code::text AS code, s.name, s.status, s.stripe_customer_id, ${OWNER_COLUMNS}
+  SELECT s.school_code::text AS code, s.name, s.status, s.stripe_customer_id, ${ownerColumns(WITH.owner)}
   FROM schools s WHERE s.school_code::text = $1`;
 
 /** One school's row, or null. */
@@ -43,7 +43,7 @@ const TAX_NOTE = 'Prices are in Canadian dollars, plus applicable taxes.';
 
 /** GET /api/billing. */
 function schoolView(row, now = new Date()) {
-  const { state, ending, trialEndsAt, graceEndsAt, readOnlyFrom } = billingOf(row, now);
+  const { state, ending, firstChargeOn, trialEndsAt, graceEndsAt, readOnlyFrom } = billingOf(row, now);
   const { plan, interval } = planNow(row);
   const students = row.billing_students;
   const custom = row.custom_monthly_cents;
@@ -59,6 +59,7 @@ function schoolView(row, now = new Date()) {
     currentPeriodEnd: row.current_period_end,
     cancelAtPeriodEnd: row.cancel_at_period_end || row.subscription_status === 'canceled',
     ending,
+    firstChargeOn,
     pastDueSince: row.past_due_since,
     students,
     recommendedPlan: planForStudents(students).key,
@@ -71,8 +72,9 @@ function schoolView(row, now = new Date()) {
 
 /** What each signed-in person's session says, for the banners; null when there is nothing to say. */
 function sessionView(row, now = new Date()) {
-  const { state, daysLeft, until, ending } = billingOf(row, now);
-  return state === 'exempt' ? null : { state, daysLeft, until: until?.toISOString() ?? null, ending };
+  const { state, daysLeft, until, ending, firstChargeOn, readOnlyFrom } = billingOf(row, now);
+  const iso = (at) => at?.toISOString() ?? null;
+  return state === 'exempt' ? null : { state, daysLeft, until: iso(until), ending, firstChargeOn: iso(firstChargeOn), readOnlyFrom: iso(readOnlyFrom) };
 }
 
 /** What Observe → Schools shows of a school. */
@@ -87,4 +89,4 @@ const ownerView = (row, now = new Date()) => ({
   students: row.billing_students,
 });
 
-module.exports = { OWNER_COLUMNS, getSchoolBilling, schoolView, sessionView, ownerView };
+module.exports = { ownerColumns, getSchoolBilling, schoolView, sessionView, ownerView };

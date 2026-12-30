@@ -108,7 +108,8 @@ describe('standing', () => {
       expect(await limited({ ...SELF_MADE, trial_ends_at: inDays(-300) })).toBe(true);
       expect(await limited({ ...SELF_MADE, trial_ends_at: null })).toBe(false); // cleared by hand
       expect(await limited({ ...SELF_MADE, billing_exempt: true })).toBe(false);
-      expect(await limited({ ...SELF_MADE, stripe_subscription_id: 'sub_1', subscription_status: 'active' })).toBe(false);
+      expect(await limited({ ...SELF_MADE, stripe_subscription_id: 'sub_1', subscription_status: 'active', subscription_first_paid_at: new Date() })).toBe(false);
+      expect(await limited({ ...SELF_MADE, stripe_subscription_id: 'sub_1', subscription_status: 'trialing' })).toBe(true); // chosen, not paid yet
       expect(await limited({ ...SELF_MADE, trial_ends_at: inDays(-90), stripe_subscription_id: 'sub_1', subscription_status: 'canceled', current_period_end: inDays(-1) })).toBe(true);
     });
   });

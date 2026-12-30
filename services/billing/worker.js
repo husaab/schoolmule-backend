@@ -34,7 +34,7 @@ async function sweep(now = new Date()) {
   const stripe = clientFromEnv();
   const { rows } = await db.query(selectSchools);
   for (const { code } of rows) {
-    if (stripe) await checkSchool(code, stripe, now);
+    if (stripe) await checkSchool(code, stripe, { now });
     await settled();
     await sendDueNotices(code, now);
   }
@@ -55,6 +55,9 @@ async function tick(now = new Date()) {
 }
 
 function startWorker() {
+  if (billingOn() && !enabled()) {
+    logger.error('BILLING is on and BILLING_WORKER is not: schools get no emails about their trial or plan, and one whose Stripe event is lost stays wrong');
+  }
   if (!enabled() || timer) return;
   timer = setInterval(tick, CHECK_MS);
   timer.unref();

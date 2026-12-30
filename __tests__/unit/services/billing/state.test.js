@@ -1,7 +1,7 @@
 // services/billing/state.js: whether a school is on its trial, paying, late or
 // read-only. Everything else asks this one function, so it is tested at every
 // boundary, and against a second reading of the rules over random schools.
-const { billingStateOf, billingOf, hasLiveSubscription, sameTimeDaysLater } = require('../../../../services/billing/state');
+const { billingStateOf, billingOf, hasLiveSubscription, onTrialLimits, sameTimeDaysLater } = require('../../../../services/billing/state');
 
 const DAY = 86_400_000;
 const at = (iso) => new Date(iso);
@@ -12,9 +12,11 @@ const TRIAL_END = at('2027-01-29T04:59:59.999Z');
 const GRACE_END = plus(TRIAL_END, 7 * DAY);
 const school = (fields = {}) => ({
   origin: 'self_serve', billing_exempt: false, trial_ends_at: TRIAL_END, stripe_subscription_id: null, subscription_status: null,
-  current_period_end: null, cancel_at_period_end: false, past_due_since: null, ...fields,
+  subscription_first_paid_at: null, current_period_end: null, cancel_at_period_end: false, past_due_since: null, ...fields,
 });
-const subscribed = (status, fields = {}) => school({ stripe_subscription_id: 'sub_1', subscription_status: status, ...fields });
+const PAID = at('2026-12-01T00:00:00Z');
+/** A school with a subscription that has been paid for at least once. */
+const subscribed = (status, fields = {}) => school({ stripe_subscription_id: 'sub_1', subscription_status: status, subscription_first_paid_at: PAID, ...fields });
 
 describe('without a subscription', () => {
   it.each([
@@ -28,7 +30,7 @@ describe('without a subscription', () => {
 
   it('says until when, and how many Toronto days are left', () => {
     expect(billingOf(school(), at('2027-01-21T15:00:00Z'))).toEqual({
-      state: 'trial', until: TRIAL_END, daysLeft: 7, ending: false, trialEndsAt: TRIAL_END, graceEndsAt: GRACE_END, readOnlyFrom: GRACE_END,
+      state: 'trial', until: TRIAL_END, daysLeft: 7, ending: false, firstChargeOn: null, trialEndsAt: TRIAL_END, graceEndsAt: GRACE_END, readOnlyFrom: GRACE_END,
     });
     // 11 p.m. on the 21st in Toronto is the 22nd in UTC: still 7 days left.
     expect(billingOf(school(), at('2027-01-22T04:00:00Z')).daysLeft).toBe(7);
@@ -39,7 +41,7 @@ describe('without a subscription', () => {
 
   it('a first payment that never went through is no subscription', () => {
     for (const status of ['incomplete', 'incomplete_expired']) {
-      expect(billingStateOf(subscribed(status), plus(TRIAL_END, -1))).toBe('trial');
+      expect(billingStateOf(subscribed(status, { subscription_first_paid_at: null }), plus(TRIAL_END, -1))).toBe('trial');
       expect(billingStateOf(subscribed(status), GRACE_END)).toBe('read_only');
     }
   });
@@ -127,10 +129,75 @@ describe('with a subscription', () => {
   });
 });
 
+// Choosing a plan in the free trial charges nothing until the trial ends: Stripe
+// calls that `trialing`, and counts in whole seconds, our trials end a
+// millisecond before midnight.
+describe('a plan chosen during the free trial', () => {
+  const STRIPE_END = new Date(Math.floor(TRIAL_END.getTime() / 1000) * 1000);
+  const chosen = (fields = {}) => subscribed('trialing', { subscription_first_paid_at: null, current_period_end: STRIPE_END, ...fields });
+
+  it('works like a plan, says when the card is charged, and keeps the trial limits', () => {
+    const now = plus(TRIAL_END, -20 * DAY);
+    expect(billingOf(chosen(), now)).toMatchObject({ state: 'active', until: null, daysLeft: null, ending: false, firstChargeOn: STRIPE_END, readOnlyFrom: null });
+    expect(onTrialLimits(chosen(), now)).toBe(true);
+    // Also in the hour Stripe takes to charge, and in the days a first charge fails.
+    const due = subscribed('active', { subscription_first_paid_at: null, current_period_end: plus(TRIAL_END, 30 * DAY) });
+    expect(billingOf(due, plus(TRIAL_END, 1000))).toMatchObject({ state: 'active', firstChargeOn: null });
+    expect(onTrialLimits(due, plus(TRIAL_END, 1000))).toBe(true);
+    expect(onTrialLimits({ ...due, subscription_first_paid_at: PAID }, plus(TRIAL_END, 3_600_000))).toBe(false);
+  });
+
+  describe.each([
+    ['set to stop when the trial ends', chosen({ cancel_at_period_end: true })],
+    ['stopped at once', chosen({ subscription_status: 'canceled', current_period_end: plus(TRIAL_END, -20 * DAY) })],
+    ['stopped by Stripe when the trial ended', chosen({ subscription_status: 'canceled', current_period_end: STRIPE_END })],
+    ['stopped, its end on the very second of the trial\'s', chosen({ subscription_status: 'canceled', trial_ends_at: STRIPE_END, current_period_end: STRIPE_END })],
+  ])('and cancelled before the first charge, %s', (_name, s) => {
+    const ends = s.trial_ends_at;
+    it.each([
+      ['long before the end', plus(ends, -10 * DAY), 'trial'],
+      ['a second before the end', plus(ends, -1000), 'trial'],
+      ['a millisecond before the end', plus(ends, -1), 'trial'],
+      ['at the end', ends, 'grace'],
+      ['a second after the end', plus(ends, 1000), 'grace'],
+      ['a second before the grace is over', plus(sameTimeDaysLater(ends, 7), -1000), 'grace'],
+      ['when the grace is over', sameTimeDaysLater(ends, 7), 'read_only'],
+      ['a second later', plus(sameTimeDaysLater(ends, 7), 1000), 'read_only'],
+    ])('%s it is on its own trial again: %s', (_when, now, state) => {
+      expect(billingOf(s, now)).toMatchObject({ state, ending: false, firstChargeOn: null });
+      expect(onTrialLimits(s, now)).toBe(true);
+    });
+  });
+
+  it('is still a subscription while Stripe has it, so a second one is refused', () => {
+    expect(hasLiveSubscription(chosen({ cancel_at_period_end: true }))).toBe(true);
+    expect(hasLiveSubscription(chosen({ subscription_status: 'canceled' }))).toBe(false);
+  });
+
+  it('a trial the owner gave by hand in Stripe, past the school\'s own, lasts as long as Stripe says', () => {
+    const longer = plus(TRIAL_END, 30 * DAY);
+    const s = chosen({ current_period_end: longer, cancel_at_period_end: true });
+    expect(billingOf(s, plus(TRIAL_END, 10 * DAY))).toMatchObject({ state: 'active', ending: true, until: longer });
+  });
+});
+
+describe('the trial limits', () => {
+  it('stay until the first payment, and are lifted by it, by an exemption or by clearing the trial', () => {
+    const now = plus(TRIAL_END, -DAY);
+    expect(onTrialLimits(school(), now)).toBe(true);
+    expect(onTrialLimits(school(), plus(GRACE_END, 300 * DAY))).toBe(true);
+    expect(onTrialLimits(subscribed('active'), now)).toBe(false);
+    expect(onTrialLimits(subscribed('active', { subscription_first_paid_at: null }), now)).toBe(true);
+    expect(onTrialLimits(school({ billing_exempt: true }), now)).toBe(false);
+    expect(onTrialLimits(school({ origin: 'founder' }), now)).toBe(false);
+    expect(onTrialLimits(school({ trial_ends_at: null }), now)).toBe(false);
+  });
+});
+
 describe('schools that were here before', () => {
   it('founder and exempt schools are exempt whatever else is on the row', () => {
     const everything = { trial_ends_at: at('2020-01-01T00:00:00Z'), stripe_subscription_id: 'sub_1', subscription_status: 'unpaid', past_due_since: at('2020-01-01T00:00:00Z') };
-    const exempt = { state: 'exempt', until: null, daysLeft: null, ending: false, trialEndsAt: null, graceEndsAt: null, readOnlyFrom: null };
+    const exempt = { state: 'exempt', until: null, daysLeft: null, ending: false, firstChargeOn: null, trialEndsAt: null, graceEndsAt: null, readOnlyFrom: null };
     expect(billingOf(school({ ...everything, origin: 'founder' }), new Date())).toEqual(exempt);
     expect(billingOf(school({ ...everything, billing_exempt: true }), new Date())).toEqual(exempt);
   });
@@ -156,16 +223,18 @@ describe('over random schools', () => {
     if (s.origin === 'founder' || s.billing_exempt) return 'exempt';
     const n = now.getTime();
     const trial = s.trial_ends_at && s.trial_ends_at.getTime();
-    const onTrialClock = () => {
-      if (!trial) return 'exempt';
+    const onTrialClock = (none = 'exempt') => {
+      if (!trial) return none;
       if (n < trial) return 'trial';
       return n < sameTimeDaysLater(s.trial_ends_at, 7).getTime() ? 'grace' : 'read_only';
     };
     switch (s.subscription_status) {
-      case 'active': case 'trialing': return 'active';
+      case 'active': return 'active';
+      case 'trialing': return s.cancel_at_period_end && trial && trial >= s.current_period_end.getTime() ? onTrialClock() : 'active';
       case 'past_due': return n <= sameTimeDaysLater(s.past_due_since, 7).getTime() ? 'past_due' : 'read_only';
       case 'canceled': case 'unpaid': case 'paused': {
         const paid = s.current_period_end.getTime();
+        if (s.subscription_status === 'canceled' && !s.subscription_first_paid_at) return onTrialClock('read_only');
         if (n < paid) return 'active';
         return trial > paid ? onTrialClock() : 'read_only';
       }
@@ -185,6 +254,7 @@ describe('over random schools', () => {
         origin: next() < 0.1 ? 'founder' : 'self_serve', billing_exempt: next() < 0.1, trial_ends_at: next() < 0.05 ? null : anyDate(),
         subscription_status: status, stripe_subscription_id: status && 'sub_1', current_period_end: status ? anyDate() : null,
         past_due_since: status === 'past_due' ? anyDate() : null, cancel_at_period_end: next() < 0.3,
+        subscription_first_paid_at: status && status !== 'trialing' && next() < 0.8 ? anyDate() : null,
       });
       const edges = [s.trial_ends_at, s.current_period_end, s.past_due_since].filter(Boolean)
         .flatMap((d) => [d, sameTimeDaysLater(d, 7)]);

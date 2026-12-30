@@ -7,8 +7,8 @@ const { getTestPool } = require('../integration/setup/setupTestDB');
 const { ensureSchoolEnumValue } = require('../../services/schools/schools');
 const standing = require('../../services/schools/standing');
 const events = require('../../services/billing/events');
-const { stripeLimiter } = require('../../routes/billing.routes');
-const { fakeBillingStripe, eventOf, signed } = require('./fakeBillingStripe');
+const { stripeLimiter, refreshLimiter } = require('../../routes/billing.routes');
+const { fakeBillingStripe, eventOf, signed, endTrial, charge, end } = require('./fakeBillingStripe');
 
 const FOUNDER = 'ALHAADIACADEMY';
 const SCHOOL = 'PLAYGROUND';
@@ -46,7 +46,7 @@ function billingSetup() {
 
   beforeEach(async () => {
     for (const [key, value] of Object.entries(ENV)) set(key, value);
-    for (const p of Object.values(PEOPLE)) stripeLimiter.resetKey(p.userId);
+    for (const p of Object.values(PEOPLE)) { stripeLimiter.resetKey(p.userId); refreshLimiter.resetKey(p.school); }
     t.stripe = fakeBillingStripe();
     t.stripe.addPrices();
     jest.spyOn(globalThis, 'fetch').mockImplementation(t.stripe.fetch);
@@ -75,7 +75,8 @@ function billingSetup() {
       standing.refresh();
     },
     school: async (code) => (await pool().query(
-      `SELECT plan, billing_interval, stripe_customer_id, stripe_subscription_id, subscription_status, current_period_end, cancel_at_period_end, past_due_since
+      `SELECT plan, billing_interval, stripe_customer_id, stripe_subscription_id, subscription_status, current_period_end, cancel_at_period_end, past_due_since,
+              subscription_first_paid_at
        FROM schools WHERE school_code = $1`, [code])).rows[0],
     billingEvents: async () => (await pool().query('SELECT event_id, type, school, handled_at IS NOT NULL AS handled, error FROM billing_events ORDER BY received_at')).rows,
     notices: async () => (await pool().query('SELECT school, kind FROM billing_notices ORDER BY school, kind')).rows.map((r) => `${r.school} ${r.kind}`),
@@ -88,7 +89,7 @@ function billingSetup() {
       if (wait) await events.settled();
       return res;
     },
-    /** A school's admin chooses a plan and pays on Stripe's page. No event is delivered. */
+    /** A school's admin chooses a plan and pays on Stripe's page (gives a card, in the free trial). No event is delivered. */
     async subscribe(who = 'admin', choice = { plan: 'small', interval: 'month' }) {
       const res = await t.as(who, 'post', '/api/billing/checkout').send(choice);
       expect(res.status).toBe(200);
@@ -98,4 +99,4 @@ function billingSetup() {
   return t;
 }
 
-module.exports = { billingSetup, eventOf, signed, PEOPLE, FOUNDER, SCHOOL, OTHER, SECRET, OWNER, DAY, inDays };
+module.exports = { billingSetup, eventOf, signed, endTrial, charge, end, PEOPLE, FOUNDER, SCHOOL, OTHER, SECRET, OWNER, DAY, inDays };

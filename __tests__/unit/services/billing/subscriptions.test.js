@@ -10,7 +10,7 @@ const NO_ROW = { stripe_subscription_id: null, subscription_status: null, curren
 const price = (fields = {}) => ({ id: 'price_1', lookup_key: 'schoolmule_medium_year', unit_amount: 179000, metadata: {}, recurring: { interval: 'year', interval_count: 1 }, ...fields });
 const invoice = (status, billing_reason = 'subscription_cycle') => ({ id: 'in_1', status, billing_reason });
 const sub = (status, fields = {}) => ({
-  id: 'sub_1', status, cancel_at_period_end: false, cancel_at: null, customer: { id: 'cus_1' }, latest_invoice: invoice('paid'),
+  id: 'sub_1', status, cancel_at_period_end: false, cancel_at: null, ended_at: null, trial_end: null, pause_collection: null, customer: { id: 'cus_1' }, latest_invoice: invoice('paid'),
   items: { data: [{ current_period_start: sec(START), current_period_end: sec(END), quantity: 1, price: price(fields.price) }] }, discounts: [], ...fields,
 });
 const paidTo = (s, row = NO_ROW) => columnsOf(s, row).current_period_end.toISOString();
@@ -20,7 +20,7 @@ describe('what is kept of a subscription', () => {
     expect(columnsOf(sub('active'), NO_ROW)).toEqual({
       plan: 'medium', billing_interval: 'year', stripe_customer_id: 'cus_1', stripe_subscription_id: 'sub_1',
       subscription_status: 'active', current_period_end: new Date(END), cancel_at_period_end: false,
-      subscription_amount_cents: 179000, subscription_interval: 'year', subscription_discount_note: null,
+      subscription_amount_cents: 179000, subscription_interval: 'year', subscription_discount_note: null, paid: true,
     });
   });
 
@@ -36,6 +36,9 @@ describe('what is kept of a subscription', () => {
   it('is set to stop either way Stripe says it', () => {
     expect(columnsOf(sub('active', { cancel_at_period_end: true }), NO_ROW).cancel_at_period_end).toBe(true);
     expect(columnsOf(sub('active', { cancel_at: sec(END) }), NO_ROW).cancel_at_period_end).toBe(true); // what the portal does
+    expect(columnsOf(sub('active', { cancel_at: sec('2027-09-01T00:00:00Z') }), NO_ROW).cancel_at_period_end).toBe(true);
+    // More than a period away: it renews first, and says nothing until then.
+    expect(columnsOf(sub('active', { cancel_at: sec(END) + 1 }), NO_ROW).cancel_at_period_end).toBe(false);
   });
 
   it('something is kept even when Stripe names no item', () => {
@@ -122,12 +125,59 @@ describe('until when it is paid for, once it has stopped', () => {
     expect(paidTo(sub('unpaid', { items: later, latest_invoice: invoice('draft') }), row)).toBe(START);
   });
 
-  it('paying the old invoice after all gives the period back', () => {
-    const row = { ...PAST_DUE, subscription_status: 'canceled', current_period_end: new Date(START) };
-    expect(paidTo(sub('canceled'), row)).toBe(END);
+  it('paying the old invoice after all gives the period back, while the subscription is there', () => {
+    const row = { ...PAST_DUE, subscription_status: 'unpaid', current_period_end: new Date(START) };
+    expect(paidTo(sub('unpaid'), row)).toBe(END);
+  });
+
+  it('cancelled at once, it ends at once, whatever was paid; at its period end, then', () => {
+    const CUT = '2027-06-15T12:00:00.000Z';
+    expect(paidTo(sub('canceled', { ended_at: sec(CUT) }))).toBe(CUT);
+    expect(paidTo(sub('canceled', { ended_at: sec(END) }))).toBe(END);
+    expect(paidTo(sub('canceled', { ended_at: sec(END) + 5 }))).toBe(END);
+    // Given up on by Stripe weeks into a period nobody paid for: to where that began, not to when it gave up.
+    expect(paidTo(sub('canceled', { ended_at: sec(CUT), latest_invoice: invoice('open') }), PAST_DUE)).toBe(START);
+    // Only a cancelled one has ended.
+    expect(paidTo(sub('unpaid', { ended_at: sec(CUT) }))).toBe(END);
   });
 
   it("another subscription's debts are not this one's", () => {
     expect(paidTo(sub('canceled', { latest_invoice: null }), { ...PAST_DUE, stripe_subscription_id: 'sub_0' })).toBe(END);
   });
+});
+
+describe('collection paused by hand in Stripe', () => {
+  const paused = (fields) => columnsOf(sub('active', { pause_collection: { behavior: 'void', resumes_at: null }, ...fields }), NO_ROW);
+
+  it('collects nothing, so it is kept as paused: to the end of what was paid for', () => {
+    expect(paused()).toMatchObject({ subscription_status: 'paused', current_period_end: new Date(END) });
+  });
+
+  it.each(['draft', 'uncollectible', 'void'])('and no further: the next period, its invoice %s, is not paid for', (status) => {
+    expect(paused({ latest_invoice: invoice(status) })).toMatchObject({ subscription_status: 'paused', current_period_end: new Date(START) });
+  });
+
+  it('says nothing about one that owes, or has not been charged yet', () => {
+    for (const status of ['past_due', 'trialing']) expect(columnsOf(sub(status, { pause_collection: { behavior: 'void' } }), NO_ROW).subscription_status).toBe(status);
+  });
+});
+
+// Stripe makes an invoice of $0 when a trial begins, and tries the card about
+// an hour after the trial ends: neither the invoice nor "active" is a payment.
+describe('whether it has been paid for', () => {
+  const paid = (status, fields) => columnsOf(sub(status, fields), NO_ROW).paid;
+  const TRIAL = { trial_end: sec(START) };
+
+  it.each([
+    ['chosen in the free trial', 'trialing', { ...TRIAL, latest_invoice: invoice('paid', 'subscription_create') }, false],
+    ['the trial just ended, no invoice yet', 'active', { ...TRIAL, latest_invoice: invoice('paid', 'subscription_create') }, false],
+    ['the first invoice is there and not charged', 'active', { ...TRIAL, latest_invoice: invoice('draft') }, false],
+    ['the first charge failed', 'past_due', { ...TRIAL, latest_invoice: invoice('open') }, false],
+    ['the first charge went through', 'active', { ...TRIAL, latest_invoice: invoice('paid') }, true],
+    ['paid at checkout', 'active', { latest_invoice: invoice('paid', 'subscription_create') }, true],
+    ['the first payment never went through', 'incomplete', { latest_invoice: invoice('open', 'subscription_create') }, false],
+    ['active, and changed since', 'active', { latest_invoice: invoice('open', 'subscription_update') }, true],
+    ['changed during the trial', 'trialing', { ...TRIAL, latest_invoice: invoice('paid', 'subscription_update') }, false],
+    ['a renewal that failed', 'past_due', { latest_invoice: invoice('open') }, false],
+  ])('%s', (_name, status, fields, expected) => expect(paid(status, fields)).toBe(expected));
 });

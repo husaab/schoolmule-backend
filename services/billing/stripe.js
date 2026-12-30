@@ -26,6 +26,14 @@ class StripeError extends Error {
   }
 }
 
+/** What should be an id of Stripe's isn't: no use asking again. */
+class StripeIdError extends Error {
+  constructor(prefix) {
+    super(`Not a Stripe ${prefix} id`);
+    this.name = 'StripeIdError';
+  }
+}
+
 const isSecretKey = (key) => /^(sk|rk)_(test|live)_./.test(key ?? '');
 
 /** { a: [{ b: 1 }] } -> a[0][b]=1. Nothing is written for null or undefined. */
@@ -37,20 +45,22 @@ function encode(value, name = '') {
 
 /** An id that goes in an address. Some come from an event's body. */
 function idOf(prefix, id) {
-  if (typeof id !== 'string' || !new RegExp(`^${prefix}_[A-Za-z0-9_]+$`).test(id)) throw new Error(`Not a Stripe ${prefix} id`);
+  if (typeof id !== 'string' || !new RegExp(`^${prefix}_[A-Za-z0-9_]+$`).test(id)) throw new StripeIdError(prefix);
   return id;
 }
 
-/** @param {{ secretKey: string, fetchImpl?: typeof fetch, base?: string }} options */
-function createClient({ secretKey, fetchImpl = (...args) => globalThis.fetch(...args), base = BASE }) {
+/** @param {{ secretKey: string, fetchImpl?: typeof fetch, base?: string, timeoutMs?: number }} options */
+function createClient({ secretKey, fetchImpl = (...args) => globalThis.fetch(...args), base = BASE, timeoutMs = TIMEOUT_MS }) {
+  const livemode = secretKey.includes('_live_');
   async function request(method, path, { params = {}, idempotencyKey } = {}) {
     const encoded = encode(params).join('&');
     const headers = { Authorization: `Bearer ${secretKey}`, 'Stripe-Version': API_VERSION };
-    const init = { method, headers, signal: AbortSignal.timeout(TIMEOUT_MS) };
+    const init = { method, headers, signal: AbortSignal.timeout(timeoutMs) };
     let url = `${base}${path}`;
     if (method === 'POST') {
       headers['Content-Type'] = 'application/x-www-form-urlencoded';
-      headers['Idempotency-Key'] = idempotencyKey ?? randomUUID();
+      // Test and live never share one, whatever they are for.
+      headers['Idempotency-Key'] = `${livemode ? 'live' : 'test'}-${idempotencyKey ?? randomUUID()}`;
       init.body = encoded;
     } else if (encoded) url += `?${encoded}`;
 
@@ -72,7 +82,7 @@ function createClient({ secretKey, fetchImpl = (...args) => globalThis.fetch(...
   const post = (path, params, idempotencyKey) => request('POST', path, { params, idempotencyKey });
 
   return {
-    livemode: secretKey.includes('_live_'),
+    livemode,
 
     createCustomer: ({ name, email, school }, key) => post('/v1/customers', { name, email, metadata: { school } }, key),
 
@@ -100,12 +110,13 @@ function createClient({ secretKey, fetchImpl = (...args) => globalThis.fetch(...
  * The client this server is set up for; null without a secret key.
  * BILLING_STRIPE_API_BASE points it at a stand-in for end-to-end runs, and is
  * ignored with a live key.
+ * @param {{ timeoutMs?: number }} [options]
  */
-function clientFromEnv() {
+function clientFromEnv({ timeoutMs } = {}) {
   const secretKey = process.env.BILLING_STRIPE_SECRET_KEY;
   if (!isSecretKey(secretKey)) return null;
   const standIn = secretKey.includes('_test_') && process.env.BILLING_STRIPE_API_BASE;
-  return createClient({ secretKey, ...(standIn ? { base: standIn.replace(/\/+$/, '') } : {}) });
+  return createClient({ secretKey, timeoutMs, ...(standIn ? { base: standIn.replace(/\/+$/, '') } : {}) });
 }
 
-module.exports = { createClient, clientFromEnv, StripeError, API_VERSION };
+module.exports = { createClient, clientFromEnv, StripeError, StripeIdError, API_VERSION };

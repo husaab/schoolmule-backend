@@ -28,7 +28,8 @@ const nameCache = require('./nameCache');
 const standing = require('./standing');
 const { hasLiveSubscription } = require('../billing/state');
 const { billingOn } = require('../billing/rules');
-const { OWNER_COLUMNS, ownerView } = require('../billing/billing');
+const { withBillingColumns } = require('../billing/columns');
+const { ownerColumns, ownerView } = require('../billing/billing');
 const accessStore = require('../access/accessStore');
 
 class SchoolError extends Error {
@@ -41,10 +42,10 @@ class SchoolError extends Error {
 
 const notFound = () => new SchoolError(404, 'SCHOOL_NOT_FOUND', "That school doesn't exist.");
 
-const selectSchools = `
+const selectSchools = ({ owner }) => `
   SELECT s.school_id, s.school_code::text AS code, s.name, s.signup_listed, s.signup_position,
          s.logo_path, s.logo_email_path, s.last_updated_at, s.created_at,
-         s.status, s.suspended_at, s.suspended_reason, s.size_band, s.grades_offered, ${OWNER_COLUMNS},
+         s.status, s.suspended_at, s.suspended_reason, s.size_band, s.grades_offered, ${ownerColumns(owner)},
          (SELECT u.email FROM users u WHERE u.user_id = s.created_by_user_id) AS founder_email,
          (SELECT count(*) FROM users u WHERE u.school = s.school_code AND NOT u.is_archived)::int AS users,
          (SELECT count(*) FROM users u WHERE u.school = s.school_code)::int AS all_users,
@@ -97,13 +98,13 @@ const toSchool = (r) => ({
 });
 
 async function listSchools() {
-  const { rows } = await db.query(`${selectSchools} ${ORDER}`);
+  const { rows } = await withBillingColumns((columns) => db.query(`${selectSchools(columns)} ${ORDER}`));
   return rows.map(toSchool);
 }
 
 async function getSchoolRow(code, client = db) {
   if (!isSchoolCode(code)) return null;
-  const { rows } = await client.query(`${selectSchools} WHERE s.school_code::text = $1`, [code]);
+  const { rows } = await withBillingColumns((columns) => client.query(`${selectSchools(columns)} WHERE s.school_code::text = $1`, [code]));
   return rows[0] || null;
 }
 
@@ -200,8 +201,10 @@ async function createSchool({
   } else if (!isSchoolCode(code) || isReservedCode(code)) {
     throw new SchoolError(400, 'BAD_CODE', 'That school code is not valid.');
   }
-  const { rows: taken } = await db.query('SELECT 1 FROM schools WHERE school_code::text = $1', [code]);
-  if (taken.length) throw new SchoolError(409, 'CODE_TAKEN', `There's already a school with the code ${code}.`);
+  // Read whole, as at the end: should billing's columns be missing, that is found
+  // here and not inside the transaction, which it would undo.
+  const taken = await getSchoolRow(code);
+  if (taken) throw new SchoolError(409, 'CODE_TAKEN', `There's already a school with the code ${code}.`);
 
   await ensureSchoolEnumValue(code);
   const year = defaultYear(now);

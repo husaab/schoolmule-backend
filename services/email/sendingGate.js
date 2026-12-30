@@ -24,7 +24,7 @@ const logger = require('../../logger');
 const { dailyEmailCap } = require('../schoolSignup/rules');
 const { torontoDay } = require('../schools/defaults');
 const { standingOf, standingOfRow, SCHOOL_SUSPENDED } = require('../schools/standing');
-const { COLUMNS } = require('../billing/state');
+const { withBillingColumns } = require('../billing/columns');
 const { noticeEmailCap } = require('./capNotice');
 const { ONE_ADDRESS_RE } = require('../../utils/emailUtils');
 
@@ -32,8 +32,8 @@ const TODAY = "(NOW() AT TIME ZONE 'America/Toronto')::date";
 
 // The schools that may have to wait: the suspended ones, and those that made
 // themselves. Which of them do is standing's to say. $1 the cap
-const selectMayWait = `/* email:held-schools */
-  SELECT s.school_code::text AS school, s.status, COALESCE(d.sent, 0) >= $1::bigint AS full, ${COLUMNS}
+const selectMayWait = (columns) => `/* email:held-schools */
+  SELECT s.school_code::text AS school, s.status, COALESCE(d.sent, 0) >= $1::bigint AS full, ${columns}
   FROM schools s
   LEFT JOIN school_email_daily d ON d.school = s.school_code::text AND d.day = ${TODAY}
   WHERE s.status = 'suspended' OR s.origin = 'self_serve'`;
@@ -75,7 +75,7 @@ const forgetNotices = () => { noticed.day = null; };
 /** The schools whose jobs the next claim must skip. Tells the owner, once a day, about each one at its cap. */
 async function heldSchools(client) {
   try {
-    const { rows } = await client.query(selectMayWait, [dailyEmailCap()]);
+    const { rows } = await withBillingColumns(({ state }) => client.query(selectMayWait(state), [dailyEmailCap()]));
     const held = [];
     for (const row of rows) {
       const { status, onTrial, billing } = standingOfRow(row);

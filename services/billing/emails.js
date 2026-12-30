@@ -39,6 +39,11 @@ const toSchool = (to, school, { subject, heading, preheader, content, action }) 
 
 const nameOf = (school) => `<strong>${escapeHtml(school.name)}</strong>`;
 
+const planWords = (school) => ({ name: planOf(school.plan)?.name ?? 'Custom', how: HOW_OFTEN[school.billing_interval] });
+/** What Stripe charges each time: "$179", "$179 (20% off)". */
+const chargedWords = ({ subscription_amount_cents: cents, subscription_discount_note: note }) => (
+  `$${(cents / 100).toLocaleString('en-CA', { minimumFractionDigits: cents % 100 ? 2 : 0 })}${note ? ` (${escapeHtml(note)})` : ''}`);
+
 // Each takes the addresses, the school's row (billing.js) and billingOf's answer.
 const SCHOOL_EMAILS = {
   trial_ending: (to, school, { until, daysLeft }) => toSchool(to, school, {
@@ -91,9 +96,23 @@ const SCHOOL_EMAILS = {
     action: 'Update your card',
   }),
 
+  plan_chosen: (to, school, { firstChargeOn }) => {
+    const { name, how } = planWords(school);
+    const amount = school.subscription_amount_cents === null ? '' : ` ${chargedWords(school)}, plus applicable taxes,`;
+    return toSchool(to, school, {
+      subject: 'Your plan is chosen',
+      heading: 'Thanks. Your plan is chosen',
+      preheader: `Your card will be charged on ${day(firstChargeOn)}.`,
+      content: [
+        `${nameOf(school)} is on the ${name} plan${how ? `, paid ${how}` : ''}. Your free trial goes on until it ends: your card will be charged${amount} on ${day(firstChargeOn)}, and nothing before then.`,
+        'You can change your card or cancel before that day on the same page.',
+      ],
+      action: 'Plan and billing',
+    });
+  },
+
   plan_started: (to, school) => {
-    const name = planOf(school.plan)?.name ?? 'Custom';
-    const how = HOW_OFTEN[school.billing_interval];
+    const { name, how } = planWords(school);
     return toSchool(to, school, {
       subject: 'Your plan is active',
       heading: 'Thanks. Your plan is active',
@@ -119,9 +138,12 @@ const news = (school, kind, title, text, extra) => tellOwner({
 });
 
 const OWNER_NEWS = {
-  subscribed: (school) => news(school, 'subscribed', `${school.name} subscribed`, 'A school chose a plan and paid.'),
-  canceled: (school) => news(school, 'canceled', `${school.name} cancelled its plan`, 'It keeps working until the end of what it paid for.',
-    school.current_period_end ? [['Paid until', day(school.current_period_end)]] : []),
+  chose: (school, { firstChargeOn }) => news(school, 'chose', `${school.name} chose a plan (first charge on ${day(firstChargeOn)})`, 'Its free trial goes on until then, with the limits of a trial.'),
+  paid: (school) => news(school, 'paid', `${school.name} paid`, 'Its first payment went through.'),
+  canceled: (school) => (school.subscription_first_paid_at
+    ? news(school, 'canceled', `${school.name} cancelled its plan`, 'It keeps working until the end of what it paid for.',
+      school.current_period_end ? [['Paid until', day(school.current_period_end)]] : [])
+    : news(school, 'canceled', `${school.name} cancelled its plan`, 'It had not been charged yet, and is back on its free trial.')),
   read_only: (school) => news(school, 'read-only', `${school.name} is now read-only`, school.hasPlan ? "Its payment didn't go through." : 'It has no plan. You can extend its trial.'),
   over_plan: (school) => news(school, 'over-plan', `${school.name} outgrew its plan`, `It has ${school.billing_students} students. Nothing is blocked, and its administrators are asked to move up.`),
 };
@@ -135,6 +157,18 @@ const PROBLEMS = {
     title: 'A school that pays nothing has a subscription',
     text: 'It is exempt, or one of your own schools, and Stripe is charging it. Cancel the subscription in Stripe if that is not meant.',
   },
+  subscription_gone: {
+    title: "A school's subscription is gone from Stripe",
+    text: 'Stripe no longer has it, so nothing is charged. SchoolMule has written it down as ended today, and the school can choose a plan again.',
+  },
+  customer_gone: {
+    title: "Stripe doesn't know a school's customer",
+    text: 'SchoolMule asked about this school and Stripe has no such customer. Nothing was changed. Check that the Stripe key is for the right account and mode, and that nobody deleted the customer.',
+  },
+  event_failed: {
+    title: 'A Stripe event could not be handled',
+    text: 'It would fail every time, so it was put aside and Stripe will not send it again. Look it up in Stripe by its id and check that the school it is about looks right in SchoolMule.',
+  },
   customer_mismatch: {
     title: "A subscription doesn't match its school",
     text: 'The subscription, its customer and the school in SchoolMule do not agree on whose it is, so no school was changed. Check the "school" label on both in Stripe.',
@@ -146,14 +180,17 @@ const PROBLEMS = {
 };
 
 /** Something about money the owner has to look at: not held back by the hour's limit. */
-const noticeProblem = (problem, { subscriptionId, school = null }) => {
+const noticeProblem = (problem, { subscriptionId = null, customerId = null, eventId = null, school = null }) => {
   const { title, text } = PROBLEMS[problem];
   return tellOwner({
-    kind: `billing-problem:${problem}:${subscriptionId}`,
+    kind: `billing-problem:${problem}:${subscriptionId ?? customerId ?? eventId}`,
     pushKind: 'school_billing',
     title,
     preheader: text,
-    content: paragraph(escapeHtml(text)) + facts([['School', school && escapeHtml(school.toLowerCase())], ['Subscription', escapeHtml(subscriptionId)]]),
+    content: paragraph(escapeHtml(text)) + facts([
+      ['School', school && escapeHtml(school.toLowerCase())], ['Subscription', subscriptionId && escapeHtml(subscriptionId)],
+      ['Customer', customerId && escapeHtml(customerId)], ['Event', eventId && escapeHtml(eventId)],
+    ]),
     push: text,
     urgent: true,
   });

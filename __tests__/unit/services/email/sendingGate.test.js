@@ -56,7 +56,7 @@ describe('heldSchools', () => {
 
   it('the cap is for the trial limits only: a school that pays, or was let off, is past it freely', async () => {
     const over = [
-      row('PAYS', true, { stripe_subscription_id: 'sub_1', subscription_status: 'active' }),
+      row('PAYS', true, { stripe_subscription_id: 'sub_1', subscription_status: 'active', subscription_first_paid_at: new Date() }),
       row('LETOFF', true, { billing_exempt: true }),
       row('CLEARED', true, { trial_ends_at: null }),
       row('SUSPENDEDTOO', true, { status: 'suspended' }),
@@ -97,7 +97,7 @@ describe('noteSent', () => {
     const client = clientWith([]);
     isA({ origin: 'founder', trial_ends_at: null });
     await noteSent(client, 'BIRCHHILL');
-    isA({ stripe_subscription_id: 'sub_1', subscription_status: 'active' });
+    isA({ stripe_subscription_id: 'sub_1', subscription_status: 'active', subscription_first_paid_at: new Date() });
     await noteSent(client, 'PAYS');
     expect(client.query).not.toHaveBeenCalled();
     isA({});

@@ -9,6 +9,8 @@
 //
 // Money is always whole cents.
 
+const { columnsMissing } = require('./columns');
+
 const GRACE_DAYS = 7;            // after a trial ends
 const PAST_DUE_GRACE_DAYS = 7;   // after a payment fails
 const BANNER_FROM_DAYS_LEFT = 7; // of a trial
@@ -35,10 +37,13 @@ const PLANS = Object.freeze([
 const planOf = (key) => PLANS.find((p) => p.key === key) ?? null;
 
 const CUSTOM_MIN_CENTS = 100;
-const CUSTOM_MAX_CENTS = 10_000_000;
+// Ten of these are a year's charge. Stripe takes up to 99,999,999 (eight digits)
+// for every way to pay, and more for most cards: with 15% tax on top a year of
+// this still fits (docs.stripe.com/currencies, maximum charge amounts).
+const CUSTOM_MAX_CENTS = 8_000_000;
 
-/** Only `on` switches it on. */
-const billingOn = () => process.env.BILLING === 'on';
+/** Only `on` switches it on, and only where its tables are. */
+const billingOn = () => process.env.BILLING === 'on' && !columnsMissing();
 const billingTax = () => process.env.BILLING_TAX === 'on';
 
 const holds = (p, students) => p.maxStudents === null || students <= p.maxStudents;

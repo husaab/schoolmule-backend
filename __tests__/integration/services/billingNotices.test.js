@@ -7,7 +7,7 @@ const { trialEnd } = require('../../../services/schoolSignup/rules');
 const { torontoDay } = require('../../../services/schools/defaults');
 const { sendDueNotices } = require('../../../services/billing/notices');
 const worker = require('../../../services/billing/worker');
-const { billingSetup, eventOf, FOUNDER, SCHOOL, OTHER, OWNER, inDays } = require('../../helpers/billingSetup');
+const { billingSetup, eventOf, endTrial, charge, FOUNDER, SCHOOL, OTHER, OWNER, inDays } = require('../../helpers/billingSetup');
 
 describe('billing notices', () => {
   const t = billingSetup();
@@ -96,13 +96,36 @@ describe('billing notices', () => {
   });
 
   describe('a plan', () => {
-    const paid = async (choice) => { const sub = await t.subscribe('admin', choice); await t.deliver(eventOf('checkout.session.completed', { mode: 'subscription', subscription: sub.id })); return sub; };
+    /** Once the trial is over, choosing a plan is paying for it. */
+    const paid = async (choice) => { await t.setSchool(SCHOOL, { trial_ends_at: inDays(-1) }); const sub = await t.subscribe('admin', choice); await t.deliver(eventOf('checkout.session.completed', { mode: 'subscription', subscription: sub.id })); return sub; };
+
+    it('chosen in the free trial: when the card is charged, then that it was, and the owner hears of both', async () => {
+      const ends = trialEnd(new Date(), 12);
+      await t.setSchool(SCHOOL, { trial_ends_at: ends });
+      const sub = await t.subscribe('admin', { plan: 'medium', interval: 'month' });
+      const about = (type) => t.deliver(eventOf(type, type.startsWith('invoice') ? { subscription: sub.id } : sub));
+      await about('customer.subscription.created');
+      const [toSchool] = mockSend.mock.calls.map(([m]) => m).filter((m) => m.to.includes(ADMIN));
+      expect(toSchool.html).toContain(`your card will be charged $179, plus applicable taxes, on ${longDay(ends)}, and nothing before then`);
+      expect(sent().sort()).toEqual([`${ADMIN}: Your plan is chosen`, `${OWNER}: Playground School chose a plan (first charge on ${longDay(ends)})`]);
+      await about('customer.subscription.updated');
+      await worker.sweep();
+      expect(sent()).toEqual([]);
+
+      await t.setSchool(SCHOOL, { trial_ends_at: inDays(-0.1) });
+      endTrial(sub);
+      await about('customer.subscription.updated');
+      expect(sent()).toEqual([]); // active, and nothing is paid yet
+      charge(sub);
+      await about('invoice.paid');
+      expect(sent().sort()).toEqual([`${ADMIN}: Your plan is active`, `${OWNER}: Playground School paid`]);
+    });
 
     it('that starts: thanks to the school, and news to the owner, once however many events there are', async () => {
       const sub = await paid({ plan: 'medium', interval: 'year' });
       const [toSchool] = mockSend.mock.calls.map(([m]) => m).filter((m) => m.to.includes(ADMIN));
       expect(toSchool.html).toMatch(/on the Medium plan, paid yearly\. It renews on \w+ \d+, \d{4}\./);
-      expect(sent().sort()).toEqual([`${ADMIN}: Your plan is active`, `${OWNER}: Playground School subscribed`]);
+      expect(sent().sort()).toEqual([`${ADMIN}: Your plan is active`, `${OWNER}: Playground School paid`]);
       await t.deliver(eventOf('invoice.paid', { parent: { subscription_details: { subscription: sub.id } } }));
       await worker.sweep();
       expect(sent()).toEqual([]);
@@ -143,7 +166,7 @@ describe('billing notices', () => {
       const { rows: [{ id }] } = await t.pool().query('SELECT school_year_id AS id FROM school_years WHERE school = $1 AND is_active', [SCHOOL]);
       await t.pool().query("INSERT INTO students (name, grade, school, school_year_id) SELECT 'Test Student ' || n, '5', $1, $2 FROM generate_series(1, 50) n", [SCHOOL, id]);
       await paid({ plan: 'small', interval: 'month' });
-      expect(sent().sort()).toEqual([`${ADMIN}: Your plan is active`, `${OWNER}: Playground School outgrew its plan`, `${OWNER}: Playground School subscribed`]);
+      expect(sent().sort()).toEqual([`${ADMIN}: Your plan is active`, `${OWNER}: Playground School outgrew its plan`, `${OWNER}: Playground School paid`]);
       await worker.sweep();
       expect(sent()).toEqual([]);
       expect((await t.as('admin', 'post', '/api/students').send({ name: 'Test Student', grade: '5' })).status).toBe(201);
@@ -194,7 +217,19 @@ describe('billing notices', () => {
       const sub = await t.subscribe('admin', { plan: 'small', interval: 'month' });
       await worker.sweep();
       expect(await t.school(SCHOOL)).toMatchObject({ subscription_status: 'active', stripe_subscription_id: sub.id });
-      expect(sent().sort()).toEqual([`${ADMIN}: Your plan is active`, `${OWNER}: Playground School subscribed`]);
+      expect(sent().sort()).toEqual([`${ADMIN}: Your plan is active`, `${OWNER}: Playground School paid`]);
+    });
+
+    it("a school whose first payment we never heard of loses its trial limits", async () => {
+      const sub = await t.subscribe('admin', { plan: 'small', interval: 'month' });
+      await t.setSchool(SCHOOL, { trial_ends_at: inDays(-1) });
+      endTrial(sub);
+      await t.deliver(eventOf('customer.subscription.updated', sub));
+      const { standingOf } = require('../../../services/schools/standing');
+      expect(await standingOf(SCHOOL)).toMatchObject({ billing: 'active', onTrial: true });
+      charge(sub); // and its event is lost
+      await worker.sweep();
+      expect(await standingOf(SCHOOL)).toMatchObject({ billing: 'active', onTrial: false });
     });
 
     it('a school that stopped paying does not go on for nothing', async () => {
@@ -207,6 +242,23 @@ describe('billing notices', () => {
       await worker.sweep();
       expect((await t.as('admin', 'get', '/api/billing')).body.state).toBe('read_only');
       expect(sent()).toContain(`${ADMIN}: Playground School is now read-only`);
+    });
+
+    it("a customer Stripe doesn't know changes nothing: the owner is told, once", async () => {
+      // A key for the other mode, or another account, knows none of our customers.
+      const row = { stripe_customer_id: 'cus_elsewhere', stripe_subscription_id: 'sub_elsewhere', subscription_status: 'active', plan: 'small', current_period_end: inDays(-1), trial_ends_at: inDays(-60), subscription_first_paid_at: inDays(-50) };
+      await t.setSchool(SCHOOL, row);
+      await sendDueNotices(SCHOOL);
+      sent();
+      const was = await t.school(SCHOOL);
+      const real = t.stripe.fetch;
+      globalThis.fetch.mockImplementation(async (url, init) => (String(url).includes('/v1/subscriptions?')
+        ? { ok: false, status: 400, text: async () => JSON.stringify({ error: { type: 'invalid_request_error', code: 'resource_missing', param: 'customer', message: 'No such customer' } }) }
+        : real(url, init)));
+      await worker.sweep();
+      await worker.sweep();
+      expect(await t.school(SCHOOL)).toEqual(was);
+      expect(sent()).toEqual([`${OWNER}: Stripe doesn't know a school's customer`]);
     });
 
     it('a school that is paid up is not asked about, and Stripe being away stops nothing', async () => {
@@ -228,10 +280,17 @@ describe('billing notices', () => {
     for (const fields of [{ trial_ends_at: endsIn(3) }, { trial_ends_at: endsIn(-1) }, { trial_ends_at: endsIn(-9) }]) { await t.setSchool(SCHOOL, fields); await worker.sweep(); }
     await t.setSchool(SCHOOL, { stripe_subscription_id: 'sub_1', subscription_status: 'past_due', past_due_since: new Date(), plan: 'small', billing_interval: 'month' });
     await sendDueNotices(SCHOOL);
-    await t.setSchool(SCHOOL, { subscription_status: 'active', cancel_at_period_end: true, current_period_end: inDays(20) });
+    await t.setSchool(SCHOOL, { subscription_status: 'active', cancel_at_period_end: true, current_period_end: inDays(20), subscription_first_paid_at: new Date() });
+    await sendDueNotices(SCHOOL);
+    await t.setSchool(SCHOOL, {
+      stripe_subscription_id: 'sub_2', subscription_status: 'trialing', cancel_at_period_end: false, subscription_first_paid_at: null, trial_ends_at: endsIn(9),
+      subscription_amount_cents: 17950, subscription_discount_note: '20% off for <b>bold</b> months',
+    });
     await sendDueNotices(SCHOOL);
     const mails = mockSend.mock.calls.map(([m]) => m);
-    expect(mails.length).toBeGreaterThanOrEqual(7);
+    expect(mails.map((m) => m.subject)).toEqual(expect.arrayContaining(['Your plan is chosen', 'Your plan is active', "We couldn't take your payment"]));
+    expect(mails.length).toBeGreaterThanOrEqual(9);
+    expect(mails.find((m) => m.subject === 'Your plan is chosen').html).toContain('$179.50 (20% off for &lt;b&gt;bold&lt;/b&gt; months)');
     for (const m of mails) {
       expect(m.html).not.toContain('<b>bold</b>');
       expect(m.subject + m.html).not.toMatch(/—|in Canada/);
