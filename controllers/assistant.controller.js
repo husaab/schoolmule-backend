@@ -25,6 +25,7 @@ const attachments = require('../services/assistant/attachments');
 const voice = require('../services/assistant/transcribe');
 const notice = require('../services/assistant/notice');
 const audit = require('../services/audit/auditLog');
+const { isReadOnly } = require('../services/schools/standing');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NOT_FOUND = { status: 'failed', message: 'Conversation not found' };
@@ -161,7 +162,8 @@ const startTurn = async (req, res) => {
         who, access: req.access, token: req.headers.authorization.slice(7), schoolYear, conversation, turnId,
         text, choice: choice || null, pageContext: pageContext && typeof pageContext === 'object' ? pageContext : null,
         attached: attached.map((f) => ({ id: f.id, name: f.name.replace(/[\r\n"]/g, ' ').trim().slice(0, 120) || 'image' })),
-        allowWrites: Boolean(req.assistant && req.assistant.settings.allowWrites) && req.access.view !== 'PARENT',
+        // A read-only school can ask, and is offered no change it couldn't save.
+        allowWrites: Boolean(req.assistant && req.assistant.settings.allowWrites) && req.access.view !== 'PARENT' && !(await isReadOnly(who.school)),
         emit: stream.send, signal: stop.signal,
       });
     } finally {

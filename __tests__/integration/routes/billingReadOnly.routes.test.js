@@ -26,7 +26,7 @@ describe('Integration: a read-only school', () => {
     expect((await t.as('admin', 'get', '/api/students')).status).toBe(200);
     for (const [who, method, path] of [
       ['admin', 'put', '/api/schools/x'], ['admin', 'post', '/api/school-setup/dismiss'], ['admin', 'post', '/api/school-years'],
-      ['teacher', 'post', '/api/attendance/general'], ['teacher', 'post', '/api/assistant/turns'], ['teacher', 'post', '/api/ai-usage/start'],
+      ['teacher', 'post', '/api/attendance/general'], ['teacher', 'post', '/api/assistant/actions/x/apply'],
       ['parent', 'post', '/api/messaging/conversations'], ['parent', 'delete', '/api/messaging/conversations/x'], ['admin', 'patch', '/api/admin/users/x'],
     ]) {
       const refused = await t.as(who, method, path).send({});
@@ -37,13 +37,55 @@ describe('Integration: a read-only school', () => {
     }
   });
 
+  describe('what it already has', () => {
+    const yearOf = async () => (await t.pool().query('SELECT school_year_id AS id FROM school_years WHERE school = $1 AND is_active', [SCHOOL])).rows[0].id;
+    /** A Grade 2 student with a sign-in of their own. */
+    const addStudentLogin = async () => {
+      const year = await yearOf();
+      const { rows: [{ student_id: studentId }] } = await t.pool().query(
+        "INSERT INTO students (name, grade, school, school_year_id) VALUES ('Test Student', '2', $1, $2) RETURNING student_id", [SCHOOL, year]);
+      const { rows: [{ user_id: userId }] } = await t.pool().query(
+        `INSERT INTO users (email, username, password, first_name, last_name, school, role, is_verified, is_verified_school)
+         VALUES ('student@example.test', 'Test Student', 'hashed', 'Test', 'Student', $1, 'STUDENT', true, true) RETURNING user_id`, [SCHOOL]);
+      await t.pool().query('INSERT INTO student_accounts (user_id, school, consent_at) VALUES ($1, $2, NOW())', [userId, SCHOOL]);
+      await t.pool().query('INSERT INTO student_account_links (user_id, student_id, school_year_id) VALUES ($1, $2, $3)', [userId, studentId, year]);
+      await t.pool().query("INSERT INTO school_classroom_settings (school, enabled) VALUES ($1, true)", [SCHOOL]);
+      return studentId;
+    };
+
+    it('can print its QR card sheet', async () => {
+      const studentId = await addStudentLogin();
+      const res = await t.as('admin', 'post', '/api/admin/student-accounts/cards.pdf').send({ studentIds: [studentId] });
+      expect([res.status, res.headers['content-type']]).toEqual([200, 'application/pdf']);
+      expect(res.body.subarray(0, 5).toString()).toBe('%PDF-');
+      // Taking a card away is a change.
+      expect((await t.as('admin', 'post', '/api/admin/student-accounts/qr/void').send({ studentIds: [studentId] })).status).toBe(402);
+    }, 30_000);
+
+    it('can download a report it already has, and not make a new one', async () => {
+      const studentId = await addStudentLogin();
+      const filePath = `${SCHOOL}/Term 1/test_student_report_card.pdf`;
+      await t.pool().query(
+        "INSERT INTO report_cards (student_id, term, student_name, file_path, grade, school) VALUES ($1, 'Term 1', 'Test Student', $2, '2', $3)", [studentId, filePath, SCHOOL]);
+      const supabase = require('../../__mocks__/config/supabaseClient');
+      supabase._reset();
+      const res = await t.as('admin', 'get', `/api/report-cards/signed-url?path=${encodeURIComponent(filePath)}`);
+      expect(res.status).toBe(200);
+      expect(res.body.url).toMatch(/^https:/);
+      for (const [path, body] of [
+        ['/api/report-cards/generate', { studentId, term: 'Term 1' }], ['/api/report-generation/runs', { studentIds: [studentId], term: 'Term 1' }],
+      ]) expect([path, (await t.as('admin', 'post', path).send(body)).status]).toEqual([path, 402]);
+    });
+  });
+
   it('can still pay, look after its own account and ask for help', async () => {
     const mine = `/api/users/${PEOPLE.admin.userId}`;
     expect((await t.as('admin', 'post', '/api/billing/checkout').send({ plan: 'small', interval: 'month' })).status).toBe(200);
     expect((await t.as('admin', 'post', '/api/billing/portal')).status).toBe(200);
     expect((await t.as('admin', 'put', mine).send({ email: PEOPLE.admin.email, username: 'New Name', school: SCHOOL, role: 'ADMIN' })).status).toBe(200);
     expect((await t.as('admin', 'put', '/api/profile/phone').send({ phone: '' })).status).not.toBe(402);
-    expect((await t.as('teacher', 'post', '/api/ai-usage/record').send({ feature: 'generate_comment', inputTokens: 5 })).status).not.toBe(402);
+    expect((await t.as('teacher', 'post', '/api/ai-usage/start').send({ feature: 'generate_comment' })).status).toBe(200);
+    expect((await t.as('teacher', 'post', '/api/ai-usage/record').send({ feature: 'generate_comment', inputTokens: 5 })).status).toBe(200);
     expect((await t.as('teacher', 'post', '/api/email/ticket').send({ subject: 'Hi', description: 'Hello' })).status).not.toBe(402);
     // Not somebody else's account.
     expect((await t.as('admin', 'put', `/api/users/${PEOPLE.teacher.userId}`).send({ email: 'x@example.test', username: 'X Y', school: SCHOOL, role: 'TEACHER' })).status).toBe(402);

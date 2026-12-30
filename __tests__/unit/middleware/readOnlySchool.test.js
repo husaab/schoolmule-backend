@@ -4,7 +4,13 @@
 jest.mock('../../../logger', () => ({ error: jest.fn(), info: jest.fn(), warn: jest.fn() }));
 const db = require('../../../config/database'); // mapped to the mock
 const standing = require('../../../services/schools/standing');
+const fs = require('fs');
+const path = require('path');
 const readOnlySchool = require('../../../middleware/readOnlySchool');
+const { AREAS, ROUTES } = require('../../../config/readOnlyAllowed');
+const { inventory } = require('../../helpers/routeInventory');
+
+const { isOpen } = readOnlySchool;
 
 const ME = '550e8400-e29b-41d4-a716-446655440001';
 const OTHER = '550e8400-e29b-41d4-a716-446655440002';
@@ -18,10 +24,10 @@ const answer = (row) => db.query.mockImplementation(async (sql) => (
   sql.includes('/* access:owner */') ? { rows: [{ holds: true }] } : { rows: row ? [row] : [] }));
 
 /** What the middleware did: 'next', or the answer it gave. */
-async function run(method, path, user = {}) {
+async function run(method, url, user = {}) {
   const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
   const next = jest.fn();
-  const req = { method, originalUrl: path, user: { userId: ME, school: 'MAPLEGROVE', role: 'ADMIN', email: 'admin@example.test', ...user } };
+  const req = { method, originalUrl: url, user: { userId: ME, school: 'MAPLEGROVE', role: 'ADMIN', email: 'admin@example.test', ...user } };
   await readOnlySchool(req, res, next);
   if (next.mock.calls.length) {
     expect(next.mock.calls).toEqual([[]]);
@@ -86,45 +92,71 @@ describe('readOnlySchool', () => {
     expect(await run('POST', '/api/students', { userId: OTHER, email: 'OWNER@example.test' })).toEqual(refused);
   });
 
-  it("lets through paying, signing out, the person's own account and their own notes of what they saw", async () => {
-    for (const [method, path] of [
+  it("lets through paying, signing out and the person's own account", async () => {
+    for (const [method, url] of [
       ['POST', '/api/billing/checkout'], ['POST', '/api/billing/portal'],
       ['POST', '/api/auth/logout'], ['POST', '/api/auth/view'],
       ['PUT', `/api/users/${ME}`], ['PUT', `/api/users/${ME}/password`], ['DELETE', `/api/users/${ME}`], ['PUT', `/api/users/${ME}/password?x=1`],
       ['PUT', '/api/profile/phone'], ['POST', '/api/profile/photo'], ['DELETE', '/api/profile/photo'], ['PUT', '/api/profile/push-device'],
-      ['POST', '/api/ai-usage/record'],
-      ['POST', '/api/patch-notes/dismiss'], ['POST', '/api/tours/welcome/event'],
-    ]) expect([method, path, await run(method, path)]).toEqual([method, path, 'next']);
+    ]) expect([method, url, await run(method, url)]).toEqual([method, url, 'next']);
   });
 
-  it('lets through what only reads or prints but is sent as a POST', async () => {
-    for (const path of [
-      `/api/reports/student-summary/${OTHER}`, `/api/reports/student-summary/${OTHER}/${ME}?orientation=vertical`,
-      `/api/meetings/events/${OTHER}/print?dayId=x`, `/api/meetings/events/${OTHER}/print-day?dayId=all`,
-      '/api/student-views/preview', `/api/student-views/${OTHER}/evaluate`, `/api/student-views/${OTHER}/certificates.pdf`,
-      '/api/certificate-templates/preview', '/api/certificate-templates/preview.pdf', '/api/certificate-templates/preview.png',
-      '/api/report-templates/preview/pdf',
-      '/api/media-library/links', '/api/media-library/manifest', '/api/media-library/sharing/look',
-    ]) {
-      expect([path, await run('POST', path)]).toEqual([path, 'next']);
-      expect([path, await run('PUT', path)]).toEqual([path, refused]);
-    }
+  describe('the allow-list (config/readOnlyAllowed.js)', () => {
+    const read = (rel) => fs.readFileSync(path.join(__dirname, '../../..', rel), 'utf8');
+    const { routes } = inventory({ serverSrc: read('server.js'), readRouter: (file) => read(`routes/${file}.js`) });
+    const writes = routes.filter((r) => r.guarded && r.method !== 'GET');
+    const shape = (method, route) => `${method} ${route.replace(/:\w+/g, ':x')}`;
+    const inArea = (route) => AREAS.some(([area]) => route === area || route.startsWith(`${area}/`));
+    // The routes ahead of the global guard, and so of the check: the support ticket, a browser's own error reports.
+    const AHEAD = ['POST /api/email/ticket', 'POST /api/observe/client-events'];
+
+    it('gives each line a reason, once', () => {
+      for (const line of [...AREAS, ...ROUTES]) expect(line.at(-1).length).toBeGreaterThan(5);
+      const paths = ROUTES.map(([method, route]) => shape(method, route));
+      expect(new Set(paths).size).toBe(paths.length);
+      expect(ROUTES.every(([method]) => method !== 'GET')).toBe(true);
+    });
+
+    it('found the whole API (parser sanity)', () => expect(writes.length).toBeGreaterThan(300));
+
+    it('of all the routes that are not a GET, opens exactly the ones it lists: each is real, and none comes along', () => {
+      const open = writes
+        .filter((r) => !inArea(r.path) && !AHEAD.includes(`${r.method} ${r.path}`))
+        .filter((r) => isOpen({ method: r.method, user: { userId: ME } }, r.path.replace(/:\w+/g, OTHER)))
+        .map((r) => shape(r.method, r.path));
+      expect([...open].sort()).toEqual(ROUTES.map(([method, route]) => shape(method, route)).sort());
+    });
+
+    it('lets each one through the check, and nothing but its own method', async () => {
+      for (const [method, route] of ROUTES) {
+        const url = `${route.replace(/:\w+/g, OTHER)}?a=1`;
+        expect([url, await run(method, url)]).toEqual([url, 'next']);
+        expect([url, await run('PUT', url)]).toEqual([url, refused]);
+        expect([url, await run(method, `${url.split('?')[0]}/more/of/it`)]).toEqual([url, refused]);
+      }
+    });
   });
 
   it('lets nothing through that only looks like one of those', async () => {
-    for (const [method, path] of [
+    for (const [method, url] of [
       ['PUT', `/api/users/${OTHER}`], ['PUT', `/api/users/${OTHER}/password`], ['DELETE', `/api/users/${OTHER}`],
       ['PUT', `/api/users/${ME}x`], ['PUT', `/api/users/${OTHER}/${ME}`], ['POST', '/api/users'],
       ['POST', '/api/billingx'], ['POST', '/api/students/api/billing'], ['POST', '/api/students?next=/api/billing'], ['POST', '/api/students#/api/billing'],
       ['POST', '/api/authx/logout'], ['POST', '/api/profiles'],
-      ['POST', '/api/ai-usage/start'], ['POST', '/api/ai-usage/record/more'],
+      ['POST', '/api/ai-usage/record/more'],
       ['POST', '/api/patch-notes/create'], ['PATCH', '/api/patch-notes/dismiss'],
       ['POST', '/api/reports'], ['POST', `/api/student-views/${OTHER}/email`], ['POST', '/api/student-views'],
       ['POST', '/api/certificate-templates'], ['POST', '/api/certificate-templates/uploads'],
       ['POST', '/api/media-library/open'], ['POST', '/api/media-library/sharing/add'],
-      ['POST', '/api/admin/student-accounts/cards.pdf'], // printing a QR card voids the old one
-      ['POST', '/api/assistant/turns'], ['POST', '/api/messaging/conversations'],
+      ['POST', '/api/admin/student-accounts/cardsXpdf'], ['POST', '/api/admin/student-accounts/qr/void'],
+      // What Muley prepared is saved, and files are kept, by routes of their own.
+      ['POST', `/api/assistant/actions/${OTHER}/apply`], ['POST', '/api/assistant/attachments'], ['POST', '/api/certificate-templates/suggest'],
+      // Queues work, or sends an email.
+      ['POST', '/api/report-generation/runs'], ['POST', '/api/report-cards/generate'], ['POST', '/api/report-cards/generate/bulk'],
+      ['POST', '/api/jk/report-card/generate'], ['POST', '/api/sk/progress-report/generate/bulk'], ['POST', '/api/progress-reports/generate'],
+      ['POST', `/api/agendas/${OTHER}/generate`], ['POST', '/api/announcements/preview-email'], ['POST', `/api/assessment-publications/classes/${OTHER}/preview-email`],
+      ['POST', '/api/messaging/conversations'], ['POST', `/api/messaging/conversations/${OTHER}/messages`], ['POST', `/api/announcements/${OTHER}/ack`],
       ['POST', `/api/admin/users/${OTHER}/impersonate`],
-    ]) expect([method, path, await run(method, path)]).toEqual([method, path, refused]);
+    ]) expect([method, url, await run(method, url)]).toEqual([method, url, refused]);
   });
 });
