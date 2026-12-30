@@ -13,7 +13,8 @@ const STUDENTS = `(SELECT count(*) FROM students st JOIN school_years y ON y.sch
           WHERE st.school::text = s.school_code::text AND y.is_active AND NOT st.is_archived)::int`;
 
 /** What ownerView reads, for a query with schools as `s`. */
-const OWNER_COLUMNS = `${COLUMNS}, s.plan, s.billing_interval, s.custom_monthly_cents, ${STUDENTS} AS billing_students`;
+const OWNER_COLUMNS = `${COLUMNS}, s.plan, s.billing_interval, s.custom_monthly_cents,
+         s.subscription_amount_cents, s.subscription_interval, s.subscription_discount_note, ${STUDENTS} AS billing_students`;
 
 const selectSchool = `
   SELECT s.school_code::text AS code, s.name, s.status, s.stripe_customer_id, ${OWNER_COLUMNS}
@@ -29,11 +30,20 @@ async function getSchoolBilling(code, client = db) {
 // school with a plan has a subscription, and changes it in Stripe's portal.
 const planNow = (row) => (hasLiveSubscription(row) ? { plan: row.plan, interval: row.billing_interval } : { plan: null, interval: null });
 
+/**
+ * What Stripe charges a school with a subscription each time, before tax and
+ * before the discount; null without one. Not to be mixed up with its custom
+ * price, which is what the owner has set for the next time it chooses a plan.
+ */
+const chargedNow = (row) => (hasLiveSubscription(row) && row.subscription_amount_cents !== null
+  ? { amountCents: row.subscription_amount_cents, interval: row.subscription_interval, discountNote: row.subscription_discount_note }
+  : null);
+
 const TAX_NOTE = 'Prices are in Canadian dollars, plus applicable taxes.';
 
 /** GET /api/billing. */
 function schoolView(row, now = new Date()) {
-  const { state, trialEndsAt, graceEndsAt, readOnlyFrom } = billingOf(row, now);
+  const { state, ending, trialEndsAt, graceEndsAt, readOnlyFrom } = billingOf(row, now);
   const { plan, interval } = planNow(row);
   const students = row.billing_students;
   const custom = row.custom_monthly_cents;
@@ -42,11 +52,13 @@ function schoolView(row, now = new Date()) {
     state,
     plan,
     interval,
+    charged: chargedNow(row),
     trialEndsAt,
     graceEndsAt,
     readOnlyFrom,
     currentPeriodEnd: row.current_period_end,
     cancelAtPeriodEnd: row.cancel_at_period_end || row.subscription_status === 'canceled',
+    ending,
     pastDueSince: row.past_due_since,
     students,
     recommendedPlan: planForStudents(students).key,
@@ -59,14 +71,15 @@ function schoolView(row, now = new Date()) {
 
 /** What each signed-in person's session says, for the banners; null when there is nothing to say. */
 function sessionView(row, now = new Date()) {
-  const { state, daysLeft, until } = billingOf(row, now);
-  return state === 'exempt' ? null : { state, daysLeft, until: until?.toISOString() ?? null };
+  const { state, daysLeft, until, ending } = billingOf(row, now);
+  return state === 'exempt' ? null : { state, daysLeft, until: until?.toISOString() ?? null, ending };
 }
 
 /** What Observe → Schools shows of a school. */
 const ownerView = (row, now = new Date()) => ({
   state: billingOf(row, now).state,
   ...planNow(row),
+  charged: chargedNow(row),
   currentPeriodEnd: row.current_period_end,
   trialEndsAt: row.trial_ends_at,
   customMonthlyCents: row.custom_monthly_cents,

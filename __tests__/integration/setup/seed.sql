@@ -54,6 +54,9 @@ CREATE TABLE schools (
   cancel_at_period_end   BOOLEAN NOT NULL DEFAULT FALSE,
   past_due_since         TIMESTAMPTZ,
   custom_monthly_cents   INTEGER CONSTRAINT schools_custom_monthly_cents_check CHECK (custom_monthly_cents IS NULL OR custom_monthly_cents BETWEEN 100 AND 10000000),
+  subscription_amount_cents  INTEGER,
+  subscription_interval      TEXT,
+  subscription_discount_note TEXT,
   created_at             TIMESTAMPTZ DEFAULT NOW(),
   last_updated_at        TIMESTAMPTZ DEFAULT NOW()
 );

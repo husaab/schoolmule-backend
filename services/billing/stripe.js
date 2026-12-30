@@ -76,8 +76,8 @@ function createClient({ secretKey, fetchImpl = (...args) => globalThis.fetch(...
 
     createCustomer: ({ name, email, school }, key) => post('/v1/customers', { name, email, metadata: { school } }, key),
 
-    /** With its customer and last invoice: whose it is and whether it is paid are read from them. */
-    retrieveSubscription: async (id) => get(`/v1/subscriptions/${idOf('sub', id)}`, { expand: ['customer', 'latest_invoice'] }),
+    /** With its customer, last invoice and coupons: whose it is, whether it is paid and what is taken off are read from them. */
+    retrieveSubscription: async (id) => get(`/v1/subscriptions/${idOf('sub', id)}`, { expand: ['customer', 'latest_invoice', 'discounts.source.coupon'] }),
     /** A customer's subscriptions, without the canceled ones. */
     listSubscriptions: async (customer) => (await get('/v1/subscriptions', { customer, limit: 100 })).data,
 

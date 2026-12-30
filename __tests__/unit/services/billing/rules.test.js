@@ -22,7 +22,7 @@ describe('billing rules', () => {
     expect(rules.PLANS.map((p) => [p.key, p.minStudents, p.maxStudents, p.monthlyCents, p.annualCents])).toEqual([
       ['small', 0, 49, 7900, 79000],
       ['medium', 50, 150, 17900, 179000],
-      ['large', 150, 300, 27500, 275000],
+      ['large', 151, 300, 27500, 275000],
       ['custom', 301, null, null, null],
     ]);
     for (const plan of rules.PLANS.filter((p) => p.monthlyCents !== null)) {
@@ -34,6 +34,13 @@ describe('billing rules', () => {
 
   it.each([[0, 'small'], [49, 'small'], [50, 'medium'], [150, 'medium'], [151, 'large'], [300, 'large'], [301, 'custom'], [5000, 'custom']])(
     '%i students: the %s plan', (students, key) => expect(rules.planForStudents(students).key).toBe(key));
+
+  it('every number of students is in one plan and no other', () => {
+    for (let n = 0; n <= 400; n += 1) {
+      const held = rules.PLANS.filter((p) => n >= p.minStudents && (p.maxStudents === null || n <= p.maxStudents));
+      expect([n, held.map((p) => p.key)]).toEqual([n, [rules.planForStudents(n).key]]);
+    }
+  });
 
   it('is over a plan only past its last student, and never over a custom one', () => {
     expect([49, 50].map((n) => rules.isOverPlan('small', n))).toEqual([false, true]);

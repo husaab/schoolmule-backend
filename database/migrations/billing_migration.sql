@@ -34,7 +34,14 @@ ALTER TABLE schools
   ADD COLUMN IF NOT EXISTS current_period_end     TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS cancel_at_period_end   BOOLEAN NOT NULL DEFAULT FALSE,
   ADD COLUMN IF NOT EXISTS past_due_since         TIMESTAMPTZ,
-  ADD COLUMN IF NOT EXISTS custom_monthly_cents   INTEGER;
+  -- What the owner has set for the next time the school chooses a custom plan.
+  ADD COLUMN IF NOT EXISTS custom_monthly_cents   INTEGER,
+  -- What Stripe charges it now, each time, before tax and discount: the prices
+  -- in our code and custom_monthly_cents can change without that changing.
+  ADD COLUMN IF NOT EXISTS subscription_amount_cents  INTEGER,
+  ADD COLUMN IF NOT EXISTS subscription_interval      TEXT,
+  -- The coupon in words, from its own fields: "20% off".
+  ADD COLUMN IF NOT EXISTS subscription_discount_note TEXT;
 
 ALTER TABLE schools
   DROP CONSTRAINT IF EXISTS schools_plan_check,

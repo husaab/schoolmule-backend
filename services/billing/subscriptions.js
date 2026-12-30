@@ -52,8 +52,42 @@ function paidTo(sub, item, row) {
   return paid ? end : before ?? date(item.current_period_start);
 }
 
+const dollars = (cents) => `$${cents % 100 ? (cents / 100).toFixed(2) : cents / 100}`;
+const months = (n) => (n === 1 ? '1 month' : `${n} months`);
+
+/** A coupon in words, from its own fields: "20% off", "$20 off the first payment". */
+function couponNote(coupon) {
+  const off = coupon?.percent_off ? `${coupon.percent_off}% off` : coupon?.amount_off ? `${dollars(coupon.amount_off)} off` : null;
+  if (!off) return coupon?.name || null; // worked out by a script of its own: only its name says anything
+  if (coupon.duration === 'once') return `${off} the first payment`;
+  return coupon.duration === 'repeating' && coupon.duration_in_months ? `${off} for ${months(coupon.duration_in_months)}` : off;
+}
+
+/**
+ * What the school is charged each time, before tax and before any discount, as
+ * Stripe has it: our own prices may have changed since. No amount when Stripe
+ * gives none in whole cents, or its lines aren't charged together.
+ */
+function chargedOf(sub, now) {
+  const items = sub.items?.data ?? [];
+  const cycles = new Set(items.map(({ price }) => {
+    const { interval, interval_count: count = 1 } = price?.recurring ?? {};
+    return interval && count !== 1 ? `${count} ${interval}s` : interval ?? null;
+  }));
+  const together = cycles.size === 1;
+  const inCents = together && items.every(({ price }) => Number.isInteger(price?.unit_amount));
+  const notes = (sub.discounts ?? [])
+    .filter((d) => !d?.end || date(d.end) > now)
+    .map((d) => couponNote(d?.source?.coupon)).filter(Boolean);
+  return {
+    subscription_amount_cents: inCents ? items.reduce((sum, { price, quantity = 1 }) => sum + price.unit_amount * quantity, 0) : null,
+    subscription_interval: together ? [...cycles][0] : null,
+    subscription_discount_note: notes.join(', ') || null,
+  };
+}
+
 /** What the schools row keeps of a subscription as Stripe tells it. `row`: the school's as it is. Pure. */
-function columnsOf(sub, row) {
+function columnsOf(sub, row, now = new Date()) {
   const item = sub.items?.data?.[0];
   return {
     ...planOfPrice(item?.price),
@@ -63,6 +97,7 @@ function columnsOf(sub, row) {
     current_period_end: paidTo(sub, item, row),
     // The customer portal sets cancel_at, not cancel_at_period_end.
     cancel_at_period_end: Boolean(sub.cancel_at_period_end || sub.cancel_at),
+    ...chargedOf(sub, now),
   };
 }
 
@@ -74,7 +109,8 @@ const update = `
   UPDATE schools SET plan = $2, billing_interval = $3, stripe_customer_id = $4,
          past_due_since = CASE WHEN $6::text = 'past_due'
            THEN COALESCE(CASE WHEN stripe_subscription_id = $5 THEN past_due_since END, NOW()) END,
-         stripe_subscription_id = $5, subscription_status = $6, current_period_end = $7, cancel_at_period_end = $8
+         stripe_subscription_id = $5, subscription_status = $6, current_period_end = $7, cancel_at_period_end = $8,
+         subscription_amount_cents = $9, subscription_interval = $10, subscription_discount_note = $11
   WHERE school_code::text = $1`;
 
 /** One change at a time to a school's billing, on any server. */
@@ -140,6 +176,7 @@ async function syncSubscription(client, stripe, id) {
   const c = columnsOf(sub, row);
   await client.query(update, [
     code, c.plan, c.billing_interval, c.stripe_customer_id, c.stripe_subscription_id, c.subscription_status, c.current_period_end, c.cancel_at_period_end,
+    c.subscription_amount_cents, c.subscription_interval, c.subscription_discount_note,
   ]);
   const exempt = row.origin !== 'self_serve' || row.billing_exempt;
   return { school: code, problem: exempt && sub.status !== 'canceled' ? 'not_needed' : null };

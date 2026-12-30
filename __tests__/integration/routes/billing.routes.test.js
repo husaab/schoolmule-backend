@@ -23,14 +23,14 @@ describe('Integration: a school and its plan', () => {
       const res = await t.as('admin', 'get', URL);
       expect(res.status).toBe(200);
       expect(res.body).toEqual({
-        enabled: true, state: 'trial', plan: null, interval: null,
+        enabled: true, state: 'trial', plan: null, interval: null, charged: null, ending: false,
         trialEndsAt: '2100-01-29T04:59:59.999Z', graceEndsAt: '2100-02-05T04:59:59.999Z', readOnlyFrom: '2100-02-05T04:59:59.999Z',
         currentPeriodEnd: null, cancelAtPeriodEnd: false, pastDueSince: null,
         students: 51, recommendedPlan: 'medium', overPlan: false, customMonthlyCents: null,
         plans: [
           { key: 'small', name: 'Small', minStudents: 0, maxStudents: 49, monthlyCents: 7900, annualCents: 79000 },
           { key: 'medium', name: 'Medium', minStudents: 50, maxStudents: 150, monthlyCents: 17900, annualCents: 179000 },
-          { key: 'large', name: 'Large', minStudents: 150, maxStudents: 300, monthlyCents: 27500, annualCents: 275000 },
+          { key: 'large', name: 'Large', minStudents: 151, maxStudents: 300, monthlyCents: 27500, annualCents: 275000 },
           { key: 'custom', name: 'Custom', minStudents: 301, maxStudents: null, monthlyCents: null, annualCents: null },
         ],
         taxNote: 'Prices are in Canadian dollars, plus applicable taxes.',
@@ -52,6 +52,48 @@ describe('Integration: a school and its plan', () => {
       const { body } = await t.as('admin', 'get', URL);
       expect(body.customMonthlyCents).toBe(45150);
       expect(body.plans.at(-1)).toMatchObject({ key: 'custom', monthlyCents: 45150, annualCents: 451500 });
+    });
+
+    it('says what Stripe really charges, apart from what the owner has set since', async () => {
+      await t.setSchool(SCHOOL, { custom_monthly_cents: 45150 });
+      const sub = await t.subscribe('admin', { plan: 'custom', interval: 'year' });
+      sub.discounts = [{ id: 'di_1', end: null, source: { type: 'coupon', coupon: { duration: 'forever', percent_off: 20 } } }];
+      await t.deliver(eventOf('customer.subscription.created', sub));
+      const get = async () => (await t.as('admin', 'get', URL)).body;
+      expect(await get()).toMatchObject({ plan: 'custom', interval: 'year', customMonthlyCents: 45150, charged: { amountCents: 451500, interval: 'year', discountNote: '20% off' } });
+
+      expect((await t.as('owner', 'post', `/api/observe/schools/${SCHOOL}/custom-price`).send({ monthlyCents: 60000 })).status).toBe(200);
+      expect(await get()).toMatchObject({ customMonthlyCents: 60000, charged: { amountCents: 451500, interval: 'year', discountNote: '20% off' } });
+
+      // Changed in Stripe: the next look takes it over.
+      sub.discounts = [];
+      sub.items.data[0].price = { ...sub.items.data[0].price, unit_amount: 600000 };
+      await t.deliver(eventOf('customer.subscription.updated', sub));
+      expect((await get()).charged).toEqual({ amountCents: 600000, interval: 'year', discountNote: null });
+      sub.status = 'canceled';
+      await t.deliver(eventOf('customer.subscription.deleted', sub));
+      expect(await get()).toMatchObject({ plan: null, charged: null });
+    });
+
+    it('says when a cancelled plan ends, there and in every session at the school', async () => {
+      const sub = await t.subscribe('admin', { plan: 'small', interval: 'month' });
+      await t.deliver(eventOf('customer.subscription.created', sub));
+      const { sessionExtras } = require('../../../services/account/sessionExtras');
+      const { PEOPLE } = require('../../helpers/billingSetup');
+      const session = async (who) => (await sessionExtras({ user_id: PEOPLE[who].userId, school: SCHOOL })).schoolBilling;
+      expect((await t.as('admin', 'get', URL)).body).toMatchObject({ state: 'active', cancelAtPeriodEnd: false, ending: false, readOnlyFrom: null });
+      expect(await session('teacher')).toEqual({ state: 'active', daysLeft: null, until: null, ending: false });
+
+      const end = sub.items.data[0].current_period_end;
+      sub.cancel_at = end;
+      await t.deliver(eventOf('customer.subscription.updated', sub));
+      const until = new Date(end * 1000).toISOString();
+      expect((await t.as('admin', 'get', URL)).body).toMatchObject({ state: 'active', cancelAtPeriodEnd: true, ending: true, currentPeriodEnd: until });
+      expect(await session('teacher')).toEqual({ state: 'active', daysLeft: 30, until, ending: true });
+
+      sub.cancel_at = null; // changed their mind
+      await t.deliver(eventOf('customer.subscription.updated', sub));
+      expect(await session('teacher')).toEqual({ state: 'active', daysLeft: null, until: null, ending: false });
     });
 
     it('a school that was here before is exempt', async () => {

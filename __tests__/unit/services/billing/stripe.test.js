@@ -62,9 +62,9 @@ describe('the billing Stripe client', () => {
     });
   });
 
-  it('asks for a subscription with its customer and last invoice', async () => {
+  it('asks for a subscription with its customer, last invoice and coupons', async () => {
     await client.retrieveSubscription('sub_1');
-    expect(last()).toMatchObject({ at: 'https://api.stripe.com/v1/subscriptions/sub_1', query: { 'expand[0]': 'customer', 'expand[1]': 'latest_invoice' } });
+    expect(last()).toMatchObject({ at: 'https://api.stripe.com/v1/subscriptions/sub_1', query: { 'expand[0]': 'customer', 'expand[1]': 'latest_invoice', 'expand[2]': 'discounts.source.coupon' } });
   });
 
   it('finds a price by its lookup key', async () => {

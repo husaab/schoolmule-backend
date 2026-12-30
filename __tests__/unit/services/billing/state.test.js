@@ -28,7 +28,7 @@ describe('without a subscription', () => {
 
   it('says until when, and how many Toronto days are left', () => {
     expect(billingOf(school(), at('2027-01-21T15:00:00Z'))).toEqual({
-      state: 'trial', until: TRIAL_END, daysLeft: 7, trialEndsAt: TRIAL_END, graceEndsAt: GRACE_END, readOnlyFrom: GRACE_END,
+      state: 'trial', until: TRIAL_END, daysLeft: 7, ending: false, trialEndsAt: TRIAL_END, graceEndsAt: GRACE_END, readOnlyFrom: GRACE_END,
     });
     // 11 p.m. on the 21st in Toronto is the 22nd in UTC: still 7 days left.
     expect(billingOf(school(), at('2027-01-22T04:00:00Z')).daysLeft).toBe(7);
@@ -66,14 +66,19 @@ describe('with a subscription', () => {
 
   it.each(['active', 'trialing'])('%s is active, whatever the dates say', (status) => {
     for (const end of [END, plus(NOW, -10 * DAY), null]) {
-      expect(billingOf(subscribed(status, { current_period_end: end }), NOW)).toMatchObject({ state: 'active', until: null, daysLeft: null, readOnlyFrom: null });
+      expect(billingOf(subscribed(status, { current_period_end: end }), NOW)).toMatchObject({ state: 'active', until: null, daysLeft: null, ending: false, readOnlyFrom: null });
     }
   });
 
-  it('active and set to stop: still active, and says from when it is read-only', () => {
+  it('active and set to stop: still active, and says when the plan ends', () => {
     const s = subscribed('active', { current_period_end: END, cancel_at_period_end: true });
-    expect(billingOf(s, NOW)).toMatchObject({ state: 'active', readOnlyFrom: END });
-    expect(billingStateOf(s, plus(END, DAY))).toBe('active'); // until Stripe says it ended
+    expect(billingOf(s, NOW)).toMatchObject({ state: 'active', ending: true, until: END, daysLeft: 10, readOnlyFrom: END });
+    // Until Stripe says it ended.
+    expect(billingOf(s, plus(END, DAY))).toMatchObject({ state: 'active', ending: true, until: END, daysLeft: 0 });
+    // Ends before the trial does: the plan ends then, the school is not read-only yet.
+    const trialAfter = plus(END, 5 * DAY);
+    expect(billingOf({ ...s, trial_ends_at: trialAfter }, NOW)).toMatchObject({ ending: true, until: END, readOnlyFrom: sameTimeDaysLater(trialAfter, 7) });
+    expect(billingOf({ ...s, current_period_end: null }, NOW)).toMatchObject({ state: 'active', ending: false, until: null });
   });
 
   it('a late payment: seven days, the seventh included', () => {
@@ -91,8 +96,8 @@ describe('with a subscription', () => {
 
   it.each(['canceled', 'unpaid', 'paused'])('%s: until the end of what was paid for', (status) => {
     const s = subscribed(status, { current_period_end: END });
-    expect(billingOf(s, plus(END, -1))).toMatchObject({ state: 'active', readOnlyFrom: END });
-    expect(billingOf(s, END)).toMatchObject({ state: 'read_only', readOnlyFrom: END });
+    expect(billingOf(s, plus(END, -1))).toMatchObject({ state: 'active', ending: true, until: END, daysLeft: 0, readOnlyFrom: END });
+    expect(billingOf(s, END)).toMatchObject({ state: 'read_only', ending: false, until: null, readOnlyFrom: END });
     expect(billingStateOf(subscribed(status), NOW)).toBe('read_only');
   });
 
@@ -125,7 +130,7 @@ describe('with a subscription', () => {
 describe('schools that were here before', () => {
   it('founder and exempt schools are exempt whatever else is on the row', () => {
     const everything = { trial_ends_at: at('2020-01-01T00:00:00Z'), stripe_subscription_id: 'sub_1', subscription_status: 'unpaid', past_due_since: at('2020-01-01T00:00:00Z') };
-    const exempt = { state: 'exempt', until: null, daysLeft: null, trialEndsAt: null, graceEndsAt: null, readOnlyFrom: null };
+    const exempt = { state: 'exempt', until: null, daysLeft: null, ending: false, trialEndsAt: null, graceEndsAt: null, readOnlyFrom: null };
     expect(billingOf(school({ ...everything, origin: 'founder' }), new Date())).toEqual(exempt);
     expect(billingOf(school({ ...everything, billing_exempt: true }), new Date())).toEqual(exempt);
   });
@@ -191,6 +196,10 @@ describe('over random schools', () => {
       if (['trial', 'grace', 'past_due'].includes(b.state)) {
         expect(b.until >= now).toBe(true);
         expect(Number.isInteger(b.daysLeft) && b.daysLeft >= 0).toBe(true);
+        expect(b.ending).toBe(false);
+      } else if (b.ending) {
+        expect([b.state, b.until, b.daysLeft >= 0]).toEqual(['active', s.current_period_end, true]);
+        expect(b.readOnlyFrom >= b.until).toBe(true);
       } else expect([b.until, b.daysLeft]).toEqual([null, null]);
       if (b.state === 'read_only') expect(b.readOnlyFrom <= now).toBe(true);
       else if (b.readOnlyFrom && !(b.state === 'active' && ['active', 'trialing'].includes(status))) expect(b.readOnlyFrom >= now).toBe(true);

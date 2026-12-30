@@ -22,14 +22,14 @@ const plan = (key, name, minStudents, maxStudents, monthlyCents) => Object.freez
 });
 
 /**
- * Smallest first. A school's own is the first that holds its students, so 150
- * is medium though large also starts there. `custom` has a price of each
- * school's own (schools.custom_monthly_cents), set by the owner in Observe.
+ * Smallest first; every number of students is in one of them. `custom` has a
+ * price of each school's own (schools.custom_monthly_cents), set by the owner
+ * in Observe.
  */
 const PLANS = Object.freeze([
   plan('small', 'Small', 0, 49, 7_900),
   plan('medium', 'Medium', 50, 150, 17_900),
-  plan('large', 'Large', 150, 300, 27_500),
+  plan('large', 'Large', 151, 300, 27_500),
   plan('custom', 'Custom', 301, null, null),
 ]);
 const planOf = (key) => PLANS.find((p) => p.key === key) ?? null;

@@ -13,9 +13,9 @@
 //                  and with BILLING on also for one that pays or was let off
 //   schoolSetupOpen    the Get started checklist is open and this person is a
 //                  full admin, who can use it (services/schoolSetup)
-//   schoolBilling  { state, daysLeft, until } of the school's plan, for the
-//                  banners (services/billing/state.js); null while BILLING is
-//                  off and for a school billing never touches
+//   schoolBilling  { state, daysLeft, until, ending } of the school's plan, for
+//                  the banners (services/billing/state.js); null while BILLING
+//                  is off and for a school billing never touches
 // Never fails a sign-in: on an error it answers the safe defaults.
 
 const db = require('../../config/database');

@@ -52,15 +52,16 @@ const began = (school) => Boolean(school.subscription_status) && !NEVER_BEGAN.ha
  */
 const hasLiveSubscription = (school) => Boolean(school.stripe_subscription_id) && began(school) && school.subscription_status !== 'canceled';
 
-const EXEMPT = Object.freeze({ state: 'exempt', until: null, daysLeft: null, trialEndsAt: null, graceEndsAt: null, readOnlyFrom: null });
+const EXEMPT = Object.freeze({ state: 'exempt', until: null, daysLeft: null, ending: false, trialEndsAt: null, graceEndsAt: null, readOnlyFrom: null });
 
 /**
  * @param {object} school
  * @param {Date} [now]
  * @returns {{ state: 'exempt'|'trial'|'grace'|'read_only'|'active'|'past_due', until: Date|null, daysLeft: number|null,
- *   trialEndsAt: Date|null, graceEndsAt: Date|null, readOnlyFrom: Date|null }}
- *   `until`: when trial, grace or past_due is over. `readOnlyFrom`: when the school
- *   becomes read-only if nothing changes, or did; null when it won't.
+ *   ending: boolean, trialEndsAt: Date|null, graceEndsAt: Date|null, readOnlyFrom: Date|null }}
+ *   `ending`: active, and the plan was cancelled: it ends at `until`.
+ *   `until`: when trial, grace, past_due or an ending plan is over. `readOnlyFrom`:
+ *   when the school becomes read-only if nothing changes, or did; null when it won't.
  */
 function billingOf(school, now = new Date()) {
   if (school.origin !== 'self_serve' || school.billing_exempt === true) return EXEMPT;
@@ -68,10 +69,11 @@ function billingOf(school, now = new Date()) {
   const t = now.getTime();
   const trialEnd = time(school.trial_ends_at);
   const graceEnd = trialEnd === null ? null : sameTimeDaysLater(trialEnd, GRACE_DAYS).getTime();
-  const answer = (state, { until = null, readOnlyFrom = null } = {}) => ({
+  const answer = (state, { until = null, readOnlyFrom = null, ending = false } = {}) => ({
     state,
     until: date(until),
-    daysLeft: until === null ? null : daysUntil(until, now),
+    daysLeft: until === null ? null : Math.max(0, daysUntil(until, now)),
+    ending,
     trialEndsAt: date(trialEnd),
     graceEndsAt: date(graceEnd),
     readOnlyFrom: date(readOnlyFrom),
@@ -91,7 +93,7 @@ function billingOf(school, now = new Date()) {
   const paidTo = time(school.current_period_end) ?? 0;
   // Trial days that run past what was paid for were given since, and count.
   const trialOutlasts = trialEnd !== null && trialEnd > paidTo;
-  const afterPaid = trialOutlasts ? graceEnd : paidTo;
+  const endingPlan = { ending: true, until: paidTo, readOnlyFrom: trialOutlasts ? graceEnd : paidTo };
 
   if (status === 'past_due') {
     const since = time(school.past_due_since);
@@ -100,11 +102,11 @@ function billingOf(school, now = new Date()) {
     return t <= until ? answer('past_due', { until, readOnlyFrom: until }) : answer('read_only', { readOnlyFrom: until });
   }
   if (STOPPED.has(status)) {
-    if (t < paidTo) return answer('active', { readOnlyFrom: afterPaid });
+    if (t < paidTo) return answer('active', endingPlan);
     return trialOutlasts ? onTrialClock() : answer('read_only', { readOnlyFrom: paidTo });
   }
   // Paying, or a status this code has never heard of: a mistake must not lock out a school that pays.
-  return answer('active', { readOnlyFrom: PAYING.has(status) && school.cancel_at_period_end && paidTo ? afterPaid : null });
+  return answer('active', PAYING.has(status) && school.cancel_at_period_end && paidTo ? endingPlan : {});
 }
 
 /** The state alone. */

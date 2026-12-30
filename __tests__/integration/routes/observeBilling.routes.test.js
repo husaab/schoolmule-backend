@@ -20,12 +20,13 @@ describe('Integration: Observe and the bill', () => {
     const { rows: [{ id }] } = await t.pool().query('SELECT school_year_id AS id FROM school_years WHERE school = $1 AND is_active', [SCHOOL]);
     await t.pool().query("INSERT INTO students (name, grade, school, school_year_id) SELECT 'Test Student ' || n, '5', $1, $2 FROM generate_series(1, 3) n", [SCHOOL, id]);
     const end = inDays(12);
-    await t.setSchool(SCHOOL, { stripe_customer_id: 'cus_1', stripe_subscription_id: 'sub_1', subscription_status: 'active', plan: 'medium', billing_interval: 'year', current_period_end: end });
+    await t.setSchool(SCHOOL, { stripe_customer_id: 'cus_1', stripe_subscription_id: 'sub_1', subscription_status: 'active', plan: 'medium', billing_interval: 'year', current_period_end: end, subscription_amount_cents: 179000, subscription_interval: 'year', subscription_discount_note: '20% off', custom_monthly_cents: 9900 });
     const schools = await list();
     expect(schools[SCHOOL].billing).toEqual({
-      state: 'active', plan: 'medium', interval: 'year', currentPeriodEnd: end.toISOString(), trialEndsAt: schools[SCHOOL].trialEndsAt, customMonthlyCents: null, exempt: false, students: 3,
+      state: 'active', plan: 'medium', interval: 'year', charged: { amountCents: 179000, interval: 'year', discountNote: '20% off' },
+      currentPeriodEnd: end.toISOString(), trialEndsAt: schools[SCHOOL].trialEndsAt, customMonthlyCents: 9900, exempt: false, students: 3,
     });
-    expect(schools[OTHER].billing).toMatchObject({ state: 'trial', plan: null, interval: null, students: 0 });
+    expect(schools[OTHER].billing).toMatchObject({ state: 'trial', plan: null, interval: null, charged: null, students: 0 });
     expect(schools[FOUNDER].billing).toMatchObject({ state: 'exempt', exempt: false, trialEndsAt: null });
   });
 

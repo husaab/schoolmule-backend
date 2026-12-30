@@ -124,8 +124,9 @@ function fakeBillingStripe() {
       const s = {
         id: id('sub'), object: 'subscription', status, customer, metadata: school ? { school } : {}, cancel_at_period_end: false, cancel_at: null,
         latest_invoice: { id: id('in'), status: invoice, billing_reason: reason },
+        discounts: [],
         items: { data: [{
-          current_period_start: now() - (30 - Math.min(days, 30)) * DAY, current_period_end: now() + days * DAY,
+          current_period_start: now() - (30 - Math.min(days, 30)) * DAY, current_period_end: now() + days * DAY, quantity: 1,
           price: price ?? [...state.prices.values()].find((x) => x.lookup_key === `schoolmule_${plan}_${interval}`),
         }] },
         ...fields,
