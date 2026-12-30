@@ -14,6 +14,8 @@ const MAX_FILLED_CELLS = 60_000; // in one sheet: 1,000 rows of 60 full columns
 const MAX_DROP_CHARS = 5_000_000; // of all the rows of a drop, as they are stored: a small .xlsx can repeat one long text thousands of times
 const MAX_DROP_ROWS = Object.freeze({ students: 2000, staff: 300, classes: 500 }); // of each kind, in all the sheets of a drop
 const DROP_READ_MS = 45_000; // to read all its files, once its turn has come
+const DROP_HELD_MINUTES = 5; // the longest a drop takes: four others read first, its own files, and the model. A server that stopped holds the school's place no longer
+const MAX_PLACES = 100_000; // places in classes that one import fills: 2,000 students in 50 classes each
 const MAX_OPEN_DRAFTS = 5; // of one school
 
 const KEEP_ROWS_DAYS = 30; // then the stored rows are deleted; what the import created stays
@@ -39,7 +41,7 @@ const aiModel = () => String(process.env.LIST_IMPORT_MODEL || '').trim() || DEFA
 
 module.exports = {
   MAX_FILES, MAX_FILE_BYTES, MAX_SHEETS, MAX_ROWS, MAX_COLUMNS, MAX_CELL_CHARS, MAX_FILLED_CELLS,
-  MAX_DROP_CHARS, MAX_DROP_ROWS, DROP_READ_MS, MAX_OPEN_DRAFTS,
+  MAX_DROP_CHARS, MAX_DROP_ROWS, MAX_PLACES, DROP_READ_MS, DROP_HELD_MINUTES, MAX_OPEN_DRAFTS,
   KEEP_ROWS_DAYS, UNDO_DAYS, BATCHES_LISTED,
   SENT_ROWS, SENT_CELL_CHARS, MAX_SENT_CHARS, AI_FEATURE, AI_TIMEOUT_MS, DEFAULT_MODEL,
   KINDS, listImportOn, aiModel,

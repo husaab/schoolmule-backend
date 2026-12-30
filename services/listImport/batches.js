@@ -10,7 +10,7 @@
 
 const db = require('../../config/database');
 const { inTransaction } = require('../../utils/transaction');
-const { MAX_OPEN_DRAFTS, MAX_DROP_ROWS, KINDS, BATCHES_LISTED, KEEP_ROWS_DAYS } = require('./rules');
+const { MAX_OPEN_DRAFTS, MAX_DROP_ROWS, DROP_HELD_MINUTES, KINDS, BATCHES_LISTED, KEEP_ROWS_DAYS } = require('./rules');
 const { ImportError, readUploads } = require('./readFiles');
 const { describeGently, dataRows } = require('./headings');
 const { FIELDS, fieldOf } = require('./fields');
@@ -49,7 +49,7 @@ const toSheet = (row) => ({
 async function batchRow(client, school, batchId, { lock = false } = {}) {
   if (!UUID_RE.test(String(batchId))) throw notFound();
   const { rows: [row] } = await client.query(
-    `SELECT ${BATCH} FROM import_batches b WHERE b.batch_id = $1 AND b.school::text = $2${lock ? ` FOR UPDATE${lock === 'NOWAIT' ? ' NOWAIT' : ''}` : ''}`, [batchId, school]);
+    `SELECT ${BATCH} FROM import_batches b WHERE b.batch_id = $1 AND b.school::text = $2 AND b.status <> 'reading'${lock ? ` FOR UPDATE${lock === 'NOWAIT' ? ' NOWAIT' : ''}` : ''}`, [batchId, school]);
   if (!row) throw notFound();
   return toBatch(row);
 }
@@ -119,7 +119,7 @@ async function getBatch(school, batchId) {
 async function listBatches(school) {
   const { rows } = await db.query(
     `SELECT b.batch_id, b.status, b.created_at, b.applied_at, b.undone_at, (b.summary #- '{leftOut,problems}' #- '{undone,kept}') - '{makeSure,withoutValue}'::text[] AS summary
-       FROM import_batches b WHERE b.school::text = $1 ORDER BY b.created_at DESC, b.batch_id LIMIT ${BATCHES_LISTED}`, [school]);
+       FROM import_batches b WHERE b.school::text = $1 AND b.status <> 'reading' ORDER BY b.created_at DESC, b.batch_id LIMIT ${BATCHES_LISTED}`, [school]);
   return rows.map(toBatch).map(({ batchId, status, createdAt, appliedAt, undoneAt, summary }) => ({ batchId, status, createdAt, appliedAt, undoneAt, summary }));
 }
 
@@ -140,8 +140,8 @@ function assertRoomForRows(sheets) {
 }
 
 /** Lists are families' details: a school keeps only a few it hasn't finished with. */
-async function assertRoomForDraft(school, client = db) {
-  const { rows: [{ open }] } = await client.query("SELECT count(*)::int AS open FROM import_batches WHERE school::text = $1 AND status = 'draft'", [school]);
+async function assertRoomForDraft(school) {
+  const { rows: [{ open }] } = await db.query("SELECT count(*)::int AS open FROM import_batches WHERE school::text = $1 AND status = 'draft'", [school]);
   if (open >= MAX_OPEN_DRAFTS) {
     throw new ImportError(409, 'TOO_MANY_DRAFTS', `You have ${open} imports you haven't finished. Finish the oldest one or throw it away, then bring in more.`);
   }
@@ -149,41 +149,51 @@ async function assertRoomForDraft(school, client = db) {
 /** One at a time for a school, until the caller's transaction ends. */
 const lockImports = (client, school) => client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`list-import:${school}`]);
 
-const dropping = new Set(); // schools whose files are being read now, by this process, as its readers are (spreadsheets/isolated.js)
+// A school has one drop at a time, so that it can't hold up every other
+// school's. Its place is the import itself, marked 'reading': there can be one
+// (import_batches_reading_idx), and one that nobody is reading any more is taken
+// over under a new id, so whoever had it can't finish. $1 school, $2 school_year_id, $3 created_by
+const takePlace = `
+  INSERT INTO import_batches (school, school_year_id, created_by, status, busy_until)
+  VALUES ($1, $2, $3, 'reading', NOW() + make_interval(mins => ${DROP_HELD_MINUTES}))
+  ON CONFLICT (school) WHERE status = 'reading' DO UPDATE
+    SET batch_id = gen_random_uuid(), school_year_id = EXCLUDED.school_year_id, created_by = EXCLUDED.created_by, created_at = NOW(), busy_until = EXCLUDED.busy_until
+    WHERE import_batches.busy_until <= NOW()
+  RETURNING batch_id`;
+const letGo = "DELETE FROM import_batches WHERE batch_id = $1 AND status = 'reading'";
+const keepAsDraft = "UPDATE import_batches SET status = 'draft', busy_until = NULL, summary = $2 WHERE batch_id = $1 AND status = 'reading'";
+const inProgress = () => new ImportError(409, 'DROP_IN_PROGRESS', 'Your school is bringing in other files right now. Wait until they are read, then try again.');
+
 /**
  * POST /batches: read the files, work out every sheet, keep a draft.
- * One file that can't be read refuses the whole drop, and says which. A school
- * has one drop at a time, so that it can't hold up every other school's.
+ * One file that can't be read refuses the whole drop, and says which.
  * @param {{ school: string, schoolYearId: string, userId: string, files: Array<{ buffer: Buffer, originalname: string }> }} drop
  */
-async function createBatch(drop) {
-  const { school } = drop;
-  if (dropping.has(school)) throw new ImportError(409, 'DROP_IN_PROGRESS', 'Your school is bringing in other files right now. Wait a minute until they are read, then try again.');
-  dropping.add(school);
-  try { return await readDrop(drop); } finally { dropping.delete(school); }
-}
-
-async function readDrop({ school, schoolYearId, userId, files }) {
-  await assertRoomForDraft(school);
-  const sheets = await readUploads(files.map((file) => ({ buffer: file.buffer, fileName: file.originalname })));
-
-  const understood = await understand(sheets, { school, userId });
-  assertRoomForRows(understood);
-  const batchId = await inTransaction(async (client) => {
-    await lockImports(client, school);
-    await assertRoomForDraft(school, client); // several drops at once
-    const { rows: [batch] } = await client.query(
-      'INSERT INTO import_batches (school, school_year_id, created_by, summary) VALUES ($1, $2, $3, $4) RETURNING batch_id',
-      [school, schoolYearId, userId, JSON.stringify(draftSummary(understood))]);
-    for (const [position, s] of understood.entries()) {
-      await client.query(
-        `INSERT INTO import_sheets (batch_id, position, file_name, sheet_name, kind, kind_source, header_row, skipped_above, columns, mapping, value_maps, name_order, rows, row_count, ai, sample, text_unsure)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
-        [batch.batch_id, position, s.fileName, s.sheetName, s.kind, s.kindSource, s.headerRow, s.skippedAbove, JSON.stringify(s.columns), JSON.stringify(s.mapping),
-          JSON.stringify(s.valueMaps), s.nameOrder, JSON.stringify(s.rows), s.rowCount, JSON.stringify(s.ai), JSON.stringify(sampleOf(s)), Boolean(s.textUnsure)]);
-    }
-    return batch.batch_id;
-  });
+async function createBatch({ school, schoolYearId, userId, files }) {
+  const { rows: [place] } = await db.query(takePlace, [school, schoolYearId, userId]);
+  if (!place) throw inProgress();
+  const batchId = place.batch_id;
+  try {
+    await assertRoomForDraft(school); // nobody else at the school can add one meanwhile
+    const sheets = await readUploads(files.map((file) => ({ buffer: file.buffer, fileName: file.originalname })));
+    const understood = await understand(sheets, { school, userId });
+    assertRoomForRows(understood);
+    await inTransaction(async (client) => {
+      const { rowCount: ours } = await client.query(keepAsDraft, [batchId, JSON.stringify(draftSummary(understood))]);
+      if (!ours) throw inProgress(); // it took so long that another drop has the place
+      for (const [position, s] of understood.entries()) {
+        await client.query(
+          `INSERT INTO import_sheets (batch_id, position, file_name, sheet_name, kind, kind_source, header_row, skipped_above, columns, mapping, value_maps, name_order, rows, row_count, ai, sample, text_unsure)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
+          [batchId, position, s.fileName, s.sheetName, s.kind, s.kindSource, s.headerRow, s.skippedAbove, JSON.stringify(s.columns), JSON.stringify(s.mapping),
+            JSON.stringify(s.valueMaps), s.nameOrder, JSON.stringify(s.rows), s.rowCount, JSON.stringify(s.ai), JSON.stringify(sampleOf(s)), Boolean(s.textUnsure)]);
+      }
+    });
+  } catch (err) {
+    // If even this fails, the place is free again when its time is up.
+    await db.query(letGo, [batchId]).catch(() => {});
+    throw err;
+  }
   return getBatch(school, batchId);
 }
 
@@ -311,7 +321,7 @@ const plainColumn = ({ index, type, filled, distinct, confidence }) => ({ index,
  */
 async function clearOldRows() {
   const old = `created_at < NOW() - make_interval(days => ${KEEP_ROWS_DAYS})`;
-  const { rowCount: drafts } = await db.query(`DELETE FROM import_batches WHERE status = 'draft' AND ${old}`);
+  const { rowCount: drafts } = await db.query(`DELETE FROM import_batches WHERE status IN ('draft', 'reading') AND ${old}`);
   let sheets = 0;
   for (;;) {
     const { rows } = await db.query(

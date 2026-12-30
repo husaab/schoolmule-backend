@@ -4467,7 +4467,8 @@ CREATE TABLE IF NOT EXISTS import_batches (
   school         public.school NOT NULL,
   school_year_id UUID NOT NULL REFERENCES school_years(school_year_id) ON DELETE CASCADE,
   created_by     UUID REFERENCES users(user_id) ON DELETE SET NULL,
-  status         TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'applied', 'undone')),
+  -- 'reading': its files are being read, and there is nothing to show yet.
+  status         TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('reading', 'draft', 'applied', 'undone')),
   -- { files, rows, created, leftOut: { rows, problems }, makeSure, withoutValue, problemCounts, undone: { removed, kept } }
   summary        JSONB NOT NULL DEFAULT '{}',
   created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -4480,11 +4481,14 @@ CREATE TABLE IF NOT EXISTS import_batches (
   checked_at     TIMESTAMPTZ,
   applied_at     TIMESTAMPTZ,
   undone_at      TIMESTAMPTZ,
-  -- Its invitations are going out until then, one email at a time: it can't be undone meanwhile.
+  -- Until then its files are being read, or its invitations are going out and it can't be undone.
+  -- Past it, whoever was at it has stopped.
   busy_until     TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS import_batches_school_idx ON import_batches (school, created_at DESC);
 CREATE INDEX IF NOT EXISTS import_batches_created_idx ON import_batches (created_at);
+-- A school has one drop at a time, whichever server reads it.
+CREATE UNIQUE INDEX IF NOT EXISTS import_batches_reading_idx ON import_batches (school) WHERE status = 'reading';
 
 CREATE TABLE IF NOT EXISTS import_sheets (
   sheet_id    UUID PRIMARY KEY DEFAULT gen_random_uuid(),

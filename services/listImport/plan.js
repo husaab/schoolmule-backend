@@ -16,6 +16,7 @@ const { flat, clip } = require('./profile');
 const { valueOf } = require('./mapper');
 const { plain, readGrade, readRole, readPersonName } = require('./values');
 const { dateReader } = require('./dates');
+const { MAX_PLACES } = require('./rules');
 const { staffDirectory, splitHonorific, readStaffName, isSamePerson } = require('./people');
 const { writtenOen, looksLikeOen, childOf, listsBy, matchStudents, contestedOens, repeatsIn, alikeAmong } = require('./sameChild');
 
@@ -68,6 +69,7 @@ const SENTENCES = Object.freeze({
   DUPLICATE_IN_FILE: () => 'This is in your lists more than once. It comes in once.',
   NO_MAPPING_FOR_REQUIRED: (f) => `No column is chosen for ${f ? `the ${f}` : 'something every row needs'}.`,
   STAFF_LIMIT: (_f, v) => `Your school can add ${v || 'no'} more staff today, and these lists have more. Bring in fewer now, and the others tomorrow.`,
+  TOO_MANY_PLACES: (_f, v) => `These lists would put students into classes ${Number(v).toLocaleString('en-CA')} times. Bring them in as smaller lists, or give classes their sections.`,
   ENCODING_UNSURE: () => ENCODING_UNSURE,
   NO_ACTIVE_TERM: () => "Your school has no current term, so classes can't be made yet. Set one in School Settings.",
 });
@@ -250,7 +252,8 @@ function classIs(name, grade) {
  * their grade that have no section, and those of their own section. Without a
  * section they join none that has one: nobody can say which is theirs. A class
  * made in the same drop takes the students who are here by the same rule.
- * @returns {{ existing: Array<{ classId, newStudents }>, joins: number[], unplaced: { fresh: number, here: number } }}
+ * @returns {{ existing: Array<{ classId, newStudents }>, joins: number[], places: number, unplaced: { fresh: number, here: number } }}
+ *   `places`: how many places in classes that fills, all told
  *   `unplaced`: who has no section where their grade has classes with one
  */
 function planEnrolment({ created, already, students, existing, made }) {
@@ -269,14 +272,17 @@ function planEnrolment({ created, already, students, existing, made }) {
   const fits = (cls, s) => cls.grade === s.grade && (!cls.section || cls.section === s.section);
   const joins = created.map(() => 0);
   const joined = [];
+  let places = 0;
   for (const cls of all) {
     const newStudents = theNew.flatMap((s, i) => (fits(cls, s) ? [i] : []));
     for (const i of newStudents) joins[i] += 1;
-    if (cls.made) Object.assign(cls.made, { newStudents, studentIds: theOld.filter((s) => fits(cls, s)).map((s) => s.id) });
+    const studentIds = cls.made ? theOld.filter((s) => fits(cls, s)).map((s) => s.id) : [];
+    places += newStudents.length + studentIds.length;
+    if (cls.made) Object.assign(cls.made, { newStudents, studentIds });
     else if (newStudents.length) joined.push({ classId: cls.id, newStudents });
   }
   const without = (people, classes) => { const grades = new Set(classes.filter((c) => c.section).map((c) => c.grade)); return people.filter((s) => !s.section && grades.has(s.grade)).length; };
-  return { existing: joined, joins, unplaced: { fresh: without(theNew, all), here: without(theOld, all.filter((c) => c.made)) } };
+  return { existing: joined, joins, places, unplaced: { fresh: without(theNew, all), here: without(theOld, all.filter((c) => c.made)) } };
 }
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -524,6 +530,10 @@ function planImport({ sheets, students, people, classes, holders, term, staffRoo
   counts.classes.create = classPlan.create.length;
   // Without a current term no class is made, so there is none to join either.
   const enrol = planEnrolment({ created: studentPlan.create, already: studentPlan.already, students: present, existing: term ? classes : [], made: term ? classPlan.create : [] });
+  if (enrol.places > MAX_PLACES) {
+    const { sheetId } = classPlan.create[0] ?? studentPlan.create[0];
+    report(sheets.find((s) => s.sheetId === sheetId), null, null, 'TOO_MANY_PLACES', String(enrol.places), 0);
+  }
 
   problems.sort((a, b) => placeOf(a) - placeOf(b) || order.get(a.sheetId) - order.get(b.sheetId) || (a.row ?? 0) - (b.row ?? 0));
   return {

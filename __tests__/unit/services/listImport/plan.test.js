@@ -956,6 +956,37 @@ describe('what an admin has to see before anything is made', () => {
   });
 });
 
+describe('how many places in classes one import may fill', () => {
+  const many = (n, make) => Array.from({ length: n }, (_, i) => make(i));
+  const people = [{ id: 'a', first: 'Amina', last: 'Haddad', email: 'a@example.test', teaches: true }];
+  const kids = (n) => sheet('students', ['Student Name|Grade', ...many(n, (i) => `Test Person${i}|4`)].join('\n'));
+  const lessons = (n) => sheet('classes', ['Subject|Grade|Teacher', ...many(n, (i) => `Thing ${i} here|4|Ms. Haddad`)].join('\n'));
+  const there = (n) => many(n, (i) => ({ class_id: `c${i}`, subject: `Old ${i} here`, grade: '4', teacher_id: 'a' }));
+  const here = (n) => many(n, (i) => ({ student_id: `s${i}`, name: `Other Kid${i}`, grade: '4', oen: null, date_of_birth: null }));
+  const look = (sheets, more) => { const p = plan(sheets, { people, ...more }); return [p.ready, p.problems.map((x) => [x.code, sheets.findIndex((s) => s.sheetId === x.sheetId), x.row, x.field, x.value, x.rowComesIn])]; };
+  const over = (value, at = 0) => [false, [['TOO_MANY_PLACES', at, null, null, value, false]]];
+
+  it('100,000 and no more, of new students in classes that are here', () => {
+    expect(look([kids(2000)], { classes: there(50) })).toEqual([true, []]);
+    expect(look([kids(2000)], { classes: there(51) })).toEqual(over('102000'));
+  });
+  it('and of new and old students in new classes: what is here already and stays as it is counts for nothing', () => {
+    // (1,000 new + 1,000 here) x 40 new classes + 1,000 new x 20 that are here.
+    expect(look([kids(1000), lessons(40)], { classes: there(20), students: here(1000) })).toEqual([true, []]);
+    expect(look([kids(1000), lessons(40)], { classes: there(20), students: here(1001) })).toEqual(over('100040', 1));
+    expect(look([kids(1001), lessons(40)], { classes: there(20), students: here(1000) })).toEqual(over('100060', 1));
+    expect(look([lessons(100)], { students: here(1000), classes: there(500) })).toEqual([true, []]);
+    expect(look([lessons(100)], { students: here(1001), classes: there(500) })).toEqual(over('100100'));
+  });
+  it('says so in words, and sections or no current term put it right', () => {
+    const p = plan([kids(2000), lessons(120)], { people });
+    expect(p.problems[0].message).toBe('These lists would put students into classes 240,000 times. Bring them in as smaller lists, or give classes their sections.');
+    const inSections = [sheet('students', ['Student Name|Grade|Section', ...many(2000, (i) => `Test Person${i}|4|${'ABCD'[i % 4]}`)].join('\n')), sheet('classes', ['Subject|Grade|Section|Teacher', ...many(120, (i) => `Thing ${i} here|4|${'ABCD'[i % 4]}|Ms. Haddad`)].join('\n'))];
+    expect(look(inSections)).toEqual([true, []]);
+    expect(look([kids(2000), lessons(120)], { term: null })[1].map((x) => x[0])).toEqual(['NO_ACTIVE_TERM']);
+  });
+});
+
 describe('the longest lists a drop may hold are planned in under a second', () => {
   const HERE = 5000;
   const many = (n, make) => Array.from({ length: n }, (_, i) => make(i));

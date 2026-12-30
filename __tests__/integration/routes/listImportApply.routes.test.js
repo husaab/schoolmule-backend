@@ -573,6 +573,29 @@ describe('Integration: checking, bringing in and undoing lists', () => {
     });
   });
 
+  it('100,000 places in classes come in at once, and not one more: not at the check, and not when the school got another class since', async () => {
+    const kids = (name, from) => text(name, ['Student Name,Grade', ...Array.from({ length: 1000 }, (_, i) => `Test Person${from + i},4`)]);
+    const lessons = (name, from, n) => text(name, ['Subject,Grade,Teacher', ...Array.from({ length: n }, (_, i) => `Thing ${from + i} here,4,Ms. Hadley`)]);
+    const batch = await drop([text('staff.csv', STAFF), kids('a.csv', 0), kids('b.csv', 1000), lessons('classes.csv', 0, 50), lessons('more.csv', 50, 1)]);
+    const nothing = { students: 0, staff: 0, classes: 0, enrolled: 0, guardians: 0 };
+    const over = await check(batch.batchId);
+    expect(over).toMatchObject({ ready: false, problems: [{ code: 'TOO_MANY_PLACES', sheetId: batch.sheets[3].sheetId, row: null, field: null, value: '102000', rowComesIn: false }] });
+    await refused(post(batch.batchId, 'apply', { checkToken: over.checkToken }), 409, 'NOT_READY');
+
+    await kindTo(batch, 4, 'skip');
+    const { ready, checkToken } = await check(batch.batchId);
+    expect(ready).toBe(true);
+    const year = await one('SELECT school_year_id FROM school_years WHERE school = $1 AND is_active', [SCHOOL]);
+    const late = await one("INSERT INTO classes (school, grade, subject, teacher_id, teacher_name, school_year_id, term_id, term_name) SELECT $1, '4', 'Late', $2, 'Test Admin', $3, term_id, name FROM terms WHERE is_active RETURNING class_id", [SCHOOL, ADMIN_ID, year.school_year_id]);
+    const res = await post(batch.batchId, 'apply', { checkToken });
+    expect([res.status, res.body.code, res.body.message]).toEqual([409, 'NOT_READY', 'These lists would put students into classes 102,000 times. Bring them in as smaller lists, or give classes their sections.']);
+    expect(await everything()).toEqual({ ...nothing, classes: 1 });
+
+    await pool.query('DELETE FROM classes WHERE class_id = $1', [late.class_id]);
+    await ok(post(batch.batchId, 'apply', { checkToken }));
+    expect(await count('class_students')).toBe(100_000);
+  }, 60_000);
+
   describe('inviting the staff', () => {
     it('emails each once, however often it is pressed', async () => {
       const { id } = await bringIn(lists());

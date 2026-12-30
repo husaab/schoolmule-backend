@@ -217,6 +217,48 @@ describe('Integration: bring in your lists', () => {
       await ok(drop(fixtures(CLEAN)), 201);
     });
 
+    describe('whichever server reads it', () => {
+      const elsewhere = async (busyUntil) => (await pool.query(
+        `INSERT INTO import_batches (school, school_year_id, status, busy_until) SELECT school, school_year_id, 'reading', NOW() + $2::interval FROM school_years WHERE school = $1 AND is_active RETURNING batch_id`, [SCHOOL, busyUntil])).rows[0].batch_id;
+      const all = async () => (await pool.query('SELECT batch_id, status, busy_until FROM import_batches')).rows;
+
+      it("another server's drop holds the school's place, and is nothing to look at", async () => {
+        const theirs = await elsewhere('1 minute');
+        expect(await refused(drop(fixtures(CLEAN)), 409, 'DROP_IN_PROGRESS')).toBe('Your school is bringing in other files right now. Wait until they are read, then try again.');
+        expect((await ok(call('get', ''))).batches).toEqual([]);
+        for (const [method, url] of [['get', ''], ['delete', ''], ['post', '/check'], ['post', '/apply'], ['post', '/invites'], ['post', '/undo']]) await refused(call(method, `/batches/${theirs}${url}`), 404, 'NOT_FOUND');
+        expect((await all()).map((b) => b.batch_id)).toEqual([theirs]);
+        await otherSchool();
+        await ok(drop(fixtures(CLEAN), OTHER_ADMIN), 201);
+      });
+
+      it('the place of a server that stopped is taken over once its time is up, and what it kept goes after 30 days', async () => {
+        const stopped = await elsewhere('-1 second');
+        const batch = await ok(drop(fixtures(CLEAN)), 201);
+        expect(batch.batchId).not.toBe(stopped);
+        expect(await all()).toEqual([{ batch_id: batch.batchId, status: 'draft', busy_until: null }]);
+        await elsewhere('-1 second');
+        await pool.query("UPDATE import_batches SET created_at = NOW() - INTERVAL '31 days' WHERE status = 'reading'");
+        await batches.clearOldRows();
+        expect((await all()).map((b) => b.status)).toEqual(['draft']);
+      });
+
+      it('one that took so long that another drop has its place keeps nothing, and leaves the other alone', async () => {
+        process.env.OPENAI_API_KEY = 'test-key-not-real';
+        askModel.mockImplementation(async () => { await pool.query("UPDATE import_batches SET batch_id = $1 WHERE status = 'reading'", [NOBODY]); return { ok: false, reason: 'TIMEOUT', ms: 1 }; });
+        await refused(drop(fixtures(CLEAN)), 409, 'DROP_IN_PROGRESS');
+        expect((await all()).map((b) => [b.batch_id, b.status])).toEqual([[NOBODY, 'reading']]);
+        expect(await stored()).toEqual([]);
+      });
+
+      it('one that is refused or breaks gives its place back', async () => {
+        await refused(drop([text('blank.csv', [''])]), 400, 'EMPTY_FILE', 0);
+        await pool.query("CREATE FUNCTION no_sheet() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no'; END $$; CREATE TRIGGER no_sheet BEFORE INSERT ON import_sheets FOR EACH ROW EXECUTE FUNCTION no_sheet()");
+        try { await refused(drop(fixtures(CLEAN)), 500, 'SERVER_ERROR'); } finally { await pool.query('DROP TRIGGER no_sheet ON import_sheets; DROP FUNCTION no_sheet()'); }
+        expect(await all()).toEqual([]);
+      });
+    });
+
     it('a .csv from an Arabic Windows is read; one whose encoding nobody can tell carries a note', async () => {
       const arabic = Buffer.from([...Buffer.from('Student Name,Grade\n'), 0xe3, 0xcd, 0xe3, 0xcf, 0x20, 0xda, 0xe1, 0xed, ...Buffer.from(',4')]);
       const polish = Buffer.from('Student Name,Grade\nPaw\xb3owski Test,4', 'latin1');
