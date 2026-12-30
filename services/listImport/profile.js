@@ -6,7 +6,7 @@
 //
 //   type      what most of it looks like: email | phone | date | number | postal_code | text
 //   filled    how many cells hold something; distinct: how many different ones
-//   holds     what most of its rows read as: role | grade | gender | subject | salutation
+//   holds     what most of its rows read as: role | grade | gender | subject | salutation | code (A, B1, Blue)
 //   long      true for a column of long numbers: health cards or OENs, never a grade
 
 const { plain, readGrade, readGender, readRole } = require('./values');
@@ -72,6 +72,7 @@ const READS = {
   gender: (text) => readGender(text) !== null || /^g$/i.test(text),
   subject: (text) => SUBJECT.test(plain(text)),
   salutation: (text) => /^(?:mr|mrs|ms|miss|mx|dr|mme|mlle|m)\.?$/i.test(text),
+  code: (text) => /^(?=.*\p{L})[\p{L}\p{N}]{1,4}$/u.test(text),
 };
 
 /** The profile of one column. `cells` are what stands under its heading, blank ones included. */

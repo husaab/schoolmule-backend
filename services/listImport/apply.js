@@ -71,7 +71,7 @@ async function makeClasses(client, plan, newStudents, { school, schoolYearId }) 
 const insertRecords = `
   INSERT INTO import_records (batch_id, entity, entity_id, enrolled)
   SELECT $1, r.entity, r.id, r.enrolled FROM jsonb_to_recordset($2::jsonb) AS r(entity TEXT, id UUID, enrolled JSONB)`;
-const markApplied = "UPDATE import_batches SET status = 'applied', applied_at = NOW(), summary = summary || $2 WHERE batch_id = $1 AND status = 'draft'";
+const markApplied = "UPDATE import_batches SET status = 'applied', applied_at = NOW(), checked_columns = NULL, summary = summary || $2 WHERE batch_id = $1 AND status = 'draft'";
 
 /**
  * POST /batches/:id/apply

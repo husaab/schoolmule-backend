@@ -32,6 +32,7 @@ function fits(kind, name, column) {
   if (!column.filled) return true;
   if (ID_NUMBERS.has(name)) return !['email', 'date', 'postal_code'].includes(column.type);
   if (BY_EMAIL.has(name) && column.type === 'email') return true;
+  if (name === 'section' && column.long) return false;
   if (CANT_BE[field.type].includes(column.type)) return false;
   if (NAMES.has(name) && column.type === 'number') return false;
   return field.type !== 'enum' || !column.long;
@@ -50,8 +51,12 @@ function detailOf(text) {
   return 'Name';
 }
 
+const SECTION = /^(?:(?:class|homeroom|student|school) )?(?:section|sec)\b/;
+const MAYBE_SECTION = /^(?:class|classe|division|stream|groupe)$/; // when it holds "A", "B1" or "Blue": "Division" may be Primary and Junior
+
 function studentFields(columns) {
   const out = [];
+  const sections = []; // looked at last: whether "4A" there is a section depends on another column being the grade
   const taken = new Set();
   let parent = null; // whose block we are in: 'mother' (the first parent) or 'father' (the second)
   const give = (column, field, confidence) => {
@@ -81,7 +86,8 @@ function studentFields(columns) {
       continue;
     }
 
-    if (says(/\bteacher\b|\bhomeroom\b|\benseignante?\b/)) { own(); if (!isGrades(column)) give(column, 'homeroomTeacher', SURE); else give(column, 'grade', LIKELY); }
+    if (says(SECTION) || (says(MAYBE_SECTION) && column.holds === 'code')) { own(); sections.push(column); }
+    else if (says(/\bteacher\b|\bhomeroom\b|\benseignante?\b/)) { own(); if (!isGrades(column)) give(column, 'homeroomTeacher', SURE); else give(column, 'grade', LIKELY); }
     else if (says(/\b(?:oen|ontario education number)\b/)) { own(); give(column, 'oen', SURE); }
     else if (says(/\bhealth ?card\b|\bohip\b/)) { own(); give(column, 'healthCardNumber', SURE); }
     else if (says(/\b(?:dob|birth ?date|birth ?day|birth|born|naissance)\b/)) { own(); give(column, 'dateOfBirth', SURE); }
@@ -95,6 +101,10 @@ function studentFields(columns) {
     else if (says(/\b(?:last|family) name\b|\bsurname\b|^last$|^nom$/)) { own(); give(column, 'lastName', SURE); }
     else if (says(/^(?:students?|child|pupil|learner|kid)$|\b(?:student|child|pupil|learner|full|legal)\b.*\bname\b|^names?$|\bname of (?:the )?(?:student|child)\b/)) { own(); give(column, 'name', SURE); }
     // An email or phone that belongs to nobody in particular is left for the admin.
+  }
+  for (const column of sections) {
+    if (isGrades(column) && !taken.has('grade')) give(column, 'grade', LIKELY);
+    else if (SECTION.test(headingWords(column.heading)) || taken.has('grade')) give(column, 'section', SURE);
   }
   return out;
 }

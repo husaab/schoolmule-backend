@@ -29,7 +29,7 @@ const bad = (code, message) => new ImportError(400, code, message);
 
 // ── Reading a batch ───
 
-const BATCH = `b.batch_id, b.school::text AS school, b.school_year_id, b.created_by, b.status, b.summary, b.created_at, b.checked_as, b.applied_at, b.undone_at`;
+const BATCH = `b.batch_id, b.school::text AS school, b.school_year_id, b.created_by, b.status, b.summary, b.created_at, b.checked_as, b.checked_columns, b.applied_at, b.undone_at`;
 const SHEET = `s.sheet_id, s.file_name, s.sheet_name, s.kind, s.kind_source, s.header_row, s.skipped_above, s.columns, s.mapping, s.value_maps, s.name_order, s.row_count, s.ai`;
 // The first rows that hold something, without fetching everyone's details to show five.
 const SAMPLE = `(SELECT COALESCE(jsonb_agg(t.r ORDER BY t.n), '[]') FROM (
@@ -38,7 +38,7 @@ const SAMPLE = `(SELECT COALESCE(jsonb_agg(t.r ORDER BY t.n), '[]') FROM (
 
 const toBatch = (row) => ({
   batchId: row.batch_id, school: row.school, schoolYearId: row.school_year_id, createdBy: row.created_by,
-  status: row.status, summary: row.summary, createdAt: row.created_at, checkedAs: row.checked_as, appliedAt: row.applied_at, undoneAt: row.undone_at,
+  status: row.status, summary: row.summary, createdAt: row.created_at, checkedAs: row.checked_as, checkedColumns: row.checked_columns, appliedAt: row.applied_at, undoneAt: row.undone_at,
 });
 const toSheet = (row) => ({
   sheetId: row.sheet_id, fileName: row.file_name, sheetName: row.sheet_name, kind: row.kind, kindSource: row.kind_source,
@@ -55,7 +55,7 @@ async function batchRow(client, school, batchId, { lock = false } = {}) {
 
 /**
  * A batch with everything on its sheets, the rows included.
- * @returns {Promise<{ batchId, school, schoolYearId, createdBy, status, summary, createdAt, checkedAs, appliedAt, undoneAt, sheets: Array<{
+ * @returns {Promise<{ batchId, school, schoolYearId, createdBy, status, summary, createdAt, checkedAs, checkedColumns, appliedAt, undoneAt, sheets: Array<{
  *   sheetId, fileName, sheetName, kind, kindSource, headerRow, skippedAbove, rowCount, columns, mapping, valueMaps, nameOrder, ai, rows: string[][]|null }> }>}
  *   `rows` is null once they were cleared. `lock` holds the batch for the rest of `client`'s transaction.
  * @throws {ImportError} 404 NOT_FOUND, another school's batch included

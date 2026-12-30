@@ -12,6 +12,11 @@
         "gradeValues": { "JK": "JK", "Sr. K": "SK", "Gr. 4": "4", "Gr 3": "3", "Grade Five": "5", "Gr. 6A": "6" }, "genderValues": { "B": "male", "G": "female" },
         "rules": { "kind": "students", "mapping": { "1": "name", "2": "grade", "3": "gender", "4": "motherName", "5": "motherPhone", "6": "motherEmail", "7": "fatherName", "8": "fatherPhone", "9": "fatherEmail", "10": "medicalNotes" } } }
     ],
+    "students-sections.csv": [
+      { "sheet": null, "kind": "students", "headerRow": 1, "rowCount": 16,
+        "mapping": { "0": "name", "1": "grade", "2": "section", "3": "dateOfBirth", "4": "motherName", "5": "motherPhone", "6": "motherEmail" },
+        "gradeValues": { "Gr. 4": "4", "JK": "JK", "SK": "SK" } }
+    ],
     "staff.csv": [
       { "sheet": null, "kind": "staff", "headerRow": 1, "rowCount": 8,
         "mapping": { "0": "fullName", "1": "role", "2": "email" },

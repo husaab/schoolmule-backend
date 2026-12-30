@@ -18,7 +18,7 @@ const KEYS = words('name names first last middle surname given family legal pref
   + 'gender sex dob birth birthdate birthday born date oen health card medical allergy allergies medication notes note comments address street city town province postal code zip '
   + 'email emails mail phone phones telephone tel cell mobile number contact contacts emergency parent parents guardian guardians mother father mom dad mum caregiver relationship '
   + 'teacher teachers instructor subject subjects course courses staff employee role position job title department status id term semester period block time day days start end '
-  + 'username login division program language school year author isbn copies quantity qty item price total barcode type location description category '
+  + 'username login division sec stream groupe program language school year author isbn copies quantity qty item price total barcode type location description category '
   + 'nom prenom prenoms courriel telephone adresse niveau annee classe matiere cours enseignant enseignante sexe genre naissance mere pere poste ville');
 const FILLERS = words("s the of and or a an in for to at no yes if any their your de du la le l et home work main own current new primary secondary optional required yyyy mm dd mmm");
 // In a cell, these say something about a child, which is no heading: "Lives with father", "No contact with mother".

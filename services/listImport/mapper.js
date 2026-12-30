@@ -54,7 +54,8 @@ Rules for columns:
 - A phone or email with no owner in its heading belongs to the parent named in the columns before it. With no parent before it, its field is null: a person will say whose it is. Of two phones for one parent, take the cell phone.
 - What a column holds counts for more than its heading. Ten-digit numbers headed "Grade" are health card numbers, not grades.
 - homeroomTeacher is a teacher's name. A column of grades or class codes (4A, 5B, Gr. 4) is the grade even under "Homeroom" or "Class", unless another column holds the grade better.
-- section tells two classes of the same grade and subject apart (A and B, Boys and Girls). A period, block, room or day of the timetable is not a section.
+- On a classes list, section tells two classes of the same grade and subject apart (A and B, Boys and Girls). A period, block, room or day of the timetable is not a section.
+- On a students list, section is the letter or short name of the student's class (A, B, Blue) in a column of its own, beside the grade. A column that holds both (4A) is the grade.
 - For staff, role decides who gets an administrator account: use the column that tells a principal from a teacher. title is a second, more detailed job title. Mr., Ms. or Dr. is not a job title.
 - Totals, row numbers, payments, dates of registration and the like have no field.
 

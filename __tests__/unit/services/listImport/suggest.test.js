@@ -39,6 +39,17 @@ describe('students', () => {
   });
 });
 
+it("a student's section, beside the grade", () => {
+  const read = (heading, cells, grade = 'Grade|') => map('students', `Student Name|${grade}${heading}\n${cells.map((c, i) => `Test Person${i}|${grade ? '4|' : ''}${c}`).join('\n')}`)[heading];
+  for (const heading of ['Section', 'Sec', 'Sec.', 'Class section', 'Class Sec.', 'Homeroom section', 'Student Section']) expect([heading, read(heading, ['A', 'B', 'A'])]).toEqual([heading, 'section']);
+  for (const heading of ['Class', 'Classe', 'Division', 'Stream', 'Groupe']) expect([heading, read(heading, ['A', 'B', 'A']), read(heading, ['Blue', 'Red', 'Blue'])]).toEqual([heading, 'section', 'section']);
+  expect([read('Class', ['A', 'B', 'A'], ''), read('Section', ['A', 'B', 'A'], '')]).toEqual([undefined, 'section']); // letters of what, without a grade beside them?
+  // Words that aren't codes, a grade under the same heading, and no grade beside it.
+  expect([read('Division', ['Primary', 'Junior', 'Primary']), read('Stream', ['French', 'English', 'French'])]).toEqual([undefined, undefined]);
+  expect([read('Class', ['4A', '5B', '4A'], ''), read('Classe', ['4A', '5B', '4A'], ''), read('Section', ['4A', '5B', '4A'], '')]).toEqual(['grade', 'grade', 'grade']);
+  expect([read('Section', ['4A', '4B', '4A']), read('Homeroom', ['4A', '4B', '4A'], ''), read('Homeroom', ['Ms. Khan', 'Mr. Ali', 'Ms. Khan'])]).toEqual(['section', 'grade', 'homeroomTeacher']);
+});
+
 it('staff', () => {
   expect(map('staff', 'Title|First Name|Last Name|Work Email|Position\nMs.|Amina|Test|a@example.test|Teacher')).toEqual({ 'First Name': 'firstName', 'Last Name': 'lastName', 'Work Email': 'email', Position: 'role' });
   expect(map('staff', 'Name|Email|Job Title\nAmina Test|a@example.test|Principal')).toEqual({ Name: 'fullName', Email: 'email', 'Job Title': 'role' });

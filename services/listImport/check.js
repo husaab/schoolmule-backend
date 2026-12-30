@@ -12,6 +12,8 @@ const { TEACHING_STAFF, STAFF_ACCOUNT } = require('../../queries/teachingStaff')
 const { addressHolders } = require('../account/addressTaken');
 const { loadBatch, notADraft, expired } = require('./batches');
 const { planImport, staffEmails } = require('./plan');
+const { FIELDS } = require('./fields');
+const { nameColumn } = require('./mapper');
 
 const MAX_PROBLEMS = 200;
 const MAX_CLASSES = 200;
@@ -60,6 +62,18 @@ const tokenOf = (sheets, plan) => crypto.createHash('sha256').update(JSON.string
   plan.counts, plan.problems, plan.admins, plan.classPlan, plan.enrolSummary, plan.term?.term_id ?? null,
 ])).digest('hex');
 
+const digest = (value) => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16);
+/** Where every column of the lists goes and how its values are read, as { sheetId: { index: digest } }. */
+const columnsOf = (sheets) => Object.fromEntries(sheets.map((s) => [s.sheetId, Object.fromEntries(s.columns.map(({ index }) => {
+  const field = FIELDS[s.kind]?.length ? s.mapping[index] ?? null : null;
+  return [index, digest(field && [s.kind, s.headerRow, field, sorted(s.valueMaps?.[field]), index === nameColumn(s) ? s.nameOrder : null])];
+}))]));
+/** The columns that go somewhere else, or are read otherwise, than at the last check. None at the first. */
+const changedSince = (before, sheets) => {
+  const now = columnsOf(sheets);
+  return sheets.flatMap((s) => s.columns.filter(({ index }) => before?.[s.sheetId] && before[s.sheetId][index] !== now[s.sheetId][index]).map(({ index, heading }) => ({ sheetId: s.sheetId, index, heading })));
+};
+
 const assertOpen = (batch) => {
   if (batch.status !== 'draft') throw notADraft();
   if (batch.sheets.some((s) => !s.rows)) throw expired();
@@ -71,10 +85,11 @@ async function checkBatch(school, batchId) {
   assertOpen(batch);
   const plan = await planBatch(batch, db);
   const checkToken = tokenOf(batch.sheets, plan);
-  await db.query("UPDATE import_batches SET checked_as = $2, checked_at = NOW() WHERE batch_id = $1 AND status = 'draft'", [batchId, checkToken]);
+  await db.query("UPDATE import_batches SET checked_as = $2, checked_columns = $3, checked_at = NOW() WHERE batch_id = $1 AND status = 'draft'", [batchId, checkToken, JSON.stringify(columnsOf(batch.sheets))]);
   return {
     counts: plan.counts, problems: plan.problems.slice(0, MAX_PROBLEMS), problemCounts: plan.problemCounts, ready: plan.ready, admins: plan.admins,
     classPlan: plan.classPlan.slice(0, MAX_CLASSES), classPlanTotal: plan.classPlan.length, enrolSummary: plan.enrolSummary, checkToken,
+    changedColumns: changedSince(batch.checkedColumns, batch.sheets),
   };
 }
 

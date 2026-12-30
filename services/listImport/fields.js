@@ -2,7 +2,9 @@
 //
 // What each kind of list can fill in. The student fields are the ones the form
 // import already writes (services/import/studentImportTarget.js), plus a name
-// in two halves and the homeroom teacher's name.
+// in two halves, the homeroom teacher's name, and the section: "A" beside
+// "Grade 4". A student has no section in SchoolMule. It only says which of the
+// grade's classes a new one joins (plan.js), as the A of "4A" does.
 //
 //   field     its name in a mapping
 //   type      text | textarea | email | phone | date | enum
@@ -32,6 +34,7 @@ const FIELDS = Object.freeze({
       ...(f.enumValues ? { values: f.enumValues } : {}),
       ...(JOINS.has(f.targetField) ? { joins: true } : {}),
     })),
+    field('section', 'Class section'),
     field('homeroomTeacher', 'Homeroom teacher'),
   ]),
   staff: Object.freeze([

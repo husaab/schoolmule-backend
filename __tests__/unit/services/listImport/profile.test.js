@@ -29,6 +29,7 @@ describe('a column', () => {
   ])('holds %s: %s', (holds, list) => expect(profileColumn(repeated(30, list))).toMatchObject({ holds }));
 
   it('holds nothing in particular', () => {
+    expect(profileColumn(repeated(30, ['A', 'B', 'B1', 'Blue'])).holds).toBe('code');
     for (const list of [['Amina Test', 'Yusuf Test'], ['Owls', 'Bears'], ['Ms. Haddad', 'Mr. Khalil'], ['asthma', 'peanuts'], ['12', '85', '90', '77']]) expect(profileColumn(repeated(30, list)).holds).toBeUndefined();
     expect(profileColumn(repeated(30, ['4', '5', 'Owls', 'Bears'])).holds).toBeUndefined(); // half of it
     expect(profileColumn(Array.from({ length: 100 }, (_, i) => `Grade 4 ${'abcdefghij'[i % 10]}${'abcdefghij'[Math.floor(i / 10)]}`)).holds).toBeUndefined();

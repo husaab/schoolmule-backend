@@ -48,6 +48,8 @@ const SENTENCES = Object.freeze({
   OEN_SHARED: () => 'Two students in your lists have this OEN, so neither was given it. Check whose it is.',
   OEN_UNUSUAL: () => "This doesn't look like an OEN. It was kept as written.",
   STUDENT_EMAIL_NOT_ALLOWED: () => "This address can't be used for the student, so it is left out.",
+  SECTION_CONFLICT: () => "The grade and the section column don't say the same section. The section column was used.",
+  SECTION_NOT_READ: (_f, v) => `We couldn't read ${quoted(v) || 'this'} as a section, so this student joins only classes without one.`,
   HOMEROOM_NOT_FOUND: (_f, v) => NOBODY(v),
   ROLE_NOT_READ: (f, v) => `We couldn't tell if ${quoted(v) || 'this person'} is a teacher or an administrator.${f === 'role' ? '' : ' Choose Role for this column to say which.'}`,
   MISSING_SUBJECT: () => 'There is no subject in this row.',
@@ -117,6 +119,17 @@ function gradeOf(raw, sheet) {
   const grade = valueOf('grade', raw, sheet.valueMaps);
   if (grade) return { grade, section };
   return { code: outside ? 'GRADE_OUTSIDE_RANGE' : 'GRADE_NOT_READ' };
+}
+
+const NO_SECTION = /^(?:n\/?a|none|nil|null|[-.?]+|tb[ad]|unknown)$/i;
+/** What a student's own section column says: { section }, or null for one we can't read. "A", "Sec. A", "(a)", "4A" beside Grade 4. */
+function sectionFrom(raw, grade) {
+  const typed = flat(raw);
+  if (!typed || NO_SECTION.test(typed)) return { section: null };
+  const code = typed.replace(/^(?:class )?(?:section|sec|division|stream|groupe?)\b/i, '').replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+  const inside = readGrade(code);
+  if (inside.section && (inside.grade || inside.outside)) return inside.grade === grade ? { section: inside.section } : null;
+  return /^(?:[\p{L}\p{N}]{1,4}|girls)$/iu.test(code) ? { section: code } : null;
 }
 
 /** A staff row's name: { first, last, honorific }. Two columns are taken as they are; one is split. */
@@ -205,8 +218,12 @@ function studentFrom(get, sheet, birthDate) {
     if (EMAIL_RE.test(email)) take(field, email);
     else if (email) wrong.push([field, 'BAD_EMAIL', get(field)]);
   }
+  // The section beside the grade behaves as one inside it ("4" and "A" are "4A"), and wins over that one.
+  const beside = sectionFrom(get('section'), read.grade);
+  if (!beside) wrong.push(['section', 'SECTION_NOT_READ', get('section'), read.section ? `We couldn't read ${quoted(clip(flat(get('section')), MAX_NAME))} as a section, so the one in the grade was used.` : null]);
+  else if (beside.section && read.section && plain(beside.section) !== plain(read.section)) wrong.push(['section', 'SECTION_CONFLICT', `${get('grade')}, ${get('section')}`]);
   return {
-    values, wrong, reasons, section: read.section ?? null, room: said(flat(get('homeroomTeacher'))),
+    values, wrong, reasons, section: beside?.section ?? read.section ?? null, room: said(flat(get('homeroomTeacher'))),
     child: childOf({ name, written, grade: read.grade, oen: values.oen, born: values.dateOfBirth, unread: Boolean(born) && !values.dateOfBirth }),
   };
 }
@@ -350,10 +367,11 @@ function classIs(name, grade) {
 
 /**
  * Who joins which class of the current term. A new student joins the classes of
- * their grade; where we know their section and the grade's classes have
- * sections, only those of theirs and those with none. A class made in the same
- * drop also takes the students who are here, as a class made by hand does; but
- * where the lists say who is in its section, of them it takes only those.
+ * their grade that have no section, and those of their own section. Without a
+ * section they join none that has one: nobody can say which is theirs. A class
+ * made in the same drop takes the students who are here by the same rule.
+ * @returns {{ existing: Array<{ classId, newStudents }>, joins: number[], unplaced: { fresh: number, here: number } }}
+ *   `unplaced`: who has no section where their grade has classes with one
  */
 function planEnrolment({ created, already, students, existing, made }) {
   const own = ({ grade, section }) => ({ grade, section: section ? plain(section) : null });
@@ -362,35 +380,33 @@ function planEnrolment({ created, already, students, existing, made }) {
   const theOld = students.map((s) => ({ id: s.student_id, grade: s.grade, section: listed.get(s.student_id) ?? null }));
 
   const sections = new Map(); // grade -> the sections the lists speak of
-  for (const { grade, section } of [...theNew, ...already.map(own), ...made.map((c) => ({ grade: c.grade, section: c.section ? plain(c.section) : null }))]) {
-    if (section) sections.set(grade, (sections.get(grade) || new Set()).add(section));
-  }
+  for (const { grade, section } of [...theNew, ...already.map(own), ...made.map(own)]) if (section) sections.set(grade, (sections.get(grade) || new Set()).add(section));
   const sectionOf = (c) => sectionIn(c.subject, c.grade, sections.get(c.grade) || new Set());
   const all = [
     ...existing.map((c) => ({ id: c.class_id, grade: c.grade, section: sectionOf(c) })),
-    ...made.map((c) => ({ made: c, grade: c.grade, section: c.section ? plain(c.section) : sectionOf(c) })),
+    ...made.map((c) => ({ made: c, grade: c.grade, section: own(c).section ?? sectionOf(c) })),
   ];
-  const fits = (cls, s) => cls.grade === s.grade && (!s.section || !cls.section || cls.section === s.section);
+  const fits = (cls, s) => cls.grade === s.grade && (!cls.section || cls.section === s.section);
   const joins = created.map(() => 0);
   const joined = [];
   for (const cls of all) {
     const newStudents = theNew.flatMap((s, i) => (fits(cls, s) ? [i] : []));
     for (const i of newStudents) joins[i] += 1;
-    if (!cls.made) { if (newStudents.length) joined.push({ classId: cls.id, newStudents }); continue; }
-    const placed = cls.section && [...theNew, ...theOld].some((s) => s.grade === cls.grade && s.section === cls.section);
-    cls.made.newStudents = newStudents;
-    cls.made.studentIds = theOld.filter((s) => fits(cls, s) && (!placed || s.section)).map((s) => s.id);
+    if (cls.made) Object.assign(cls.made, { newStudents, studentIds: theOld.filter((s) => fits(cls, s)).map((s) => s.id) });
+    else if (newStudents.length) joined.push({ classId: cls.id, newStudents });
   }
-  return { existing: joined, joins };
+  const without = (people, classes) => { const grades = new Set(classes.filter((c) => c.section).map((c) => c.grade)); return people.filter((s) => !s.section && grades.has(s.grade)).length; };
+  return { existing: joined, joins, unplaced: { fresh: without(theNew, all), here: without(theOld, all.filter((c) => c.made)) } };
 }
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const gradeName = (grade) => (/^\d/.test(grade) ? `Grade ${grade}` : grade);
 /**
- * What an admin reads about it: how many classes the new students join, and
- * which new classes take students who are here already. null when neither.
+ * What an admin reads about it: how many classes the new students join, who
+ * has no section to go by, and which new classes take students who are here
+ * already. null when there is nothing to say.
  */
-function summaryOf(joins, made, term) {
+function summaryOf({ joins, unplaced }, made, term) {
   const lines = [];
   if (joins.length) {
     const most = Math.max(...joins);
@@ -399,6 +415,8 @@ function summaryOf(joins, made, term) {
       ? `New students join ${joins.every((n) => n === most) ? '' : 'up to '}${plural(most, 'class', 'classes')} each in ${term.name}${none ? `; ${none} of ${joins.length} ${none === 1 ? 'has' : 'have'} none to join yet` : ''}.`
       : 'There are no classes for the new students to join yet.');
   }
+  if (unplaced.fresh) lines.push(`${plural(unplaced.fresh, 'student has', 'students have')} no section in your list, so they were not put in sectioned classes.`);
+  if (unplaced.here) lines.push(`${plural(unplaced.here, 'student who is here already has', 'students who are here already have')} no section in your lists, so they were not put in the new sectioned classes.`);
   const taking = made.filter((c) => c.studentIds?.length);
   if (taking.length > 3) lines.push(`${taking.length} of the new classes will also take students who are here already, ${plural(new Set(taking.flatMap((c) => c.studentIds)).size, 'student', 'students')} in all.`);
   else for (const c of taking) lines.push(`The new class ${quoted(c.subject)} will also take ${plural(c.studentIds.length, `${gradeName(c.grade)} student who is`, `${gradeName(c.grade)} students who are`)} here already.`);
@@ -428,6 +446,8 @@ function planImport({ sheets, students, people, classes, holders, term, now = ne
   const counts = Object.fromEntries(KINDS.map((kind) => [kind, { create: 0, already: 0, problems: 0 }]));
   const problems = [];
   const order = new Map(sheets.map((s, i) => [s.sheetId, i]));
+  const names = new Map(); // whom or what a row is about, for whoever reads its problems
+  const isAbout = (sheet, row, name) => { if (name) names.set(`${sheet.sheetId}|${row}`, clip(flat(name), MAX_NAME)); };
   // 0: nothing can come in; 1: this row can't; 2: this value can't, the row does.
   const report = (sheet, row, field, code, value, tier, message) => {
     const label = field ? (fieldOf(sheet.kind, field)?.label || field).toLowerCase() : '';
@@ -459,6 +479,7 @@ function planImport({ sheets, students, people, classes, holders, term, now = ne
       const email = emailOf(get('email'));
       const { first, last, honorific } = staffName(get, sheet.nameOrder);
       const name = { first, last, email };
+      isAbout(sheet, row, `${first} ${last}`);
       const holder = holders.get(email);
       const reasons = [];
       if (holder?.userId && (first || last)) {
@@ -515,6 +536,7 @@ function planImport({ sheets, students, people, classes, holders, term, now = ne
     const birthDate = dateReader(rows.map((r) => r.get('dateOfBirth')), now);
     for (const { row, get } of rows) {
       const read = studentFrom(get, sheet, birthDate);
+      isAbout(sheet, row, read.values.name);
       if (read.reasons.length) leaveOut(sheet, row, read.reasons);
       else studentRows.push({ sheet, row, ...read });
     }
@@ -602,6 +624,7 @@ function planImport({ sheets, students, people, classes, holders, term, now = ne
     for (const { row, get } of readRows(sheet)) {
       const read = gradeOf(get('grade'), sheet);
       const [subject, taughtBy] = [clip(flat(get('subject')), MAX_NAME), flat(get('teacher'))];
+      isAbout(sheet, row, subject);
       const reasons = [];
       if (!subject) reasons.push(['subject', 'MISSING_SUBJECT']);
       if (read.code) reasons.push(['grade', read.code, get('grade')]);
@@ -632,7 +655,7 @@ function planImport({ sheets, students, people, classes, holders, term, now = ne
   return {
     counts,
     ready: !problems.some((p) => p.tier === 0),
-    problems: problems.map(({ tier, ...problem }) => problem),
+    problems: problems.map(({ tier, ...problem }) => { const name = names.get(`${problem.sheetId}|${problem.row}`); return name ? { ...problem, name } : problem; }),
     problemCounts: problems.reduce((tally, { code }) => ({ ...tally, [code]: (tally[code] || 0) + 1 }), {}),
     leftOut: KINDS.reduce((sum, kind) => sum + counts[kind].problems, 0),
     admins: staff.create.filter((p) => p.role === 'ADMIN').map((p) => ({ sheetId: p.sheetId, row: p.row, name: `${p.first} ${p.last}`, email: p.email })),
@@ -640,7 +663,7 @@ function planImport({ sheets, students, people, classes, holders, term, now = ne
       const { first, last, email } = teacher.planned ?? teacher;
       return { sheetId, row, name: subject, grade, section, teacher: { name: `${first ?? ''} ${last ?? ''}`.trim(), email } };
     }),
-    enrolSummary: summaryOf(enrol.joins, term ? classPlan.create : [], term),
+    enrolSummary: summaryOf(enrol, term ? classPlan.create : [], term),
     staff, students: studentPlan, classes: classPlan, enrol: { existing: enrol.existing },
   };
 }

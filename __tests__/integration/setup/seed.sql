@@ -4474,6 +4474,9 @@ CREATE TABLE IF NOT EXISTS import_batches (
   -- What the last check showed (its checkToken). Only that may be brought in; a
   -- change to a sheet clears it.
   checked_as     TEXT,
+  -- { sheet_id: { column index: digest of where it went } } at the last check,
+  -- to say at the next one which columns have changed since.
+  checked_columns JSONB,
   checked_at     TIMESTAMPTZ,
   applied_at     TIMESTAMPTZ,
   undone_at      TIMESTAMPTZ

@@ -75,14 +75,14 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       expect(batch.schoolYear).toEqual({ id: expect.any(String), label: '2025-2026' });
       expect(await check(batch.batchId)).toEqual({
         counts: { students: { create: 3, already: 0, problems: 0 }, staff: { create: 3, already: 0, problems: 0 }, classes: { create: 3, already: 0, problems: 0 } },
-        problems: [{ sheetId: batch.sheets[1].sheetId, row: 4, field: 'homeroomTeacher', code: 'HOMEROOM_NOT_FOUND', message: expect.stringContaining('Nobody Known'), value: 'Nobody Known', rowComesIn: true }],
+        problems: [{ sheetId: batch.sheets[1].sheetId, row: 4, field: 'homeroomTeacher', code: 'HOMEROOM_NOT_FOUND', message: expect.stringContaining('Nobody Known'), value: 'Nobody Known', rowComesIn: true, name: 'Adam Sample' }],
         problemCounts: { HOMEROOM_NOT_FOUND: 1 },
         ready: true,
         admins: [{ sheetId: batch.sheets[0].sheetId, row: 3, name: 'Yusuf Sample', email: 'yusuf@example.test' }],
         classPlan: [['Math A', '4', 'A', 'Amina Hadley', 'amina'], ['Math B', '4', 'B', 'Sara Example', 'sara'], ['Science', '5', null, 'Yusuf Sample', 'yusuf']]
           .map(([name, grade, section, teacher, email], i) => ({ sheetId: batch.sheets[2].sheetId, row: i + 2, name, grade, section, teacher: { name: teacher, email: `${email}@example.test` } })),
         classPlanTotal: 3,
-        enrolSummary: 'New students join 1 class each in Term 1.', checkToken: expect.stringMatching(/^[0-9a-f]{64}$/),
+        enrolSummary: 'New students join 1 class each in Term 1.', checkToken: expect.stringMatching(/^[0-9a-f]{64}$/), changedColumns: [],
       });
       expect(await everything()).toEqual({ students: 0, staff: 0, classes: 0, enrolled: 0, guardians: 0 });
     });
@@ -100,6 +100,28 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       expect((await check(people.batchId)).ready).toBe(true); // no classes, no term needed
       await ok(call('patch', `/batches/${people.batchId}/sheets/${people.sheets[0].sheetId}`, { mapping: { 1: null } }));
       expect(await check(people.batchId)).toMatchObject({ ready: false, problems: [{ code: 'NO_MAPPING_FOR_REQUIRED', row: null, field: 'email' }] });
+    });
+
+    it('says which columns changed since the last check, and nothing at the first or when nothing did', async () => {
+      const batch = await drop(lists());
+      const [staff, kids] = batch.sheets;
+      const change = (sheet, body) => ok(call('patch', `/batches/${batch.batchId}/sheets/${sheet.sheetId}`, body));
+      const changed = async () => (await check(batch.batchId)).changedColumns.map((c) => [c.sheetId === kids.sheetId ? 'students' : 'staff', c.index, c.heading]);
+      expect([await changed(), await changed()]).toEqual([[], []]);
+      await change(kids, { mapping: { 5: null } });
+      expect([await changed(), await changed()]).toEqual([[['students', 5, 'Mother Phone']], []]);
+      await change(kids, { valueMaps: { grade: { '4A': '5' } } });
+      await change(staff, { nameOrder: 'last_first' });
+      expect(await changed()).toEqual([['staff', 0, 'Name'], ['students', 1, 'Grade']]);
+      await change(staff, { kind: 'skip' });
+      expect((await changed()).map((c) => c[2])).toEqual(['Name', 'Email', 'Role', 'Job Title']);
+      await change(staff, { kind: 'staff' });
+      await change(kids, { mapping: { 5: 'motherPhone' } });
+      expect((await changed()).map((c) => c[2])).toEqual(['Name', 'Email', 'Role', 'Job Title', 'Mother Phone']);
+      expect(JSON.stringify(await ok(call('get', `/batches/${batch.batchId}`)))).not.toMatch(/checkedColumns|checked_columns/);
+      // A change at the school is none of the lists'.
+      await pool.query("UPDATE terms SET is_active = FALSE");
+      expect(await changed()).toEqual([]);
     });
 
     it('sends the first 200 problems, those that matter before the others, and counts them all', async () => {
@@ -468,6 +490,36 @@ describe('Integration: checking, bringing in and undoing lists', () => {
     expect((await ok(call('get', `/batches/${batch.batchId}`))).summary.leftOut).toMatchObject({ rows: 1, problems: [{ code: 'GRADE_NOT_READ' }] });
   });
 
+  describe('a section in a column of its own', () => {
+    it("puts every child in their own section's classes and no others, and is not kept on the student", async () => {
+      await bringIn([text('staff.csv', STAFF)]);
+      const batch = await drop([...fixtures('students-sections.csv'), text('classes.csv', ['Subject,Grade,Section,Teacher', ...['4', '5'].flatMap((g) => ['A', 'B'].map((x) => `Math,${g},${x},Ms. Hadley`)), 'Gym,4,,Ms. Hadley'])]);
+      expect(batch.sheets[0].columns.map((c) => c.mappedTo)).toEqual(['name', 'grade', 'section', 'dateOfBirth', 'motherName', 'motherPhone', 'motherEmail']);
+      const checked = await check(batch.batchId);
+      expect(checked.problems).toEqual([]);
+      expect(checked.enrolSummary).toBe('New students join up to 2 classes each in Term 1; 6 of 16 have none to join yet. 1 student has no section in your list, so they were not put in sectioned classes.');
+      await ok(post(batch.batchId, 'apply', { checkToken: checked.checkToken }));
+      expect(await rows('SELECT c.subject, c.grade::text, array_agg(s.name ORDER BY s.name) AS students FROM classes c JOIN class_students USING (class_id) JOIN students s USING (student_id) GROUP BY c.class_id ORDER BY 2, 1')).toEqual([
+        { subject: 'Gym', grade: '4', students: ['Amina Testwell', 'Hana Dummerly', 'Omar Mockett', 'Sara Fixton', 'Yusuf Samplero', 'Zayd Placeholt'] },
+        { subject: 'Math A', grade: '4', students: ['Amina Testwell', 'Sara Fixton'] }, { subject: 'Math B', grade: '4', students: ['Hana Dummerly', 'Omar Mockett', 'Yusuf Samplero'] },
+        { subject: 'Math A', grade: '5', students: ['Dina Exampler', 'Musa Trialson'] }, { subject: 'Math B', grade: '5', students: ['Layla Sampleton', 'Noor Testling'] },
+      ]);
+      expect(JSON.stringify(await student('Hana Dummerly'))).not.toMatch(/section/i);
+      expect((await ok(post(batch.batchId, 'undo'))).removed).toEqual({ students: 16, staff: 0, classes: 5 });
+    });
+
+    it('classes brought in after the students take nobody they cannot place, and the student list again places them', async () => {
+      await bringIn([text('staff.csv', STAFF)]);
+      await bringIn(fixtures('students-sections.csv'));
+      const classes = text('classes.csv', ['Subject,Grade,Section,Teacher', 'Math,4,A,Ms. Hadley', 'Math,4,B,Ms. Hadley']);
+      const alone = await drop([classes]);
+      expect((await check(alone.batchId)).enrolSummary).toBe('6 students who are here already have no section in your lists, so they were not put in the new sectioned classes.');
+      const { applied } = await bringIn([classes, ...fixtures('students-sections.csv')]);
+      expect(applied.counts).toEqual({ students: { created: 0 }, staff: { created: 0 }, classes: { created: 2 } });
+      expect(await rows('SELECT c.subject, count(*)::int AS n FROM classes c JOIN class_students USING (class_id) GROUP BY 1 ORDER BY 1')).toEqual([{ subject: 'Math A', n: 2 }, { subject: 'Math B', n: 3 }]);
+    });
+  });
+
   describe('which classes new students join', () => {
     it("those of this term and their own section, and the check says how many", async () => {
       await bringIn([text('staff.csv', STAFF)]);
@@ -608,11 +660,11 @@ describe('Integration: checking, bringing in and undoing lists', () => {
     it('classes brought in later for the same grades do not hold the students, and can be undone after', async () => {
       const people = await bringIn([text('staff.csv', STAFF)]);
       const kids = await bringIn([text('students.csv', STUDENTS)]);
-      const taught = await bringIn([text('classes.csv', CLASSES)]);
-      expect(taught.applied.counts.classes.created).toBe(2); // the principal wasn't said to teach when he came in
+      const taught = await bringIn([text('classes.csv', [...CLASSES, 'Gym,4,Ms. Hadley'])]);
+      expect(taught.applied.counts.classes.created).toBe(3); // the principal wasn't said to teach when he came in
       expect(await count('class_students')).toBeGreaterThan(0);
       expect(await ok(post(kids.id, 'undo'))).toEqual({ removed: { students: 3, staff: 0, classes: 0 }, kept: [], status: 'undone' });
-      expect(await ok(post(taught.id, 'undo'))).toEqual({ removed: { students: 0, staff: 0, classes: 2 }, kept: [], status: 'undone' });
+      expect(await ok(post(taught.id, 'undo'))).toEqual({ removed: { students: 0, staff: 0, classes: 3 }, kept: [], status: 'undone' });
       expect(await ok(post(people.id, 'undo'))).toEqual({ removed: { students: 0, staff: 3, classes: 0 }, kept: [], status: 'undone' });
       expect(await everything()).toEqual({ students: 0, staff: 0, classes: 0, enrolled: expect.any(Number), guardians: 0 });
     });
@@ -743,12 +795,13 @@ describe('Integration: checking, bringing in and undoing lists', () => {
 
   it('1,000 students in 20 classes are checked, brought in and undone in reasonable time', async () => {
     const kids = ['Student Name,Grade,Date of Birth,Mother Name,Mother Email,Father Name,Father Email,Homeroom Teacher', ...Array.from({ length: 1000 }, (_, i) => `Test Person${i},${1 + (i % 8)},2016-0${1 + (i % 9)}-1${i % 9},Mother Person${i},m${i}@example.test,Father Person${i},f${i}@example.test,Ms. Hadley`)];
-    const classes = ['Subject,Grade,Teacher', ...Array.from({ length: 20 }, (_, i) => `Subject ${String.fromCharCode(65 + i)},${1 + (i % 8)},Ms. Hadley`)];
+    const classes = ['Subject,Grade,Teacher', ...Array.from({ length: 20 }, (_, i) => `Subject ${String.fromCharCode(65 + i)}x,${1 + (i % 8)},Ms. Hadley`)];
     const took = {};
     const timed = async (what, work) => { const started = Date.now(); const out = await work(); took[what] = Date.now() - started; return out; };
     const batch = await timed('drop', () => drop([text('staff.csv', STAFF), text('students.csv', kids), text('classes.csv', classes)]));
     const { checkToken } = await timed('check', () => check(batch.batchId));
     expect((await timed('apply', () => ok(post(batch.batchId, 'apply', { checkToken })))).counts).toMatchObject({ students: { created: 1000 }, classes: { created: 20 } });
+    expect(await count('class_students')).toBe(2500); // each in every class of their grade
     expect((await timed('undo', () => ok(post(batch.batchId, 'undo')))).removed).toEqual({ students: 1000, staff: 3, classes: 20 });
     process.stderr.write(`\n[timing] 1,000 students: ${JSON.stringify(took)} ms\n`);
     expect(took.check + took.apply).toBeLessThan(20_000);
