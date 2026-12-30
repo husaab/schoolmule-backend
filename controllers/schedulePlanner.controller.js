@@ -18,7 +18,7 @@ const { usableCore, describeCore } = require('../services/timetable/causes');
 const { naming } = require('../services/timetable/naming');
 const { listText } = require('../services/timetable/templates');
 const { checkSwapInput, SwapError } = require('../services/timetable/swap');
-const { APP_FIX_DEADLINE_MS } = require('../config/timetableLimits');
+const { APP_FIX_DEADLINE_MS, MAX_PEOPLE_PER_ACTIVITY } = require('../config/timetableLimits');
 const {
   sendScheduleExport, scheduleDoc, renderSchedulePdf, sendFile, pdfFile, ScheduleExportError,
 } = require('../services/scheduleExport');
@@ -490,6 +490,10 @@ const validateCourseTeachers = (assignedTeacherId, candidateTeacherIds) => {
   const hasPool = Array.isArray(candidateTeacherIds) && candidateTeacherIds.length > 0;
   if (hasAssigned && hasPool) return 'Set either an assigned teacher or a candidate pool, not both';
   if (!hasAssigned && !hasPool) return 'A course needs an assigned teacher or a candidate pool';
+  // The same cap as a setup's (a bigger pool makes a model the scheduler won't build).
+  if (hasPool && candidateTeacherIds.length > MAX_PEOPLE_PER_ACTIVITY) {
+    return `A course can have up to ${MAX_PEOPLE_PER_ACTIVITY} teachers to choose from.`;
+  }
   return null;
 };
 
@@ -1087,6 +1091,11 @@ const ORACLE_MISMATCH_MESSAGE =
 
 const NEEDS_CPSAT_MESSAGE = "This timetable needs the new scheduler. It isn't switched on yet.";
 
+// The scheduler won't build a model this big (MODEL_TOO_LARGE). "Start times
+// snap to" is the planner's own name for the time step (Day templates).
+const MODEL_TOO_LARGE_MESSAGE =
+  'This timetable is too big to build at once. Try fewer lessons or shorter days, or set Start times snap to a larger number of minutes.';
+
 // Rules, combined lessons and split lessons only the new scheduler (CP-SAT)
 // builds; with it switched off, the old one would only refuse them.
 const sendNeedsCpsat = (res) => res.status(422).json({ status: 'failed', code: 'NEEDS_CPSAT', message: NEEDS_CPSAT_MESSAGE });
@@ -1185,6 +1194,9 @@ const generateSchedule = async (req, res) => {
     }
     if (result.phase === 'input' && (result.diagnostics || []).some((d) => d.code === 'NEEDS_CPSAT')) {
       return sendNeedsCpsat(res);
+    }
+    if (result.phase === 'input' && (result.diagnostics || []).some((d) => d.code === 'MODEL_TOO_LARGE')) {
+      return res.status(400).json({ status: 'failed', code: 'MODEL_TOO_LARGE', message: MODEL_TOO_LARGE_MESSAGE });
     }
     if (result.phase === 'input') {
       return fail(res, 400, result.diagnostics[0]?.message || 'Invalid planner configuration');

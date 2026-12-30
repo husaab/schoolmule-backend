@@ -150,6 +150,20 @@ describe('generateSchedule: the CP-SAT answer is checked', () => {
     expect(body).toEqual({ status: 'failed', code: 'NEEDS_CPSAT', message: "This timetable needs the new scheduler. It isn't switched on yet." });
   });
 
+  it('answers 400 in plain words when the week is too big for the scheduler to build', async () => {
+    runSolverInWorker.mockResolvedValue({
+      ok: false, phase: 'input', partial: null, meta: null, engine: 'cpsat',
+      diagnostics: [{ code: 'MODEL_TOO_LARGE', message: 'The model would have 9000000 variables.' }],
+    });
+    const { status, body } = await generate();
+    expect(status).toBe(400);
+    expect(body).toEqual({
+      status: 'failed',
+      code: 'MODEL_TOO_LARGE',
+      message: 'This timetable is too big to build at once. Try fewer lessons or shorter days, or set Start times snap to a larger number of minutes.',
+    });
+  });
+
   it('returns 503 with a plain message when the scheduler is busy', async () => {
     runSolverInWorker.mockResolvedValue({
       ok: false,

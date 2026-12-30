@@ -237,7 +237,7 @@ function validateAndNormalize(rawInput) {
     if (hasAssigned && hasPool) {
       fail(
         'AMBIGUOUS_TEACHER',
-        `Course "${c.name}" has both an assigned teacher and a candidate pool — set exactly one.`
+        `Course "${c.name}" has both an assigned teacher and a candidate pool. Set exactly one.`
       );
     }
     if (!hasAssigned && !hasPool) {

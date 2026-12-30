@@ -29,10 +29,17 @@
 // isn't asked for when the build ran out of time with no explanation (that
 // reply is timeout).
 //
-// Time: the build's reply is due BUILD_DEADLINE_MS after it began. After the
-// build's own solve, no solver call (explain, a fix check, the closest week)
-// starts unless its budget plus the client's grace ends by then; the closest
-// week's budget is cut to fit, down to CLOSEST_MIN_BUDGET_MS.
+// Time: the build's reply is due BUILD_DEADLINE_MS after it began. The
+// build's own solve gets PUBLIC_BUDGET_MS, cut to what is left of the
+// deadline (grace included) when a change in words took a while first; under
+// MIN_BUILD_BUDGET_MS the build says it took too long and counts nothing
+// (the change is saved). After the build's own solve, no solver call
+// (explain, a fix check, the closest week) starts unless its budget plus the
+// client's grace ends by then; the closest week's budget is cut to fit, down
+// to CLOSEST_MIN_BUDGET_MS.
+//
+// A setup the solver says is too big to model (MODEL_TOO_LARGE) is refused
+// in plain words, and counts nothing.
 //
 // baseScheduleId is not sent to the solver: with base sessions an
 // impossible pin comes back as "nothing new" with no explanation. The pins
@@ -66,7 +73,7 @@ const { consume } = require('./limits');
 const { notifyOwner } = require('./notifyOwner');
 const {
   FREE_RUNS, PUBLIC_BUDGET_MS, EXPLAIN_BUDGET_MS, FIX_CHECK_BUDGET_MS, MAX_SESSIONS_PER_WEEK,
-  CLOSEST_BUDGET_MS, CLOSEST_MIN_BUDGET_MS, SOLVER_GRACE_MS, BUILD_DEADLINE_MS,
+  CLOSEST_BUDGET_MS, CLOSEST_MIN_BUDGET_MS, SOLVER_GRACE_MS, BUILD_DEADLINE_MS, MIN_BUILD_BUDGET_MS,
 } = require('../../config/timetableLimits');
 
 const MESSAGES = {
@@ -79,6 +86,7 @@ const MESSAGES = {
   notBuildable: "This setup can't be built yet. Check the cards and try again.",
   noSetup: 'Describe your week first, then make your timetable.',
   badPins: "Those locked lessons can't be read. Reload the page and try again.",
+  tooBig: 'This timetable is too big for the free builder. Try fewer lessons, shorter days, or a larger time step.',
 };
 
 const isPinCode = (code) => /PIN/.test(code || '');
@@ -233,7 +241,14 @@ async function attempt(ws, { pins, instruction }, state) {
   const missing = notReady(setup);
   if (missing) return refuse('error', missing);
 
-  const { input, idMap } = compileSetup(setup, { budgetMs: PUBLIC_BUDGET_MS, candidateCount: 3 });
+  // The build's own solve answers, or gives up, by the deadline: a change in
+  // words may have used some of it already.
+  const budgetMs = Math.min(PUBLIC_BUDGET_MS, Math.floor(state.started + BUILD_DEADLINE_MS - Date.now() - SOLVER_GRACE_MS));
+  if (budgetMs < MIN_BUILD_BUDGET_MS) {
+    logger.info({ workspaceId: ws.id, reason: 'deadline', budgetMs }, 'No time left to build after the change');
+    return refuse('timeout', MESSAGES.timeout);
+  }
+  const { input, idMap } = compileSetup(setup, { budgetMs, candidateCount: 3 });
   // Without the pins first: a setup that can't be built, or a pin that can't stay.
   for (const [withPins, message] of [[[], MESSAGES.notBuildable], [pinList, MESSAGES.pins]]) {
     input.pins = withPins;
@@ -264,6 +279,7 @@ async function attempt(ws, { pins, instruction }, state) {
   const codes = (Array.isArray(envelope.diagnostics) ? envelope.diagnostics : []).map((d) => d && d.code).filter(Boolean);
   if (envelope.phase === 'input') {
     logger.warn({ workspaceId: ws.id, codes }, 'The timetable solver refused its input');
+    if (codes.includes('MODEL_TOO_LARGE')) return refuse('error', MESSAGES.tooBig);
     return refuse('error', codes.some(isPinCode) ? MESSAGES.pins : MESSAGES.notBuildable);
   }
   if (envelope.phase !== 'search' && envelope.phase !== 'preSolve') return refuse('error', MESSAGES.ours);

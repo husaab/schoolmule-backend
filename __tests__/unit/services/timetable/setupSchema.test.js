@@ -85,6 +85,26 @@ describe('validateSetup: size caps', () => {
     expect(validateSetup(setup).ok).toBe(true);
   });
 
+  it('caps the people one lesson can choose from at 20, in plain words', () => {
+    expect(LIMITS.MAX_PEOPLE_PER_ACTIVITY).toBe(20);
+    const setup = mapleSetup();
+    setup.people = Array.from({ length: 21 }, (_, i) => ({ id: `p${i + 1}`, name: `Test Teacher ${i + 1}` }));
+    setup.activities = [{ ...setup.activities[0], peopleIds: setup.people.map((p) => p.id) }];
+    setup.rules = [];
+    const result = validateSetup(setup);
+    expect(result.errors).toEqual([{ path: '/activities/0/peopleIds', message: `${setup.activities[0].name} can have up to 20 teachers to choose from.` }]);
+    setup.activities[0].peopleIds = setup.people.slice(0, 20).map((p) => p.id);
+    expect(validateSetup(setup)).toEqual({ ok: true, errors: [] });
+
+    // A round robin's officials too, in the league's words.
+    const league = leagueSetup();
+    league.people = Array.from({ length: 21 }, (_, i) => ({ id: `o${i + 1}`, name: `Test Official ${i + 1}` }));
+    league.pairings.peopleIds = league.people.map((p) => p.id);
+    league.activities = league.activities.map((a) => ({ ...a, peopleIds: [] }));
+    league.rules = [];
+    expect(validateSetup(league).errors).toEqual([{ path: '/pairings/peopleIds', message: 'The round robin can have up to 20 officials to choose from.' }]);
+  });
+
   it('caps people, places, activities, rules and days too', () => {
     const big = (n, make) => Array.from({ length: n }, (_, i) => make(i));
     const cases = [

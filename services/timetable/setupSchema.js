@@ -245,12 +245,17 @@ function validateSetup(setup) {
   });
 
   // ── Activities.
-  const idList = (value, path, who, key, { required }) => {
+  const idList = (value, path, who, key, { required, max }) => {
     if (!Array.isArray(value)) {
       add(path, `${who} lists its ${w.many[key]} in a way we can't read.`);
       return;
     }
     if (required && value.length === 0) add(path, `${who} needs at least one ${w.one[key]}.`);
+    // A pool this big makes a model the solver won't build.
+    if (max && value.length > max) {
+      add(path, `${who} can have up to ${max} ${w.many[key]} to choose from.`);
+      return;
+    }
     const seen = new Set();
     value.forEach((id, k) => {
       if (!ids[key].has(id)) add(`${path}/${k}`, `${who} names a ${w.one[key]} that isn't in your list.`);
@@ -264,7 +269,7 @@ function validateSetup(setup) {
     const p = `/activities/${i}`;
     const who = isName(a.name) ? a.name : `This ${w.one.activities}`;
     idList(a.groupIds, `${p}/groupIds`, who, 'groups', { required: true });
-    idList(a.peopleIds, `${p}/peopleIds`, who, 'people', { required: false });
+    idList(a.peopleIds, `${p}/peopleIds`, who, 'people', { required: false, max: LIMITS.MAX_PEOPLE_PER_ACTIVITY });
     if (!isUnset(a.placeId) && !ids.places.has(a.placeId)) add(`${p}/placeId`, `${who} names a ${w.one.places} that isn't in your list.`);
     if (!isInt(a.perWeek, 1)) add(`${p}/perWeek`, `${who} needs a whole number of ${w.lesson.many} a week, 1 or more.`);
     if (!isUnset(a.minutes) && !isInt(a.minutes, 5, 480)) add(`${p}/minutes`, `${who} must last 5 to 480 minutes.`);
@@ -302,7 +307,7 @@ function validateSetup(setup) {
     if (!isInt(pr.perPair, 1)) add('/pairings/perPair', `${who} needs how many ${w.lesson.many} each pair plays, 1 or more.`);
     if (!isInt(pr.minutes, 5, 480)) add('/pairings/minutes', `${who}: a ${w.lesson.one} lasts 5 to 480 minutes.`);
     idList(pr.placeIds, '/pairings/placeIds', who, 'places', { required: false });
-    idList(pr.peopleIds, '/pairings/peopleIds', who, 'people', { required: false });
+    idList(pr.peopleIds, '/pairings/peopleIds', who, 'people', { required: false, max: LIMITS.MAX_PEOPLE_PER_ACTIVITY });
     if (!isUnset(pr.name) && typeof pr.name !== 'string') add('/pairings/name', `${who} needs its name in words.`);
   }
 

@@ -97,6 +97,10 @@ module.exports = {
   PDF_MAX_DECODED_BYTES: 50 * 1024 * 1024, // all of a PDF's compressed streams, opened
   PDF_READER_MEMORY_MB: 384, // the PDF reader process's RSS cap: past it, the process is killed
   PUBLIC_BUDGET_MS: 20000,
+  // A build's own solve gets PUBLIC_BUDGET_MS, or what is left of
+  // BUILD_DEADLINE_MS (grace included) when a change in words came first.
+  // Under this, the build says it took too long, and counts nothing.
+  MIN_BUILD_BUDGET_MS: 5000,
   FIX_CHECK_BUDGET_MS: 5000,
   EXPLAIN_BUDGET_MS: 8000, // asking why nothing fits, when the build's answer didn't say
   // The closest timetable when nothing fits: its own solve, never what the
@@ -122,6 +126,7 @@ module.exports = {
   MAX_PEOPLE: 150,
   MAX_PLACES: 80,
   MAX_ACTIVITIES: 600,
+  MAX_PEOPLE_PER_ACTIVITY: 20, // the people one lesson (or the round robin) can choose from
   MAX_SESSIONS_PER_WEEK: 2000,
   MAX_RULES: 200,
 };

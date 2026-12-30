@@ -23,6 +23,7 @@ const logger = require('../../../../logger');
 const { buildForWorkspace, alertDailyCap, BuildError, MESSAGES } = require('../../../../services/timetable/build');
 const {
   PUBLIC_BUDGET_MS, EXPLAIN_BUDGET_MS, FIX_CHECK_BUDGET_MS, CLOSEST_BUDGET_MS, CLOSEST_MIN_BUDGET_MS, BUILD_DEADLINE_MS, SOLVER_GRACE_MS,
+  MIN_BUILD_BUDGET_MS,
 } = require('../../../../config/timetableLimits');
 const { birchSetup, birchWeek, at, frenchSetup, frenchClosestWeek, frenchClosestReply, CHEN_CORE } = require('./setupFixtures');
 
@@ -243,6 +244,72 @@ describe('pins and a change in words', () => {
   it('does not ask the model once the free timetables are used up', async () => {
     expect(await buildForWorkspace(workspace({ runs_used: 3 }), { instruction: 'x' })).toMatchObject({ reason: 'limit' });
     expect(revise).not.toHaveBeenCalled();
+  });
+
+  describe('time left after the change', () => {
+    let now;
+    beforeEach(() => {
+      now = 9000000;
+      jest.spyOn(Date, 'now').mockImplementation(() => now);
+    });
+    // The model takes `ms` to work the change in.
+    const reviseTakes = (ms) => revise.mockImplementation(async ({ setup }) => {
+      now += ms;
+      return { patch: [], summary: 'x', setup };
+    });
+
+    it('builds with what is left of the deadline when the change took a while', async () => {
+      reviseTakes(30000);
+      solverClient.solve.mockResolvedValue(solved());
+      const out = await buildForWorkspace(workspace(), { instruction: 'Math twice a week' });
+      expect(out).toMatchObject({ ok: true });
+      expect(solverClient.solve.mock.calls[0][0].config.timeBudgetMs).toBe(BUILD_DEADLINE_MS - 30000 - SOLVER_GRACE_MS);
+    });
+
+    it('keeps the whole public budget when there is time for it', async () => {
+      reviseTakes(2000);
+      solverClient.solve.mockResolvedValue(solved());
+      await buildForWorkspace(workspace(), { instruction: 'Math twice a week' });
+      expect(solverClient.solve.mock.calls[0][0].config.timeBudgetMs).toBe(PUBLIC_BUDGET_MS);
+    });
+
+    it('says it took too long, and counts nothing, when too little time is left to build', async () => {
+      reviseTakes(BUILD_DEADLINE_MS - SOLVER_GRACE_MS - MIN_BUILD_BUDGET_MS + 1);
+      const out = await buildForWorkspace(workspace(), { instruction: 'Math twice a week' });
+      expect(solverClient.solve).not.toHaveBeenCalled();
+      expect(runs.saveCountedRun).not.toHaveBeenCalled();
+      expect(out).toEqual({ ok: false, reason: 'timeout', message: MESSAGES.timeout, runsLeft: 3, setup: birchSetup() });
+      expect(runs.recordRun).toHaveBeenCalledWith(WS_ID, expect.objectContaining({ status: 'timeout', setup: null }));
+      // The change was still saved, so building again skips the model.
+      expect(workspaces.saveSetup).toHaveBeenCalledWith(WS_ID, birchSetup());
+      expect(info).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: WS_ID, reason: 'deadline' }), expect.any(String));
+    });
+
+    it('builds with exactly the floor, and no less', async () => {
+      reviseTakes(BUILD_DEADLINE_MS - SOLVER_GRACE_MS - MIN_BUILD_BUDGET_MS);
+      solverClient.solve.mockResolvedValue(solved());
+      await buildForWorkspace(workspace(), { instruction: 'Math twice a week' });
+      expect(solverClient.solve.mock.calls[0][0].config.timeBudgetMs).toBe(MIN_BUILD_BUDGET_MS);
+    });
+  });
+});
+
+describe('a setup too big for the solver', () => {
+  it('says so in plain words, and counts nothing', async () => {
+    solverClient.solve.mockResolvedValue({
+      ok: false, phase: 'input', partial: null, meta: null,
+      diagnostics: [{ code: 'MODEL_TOO_LARGE', message: 'The model would have 9000000 variables.' }],
+    });
+    const out = await buildForWorkspace(workspace());
+    expect(out).toEqual({
+      ok: false,
+      reason: 'error',
+      message: 'This timetable is too big for the free builder. Try fewer lessons, shorter days, or a larger time step.',
+      runsLeft: 3,
+    });
+    expect(MESSAGES.tooBig).toBe(out.message);
+    expect(runs.saveCountedRun).not.toHaveBeenCalled();
+    expect(runs.recordRun).toHaveBeenCalledWith(WS_ID, expect.objectContaining({ status: 'error' }));
   });
 });
 

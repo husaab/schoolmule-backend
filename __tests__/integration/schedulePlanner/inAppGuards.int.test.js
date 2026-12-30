@@ -73,6 +73,28 @@ describe('POST /apply-setup', () => {
   });
 });
 
+describe('a course that picks its teacher from a pool', () => {
+  it('can choose from up to 20 teachers, and says so in plain words past that', async () => {
+    const teachers = [];
+    for (let i = 0; i < 21; i += 1) {
+      const res = await asAdmin('post', `${BASE}/teachers`).send({ displayName: `Pool Teacher ${i + 1}` });
+      teachers.push(res.body.data.plannerTeacherId);
+    }
+    const group = (await asAdmin('post', `${BASE}/class-groups`).send({ name: 'Grade 6' })).body.data.classGroupId;
+    const course = (candidateTeacherIds) =>
+      asAdmin('post', `${BASE}/class-groups/${group}/courses`).send({ name: 'Math', sessionsPerWeek: 2, candidateTeacherIds });
+
+    const tooMany = await course(teachers);
+    expect(tooMany.status).toBe(400);
+    expect(tooMany.body).toEqual({ status: 'failed', message: 'A course can have up to 20 teachers to choose from.' });
+    const made = await course(teachers.slice(0, 20));
+    expect(made.status).toBe(201);
+    const grown = await asAdmin('patch', `${BASE}/courses/${made.body.data.courseId}`).send({ candidateTeacherIds: teachers });
+    expect(grown.status).toBe(400);
+    expect(grown.body.message).toBe('A course can have up to 20 teachers to choose from.');
+  });
+});
+
 describe('GET /my-schedule/pdf', () => {
   it('is limited per person: the 31st download in an hour is refused', async () => {
     for (let i = 0; i < 30; i += 1) {
