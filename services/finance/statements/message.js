@@ -49,9 +49,20 @@ function asOfText(snapshot, timeZone) {
   return snapshot.asOf ? formatInstantDay(snapshot.asOf, timeZone) : formatDay(snapshot.statementDate);
 }
 
-/** "As of December 29, 2026, your balance is $1,150.00." (or paid in full, with any credit). */
+/**
+ * "As of December 29, 2026, your balance is $1,150.00." (or paid in full, with
+ * any credit). When the statement leaves out unpaid earlier months it speaks
+ * of the period only: "your balance for November 2026 is …", "nothing is
+ * owing for November 2026".
+ */
 function balanceSentence(snapshot, timeZone) {
   const when = asOfText(snapshot, timeZone);
+  if (snapshot.earlierUnpaid) {
+    const label = snapshot.period?.label || 'this period';
+    if (snapshot.status === 'owing') return `As of ${when}, your balance for ${label} is ${formatMoney(snapshot.totals.owing)}.`;
+    const credit = snapshot.status === 'credit' ? `, and there is a credit of ${formatMoney(snapshot.credit)} on your account` : '';
+    return `As of ${when}, nothing is owing for ${label}${credit}.`;
+  }
   if (snapshot.status === 'owing') return `As of ${when}, your balance is ${formatMoney(snapshot.totals.owing)}.`;
   if (snapshot.status === 'credit') {
     return `As of ${when}, your account is paid in full, with a credit of ${formatMoney(snapshot.credit)} that will go toward upcoming months.`;

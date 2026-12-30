@@ -53,6 +53,17 @@ describe('tuition statement PDF', () => {
     expect(t).not.toContain('Credit of');
   });
 
+  test('earlier months left out: the box speaks of this period, never "Paid in full"', () => {
+    const paid = text(html(snapshot({ earlierUnpaid: true, status: 'paid', totals: { billed: 2150, paid: 2150, periodBalance: 0, owing: 0 } })));
+    expect(paid).toContain('Nothing owing for this period $0.00 owing');
+    expect(paid).toContain('Earlier months are not included on this statement.');
+    expect(paid).not.toContain('Paid in full');
+    expect(paid).not.toContain('Thank you!');
+    const owing = text(html(snapshot({ earlierUnpaid: true })));
+    expect(owing).toContain('Amount owing for this period $650.00');
+    expect(owing).toContain('Earlier months are not included on this statement.');
+  });
+
   test('paid with a credit: the credit line', () => {
     const t = text(html(snapshot({ status: 'credit', credit: 650, totals: { billed: 2150, paid: 2150, periodBalance: 0, owing: 0 } })));
     expect(t).toContain('Paid in full $0.00 owing');

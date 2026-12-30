@@ -36,6 +36,16 @@ describe('tuition statement words', () => {
       .toBe('As of December 29, 2026, your account is paid in full, with a credit of $650.00 that will go toward upcoming months.');
   });
 
+  test('earlier months left out: the sentence speaks of the period only, never "paid in full"', () => {
+    const tz = 'America/Toronto';
+    expect(message.balanceSentence(snapshot({ earlierUnpaid: true }), tz))
+      .toBe('As of December 29, 2026, your balance for September to December 2026 is $1,150.00.');
+    expect(message.balanceSentence(snapshot({ earlierUnpaid: true, status: 'paid', totals: { owing: 0 } }), tz))
+      .toBe('As of December 29, 2026, nothing is owing for September to December 2026.');
+    expect(message.balanceSentence(snapshot({ earlierUnpaid: true, status: 'credit', credit: 650, totals: { owing: 0 } }), tz))
+      .toBe('As of December 29, 2026, nothing is owing for September to December 2026, and there is a credit of $650.00 on your account.');
+  });
+
   test('the default subject and message', () => {
     const email = message.statementEmail({
       snapshot: snapshot(), recipient: null, subject: message.DEFAULT_SUBJECT, body: message.DEFAULT_BODY,

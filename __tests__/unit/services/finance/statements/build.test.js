@@ -37,12 +37,16 @@ describe('tuition statements: numbers come from the grid', () => {
     expect(off.byId.fd.snapshot.earlier).toBeNull();
     expect(off.byId.fd.earlierBalance).toBe(700);
     expect(off.byId.fd.flags).toContainEqual({ code: 'EARLIER_BALANCE', amount: 700, before: 'October 2026' });
+    expect(off.byId.fd.snapshot.earlierUnpaid).toBe(true);
 
     const on = build({ from: '2026-10', to: '2026-12', includeEarlier: true });
     const fam = on.grid.families.find((x) => x.familyId === 'fd');
     expect(on.byId.fd.snapshot.earlier).toEqual({ balance: fam.parent.cells['2026-09'].balance, before: 'October 2026' });
     expect(on.byId.fd.owing).toBe(700);
     expect(on.byId.fd.flags.map((x) => x.code)).not.toContain('EARLIER_BALANCE');
+    expect(on.byId.fd.snapshot.earlierUnpaid).toBe(false);
+    // Nothing unpaid before the period: no period-only wording.
+    expect(build({ from: '2026-09', to: '2026-12' }).byId.fd.snapshot.earlierUnpaid).toBe(false);
   });
 });
 

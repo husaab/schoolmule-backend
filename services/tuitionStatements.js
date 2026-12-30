@@ -39,6 +39,11 @@ const render = require('./finance/statements/render');
 const KIND = 'tuition_statement';
 const STALE_SYNC_MS = 24 * 3600 * 1000;
 const RECENT_RUNS = 25;
+// A whole send (a PDF made for each of up to ~300 emails) waits behind the
+// school's other mail (payments 2, meetings 4, the rest 5); one family's
+// resend goes at once.
+const BULK_PRIORITY = 6;
+const RESEND_PRIORITY = 2;
 const SCOPES = ['all', 'owing', 'paid', 'picked'];
 
 const SKIP = {
@@ -445,7 +450,7 @@ async function send({ school: schoolCode, year, input, actor, db = defaultDb }) 
       subjectType: q.SUBJECT_TYPE,
       subjectId: itemOf.get(r.familyId),
       dedupeKey: itemOf.get(r.familyId),
-      priority: 2,
+      priority: BULK_PRIORITY,
       createdBy: actor.actorUserId,
     }))));
     if (input.saveAsDefault) {
@@ -607,13 +612,54 @@ async function sentFile({ school: schoolCode, runId, itemId, format = 'pdf', db 
   return { buffer, fileName: render.statementFileName(item.snapshot) };
 }
 
-/** Failed emails of a send back in the queue. */
+/**
+ * Runs fn(client) in a transaction holding the school's send lock, the one a
+ * new send takes, so two clicks or two admins can't queue a family twice.
+ */
+async function underSendLock(db, schoolCode, fn) {
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(q.lockSends, [`tuition_statements:${schoolCode}`]);
+    const out = await fn(client);
+    await client.query('COMMIT');
+    return out;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/** Families of the period with a statement still waiting to go, from any send. */
+async function pendingFamilies(client, schoolCode, run, familyIds) {
+  if (familyIds.length === 0) return new Set();
+  const { rows } = await client.query(q.selectPendingForFamilies, [schoolCode, run.school_year_id, run.from_month, run.to_month, familyIds]);
+  return new Set(rows.map((r) => r.family_id));
+}
+
+/**
+ * Failed emails of a send back in the queue. A family whose statement for the
+ * period is going out from another send now is left for that one.
+ */
 async function retryRun({ school: schoolCode, runId, actor, db = defaultDb }) {
   const delivery = await runDelivery({ school: schoolCode, runId, db });
   if (delivery.cancelledAt) throw new StatementError(409, 'This send was cancelled');
-  const failed = delivery.families.flatMap((f) => f.recipients.filter((r) => r.status === 'failed').map((r) => r.outboxId));
-  if (failed.length === 0) return { retried: 0, delivery };
-  const { rows } = await db.query(q.requeueFailed, [failed]);
+  const failedFamilies = delivery.families.filter((f) => f.recipients.some((r) => r.status === 'failed'));
+  if (failedFamilies.length === 0) return { retried: 0, delivery };
+  const { rows: [run] } = await db.query(q.selectRunInSchool, [runId, schoolCode]);
+  if (!run) throw new StatementError(404, 'Send not found');
+  const rows = await underSendLock(db, schoolCode, async (client) => {
+    const busy = await pendingFamilies(client, schoolCode, run, failedFamilies.map((f) => f.familyId));
+    const failed = failedFamilies
+      .filter((f) => !busy.has(f.familyId))
+      .flatMap((f) => f.recipients.filter((r) => r.status === 'failed').map((r) => r.outboxId));
+    if (failed.length === 0) return [];
+    // Only rows still failed come back, so a second click requeues nothing.
+    return (await client.query(q.requeueFailed, [failed])).rows;
+  });
+  if (rows.length === 0) return { retried: 0, delivery: await runDelivery({ school: schoolCode, runId, db }) };
   await audit.record({
     ...actor,
     action: 'tuition_statements.retry',
@@ -634,15 +680,15 @@ async function resendItem({ school: schoolCode, runId, itemId, actor, db = defau
   const item = await itemOf({ school: schoolCode, runId, itemId, db });
   const delivery = await runDelivery({ school: schoolCode, runId, db });
   if (delivery.cancelledAt) throw new StatementError(409, 'This send was cancelled');
-  const family = delivery.families.find((f) => f.itemId === itemId);
-  if (family?.status === 'pending') throw new StatementError(409, 'This statement is still going out');
   const { rows: emails } = await db.query(q.selectFamilyEmails, [item.family_id]);
   const addresses = [...new Set(emails.map((e) => e.email).filter((e) => EMAIL_RE.test(e)))];
   if (addresses.length === 0) throw new StatementError(400, `${item.family_name} has no email address. Add one in the family's contacts first.`);
   const stamp = Date.now();
-  const client = await db.connect();
-  try {
-    await client.query('BEGIN');
+  await underSendLock(db, schoolCode, async (client) => {
+    // Checked under the lock: a second click, or this family's statement for
+    // the period going out from another send, would email it twice.
+    const busy = await pendingFamilies(client, schoolCode, item, [item.family_id]);
+    if (busy.size) throw new StatementError(409, `A statement for ${delivery.periodLabel} is still going out to ${item.family_name}. Wait for it to finish, or cancel it, before resending.`, { code: 'BUSY' });
     await outbox.enqueue(client, addresses.map((email) => ({
       kind: KIND,
       school: schoolCode,
@@ -650,16 +696,10 @@ async function resendItem({ school: schoolCode, runId, itemId, actor, db = defau
       subjectType: q.SUBJECT_TYPE,
       subjectId: itemId,
       dedupeKey: `${itemId}:resend:${stamp}`,
-      priority: 2,
+      priority: RESEND_PRIORITY,
       createdBy: actor.actorUserId,
     })));
-    await client.query('COMMIT');
-  } catch (err) {
-    await client.query('ROLLBACK').catch(() => {});
-    throw err;
-  } finally {
-    client.release();
-  }
+  });
   await audit.record({
     ...actor,
     action: 'tuition_statements.resend',

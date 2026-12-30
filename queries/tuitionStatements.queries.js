@@ -122,7 +122,7 @@ const tuitionStatementQueries = {
   // $1 run, $2 item, $3 school
   selectItem: `
     SELECT i.item_id, i.run_id, i.family_id, i.family_name, i.status, i.owing, i.recipients, i.snapshot, i.hash,
-           r.contact_email, r.footer_note
+           r.contact_email, r.footer_note, r.school_year_id, r.from_month, r.to_month
     FROM tuition_statement_items i
     JOIN tuition_statement_runs r ON r.run_id = i.run_id
     WHERE i.run_id = $1 AND i.item_id = $2 AND r.school = $3 AND r.deleted_at IS NULL`,

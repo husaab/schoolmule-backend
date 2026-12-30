@@ -141,6 +141,9 @@ function buildSnapshot(family, { months, period, includeEarlier, asOf, today, sc
     schoolYear,
     months: rows,
     earlier,
+    // Unpaid months before the period that this statement leaves out: the
+    // words then speak of the period only and never say "paid in full".
+    earlierUnpaid: !earlier && earlierBalance > EPSILON,
     totals: { billed: periodTotals.billed, paid: periodTotals.paid, periodBalance: periodTotals.balance, owing: owing > EPSILON ? owing : 0 },
     credit,
     status,

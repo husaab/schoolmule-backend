@@ -35,12 +35,25 @@ function summaryBox(snapshot, when) {
       ? `A credit of ${money(snapshot.credit)} is also on your account.`
       : `Credit of ${money(snapshot.credit)} on your account, which will go toward upcoming months.`}</div>`
     : '';
+  // Unpaid earlier months left out: the box speaks of this period only.
+  const earlierLine = snapshot.earlierUnpaid ? '<div class="sub">Earlier months are not included on this statement.</div>' : '';
   if (snapshot.status === 'owing') {
     return `
     <div class="summary">
-      <div class="what">Amount owing</div>
+      <div class="what">${snapshot.earlierUnpaid ? 'Amount owing for this period' : 'Amount owing'}</div>
       <div class="big">${money(snapshot.totals.owing)}</div>
       <div class="sub">As of ${escapeHtml(when)}</div>
+      ${earlierLine}
+      ${creditLine}
+    </div>`;
+  }
+  if (snapshot.earlierUnpaid) {
+    return `
+    <div class="summary">
+      <div class="what">Nothing owing for this period</div>
+      <div class="big">${money(0)} owing</div>
+      <div class="sub">As of ${escapeHtml(when)}</div>
+      ${earlierLine}
       ${creditLine}
     </div>`;
   }

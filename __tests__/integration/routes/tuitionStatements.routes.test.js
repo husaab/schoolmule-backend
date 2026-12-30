@@ -379,6 +379,39 @@ describe('Integration: tuition statements', () => {
     await post(`/api/finance/statements/runs/${run.runId}/items/550e8400-e29b-41d4-a716-446655449999/resend`, {}, 404);
   });
 
+  it('retry and resend leave a family to another send of the period still going out; two resends at once queue one', async () => {
+    send().mockImplementation(async (msg) => (msg.to[0] === 'maha.younes@example.com'
+      ? { data: null, error: { name: 'validation_error', message: 'Invalid `to` field.' } }
+      : { data: { id: 'email-ok' }, error: null }));
+    const { data: first } = await post('/api/finance/statements/send', { ...PERIOD, families: reviewed(await review(), [fam.younes]) }, 201);
+    await drain();
+    const younes = (await get(`/api/finance/statements/runs/${first.runId}`)).data.families[0];
+    expect(younes.status).toBe('failed');
+
+    // A second send of the period to the same family, not gone yet.
+    const { data: second } = await post('/api/finance/statements/send', { ...PERIOD, families: reviewed(await review(), [fam.younes]) }, 201);
+    expect((await post(`/api/finance/statements/runs/${first.runId}/retry`)).data.retried).toBe(0);
+    const busy = await expectStatus(authenticatedRequest('post', `/api/finance/statements/runs/${first.runId}/items/${younes.itemId}/resend`, ADMIN).send({}), 409);
+    expect(busy.body.code).toBe('BUSY');
+
+    // The whole send waits behind the school's other mail.
+    const priorities = async (runId) => (await pool.query(
+      `SELECT o.priority FROM email_outbox o JOIN tuition_statement_items i ON i.item_id = o.subject_id WHERE i.run_id = $1 AND o.status = 'pending'`, [runId],
+    )).rows.map((r) => r.priority);
+    expect(await priorities(second.runId)).toEqual([6]);
+
+    send().mockReset();
+    send().mockResolvedValue({ data: { id: 'email-3' }, error: null });
+    await drain();
+    send().mockClear();
+    // Two resends at once: the send lock lets one in; the other finds it queued.
+    const both = await Promise.all([1, 2].map(() => authenticatedRequest('post', `/api/finance/statements/runs/${first.runId}/items/${younes.itemId}/resend`, ADMIN).send({})));
+    expect(both.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(await priorities(first.runId)).toEqual([2]);
+    await drain();
+    expect(sent().map((m) => m.to[0])).toEqual(['maha.younes@example.com']);
+  });
+
   it('saves the message as the default from a send', async () => {
     const list = await review();
     await post('/api/finance/statements/send', { ...PERIOD, families: reviewed(list, [fam.younes]), subject: 'Your statement for {period}', saveAsDefault: true }, 201);
