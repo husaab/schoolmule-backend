@@ -11,7 +11,6 @@ jest.mock('resend', () => ({ Resend: jest.fn(() => ({ emails: { send: jest.fn().
 
 const fs = require('fs');
 const path = require('path');
-const { authenticatedRequest } = require('../setup/integrationApp');
 const { getTestPool } = require('../setup/setupTestDB');
 const { forgetMissing, columnsMissing } = require('../../../services/billing/columns');
 const { listSchools, createSchool } = require('../../../services/schools/schools');
