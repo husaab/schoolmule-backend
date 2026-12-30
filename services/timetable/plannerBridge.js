@@ -9,7 +9,7 @@
 //       validateSetup first; a setup the planner can't hold is a BridgeError.
 //   importWorkspace(workspaceId, school, yearId, { actorUserId })
 //       -> { ok: true, scheduleIds, droppedLessons, keptByAccount } | { ok: false, message }
-//   plannerFixes(rows, input, core, { solve? })          -> { fixes, base } | null
+//   plannerFixes(rows, input, core, { solve?, deadline? }) -> { fixes, base } | null
 //   rowsToSetup(rows), planApply(rows, setup)            the pure halves
 //
 // The setup's ids are the planner's own: teacher, room, class, course and
@@ -66,6 +66,7 @@ const { nameKey } = require('./names');
 const { proposeFixes, verifyFixes } = require('./fixes');
 const solverClient = require('./solverClient');
 const { isSchoolCode } = require('../schools/schoolCode');
+const { FIX_CHECK_BUDGET_MS, SOLVER_GRACE_MS } = require('../../config/timetableLimits');
 
 const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const DAY_IDS = WEEKDAYS.map((d) => d.toLowerCase());
@@ -1084,8 +1085,12 @@ function plannerIdMap(base, input) {
  * it is offered: { fixes, base }, base being the planner as a setup now
  * (what GET /setup says), which each fix's patch points into. null when the
  * planner can't be read as a setup.
+ *
+ * `deadline` (Date.now() terms) is when the generate's reply is due: a check
+ * whose budget plus the client's grace would end after it isn't started, and
+ * how many weren't is logged once. No deadline, no such limit.
  */
-async function plannerFixes(rows, input, core, { solve } = {}) {
+async function plannerFixes(rows, input, core, { solve, deadline } = {}) {
   let base;
   try {
     base = rowsToSetup(rows);
@@ -1104,11 +1109,18 @@ async function plannerFixes(rows, input, core, { solve } = {}) {
   const compile = (patched, { budgetMs, candidateCount }) => ({
     input: inputFromRows(planApply(rows, patched).next, { numCandidates: candidateCount, timeBudgetMs: budgetMs }),
   });
-  const fixes = await verifyFixes(base, proposed, {
-    solve: solve || ((fixInput) => solverClient.solve(fixInput, { publicTool: false })),
-    pins: input.pins,
-    compile,
-  });
+  const ask = solve || ((fixInput) => solverClient.solve(fixInput, { publicTool: false }));
+  let fixChecksSkipped = 0;
+  const solveInTime = (check, opts) => {
+    const budgetMs = Number(check && check.config && check.config.timeBudgetMs) || FIX_CHECK_BUDGET_MS;
+    if (!Number.isFinite(deadline) || Date.now() + budgetMs + SOLVER_GRACE_MS <= deadline) return ask(check, opts);
+    fixChecksSkipped += 1;
+    return Promise.resolve({ ok: false, phase: 'deadline' });
+  };
+  const fixes = await verifyFixes(base, proposed, { solve: solveInTime, pins: input.pins, compile });
+  if (fixChecksSkipped) {
+    logger.info({ reason: 'deadline', fixChecksSkipped }, 'Some planner fixes were not checked: no time left');
+  }
   return { fixes, base };
 }
 

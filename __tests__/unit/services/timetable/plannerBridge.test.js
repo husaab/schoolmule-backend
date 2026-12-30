@@ -12,6 +12,7 @@ const { applyPatch, PatchError } = require('../../../../services/timetable/patch
 const { verifyFixes } = require('../../../../services/timetable/fixes');
 const { withoutIds } = require('../../../helpers/setupIds');
 const { k8Setup, mapleSetup, everythingSetup, MATH_IDS } = require('./setupFixtures');
+const { FIX_CHECK_BUDGET_MS, SOLVER_GRACE_MS } = require('../../../../config/timetableLimits');
 
 const EMPTY = () => ({ settings: null, teachers: [], rooms: [], groups: [], courses: [], days: [], blocks: [], periodRules: [], rules: [] });
 const saved = (setup, rows = EMPTY()) => planApply(rows, setup);
@@ -301,6 +302,33 @@ describe('plannerFixes: what a failed generate offers', () => {
     // A period rule that isn't in the input names no one.
     const stray = await plannerFixes(rows, input, [{ type: 'period_rule', index: 5 }], { solve });
     expect(stray.fixes).toEqual([]);
+  });
+
+  it('starts no fix check that could not finish by the deadline, and says how many once', async () => {
+    const { rows, t1 } = plannerWithPeriodRule();
+    const input = inputFromRows(rows, {});
+    const core = [{ type: 'period_rule', index: 0 }];
+    const info = jest.spyOn(logger, 'info').mockImplementation(() => {});
+    try {
+      const asked = jest.fn(solve);
+      // One millisecond short of a check's budget plus the client's grace: none starts.
+      const late = await plannerFixes(rows, input, core, { solve: asked, deadline: Date.now() + FIX_CHECK_BUDGET_MS + SOLVER_GRACE_MS - 1 });
+      expect(asked).not.toHaveBeenCalled();
+      expect(late.fixes).toEqual([]);
+      expect(validateSetup(late.base).ok).toBe(true);
+      const said = info.mock.calls.filter(([fields]) => fields && 'fixChecksSkipped' in fields);
+      expect(said).toEqual([[{ reason: 'deadline', fixChecksSkipped: expect.any(Number) }, expect.any(String)]]);
+      expect(said[0][0].fixChecksSkipped).toBeGreaterThan(0);
+
+      // With the time, each check goes to the solver as before, and nothing is said.
+      info.mockClear();
+      const inTime = await plannerFixes(rows, input, core, { solve: asked, deadline: Date.now() + 60000 });
+      expect(asked).toHaveBeenCalled();
+      expect(inTime.fixes.map((f) => f.id)).toEqual([`widen:${t1}:tuesday`, `share:${t1}`]);
+      expect(info.mock.calls.filter(([fields]) => fields && 'fixChecksSkipped' in fields)).toEqual([]);
+    } finally {
+      info.mockRestore();
+    }
   });
 
   it('offers nothing to fix, and no base, when the planner is not a setup that checks', async () => {

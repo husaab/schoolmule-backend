@@ -146,12 +146,20 @@ app.use("/api/registration/public", express.json({ limit: "1mb" }));
 app.use("/api/media-library", express.json({ limit: "1mb" }));
 // Prepare next term names every student and class it was asked to add.
 app.use("/api/terms/next-term/apply", express.json({ limit: "2mb" }));
-// The timetable reader's routes and the planner's swap check read their own
-// bodies (uploads, setups and weeks up to 1 MB) after their rate limit, and
-// after sign-in in the planner.
+// The timetable reader's routes and the planner's swap check and setup save
+// read their own bodies (uploads, setups and weeks up to 1 MB) after their
+// rate limit, and after sign-in in the planner. Every route with its own
+// parser bigger than 100 KB must be listed here, or this one refuses it first.
+// Routes match without regard to case or a trailing slash, and so does this.
 const OWN_BODY_PREFIXES = ["/api/report-templates", "/api/timetable/"];
-const OWN_BODY_PATHS = new Set(["/api/schedule-planner/read", "/api/schedule-planner/revise", "/api/schedule-planner/check-swap"]);
-const ownBody = (path) => OWN_BODY_PATHS.has(path) || OWN_BODY_PREFIXES.some((p) => path.startsWith(p));
+const OWN_BODY_PATHS = new Set([
+  "/api/schedule-planner/read",
+  "/api/schedule-planner/revise",
+  "/api/schedule-planner/check-swap",
+  "/api/schedule-planner/apply-setup",
+]);
+const routePath = (path) => path.toLowerCase().replace(/\/+$/, "");
+const ownBody = (path) => OWN_BODY_PATHS.has(routePath(path)) || OWN_BODY_PREFIXES.some((p) => path.toLowerCase().startsWith(p));
 const defaultJson = express.json();
 const jsonBodies = (req, res, next) => (ownBody(req.path) ? next() : defaultJson(req, res, next));
 app.use(jsonBodies);

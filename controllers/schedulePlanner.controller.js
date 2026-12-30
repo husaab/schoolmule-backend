@@ -18,6 +18,7 @@ const { usableCore, describeCore } = require('../services/timetable/causes');
 const { naming } = require('../services/timetable/naming');
 const { listText } = require('../services/timetable/templates');
 const { checkSwapInput, SwapError } = require('../services/timetable/swap');
+const { APP_FIX_DEADLINE_MS } = require('../config/timetableLimits');
 const {
   sendScheduleExport, scheduleDoc, renderSchedulePdf, sendFile, pdfFile, ScheduleExportError,
 } = require('../services/scheduleExport');
@@ -1139,6 +1140,9 @@ function sendCheckedServiceAnswer(res, input, result) {
 }
 
 const generateSchedule = async (req, res) => {
+  // The reply is due before the proxy gives up: fix checks start only while
+  // they can finish by APP_FIX_DEADLINE_MS after this.
+  const started = Date.now();
   try {
     const body = req.body || {};
     // "Generate variations": seed the solver's warm start from a saved
@@ -1187,7 +1191,7 @@ const generateSchedule = async (req, res) => {
     }
     // CP-SAT says why, as a small set of restrictions: worded with the
     // planner's names, with fixes checked against the planner as a setup.
-    const explanation = await explainFailure(input, result, rows);
+    const explanation = await explainFailure(input, result, rows, { deadline: started + APP_FIX_DEADLINE_MS });
     return res.status(422).json({
       status: 'failed',
       message: result.diagnostics[0]?.message || 'No valid schedule exists for these constraints',
@@ -1210,7 +1214,7 @@ const generateSchedule = async (req, res) => {
 // base is the planner as a setup now (what GET /setup reads), and each fix
 // is a patch on it that was built and checked first (plannerBridge.plannerFixes).
 // When the planner can't be read as a setup there is no base and no fix.
-async function explainFailure(input, result, rows) {
+async function explainFailure(input, result, rows, { deadline } = {}) {
   if (result.engine !== 'cpsat') return null;
   const core = usableCore(result.explanation);
   if (!core) return null;
@@ -1225,7 +1229,7 @@ async function explainFailure(input, result, rows) {
   const explanation = { causes, fixes: [] };
   if (!rows) return explanation;
   try {
-    const found = await bridge.plannerFixes(rows, input, core);
+    const found = await bridge.plannerFixes(rows, input, core, { deadline });
     if (found) {
       explanation.fixes = found.fixes;
       explanation.base = found.base;

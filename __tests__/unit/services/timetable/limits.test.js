@@ -117,6 +117,9 @@ describe('LIMITS', () => {
     ]);
     expect(LIMITS.checkSwap).toEqual([{ scope: 'workspace', limit: 600, windowSeconds: 3600 }]);
     expect(LIMITS.appCheckSwap).toEqual([{ scope: 'user', limit: 600, windowSeconds: 3600 }]);
+    // Saving a whole setup into the planner, and a person's own timetable as a PDF: per person.
+    expect(LIMITS.appApplySetup).toEqual([{ scope: 'user', limit: 60, windowSeconds: 3600 }]);
+    expect(LIMITS.appMySchedulePdf).toEqual([{ scope: 'user', limit: 30, windowSeconds: 3600 }]);
     expect(LIMITS.codeRequest).toEqual([
       { scope: 'email', limit: 5, windowSeconds: 3600 },
       { scope: 'email', limit: 10, windowSeconds: 86400 },
@@ -133,7 +136,7 @@ describe('LIMITS', () => {
     expect(LIMITS.shareView).toEqual([{ scope: 'ip', limit: 300, windowSeconds: 3600 }]);
     expect(LIMITS.shareExport).toEqual([{ scope: 'ip', limit: 30, windowSeconds: 3600 }]);
     expect(Object.keys(LIMITS).sort()).toEqual([
-      'appCheckSwap', 'appExport', 'appGenerate', 'appRead', 'build', 'check', 'checkSwap',
+      'appApplySetup', 'appCheckSwap', 'appExport', 'appGenerate', 'appMySchedulePdf', 'appRead', 'build', 'check', 'checkSwap',
       'codeRequest', 'codeVerify', 'export', 'read', 'revise', 'shareExport', 'shareView', 'workspace', 'workspaceCreate',
     ]);
   });

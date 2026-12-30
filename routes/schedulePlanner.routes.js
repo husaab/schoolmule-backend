@@ -26,6 +26,14 @@ const limitAppRead = timetableLimit('appRead', {
   school: (req) => req.user && req.user.school,
   user: (req) => req.user && req.user.userId,
 }, { failOpen: true });
+// Saving a whole setup (a transaction over the year's planner): per person.
+const limitApplySetup = timetableLimit('appApplySetup', {
+  user: (req) => req.user && req.user.userId,
+}, { failOpen: true });
+// A person's own timetable as a PDF: every call is a Puppeteer render.
+const limitMySchedulePdf = timetableLimit('appMySchedulePdf', {
+  user: (req) => req.user && req.user.userId,
+}, { failOpen: true });
 // Their bodies (uploads, a whole setup) are read after sign-in and the limit.
 const fail = (res, status, message) => res.status(status).json({ status: 'failed', message });
 const readerBody = readBody(fail);
@@ -34,7 +42,7 @@ const setupBody = jsonBody(fail);
 // Any verified user (teacher dashboard widget, /my-schedule page, exports).
 // These read only the published snapshot tables, never the planner config.
 router.get('/my-schedule', controller.getMySchedule);
-router.get('/my-schedule/pdf', controller.getMySchedulePdf);
+router.get('/my-schedule/pdf', limitMySchedulePdf, controller.getMySchedulePdf);
 router.get('/my-schedule/ics', controller.getMyScheduleIcs);
 
 // Whole-school published timetable (navbar, dashboard, /school-schedule).
@@ -92,7 +100,7 @@ router.delete('/rules/:ruleId', controller.deleteRule);
 router.post('/generate', limitGenerate, controller.generateSchedule);
 // The planner as a timetable setup: read it, and save one back (one transaction).
 router.get('/setup', controller.getSetup);
-router.post('/apply-setup', setupBody, controller.applySetup);
+router.post('/apply-setup', limitApplySetup, setupBody, controller.applySetup);
 // A swap of two lessons, checked against the planner's rules (a whole week of lessons, up to 1 MB).
 router.post('/check-swap', limitAppCheckSwap, setupBody, controller.checkSwap);
 

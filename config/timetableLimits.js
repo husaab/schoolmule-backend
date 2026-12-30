@@ -66,8 +66,12 @@ const LIMITS = {
     { scope: 'school', limit: 200, windowSeconds: DAY },
   ],
   appCheckSwap: [{ scope: 'user', limit: 600, windowSeconds: HOUR }],
+  // Saving a whole setup into the planner (one transaction, up to 1 MB).
+  appApplySetup: [{ scope: 'user', limit: 60, windowSeconds: HOUR }],
   // The existing in-app schedule export (runs Puppeteer).
   appExport: [{ scope: 'school', limit: 120, windowSeconds: HOUR }],
+  // A person's own timetable as a PDF (runs Puppeteer), for any signed-in user.
+  appMySchedulePdf: [{ scope: 'user', limit: 30, windowSeconds: HOUR }],
 };
 
 module.exports = {
@@ -109,6 +113,10 @@ module.exports = {
   // no solver call after the build's own (explain, a fix check, the closest
   // timetable) starts unless its answer, grace included, is due by then.
   BUILD_DEADLINE_MS: 50000,
+  // The same for an in-app generate that found nothing (the planner's
+  // generate has no reply deadline of its own): no fix check starts unless
+  // its answer, grace included, is due this long after the generate began.
+  APP_FIX_DEADLINE_MS: 45000,
   // Size caps on a setup
   MAX_GROUPS: 80,
   MAX_PEOPLE: 150,

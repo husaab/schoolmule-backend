@@ -14,6 +14,7 @@ const solverClient = require('../../../services/timetable/solverClient');
 const { generateSchedules } = require('../../../services/scheduleSolver');
 const { validateSetup } = require('../../../services/timetable/setupSchema');
 const { applyPatch } = require('../../../services/timetable/patch');
+const { APP_FIX_DEADLINE_MS, FIX_CHECK_BUDGET_MS, SOLVER_GRACE_MS } = require('../../../config/timetableLimits');
 
 // The planner reads assembleSolverInput makes, in order: settings,
 // teachers, rooms, class groups, courses, day templates, fixed blocks,
@@ -235,6 +236,33 @@ describe('generateSchedule: why nothing fits', () => {
       expect(asked.every((o) => o.publicTool === false)).toBe(true);
     } finally {
       solve.mockRestore();
+    }
+  });
+
+  it('starts no fix check that could not finish 45 s after the generate began', async () => {
+    let now = 7000000;
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const info = jest.spyOn(logger, 'info').mockImplementation(() => {});
+    const core = [{ type: 'teacher_days', teacherId: 't-1' }, { type: 'course_demand', courseId: 'c-1' }];
+    // The generate's own solve answers just too late for a fix check to finish by the deadline.
+    runSolverInWorker.mockImplementation(async () => {
+      now += APP_FIX_DEADLINE_MS - SOLVER_GRACE_MS - FIX_CHECK_BUDGET_MS + 1;
+      return failed({ core, minimal: true });
+    });
+    const solve = jest.spyOn(solverClient, 'solve').mockImplementation(async (input) => generateSchedules(input));
+    try {
+      const { status, body } = await generate();
+      expect(status).toBe(422);
+      expect(solve).not.toHaveBeenCalled();
+      expect(body.data.explanation.causes).toEqual([{ text: "Test Teacher isn't free when Math for Grade 1 can happen." }]);
+      expect(body.data.explanation.fixes).toEqual([]);
+      const said = info.mock.calls.filter(([fields]) => fields && 'fixChecksSkipped' in fields);
+      expect(said).toHaveLength(1);
+      expect(said[0][0]).toMatchObject({ reason: 'deadline' });
+    } finally {
+      solve.mockRestore();
+      info.mockRestore();
+      clock.mockRestore();
     }
   });
 
