@@ -252,6 +252,36 @@ describe('the site guide', () => {
     expect([admin, office, teacher].map((who) => guide.canOpen(entry, who))).toEqual([true, false, false]);
   });
 
+  // Every title and every word anybody listed: what a school is told must not
+  // depend on a page it doesn't have being in the catalogue.
+  it('a page a school is not offered changes nothing it finds', () => {
+    const OPTIONAL = ['plan-and-billing', 'list-import', 'get-started'];
+    const queries = [...new Set(ENTRIES.filter((e) => !OPTIONAL.includes(e.id)).flatMap((e) => [e.title, ...e.words]))];
+    const answers = (options) => queries.map((query) => {
+      const hits = guide.find(query, options);
+      return [query, hits.map((h) => [h.entry.id, h.score]), guide.isClear(hits)];
+    });
+    const missing = (ids) => {
+      const kept = ENTRIES.filter((e) => ids.includes(e.id));
+      const places = kept.map((e) => ENTRIES.indexOf(e));
+      kept.forEach((e) => ENTRIES.splice(ENTRIES.indexOf(e), 1));
+      try {
+        let fresh;
+        jest.isolateModules(() => {
+          jest.doMock('../../../services/assistant/guide/catalog', () => ({ ...jest.requireActual('../../../services/assistant/guide/catalog'), ENTRIES: [...ENTRIES] }));
+          fresh = require('../../../services/assistant/guide/find');
+        });
+        return queries.map((query) => { const hits = fresh.find(query); return [query, hits.map((h) => [h.entry.id, h.score]), fresh.isClear(hits)]; });
+      } finally {
+        jest.dontMock('../../../services/assistant/guide/catalog');
+        kept.forEach((e, i) => ENTRIES.splice(places[i], 0, e));
+      }
+    };
+    expect(queries.length).toBeGreaterThan(400);
+    expect(answers({ without: ['plan-and-billing'] })).toEqual(missing(['plan-and-billing']));
+    expect(answers({ without: OPTIONAL })).toEqual(missing(OPTIONAL));
+  });
+
   it('points at Plan and billing for what SchoolMule costs, for a full admin, and at Finance for what families pay', () => {
     for (const query of ['plan and billing', 'choose a plan', 'upgrade our plan', 'our free trial', 'cancel our subscription', 'what does schoolmule cost', 'pricing', 'why is schoolmule read-only']) {
       const hits = guide.find(query);
