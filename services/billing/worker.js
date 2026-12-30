@@ -13,7 +13,7 @@ const logger = require('../../logger');
 const { bareError } = require('../../utils/bareError');
 const { torontoNow } = require('../staffCheckIn/clock');
 const { billingOn } = require('./rules');
-const { clientFromEnv, testKeyRefused } = require('./stripe');
+const { clientFromEnv, publishableKey, testKeyRefused } = require('./stripe');
 const { checkSchool, settled } = require('./events');
 const { sendDueNotices } = require('./notices');
 const unknownCustomers = require('./unknownCustomers');
@@ -61,6 +61,9 @@ async function tick(now = new Date()) {
 function startWorker() {
   if (billingOn() && testKeyRefused()) {
     logger.error('BILLING_STRIPE_SECRET_KEY is a test key and this is the production server: nobody can pay until it is a live one, or BILLING_ALLOW_TEST_KEY=on says a test key is meant');
+  }
+  if (billingOn() && clientFromEnv() && !publishableKey()) {
+    logger.error('BILLING_STRIPE_PUBLISHABLE_KEY is missing, or is for another mode than the secret key: nobody can pay until it is right');
   }
   if (billingOn() && !enabled()) {
     logger.error('BILLING is on and BILLING_WORKER is not: schools get no emails about their trial or plan, and one whose Stripe event is lost stays wrong');

@@ -19,10 +19,10 @@ const TIMEOUT_MS = 15_000;
 
 /** What Stripe refused or didn't answer: its status and codes. Never its words or body, which can quote what was sent. */
 class StripeError extends Error {
-  constructor(method, path, { status = null, code = null, type = null, param = null } = {}) {
+  constructor(method, path, { status = null, code = null, type = null, param = null, declineCode = null } = {}) {
     super(`Stripe: ${method} ${path} failed (${[status, code ?? type].filter(Boolean).join(' ') || 'no answer'})`);
     this.name = 'StripeError';
-    Object.assign(this, { status, code, type, param });
+    Object.assign(this, { status, code, type, param, declineCode });
   }
 }
 
@@ -95,7 +95,7 @@ function createClient({ secretKey, fetchImpl = (...args) => globalThis.fetch(...
     }
     let json = null;
     try { json = JSON.parse(text); } catch { /* not JSON: refused below */ }
-    if (!res.ok) throw new StripeError(method, path, { status: res.status, code: json?.error?.code, type: json?.error?.type, param: json?.error?.param });
+    if (!res.ok) throw new StripeError(method, path, { status: res.status, code: json?.error?.code, type: json?.error?.type, param: json?.error?.param, declineCode: json?.error?.decline_code });
     if (json === null) throw new StripeError(method, path, { status: res.status });
     return json;
   }
@@ -121,10 +121,15 @@ function createClient({ secretKey, fetchImpl = (...args) => globalThis.fetch(...
       }
     },
 
-    /** With its customer, last invoice and coupons: whose it is, whether it is paid and what is taken off are read from them. */
-    retrieveSubscription: async (id) => get(`/v1/subscriptions/${idOf('sub', id)}`, { expand: ['customer', 'latest_invoice', 'discounts.source.coupon'] }),
+    updateCustomer: async (id, params) => post(`/v1/customers/${idOf('cus', id)}`, params),
+
+    /** With its customer, card, last invoice and coupons: whose it is, whether it is paid and what is taken off are read from them. */
+    retrieveSubscription: async (id) => get(`/v1/subscriptions/${idOf('sub', id)}`, {
+      expand: ['customer.invoice_settings.default_payment_method', 'default_payment_method', 'latest_invoice', 'discounts.source.coupon'],
+    }),
+    updateSubscription: async (id, params) => post(`/v1/subscriptions/${idOf('sub', id)}`, params),
     /** End it now: no last invoice, nothing given back. */
-    cancelSubscription: async (id) => request('DELETE', `/v1/subscriptions/${idOf('sub', id)}`),
+    cancelSubscription: async (id, { comment } = {}) => request('DELETE', `/v1/subscriptions/${idOf('sub', id)}`, { params: { cancellation_details: { comment } } }),
     /** A customer's subscriptions, without the canceled ones. */
     listSubscriptions: async (customer) => (await get('/v1/subscriptions', { customer, limit: 100 })).data,
 
@@ -139,7 +144,16 @@ function createClient({ secretKey, fetchImpl = (...args) => globalThis.fetch(...
     /** Closes a payment page nobody has paid on. Refused once somebody did. */
     expireCheckoutSession: async (id) => post(`/v1/checkout/sessions/${idOf('cs', id)}/expire`),
 
-    createPortalSession: ({ customer, returnUrl }) => post('/v1/billing_portal/sessions', { customer, return_url: returnUrl }),
+    /** The customer's finished forms, with what each one saved. */
+    listFinishedSetups: async (customer) => (await get('/v1/checkout/sessions', { customer, status: 'complete', limit: 100, expand: ['data.setup_intent'] })).data,
+
+    /** What an invoice would be after a change to a subscription. Changes nothing. */
+    previewInvoice: (params) => post('/v1/invoices/create_preview', params),
+    listInvoices: async (params, expand) => (await get('/v1/invoices', { ...params, limit: 100, expand })).data,
+    /** Charge the card on file for it now. A refusal is a 402. */
+    payInvoice: async (id) => post(`/v1/invoices/${idOf('in', id)}/pay`),
+    /** For their receipts. */
+    listCharges: async (customer) => (await get('/v1/charges', { customer, limit: 100 })).data,
   };
 }
 
@@ -154,6 +168,17 @@ const testKeyRefused = () => {
 };
 
 /**
+ * The key our page shows Stripe's forms with, the only one that ever leaves this
+ * server: null when it isn't a publishable one, or is for another mode than the
+ * secret key.
+ */
+function publishableKey() {
+  const [key, secretKey] = [process.env.BILLING_STRIPE_PUBLISHABLE_KEY, process.env.BILLING_STRIPE_SECRET_KEY];
+  const mode = /^pk_(live|test)_[A-Za-z0-9]+$/.exec(key ?? '')?.[1];
+  return mode && isSecretKey(secretKey) && secretKey.includes(`_${mode}_`) && !testKeyRefused() ? key : null;
+}
+
+/**
  * The client this server is set up for; null without a secret key it may use.
  * BILLING_STRIPE_API_BASE points it at a stand-in for end-to-end runs, and is
  * ignored with a live key.
@@ -166,4 +191,4 @@ function clientFromEnv({ timeoutMs } = {}) {
   return createClient({ secretKey, timeoutMs, ...(standIn ? { base: standIn.replace(/\/+$/, '') } : {}) });
 }
 
-module.exports = { createClient, clientFromEnv, testKeyRefused, isMissing, StripeError, StripeIdError, WrongAccountError, API_VERSION };
+module.exports = { createClient, clientFromEnv, publishableKey, testKeyRefused, isMissing, StripeError, StripeIdError, WrongAccountError, API_VERSION };

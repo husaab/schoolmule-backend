@@ -13,7 +13,7 @@ const mediaSettings = require('../services/media/settings');
 const { MediaError } = require('../services/media/common');
 
 const { billingOn } = require('../services/billing/rules');
-const { BillingError } = require('../services/billing/checkout');
+const { BillingError } = require('../services/billing/refusals');
 const { clientFromEnv, StripeError } = require('../services/billing/stripe');
 const { bareError } = require('../utils/bareError');
 const ownerActions = require('../services/billing/ownerActions');

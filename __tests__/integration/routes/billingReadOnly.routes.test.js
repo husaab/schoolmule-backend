@@ -84,7 +84,6 @@ describe('Integration: a read-only school', () => {
   it('can still pay, look after its own account and ask for help', async () => {
     const mine = `/api/users/${PEOPLE.admin.userId}`;
     expect((await t.as('admin', 'post', '/api/billing/checkout').send({ plan: 'small', interval: 'month' })).status).toBe(200);
-    expect((await t.as('admin', 'post', '/api/billing/portal')).status).toBe(200);
     expect((await t.as('admin', 'put', mine).send({ email: PEOPLE.admin.email, username: 'New Name', school: SCHOOL, role: 'ADMIN' })).status).toBe(200);
     expect((await t.as('admin', 'put', '/api/profile/phone').send({ phone: '' })).status).not.toBe(402);
     expect((await t.as('teacher', 'post', '/api/ai-usage/record').send({ feature: 'generate_comment', inputTokens: 5 })).status).toBe(200);

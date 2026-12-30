@@ -40,7 +40,7 @@ describe('the billing Stripe client', () => {
 
     await client.createCheckoutSession({ mode: 'subscription' });
     const first = last().headers['Idempotency-Key'];
-    await client.createPortalSession({ customer: 'cus_1', returnUrl: 'https://example.test/billing' });
+    await client.payInvoice('in_1');
     const second = last().headers['Idempotency-Key'];
     await client.expireCheckoutSession('cs_test_1');
     const third = last().headers['Idempotency-Key'];
@@ -73,7 +73,9 @@ describe('the billing Stripe client', () => {
 
   it('asks for a subscription with its customer, last invoice and coupons', async () => {
     await client.retrieveSubscription('sub_1');
-    expect(last()).toMatchObject({ at: 'https://api.stripe.com/v1/subscriptions/sub_1', query: { 'expand[0]': 'customer', 'expand[1]': 'latest_invoice', 'expand[2]': 'discounts.source.coupon' } });
+    expect(last()).toMatchObject({ at: 'https://api.stripe.com/v1/subscriptions/sub_1', query: {
+      'expand[0]': 'customer.invoice_settings.default_payment_method', 'expand[1]': 'default_payment_method', 'expand[2]': 'latest_invoice', 'expand[3]': 'discounts.source.coupon',
+    } });
   });
 
   it('finds a price by its lookup key', async () => {

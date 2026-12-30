@@ -663,7 +663,7 @@ describe("Integration: Stripe's billing webhook", () => {
     await t.setSchool(SCHOOL, { past_due_since: inDays(-8) });
     expect(await state()).toBe('read_only');
     expect((await t.as('admin', 'post', '/api/students').send({})).status).toBe(402);
-    expect((await t.as('admin', 'post', '/api/billing/portal')).status).toBe(200);
+    expect((await t.as('admin', 'post', '/api/billing/payment-method/session')).status).toBe(200);
     Object.assign(sub, { status: 'active', latest_invoice: { id: 'in_2', status: 'paid', billing_reason: 'subscription_cycle' } });
     await t.deliver(about('invoice.paid', sub));
     expect(await state()).toBe('active');

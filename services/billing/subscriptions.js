@@ -105,8 +105,16 @@ function endsAsPlanned(sub, item) {
   return Boolean(sub.cancel_at_period_end || (sub.cancel_at && item && sub.cancel_at <= item.current_period_end));
 }
 
-/** The school was told a day to fix its card by. It holds though Stripe has stopped trying: not when somebody ended the plan. */
-const gaveUpOnCard = (sub) => sub.status === 'unpaid' || (sub.status === 'canceled' && sub.cancellation_details?.reason === 'payment_failed');
+// What manage.js tells Stripe when the school itself ends its plan at once.
+const BY_THE_SCHOOL = 'Cancelled by the school in SchoolMule';
+
+/**
+ * The school was told a day to fix its card by. It holds though Stripe has
+ * stopped trying, and though the school then cancelled: not when somebody ended
+ * the plan in Stripe.
+ */
+const keepsItsDays = (sub) => sub.status === 'unpaid' || (sub.status === 'canceled'
+  && (sub.cancellation_details?.reason === 'payment_failed' || sub.cancellation_details?.comment === BY_THE_SCHOOL));
 
 const dollars = (cents) => `$${cents % 100 ? (cents / 100).toFixed(2) : cents / 100}`;
 const months = (n) => (n === 1 ? '1 month' : `${n} months`);
@@ -160,7 +168,7 @@ function columnsOf(sub, row, now = new Date()) {
     ...chargedOf(sub, now),
     billing_paid_to: paidForTo(sub, item, row, paid),
     paid,
-    keepLate: gaveUpOnCard(sub),
+    keepLate: keepsItsDays(sub),
   };
 }
 
@@ -300,4 +308,4 @@ async function syncSubscription(stripe, id, inTransaction, customer = null) {
   throw new Error('The school kept changing while Stripe was asked about its subscription');
 }
 
-module.exports = { syncSubscription, columnsOf, CHANGED };
+module.exports = { syncSubscription, columnsOf, planOfPrice, BY_THE_SCHOOL, CHANGED };

@@ -12,12 +12,11 @@ const { getSchoolBilling } = require('./billing');
 const { billingStateOf, hasLiveSubscription } = require('./state');
 const { skipStale } = require('../email/staleEmail');
 const { CUSTOM_MIN_CENTS, CUSTOM_MAX_CENTS } = require('./rules');
-const { BillingError } = require('./checkout');
+const { BillingError, badInput } = require('./refusals');
 const { isMissing } = require('./stripe');
 const { KIND: UNKNOWN_CUSTOMER } = require('./unknownCustomers');
 
 const MAX_TRIAL_DAYS = 90;
-const badInput = (message) => new BillingError(400, 'BAD_INPUT', message);
 const hasPlan = (message) => new BillingError(409, 'ALREADY_SUBSCRIBED', message);
 
 /** Change one school's row, with nobody else changing it meanwhile. -> what `decide(row)` returned */

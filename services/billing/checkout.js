@@ -1,9 +1,9 @@
 // services/billing/checkout.js
 //
-// Sending a school's administrator to Stripe's own pages: to pay for a plan
-// (Checkout) and to change the card, see invoices or cancel (the Customer
-// Portal). Card details never reach SchoolMule. Coming back from Stripe means
-// nothing by itself: only what Stripe says about the subscription counts.
+// Paying for a plan: Stripe's own payment form (Checkout), shown inside our page.
+// The card is typed into Stripe's frame and never reaches SchoolMule. That the
+// form is done means nothing by itself: only what Stripe says about the
+// subscription counts. What comes after, with a plan, is manage.js.
 //
 // A school must not end up with two subscriptions, so before a payment page is
 // opened Stripe is asked whether there is one already (its event may be on its
@@ -15,13 +15,16 @@
 const { createHash } = require('crypto');
 const db = require('../../config/database');
 const logger = require('../../logger');
+const { bareError } = require('../../utils/bareError');
 const { siteUrl } = require('../../utils/siteQr');
 const { getSchoolBilling } = require('./billing');
 const { billingOf, hasLiveSubscription } = require('./state');
 const { planOf, priceCents, lookupKey, productId, billingTax, INTERVALS, CURRENCY } = require('./rules');
-const { StripeError, WrongAccountError, isMissing } = require('./stripe');
+const { StripeError, isMissing, publishableKey } = require('./stripe');
 const { lookAt, reportWrongAccount } = require('./events');
+const { inOurPage } = require('./cards');
 const { withSchoolLock } = require('./locks');
+const { refuse } = require('./refusals');
 
 const PAGE_MINUTES = 60;
 // Stripe takes the end of a free trial only when it is this far off
@@ -31,29 +34,6 @@ const MIN_TRIAL_MS = 48 * 3_600_000 + 5 * 60_000;
 const PENDING_SECONDS = 23 * 3_600;
 const billingPage = () => `${siteUrl()}/admin-panel/billing`;
 
-/** Why a school can't be sent to Stripe, as the API answers it. */
-class BillingError extends Error {
-  constructor(status, code, message) {
-    super(message);
-    this.name = 'BillingError';
-    this.status = status;
-    this.code = code;
-  }
-}
-
-const REFUSALS = {
-  BAD_INPUT: [400, 'Choose a plan, paid monthly or yearly.'],
-  SCHOOL_NOT_FOUND: [404, "That school doesn't exist."],
-  BILLING_NOT_NEEDED: [409, "Your school doesn't need a plan."],
-  ALREADY_SUBSCRIBED: [409, 'Your school already has a plan. Open "Manage billing" to change it.'],
-  CUSTOM_PRICE_NEEDED: [400, 'Contact SchoolMule for a price for your school.'],
-  CHECKOUT_BUSY: [409, 'Someone at your school is paying right now. Wait a minute and try again.'],
-  PAYMENT_PENDING: [409, 'A payment for your school is still going through. Try again later today, or contact SchoolMule.'],
-  NOT_CANCELLED: [409, 'Your school has no cancelled plan to clear. Reload the page to see where it stands.'],
-  NO_CUSTOMER: [409, 'There is nothing to manage yet. Choose a plan first.'],
-  BILLING_NOT_READY: [503, "Paying online isn't ready yet. Contact SchoolMule."],
-};
-const refuse = (code, why = code) => new BillingError(REFUSALS[why][0], code, REFUSALS[why][1]);
 const busy = () => refuse('CHECKOUT_BUSY');
 
 /** The line to pay for. The price shown on our page is the one that is charged, or nothing is. */
@@ -99,16 +79,18 @@ function firstCharge(school, now = new Date()) {
 }
 
 /** What makes two payment pages the same one. */
-const labelOf = ({ plan, interval, cents, trialEnd }) => ({ plan, interval, cents: String(cents), first_charge: trialEnd ? String(trialEnd) : 'now' });
+const labelOf = ({ plan, interval, cents, trialEnd }) => ({
+  plan, interval, cents: String(cents), first_charge: trialEnd ? String(trialEnd) : 'now', tax: billingTax() ? 'on' : 'off',
+});
 const wanted = (session, choice) => Object.entries(labelOf(choice)).every(([key, value]) => session.metadata?.[key] === value);
 
 /** The open page for the same thing, with time left to pay on it. */
-const samePage = (pages, choice) => pages.find((session) => session.url && wanted(session, choice) && session.expires_at * 1000 > Date.now() + 10 * 60_000) ?? null;
+const samePage = (pages, choice) => pages.find((session) => session.mode === 'subscription' && session.client_secret && wanted(session, choice) && session.expires_at * 1000 > Date.now() + 10 * 60_000) ?? null;
 
 /** The one page the school may pay on: `page`, when there is one for the same thing, or a new one. The others of `pages` are closed. */
 async function paymentPage(stripe, school, customer, choice, { item, pages, page, stillMine }) {
   for (const session of pages) {
-    if (session === page) continue;
+    if (session === page || session.mode !== 'subscription') continue;
     try {
       await stripe.expireCheckoutSession(session.id);
     } catch (err) {
@@ -117,39 +99,45 @@ async function paymentPage(stripe, school, customer, choice, { item, pages, page
       throw err;
     }
   }
-  if (page) return page.url;
+  if (page) return page.client_secret;
 
   await stillMine();
-  const session = await stripe.createCheckoutSession({
+  const params = {
     mode: 'subscription',
     customer,
     client_reference_id: school.code,
     metadata: { school: school.code, ...labelOf(choice) },
     line_items: [item],
-    allowed_payment_method_types: ['card'],
     allow_promotion_codes: true,
     // A card is always asked for (payment_method_collection), also when nothing is charged today.
     subscription_data: { metadata: { school: school.code }, description: `${planOf(choice.plan).name} plan`, trial_end: choice.trialEnd },
     // Tax goes by the address the school types there.
     ...(billingTax() ? { automatic_tax: { enabled: true }, customer_update: { address: 'auto' }, billing_address_collection: 'required' } : {}),
-    success_url: `${billingPage()}?done=1`,
-    cancel_url: billingPage(),
+    ...inOurPage(`${billingPage()}?done=1`),
     expires_at: Math.floor(Date.now() / 1000) + PAGE_MINUTES * 60,
-  });
-  return session.url;
+  };
+  try {
+    return (await stripe.createCheckoutSession(params)).client_secret;
+  } catch (err) {
+    // Asked for something it can't do as it is set up: tax without the address of
+    // our own office, most likely. Nothing the school can do.
+    if (!(err instanceof StripeError && err.status === 400) || isMissing(err)) throw err;
+    logger.error({ err: bareError(err), tax: billingTax() }, "Billing: Stripe refused to make the payment page; check the account's settings (with BILLING_TAX=on, its tax settings)");
+    throw refuse('BILLING_NOT_READY');
+  }
 }
 
 const isGone = (err) => isMissing(err) && err.param === 'customer';
 
 /**
- * Where to send this administrator to pay.
+ * The payment form for a plan, to show in our page.
  * @param {{ school: string, email: string, plan: unknown, interval: unknown, stripe: object|null }} request
- * @returns {Promise<{ url: string }>}
+ * @returns {Promise<{ clientSecret: string }>}
  */
 async function startCheckout({ school: code, email, plan, interval, stripe }) {
   if (typeof plan !== 'string' || !planOf(plan) || !INTERVALS.includes(interval)) throw refuse('BAD_INPUT');
-  if (!stripe) throw refuse('BILLING_NOT_READY');
-  const { url, paid } = await withSchoolLock(code, busy, async (stillMine) => {
+  if (!stripe || !publishableKey()) throw refuse('BILLING_NOT_READY');
+  const { clientSecret, paid } = await withSchoolLock(code, busy, async (stillMine) => {
     const school = await getSchoolBilling(code);
     if (!school) throw refuse('SCHOOL_NOT_FOUND');
     if (billingOf(school).state === 'exempt') throw refuse('BILLING_NOT_NEEDED');
@@ -169,7 +157,7 @@ async function startCheckout({ school: code, email, plan, interval, stripe }) {
       // card while it is open. Without it, a second payment could go through as well.
       const pending = subscriptions.some((s) => s.status === 'incomplete' && s.created > Date.now() / 1000 - PENDING_SECONDS);
       if (pending && !page) throw refuse('CHECKOUT_BUSY', 'PAYMENT_PENDING');
-      return { url: await paymentPage(stripe, school, customer, choice, { item, pages, page, stillMine }) };
+      return { clientSecret: await paymentPage(stripe, school, customer, choice, { item, pages, page, stillMine }) };
     };
     // Stripe answers a repeated request with its first answer, for a day: what is
     // "made" here may be a customer that was deleted, and forgotten here, since.
@@ -190,62 +178,10 @@ async function startCheckout({ school: code, email, plan, interval, stripe }) {
       return open(await makeCustomer(stripe, school, email, stillMine));
     }
   });
-  if (url) return { url };
+  if (clientSecret) return { clientSecret };
   // It has paid, and we hadn't heard yet.
   await lookAt(stripe, paid);
   throw refuse('ALREADY_SUBSCRIBED');
 }
 
-/** A subscription as Stripe has it; null when it says there is none (lookAt finds out what that means). */
-async function asItIsNow(stripe, id) {
-  try {
-    return await stripe.retrieveSubscription(id);
-  } catch (err) {
-    if (isMissing(err)) return null;
-    throw err;
-  }
-}
-
-/**
- * End, now, a plan that was cancelled before its first charge. Stripe would keep
- * it to the end of the free trial, and no other can be chosen next to it. The
- * school goes on with its own trial. Nothing was paid, so nothing is given back.
- * @param {{ school: string, stripe: object|null }} request
- */
-async function startOver({ school: code, stripe }) {
-  if (!stripe) throw refuse('BILLING_NOT_READY');
-  const { id, ended } = await withSchoolLock(code, busy, async (stillMine) => {
-    const school = await getSchoolBilling(code);
-    if (!school) throw refuse('SCHOOL_NOT_FOUND');
-    if (!billingOf(school).cancelledBeforeStart) throw refuse('NOT_CANCELLED');
-    const sub = await asItIsNow(stripe, school.stripe_subscription_id);
-    // Not as it was last heard of: the cancellation may have been taken back, or
-    // the trial be over and the card about to be charged.
-    const cancelled = sub?.status === 'trialing' && (sub.cancel_at_period_end || sub.cancel_at) && sub.customer?.id === school.stripe_customer_id;
-    if (cancelled) {
-      await stillMine();
-      await stripe.cancelSubscription(sub.id);
-    }
-    return { id: school.stripe_subscription_id, ended: cancelled };
-  });
-  try {
-    await lookAt(stripe, id);
-  } catch (err) {
-    if (!(err instanceof WrongAccountError)) throw err;
-    reportWrongAccount(stripe, code);
-    throw refuse('BILLING_NOT_READY');
-  }
-  if (!ended) throw refuse('NOT_CANCELLED');
-}
-
-/** Where to send this administrator to change the card, see invoices or cancel. */
-async function openPortal({ school: code, stripe }) {
-  if (!stripe) throw refuse('BILLING_NOT_READY');
-  const school = await getSchoolBilling(code);
-  if (!school) throw refuse('SCHOOL_NOT_FOUND');
-  if (!school.stripe_customer_id) throw refuse('NO_CUSTOMER');
-  const { url } = await stripe.createPortalSession({ customer: school.stripe_customer_id, returnUrl: billingPage() });
-  return { url };
-}
-
-module.exports = { startCheckout, startOver, openPortal, firstCharge, BillingError };
+module.exports = { startCheckout, firstCharge, lineItem };

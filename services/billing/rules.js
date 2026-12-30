@@ -65,11 +65,7 @@ function priceCents(key, interval, customMonthlyCents = null) {
   return interval === 'year' ? monthly * ANNUAL_MONTHS : monthly;
 }
 
-/**
- * The plan's product in Stripe. Each has its own: the customer portal can't offer
- * two monthly prices of one product, so with a single product no school could
- * move up (docs.stripe.com/customer-management, technical limitations).
- */
+/** The plan's product in Stripe. Each has its own, so that an invoice names the plan. */
 const productId = (key) => `schoolmule_${key}`;
 // How Stripe's prices are found: schoolmule_<plan>_<month|year>.
 const lookupKey = (key, interval) => `schoolmule_${key}_${interval}`;

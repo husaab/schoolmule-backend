@@ -114,7 +114,7 @@ describe('readOnlySchool', () => {
 
   it("lets through paying, signing out and the person's own account", async () => {
     for (const [method, url] of [
-      ['POST', '/api/billing/checkout'], ['POST', '/api/billing/portal'],
+      ['POST', '/api/billing/checkout'], ['POST', '/api/billing/payment-method/confirm'], ['POST', '/api/billing/pay-now'], ['PUT', '/api/billing/details'],
       ['PUT', `/api/users/${ME}`], ['PUT', `/api/users/${ME}/password`], ['DELETE', `/api/users/${ME}`], ['PUT', `/api/users/${ME}/password?x=1`],
       ['PUT', '/api/profile/phone'], ['POST', '/api/profile/photo'], ['DELETE', '/api/profile/photo'], ['PUT', '/api/profile/push-device'],
     ]) expect([method, url, await run(method, url)]).toEqual([method, url, 'next']);

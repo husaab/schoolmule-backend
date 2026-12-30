@@ -1,8 +1,10 @@
 // A stand-in for Stripe's REST API, for tests of schools paying SchoolMule: it
 // takes the place of fetch, so the real client (services/billing/stripe.js)
-// runs, and nothing leaves this machine. It keeps customers, subscriptions,
-// prices and payment pages, and answers the few calls the client makes the way
-// the API reference says (version 2026-12-16.endive).
+// runs, and nothing leaves this machine. It keeps customers, cards,
+// subscriptions, prices, forms and invoices, and answers the few calls the client
+// makes the way Stripe's sandbox did when it was asked the same (version
+// 2026-12-16.endive, 30 December 2026). Its amounts are simpler than Stripe's:
+// they follow from the date they are worked out for, which is what matters here.
 const { sign } = require('../../services/payments/webhookSignature');
 const { STANDARD_PRICES } = require('../../services/billing/rules');
 
@@ -25,12 +27,57 @@ class Refusal extends Error {
 const missing = (param) => new Refusal(param === 'id' ? 404 : 400, { type: 'invalid_request_error', code: 'resource_missing', param, message: 'No such thing: secret-words' });
 
 function fakeBillingStripe() {
-  const state = { customers: new Map(), subscriptions: new Map(), prices: new Map(), products: new Map(), sessions: new Map(), portals: [], calls: [], idempotent: new Map() };
+  const state = { customers: new Map(), cards: new Map(), subscriptions: new Map(), prices: new Map(), products: new Map(), sessions: new Map(), calls: [], idempotent: new Map() };
   let n = 0;
   const id = (prefix) => `${prefix}_test${(n += 1)}`;
   /** Set to change or delay answers: (method, path, params) => undefined, a promise, or a function to run once the answer is made. May throw. */
   let before = null;
   const usable = (key) => state.customers.has(key) && !state.customers.get(key).deleted;
+  /** Has somebody filled in the account's own tax settings? */
+  let taxReady = true;
+  const TAX = 0.13;
+
+  const customerAs = (key) => {
+    const c = state.customers.get(key);
+    return c && { ...c, invoice_settings: { default_payment_method: state.cards.get(c.invoice_settings?.default_payment_method) ?? null } };
+  };
+  const cardOf = (s) => state.cards.get(s.default_payment_method) ?? state.cards.get(state.customers.get(s.customer)?.invoice_settings?.default_payment_method) ?? null;
+  const priceIn = (item) => (item.price ? state.prices.get(item.price) : {
+    id: id('price'), lookup_key: null, metadata: {}, currency: item.price_data.currency, unit_amount: Number(item.price_data.unit_amount),
+    recurring: { interval: item.price_data.recurring.interval, interval_count: 1 },
+  });
+  const lengthOf = (price) => (price.recurring.interval === 'year' ? 365 : 30) * DAY;
+
+  /** A subscription's invoices, the newest first, whole. */
+  const invoicesOf = (s) => [s.latest_invoice, ...(s.older ?? [])].filter(Boolean).map((i) => {
+    const free = s.trial_end && i.billing_reason === 'subscription_create';
+    const total = i.total ?? (free ? 0 : s.items.data[0].price.unit_amount);
+    const due = i.amount_due ?? Math.max(0, total);
+    return {
+      number: `TEST-${i.id}`, created: s.created, invoice_pdf: `https://pay.stripe.test/${i.id}/pdf`, hosted_invoice_url: `https://invoice.stripe.test/${i.id}`, due_date: null,
+      payments: { data: i.status === 'paid' && due ? [{ status: 'paid', payment: { type: 'payment_intent', payment_intent: `pi_${i.id}` } }] : [] },
+      ...i, total, amount_due: due, amount_remaining: i.status === 'paid' ? 0 : due, customer: s.customer, parent: { type: 'subscription_details', subscription_details: { subscription: s.id } },
+    };
+  });
+  const allInvoices = () => [...state.subscriptions.values()].flatMap(invoicesOf);
+
+  /** What moving a subscription's line to another price comes to at a second. */
+  function quote(s, item, date, taxed) {
+    const line = s.items.data[0];
+    const price = item?.price || item?.price_data ? priceIn(item) : line.price;
+    const tax = (amount) => (taxed ? Math.round(amount * TAX) : 0);
+    const balance = state.customers.get(s.customer).balance ?? 0;
+    if (s.status === 'trialing') return { price, lines: [[`Free trial for 1 x ${price.lookup_key}`, 0]], tax: 0, total: 0, due: 0, start: balance, ending: balance, end: line.current_period_end };
+    const start = line.current_period_start;
+    const newEnd = price.recurring.interval === line.price.recurring.interval ? line.current_period_end : start + lengthOf(price);
+    const left = (end) => (end - date) / (end - start);
+    const lines = [['Unused time', -Math.round(line.price.unit_amount * left(line.current_period_end))], ['Remaining time', Math.round(price.unit_amount * left(newEnd))]];
+    const sum = lines[0][1] + lines[1][1];
+    const total = sum + tax(sum);
+    return { price, lines, tax: tax(sum), total, due: Math.max(0, total + balance), start: balance, ending: Math.min(0, total + balance), end: newEnd };
+  }
+  const refusedCard = (card) => new Refusal(402, { type: 'card_error', code: 'card_declined', decline_code: card.fails === true ? 'generic_decline' : card.fails, message: 'Your card was declined. secret-words' });
+  const badAddress = () => new Refusal(400, { type: 'invalid_request_error', code: 'customer_tax_location_invalid', message: 'secret-words' });
 
   const routes = [
     ['POST', /^\/v1\/customers$/, (_m, p) => {
@@ -39,7 +86,12 @@ function fakeBillingStripe() {
       return c;
     }],
     // A deleted customer is still answered; one of another account or mode is not known.
-    ['GET', /^\/v1\/customers\/(\w+)$/, ([, key]) => { if (!state.customers.has(key)) throw missing('id'); return state.customers.get(key); }],
+    ['GET', /^\/v1\/customers\/(\w+)$/, ([, key]) => { if (!state.customers.has(key)) throw missing('id'); return state.customers.get(key).deleted ? state.customers.get(key) : customerAs(key); }],
+    ['POST', /^\/v1\/customers\/(\w+)$/, ([, key], { tax, ...p }) => {
+      if (!usable(key)) throw missing('id');
+      if (tax?.validate_location && p.address?.state === 'ZZ') throw badAddress();
+      return Object.assign(state.customers.get(key), p);
+    }],
     ['GET', /^\/v1\/subscriptions$/, (_m, p) => {
       if (!usable(p.customer)) throw missing('customer');
       return { data: [...state.subscriptions.values()].filter((s) => s.customer === p.customer && !['canceled', 'incomplete_expired'].includes(s.status)) };
@@ -47,13 +99,75 @@ function fakeBillingStripe() {
     ['GET', /^\/v1\/subscriptions\/(\w+)$/, ([, key]) => {
       const s = state.subscriptions.get(key);
       if (!s) throw missing('id');
-      return { ...s, customer: state.customers.get(s.customer) };
+      const customer = state.customers.get(s.customer)?.deleted ? state.customers.get(s.customer) : customerAs(s.customer);
+      return { ...s, customer, default_payment_method: state.cards.get(s.default_payment_method) ?? null };
     }],
-    ['DELETE', /^\/v1\/subscriptions\/(\w+)$/, ([, key]) => {
+    ['POST', /^\/v1\/subscriptions\/(\w+)$/, ([, key], p) => {
       const s = state.subscriptions.get(key);
       if (!s || s.status === 'canceled') throw missing('id');
-      return Object.assign(s, { status: 'canceled', ended_at: now(), cancellation_details: { reason: 'cancellation_requested' } });
+      const taxed = p.automatic_tax?.enabled === 'true' || Boolean(s.automatic_tax?.enabled);
+      if (p.automatic_tax && !state.customers.get(s.customer).address) throw badAddress();
+      if (p.items) {
+        if (p.items[0].id !== s.items.data[0].id) throw missing('items[0][id]');
+        if (p.proration_behavior !== 'always_invoice') throw new Error('The stand-in only invoices a change at once');
+        const q = quote(s, p.items[0], Number(p.proration_date), taxed);
+        const card = cardOf(s);
+        if (q.due > 0 && (!card || card.fails)) throw p.payment_behavior === 'error_if_incomplete' ? refusedCard(card ?? { fails: true }) : new Error('The stand-in takes error_if_incomplete only');
+        s.older = [s.latest_invoice, ...(s.older ?? [])];
+        s.latest_invoice = { id: id('in'), status: 'paid', billing_reason: 'subscription_update', total: q.total, amount_due: q.due, amount_paid: q.due, created: now() };
+        state.customers.get(s.customer).balance = q.ending;
+        Object.assign(s.items.data[0], { price: q.price, current_period_end: q.end });
+      }
+      if (p.automatic_tax) s.automatic_tax = { enabled: taxed };
+      if (p.default_payment_method) s.default_payment_method = p.default_payment_method;
+      // Setting it sets the day too, and clearing it clears any day.
+      if (p.cancel_at_period_end) { s.cancel_at_period_end = p.cancel_at_period_end === 'true'; s.cancel_at = s.cancel_at_period_end ? s.items.data[0].current_period_end : null; }
+      if (p.cancel_at === '') s.cancel_at = null;
+      return s;
     }],
+    ['DELETE', /^\/v1\/subscriptions\/(\w+)$/, ([, key], p) => {
+      const s = state.subscriptions.get(key);
+      if (!s || s.status === 'canceled') throw missing('id');
+      return Object.assign(s, { status: 'canceled', ended_at: now(), cancellation_details: { reason: 'cancellation_requested', comment: p.cancellation_details?.comment ?? null } });
+    }],
+    ['POST', /^\/v1\/invoices\/create_preview$/, (_m, p) => {
+      const s = state.subscriptions.get(p.subscription);
+      if (!s || s.customer !== p.customer) throw missing('subscription');
+      const taxed = p.automatic_tax?.enabled === 'true' || Boolean(s.automatic_tax?.enabled);
+      const { items, proration_behavior: how, proration_date: date, trial_end: trialEnd } = p.subscription_details;
+      const q = quote(s, items[0], Number(date ?? now()), taxed);
+      const made = (lines, total, tax, start, periodEnd) => ({
+        id: `upcoming_${id('in')}`, object: 'invoice', status: 'draft', billing_reason: 'upcoming', total, amount_due: Math.max(0, total + start), starting_balance: start, ending_balance: Math.min(0, total + start),
+        total_taxes: [{ amount: tax }], period_end: periodEnd, lines: { data: lines.map(([description, amount]) => ({ description, amount })) },
+        automatic_tax: { enabled: taxed, status: !taxed ? null : state.customers.get(s.customer).address ? 'complete' : 'requires_location_inputs' },
+      });
+      if (how === 'always_invoice') return made(q.lines, q.total, q.tax, q.start, now());
+      const off = Number(s.discounts[0]?.source?.coupon?.percent_off ?? 0);
+      const amount = Math.round(q.price.unit_amount * (1 - off / 100));
+      const tax = taxed ? Math.round(amount * TAX) : 0;
+      return made([[`1 x ${q.price.lookup_key}`, q.price.unit_amount]], amount + tax, tax, q.start, trialEnd === 'now' ? now() : q.end);
+    }],
+    ['GET', /^\/v1\/invoices$/, (_m, p) => {
+      if (!usable(p.customer)) throw missing('customer');
+      return { data: allInvoices().filter((i) => i.customer === p.customer && (!p.status || i.status === p.status) && (!p.subscription || i.parent.subscription_details.subscription === p.subscription)) };
+    }],
+    ['POST', /^\/v1\/invoices\/(\w+)\/pay$/, ([, key]) => {
+      const s = [...state.subscriptions.values()].find((x) => invoicesOf(x).some((i) => i.id === key));
+      if (!s) throw missing('id');
+      const invoice = [s.latest_invoice, ...(s.older ?? [])].find((i) => i.id === key);
+      if (invoice.status === 'paid') throw new Refusal(400, { type: 'invalid_request_error', message: 'Invoice is already paid' });
+      const card = cardOf(s);
+      if (!card || card.fails) throw refusedCard(card ?? { fails: true });
+      Object.assign(invoice, { status: 'paid', amount_paid: invoicesOf(s).find((i) => i.id === key).amount_due });
+      if (['past_due', 'unpaid'].includes(s.status) && !invoicesOf(s).some((i) => i.status === 'open')) s.status = 'active';
+      return invoicesOf(s).find((i) => i.id === key);
+    }],
+    ['GET', /^\/v1\/charges$/, (_m, p) => ({
+      data: allInvoices().filter((i) => i.customer === p.customer && i.status === 'paid' && i.amount_due).flatMap((i) => [
+        { status: 'succeeded', amount: i.amount_due, payment_intent: `pi_${i.id}`, receipt_url: `https://pay.stripe.test/receipts/${i.id}` },
+        { status: 'failed', amount: i.amount_due, payment_intent: `pi_${i.id}`, receipt_url: null },
+      ]),
+    })],
     ['GET', /^\/v1\/prices$/, (_m, p) => ({ data: [...state.prices.values()].filter((x) => x.active && Object.values(p.lookup_keys).includes(x.lookup_key)) })],
     ['POST', /^\/v1\/prices$/, (_m, p) => {
       const price = {
@@ -68,21 +182,20 @@ function fakeBillingStripe() {
     ['GET', /^\/v1\/checkout\/sessions$/, (_m, p) => ({ data: [...state.sessions.values()].filter((s) => s.customer === p.customer && s.status === p.status).reverse() })],
     ['POST', /^\/v1\/checkout\/sessions$/, (_m, p) => {
       if (!usable(p.customer)) throw missing('customer');
-      const s = { id: id('cs'), object: 'checkout.session', status: 'open', subscription: null, ...p, expires_at: Number(p.expires_at) };
-      s.url = `https://checkout.stripe.test/${s.id}`;
+      const refuse = (message) => new Refusal(400, { type: 'invalid_request_error', message });
+      if (p.ui_mode !== 'embedded_page') throw new Error('Nobody is sent to a page of Stripe any more');
+      if (p.success_url || p.cancel_url) throw refuse('`success_url` is not supported with `ui_mode: embedded_page`.');
+      if (!p.return_url) throw refuse('return_url is required');
+      if (p.automatic_tax?.enabled === 'true' && !taxReady) throw refuse('You must have a valid head office address to enable automatic tax calculation in test mode.');
+      const s = { id: id('cs'), object: 'checkout.session', status: 'open', subscription: null, setup_intent: null, url: null, ...p, expires_at: Number(p.expires_at ?? now() + DAY) };
+      s.client_secret = `${s.id}_secret_test`;
       state.sessions.set(s.id, s);
       return s;
     }],
     ['POST', /^\/v1\/checkout\/sessions\/(\w+)\/expire$/, ([, key]) => {
       const s = state.sessions.get(key);
       if (s?.status !== 'open') throw new Refusal(400, { type: 'invalid_request_error', message: 'Only open sessions can be expired' });
-      return Object.assign(s, { status: 'expired', url: null });
-    }],
-    ['POST', /^\/v1\/billing_portal\/sessions$/, (_m, p) => {
-      if (!usable(p.customer)) throw missing('customer');
-      const portal = { id: id('bps'), ...p, url: `https://billing.stripe.test/${p.customer}` };
-      state.portals.push(portal);
-      return portal;
+      return Object.assign(s, { status: 'expired', client_secret: null });
     }],
   ];
 
@@ -135,13 +248,21 @@ function fakeBillingStripe() {
       for (const s of state.subscriptions.values()) if (s.customer === key && s.status !== 'canceled') Object.assign(s, { status: 'canceled', ended_at: now() });
     },
     /** From now on the key is another account's: it has never heard of anything here. */
+    taxReady(is) { taxReady = is; },
+    /** A card of a customer's. `fails`: every charge is refused; a word of Stripe's says why. */
+    addCard(customer, { brand = 'visa', last4 = '4242', fails = false } = {}) {
+      const card = { id: id('pm'), object: 'payment_method', type: 'card', customer, fails, card: { brand, last4, exp_month: 12, exp_year: 2030 } };
+      state.cards.set(card.id, card);
+      return card.id;
+    },
     wrongAccount() { state.customers.clear(); state.subscriptions.clear(); state.sessions.clear(); state.idempotent.clear(); },
     addSubscription(customer, { school, plan = 'small', interval = 'month', status = 'active', days = 30, invoice = 'paid', reason = 'subscription_create', price, ...fields } = {}) {
       const s = {
         id: id('sub'), object: 'subscription', status, customer, metadata: school ? { school } : {}, created: now(), cancel_at_period_end: false, cancel_at: null, ended_at: null, trial_end: null, pause_collection: null,
         latest_invoice: { id: id('in'), status: invoice, billing_reason: reason },
-        discounts: [],
+        discounts: [], default_payment_method: stripe.addCard(customer),
         items: { data: [{
+          id: id('si'),
           current_period_start: now() - (30 - Math.min(days, 30)) * DAY, current_period_end: now() + days * DAY, quantity: 1,
           price: price ?? [...state.prices.values()].find((x) => x.lookup_key === `schoolmule_${plan}_${interval}`),
         }] },
@@ -150,16 +271,16 @@ function fakeBillingStripe() {
       state.subscriptions.set(s.id, s);
       return s;
     },
-    /** What a person does on Stripe's page: pays. -> the new subscription */
-    pay(url) {
-      const session = [...state.sessions.values()].find((s) => s.url === url);
-      if (session?.status !== 'open') throw new Error('This payment page is closed');
-      const item = session.line_items[0];
-      const price = item.price ? state.prices.get(item.price) : {
-        id: id('price'), lookup_key: null, metadata: {}, currency: item.price_data.currency, unit_amount: Number(item.price_data.unit_amount),
-        recurring: { interval: item.price_data.recurring.interval, interval_count: 1 },
-      };
+    /** What a person does in the form on our page: types a card in and pays. `clientSecret`: what the page shows it with. -> the new subscription */
+    pay(clientSecret) {
+      const session = [...state.sessions.values()].find((s) => s.client_secret === clientSecret);
+      if (session?.status !== 'open' || session.mode !== 'subscription') throw new Error('This payment form is closed');
+      const price = priceIn(session.line_items[0]);
       const sub = stripe.addSubscription(session.customer, { price, days: price.recurring.interval === 'year' ? 365 : 30 });
+      if (session.automatic_tax) {
+        sub.automatic_tax = { enabled: true };
+        state.customers.get(session.customer).address ??= { line1: '5 Sample Road', line2: null, city: 'Ottawa', state: 'ON', postal_code: 'K1A 0B1', country: 'CA' };
+      }
       const trialEnd = Number(session.subscription_data.trial_end) || null;
       if (trialEnd) {
         // As the reference says: refused when it is less than 48 hours off.
@@ -168,8 +289,17 @@ function fakeBillingStripe() {
         Object.assign(sub.items.data[0], { current_period_start: now(), current_period_end: trialEnd });
       }
       sub.metadata = { ...session.subscription_data.metadata };
-      Object.assign(session, { status: 'complete', subscription: sub.id, url: null });
+      Object.assign(session, { status: 'complete', subscription: sub.id, client_secret: null });
       return sub;
+    },
+    /** ... or types in another card. -> the finished form, as Stripe's event has it */
+    saveCard(clientSecret, card) {
+      const session = [...state.sessions.values()].find((s) => s.client_secret === clientSecret);
+      if (session?.status !== 'open' || session.mode !== 'setup') throw new Error('This card form is closed');
+      return Object.assign(session, {
+        status: 'complete', client_secret: null,
+        setup_intent: { id: id('seti'), status: 'succeeded', customer: session.customer, payment_method: stripe.addCard(session.customer, card), created: now() + (n += 1) },
+      });
     },
   };
   return stripe;

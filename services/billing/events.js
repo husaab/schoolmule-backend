@@ -23,6 +23,8 @@ const { getSchoolBilling } = require('./billing');
 const { sendDueNotices } = require('./notices');
 const { noticeProblem, PROBLEMS } = require('./emails');
 const unknownCustomers = require('./unknownCustomers');
+const cards = require('./cards');
+const shown = require('./shown');
 
 const idOf = (value) => (typeof value === 'string' ? value : value?.id ?? null);
 const itself = (object) => idOf(object);
@@ -39,7 +41,10 @@ const SUBSCRIPTION_OF = {
   'customer.subscription.resumed': itself,
   'invoice.paid': ofInvoice,
   'invoice.payment_failed': ofInvoice,
+  // It can't be charged at all: with tax on, the school's address isn't one Stripe can place.
+  'invoice.finalization_failed': ofInvoice,
 };
+const isNewCard = (event) => event.type === 'checkout.session.completed' && event.data?.object?.mode === 'setup';
 const handles = (type) => Object.prototype.hasOwnProperty.call(SUBSCRIPTION_OF, type);
 
 const insertEvent = 'INSERT INTO billing_events (event_id, type) VALUES ($1, $2) ON CONFLICT (event_id) DO UPDATE SET event_id = EXCLUDED.event_id RETURNING handled_at';
@@ -91,12 +96,34 @@ const reportWrongAccount = (stripe, school) => follow(() => unknownCustomers.rep
 
 /** After a look at a subscription is committed: it counts at once on this server, and people are told. */
 function afterSync({ school, problem }, subscriptionId) {
-  if (school) standing.refresh(school);
+  if (school) { standing.refresh(school); shown.forget(school); }
   if (problem) logger[PROBLEMS[problem] ? 'error' : 'warn']({ problem, subscriptionId, school }, 'Billing: a subscription needs looking at');
   return follow(async () => {
     if (PROBLEMS[problem]) await noticeProblem(problem, { subscriptionId, school });
     if (school) await sendDueNotices(school);
   });
+}
+
+const schoolOfCustomer = "SELECT school_code::text AS code, stripe_customer_id, stripe_subscription_id FROM schools WHERE stripe_customer_id = $1";
+
+/**
+ * A school's administrator typed in a new card and may have closed the page
+ * before it said so. The event only says whose: which card, Stripe is asked.
+ */
+async function takeNewCard(stripe, customer) {
+  const { rows: [row] } = customer ? await db.query(schoolOfCustomer, [customer]) : { rows: [] };
+  if (!row?.stripe_subscription_id) return { school: row?.code ?? null, problem: null };
+  let sub;
+  try {
+    sub = await stripe.retrieveSubscription(row.stripe_subscription_id);
+  } catch (err) {
+    if (!isMissing(err)) throw err;
+    if (!(await stripe.findCustomer(customer))) throw new WrongAccountError(row.code);
+    return { school: row.code, problem: null };
+  }
+  if (sub.status !== 'canceled' && sub.customer?.id === customer) await cards.useNewestCard(stripe, row, sub);
+  shown.forget(row.code);
+  return { school: row.code, problem: null };
 }
 
 const nameOf = (err) => String(err.code ?? err.name).slice(0, 100);
@@ -123,9 +150,10 @@ async function handleEvent(event, stripe) {
 
   let result;
   try {
+    const card = isNewCard(event) ? await takeNewCard(stripe, idOf(object.customer)) : null;
     result = subscriptionId
       ? await syncSubscription(stripe, subscriptionId, once, idOf(object.customer))
-      : await once(async () => ({ school: null, problem: null }));
+      : await once(async () => card ?? { school: null, problem: null });
   } catch (err) {
     if (!failsEveryTime(err)) {
       await db.query(markFailed, [event.id, nameOf(err)]).catch(() => {});
@@ -139,6 +167,7 @@ async function handleEvent(event, stripe) {
   }
   if (!result) return 'repeat';
   if (subscriptionId) afterSync(result, subscriptionId);
+  if (event.type === 'invoice.finalization_failed' && result.school) follow(() => noticeProblem('invoice_stuck', { subscriptionId, school: result.school }));
   return 'handled';
 }
 

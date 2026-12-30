@@ -7,7 +7,8 @@ const { getTestPool } = require('../integration/setup/setupTestDB');
 const { ensureSchoolEnumValue } = require('../../services/schools/schools');
 const standing = require('../../services/schools/standing');
 const events = require('../../services/billing/events');
-const { stripeLimiter, refreshLimiter } = require('../../routes/billing.routes');
+const { perPersonLimiters, refreshLimiter } = require('../../routes/billing.routes');
+const shown = require('../../services/billing/shown');
 const { fakeBillingStripe, eventOf, signed, endTrial, charge, end } = require('./fakeBillingStripe');
 
 const FOUNDER = 'ALHAADIACADEMY';
@@ -19,7 +20,7 @@ const DAY = 86_400_000;
 const inDays = (n) => new Date(Date.now() + n * DAY);
 
 const ENV = {
-  BILLING: 'on', BILLING_STRIPE_SECRET_KEY: 'sk_test_billing', BILLING_STRIPE_WEBHOOK_SECRET: SECRET, BILLING_TAX: undefined, BILLING_WORKER: undefined,
+  BILLING: 'on', BILLING_STRIPE_SECRET_KEY: 'sk_test_billing', BILLING_STRIPE_PUBLISHABLE_KEY: 'pk_test_billing', BILLING_STRIPE_WEBHOOK_SECRET: SECRET, BILLING_TAX: undefined, BILLING_WORKER: undefined,
   BILLING_STRIPE_API_BASE: undefined, BILLING_ALLOW_TEST_KEY: undefined, NODE_ENV: process.env.NODE_ENV, PLATFORM_OWNER_EMAILS: OWNER, FRONTEND_URL: 'https://schoolmule.test', ALERT_EMAILS: undefined,
 };
 const ids = { admin: 1, teacher: 2, parent: 3, otherAdmin: 4, founderAdmin: 5, owner: 6 };
@@ -46,7 +47,8 @@ function billingSetup() {
 
   beforeEach(async () => {
     for (const [key, value] of Object.entries(ENV)) set(key, value);
-    for (const p of Object.values(PEOPLE)) { stripeLimiter.resetKey(p.userId); refreshLimiter.resetKey(p.school); }
+    for (const p of Object.values(PEOPLE)) { perPersonLimiters.forEach((limiter) => limiter.resetKey(p.userId)); refreshLimiter.resetKey(p.school); }
+    shown.forget();
     t.stripe = fakeBillingStripe();
     t.stripe.addPrices();
     jest.spyOn(globalThis, 'fetch').mockImplementation(t.stripe.fetch);
@@ -89,11 +91,11 @@ function billingSetup() {
       if (wait) await events.settled();
       return res;
     },
-    /** A school's admin chooses a plan and pays on Stripe's page (gives a card, in the free trial). No event is delivered. */
+    /** A school's admin chooses a plan and pays in the form (gives a card, in the free trial). No event is delivered. */
     async subscribe(who = 'admin', choice = { plan: 'small', interval: 'month' }) {
       const res = await t.as(who, 'post', '/api/billing/checkout').send(choice);
       expect(res.status).toBe(200);
-      return t.stripe.pay(res.body.url);
+      return t.stripe.pay(res.body.clientSecret);
     },
   });
   return t;

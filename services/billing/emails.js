@@ -21,7 +21,8 @@ const day = (value) => new Date(typeof value === 'string' && value.length === 10
 const inDays = (n) => (n <= 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`);
 const HOW_OFTEN = { month: 'monthly', year: 'yearly' };
 
-const NOTHING_IS_DELETED = 'Nothing is deleted: you can still open, print and export everything.';
+// Not "print everything": a new report card, and a sheet of QR cards, would be made and saved, and are refused.
+const NOTHING_IS_DELETED = 'Nothing is deleted: you can still see everything, and print or export the records you already have.';
 const FROM_PRICE = `Plans start at $${PLANS[0].monthlyCents / 100} a month, plus applicable taxes, and every plan has every feature.`;
 
 const toSchool = (to, school, { subject, heading, preheader, content, action }) => sendSafely(getResend(), {
@@ -182,6 +183,10 @@ const PROBLEMS = {
   subscription_gone: {
     title: "A school's subscription is gone from Stripe",
     text: 'Stripe no longer has it, so nothing is charged. SchoolMule has written it down as ended today, and the school can choose a plan again.',
+  },
+  invoice_stuck: {
+    title: "A school's invoice can't be sent",
+    text: 'Stripe could not finish it, so the card is not charged. With tax on, that is usually an address Stripe can\'t place. Ask the school to check its billing address on Plan and billing, then finish the invoice in Stripe.',
   },
   event_failed: {
     title: 'A Stripe event could not be handled',

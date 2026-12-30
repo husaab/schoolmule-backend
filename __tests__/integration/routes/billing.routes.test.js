@@ -1,5 +1,6 @@
-// A school choosing a plan: what it is shown, being sent to Stripe to pay and
-// to its portal, and everything that must not be possible. Stripe is a
+// A school choosing a plan: what it is shown, Stripe's form to pay with, and
+// everything that must not be possible. What it does with a plan it has is
+// billingManage.routes.test.js. Stripe is a
 // stand-in that takes the place of fetch.
 jest.mock('resend', () => ({ Resend: jest.fn(() => ({ emails: { send: jest.fn().mockResolvedValue({ data: { id: 'sent' }, error: null }) } })) }));
 const { billingSetup, eventOf, endTrial, charge, end, PEOPLE, FOUNDER, SCHOOL, OTHER, inDays } = require('../../helpers/billingSetup');
@@ -29,6 +30,8 @@ describe('Integration: a school and its plan', () => {
       const res = await t.as('admin', 'get', URL);
       expect(res.status).toBe(200);
       expect(res.body).toEqual({
+        publishableKey: 'pk_test_billing', taxOn: false, paymentMethod: null, openInvoice: null, details: null, creditCents: 0, stripeAnswered: true,
+        can: { choosePlan: true, changePlan: false, cancel: false, resume: false, updateCard: false, payNow: false, editDetails: false },
         enabled: true, state: 'trial', plan: null, interval: null, charged: null, ending: false, firstChargeOn: null, cancelledBeforeStart: false, chooseAgainFrom: null,
         until: '2100-01-29T04:59:59.999Z', lastDay: '2100-01-28', daysLeft: expect.any(Number),
         trialEndsAt: '2100-01-29T04:59:59.999Z', graceEndsAt: '2100-02-05T04:59:59.999Z', readOnlyFrom: '2100-02-05T05:00:00.000Z',
@@ -114,7 +117,7 @@ describe('Integration: a school and its plan', () => {
 
   it('is for full administrators only, in their own view', async () => {
     for (const [who, claims] of [['teacher', {}], ['parent', {}], ['admin', { role: 'PARENT', baseRole: 'ADMIN' }]]) {
-      for (const [method, path] of [['get', URL], ['post', `${URL}/checkout`], ['post', `${URL}/portal`], ['post', `${URL}/refresh`]]) {
+      for (const [method, path] of [['get', URL], ['post', `${URL}/checkout`], ['post', `${URL}/cancel`], ['post', `${URL}/refresh`]]) {
         const res = await t.as(who, method, path, claims).send(method === 'post' ? { plan: 'small', interval: 'month' } : undefined);
         expect([who, path, res.status]).toEqual([who, path, 403]);
       }
@@ -127,10 +130,10 @@ describe('Integration: a school and its plan', () => {
   });
 
   describe('POST /api/billing/checkout', () => {
-    it("sends the admin to Stripe's page for that plan, for this school, once it has a customer there", async () => {
+    it("gives the page what it shows Stripe's form with, for that plan and this school, once it has a customer there", async () => {
       await t.setSchool(SCHOOL, { trial_ends_at: inDays(-1) });
       const res = await choose('admin', 'medium', 'year');
-      expect([res.status, res.body]).toEqual([200, { url: expect.stringMatching(/^https:\/\/checkout\.stripe\.test\/cs_/) }]);
+      expect([res.status, res.body]).toEqual([200, { clientSecret: expect.stringMatching(/^cs_\w+_secret_/) }]);
       const [customer] = [...t.stripe.customers.values()];
       expect(customer).toMatchObject({ name: 'Playground School', email: 'admin@example.test', metadata: { school: SCHOOL } });
       expect(await t.school(SCHOOL)).toMatchObject({ stripe_customer_id: customer.id, stripe_subscription_id: null, subscription_status: null, plan: null });
@@ -139,11 +142,11 @@ describe('Integration: a school and its plan', () => {
       expect(key).toEqual(expect.any(String));
       const price = [...t.stripe.prices.values()].find((p) => p.lookup_key === 'schoolmule_medium_year');
       expect(params).toEqual({
-        mode: 'subscription', customer: customer.id, client_reference_id: SCHOOL,
-        metadata: { school: SCHOOL, plan: 'medium', interval: 'year', cents: '179000', first_charge: 'now' },
+        mode: 'subscription', ui_mode: 'embedded_page', customer: customer.id, client_reference_id: SCHOOL,
+        metadata: { school: SCHOOL, plan: 'medium', interval: 'year', cents: '179000', first_charge: 'now', tax: 'off' },
         line_items: { 0: { quantity: '1', price: price.id } }, allowed_payment_method_types: { 0: 'card' }, allow_promotion_codes: 'true',
         subscription_data: { metadata: { school: SCHOOL }, description: 'Medium plan' },
-        success_url: 'https://schoolmule.test/admin-panel/billing?done=1', cancel_url: 'https://schoolmule.test/admin-panel/billing',
+        redirect_on_completion: 'if_required', return_url: 'https://schoolmule.test/admin-panel/billing?done=1', wallet_options: { link: { display: 'never' } },
         expires_at: expect.any(String),
       });
     });
@@ -154,6 +157,20 @@ describe('Integration: a school and its plan', () => {
       expect(t.stripe.called('POST', '/v1/checkout/sessions')[0].params).toMatchObject({
         automatic_tax: { enabled: 'true' }, customer_update: { address: 'auto' }, billing_address_collection: 'required',
       });
+    });
+
+    it("isn't ready, and says so, while the account's tax settings are empty: nothing the school can do", async () => {
+      t.env('BILLING_TAX', 'on');
+      t.stripe.taxReady(false);
+      expect(refusal(await choose('admin', 'small', 'month'))).toEqual([503, 'failed', 'BILLING_NOT_READY']);
+    });
+
+    it.each([['missing', undefined], ['a secret key by mistake', 'sk_test_billing'], ["the live mode's", 'pk_live_billing'], ['nonsense', 'pk_test_']])('makes no form the page could not show, the publishable key being %s, and gives it to nobody', async (_name, key) => {
+      t.env('BILLING_STRIPE_PUBLISHABLE_KEY', key);
+      expect(refusal(await choose('admin', 'small', 'month'))).toEqual([503, 'failed', 'BILLING_NOT_READY']);
+      const { body } = await t.as('admin', 'get', URL);
+      expect(body.publishableKey).toBeNull();
+      expect(JSON.stringify(body)).not.toContain('sk_test');
     });
 
     it("a custom plan needs a price of the owner's, and is charged exactly that", async () => {
@@ -214,10 +231,10 @@ describe('Integration: a school and its plan', () => {
 
     it('a school has one payment page: a second press gets the same one, another choice closes it', async () => {
       const first = await choose('admin', 'small', 'month');
-      expect((await choose('admin', 'small', 'month')).body.url).toBe(first.body.url);
+      expect((await choose('admin', 'small', 'month')).body.clientSecret).toBe(first.body.clientSecret);
       const other = await choose('admin', 'small', 'year');
-      expect(other.body.url).not.toBe(first.body.url);
-      expect(() => t.stripe.pay(first.body.url)).toThrow('closed');
+      expect(other.body.clientSecret).not.toBe(first.body.clientSecret);
+      expect(() => t.stripe.pay(first.body.clientSecret)).toThrow('closed');
       expect([...t.stripe.sessions.values()].map((s) => s.status)).toEqual(['expired', 'open']);
     });
 
@@ -226,7 +243,7 @@ describe('Integration: a school and its plan', () => {
       const first = await choose('admin', 'custom', 'month');
       await t.setSchool(SCHOOL, { custom_monthly_cents: 40000 });
       const second = await choose('admin', 'custom', 'month');
-      expect(second.body.url).not.toBe(first.body.url);
+      expect(second.body.clientSecret).not.toBe(first.body.clientSecret);
       expect([...t.stripe.sessions.values()].map((s) => s.status)).toEqual(['expired', 'open']);
     });
 
@@ -248,7 +265,7 @@ describe('Integration: a school and its plan', () => {
       const { stripe_customer_id: customer } = await t.school(SCHOOL);
       t.stripe.addSubscription(customer, { school: SCHOOL, status: 'incomplete', invoice: 'open' });
       const again = await choose('admin', 'small', 'month');
-      expect([again.status, again.body.url]).toEqual([200, first.body.url]);
+      expect([again.status, again.body.clientSecret]).toEqual([200, first.body.clientSecret]);
       expect(refusal(await choose('admin', 'large', 'year'))).toEqual([409, 'failed', 'CHECKOUT_BUSY']);
       expect([...t.stripe.sessions.values()].map((s) => s.status)).toEqual(['open']);
     });
@@ -461,9 +478,9 @@ describe('Integration: a school and its plan', () => {
 
     it('a page that would charge on another day is not used again', async () => {
       const first = await choose('admin', 'small', 'month');
-      expect((await choose('admin', 'small', 'month')).body.url).toBe(first.body.url);
+      expect((await choose('admin', 'small', 'month')).body.clientSecret).toBe(first.body.clientSecret);
       expect((await t.as('owner', 'post', `/api/observe/schools/${SCHOOL}/trial`).send({ days: 10 })).status).toBe(200);
-      expect((await choose('admin', 'small', 'month')).body.url).not.toBe(first.body.url);
+      expect((await choose('admin', 'small', 'month')).body.clientSecret).not.toBe(first.body.clientSecret);
       expect([...t.stripe.sessions.values()].map((s) => s.status)).toEqual(['expired', 'open']);
     });
 
@@ -529,7 +546,7 @@ describe('Integration: a school and its plan', () => {
       const sub = await cancelled();
       for (const who of ['teacher', 'parent']) expect((await startOver(who)).status).toBe(403);
       expect(refusal(await startOver('otherAdmin'))).toEqual([409, 'failed', 'NOT_CANCELLED']);
-      expect(refusal(await startOver('founderAdmin'))).toEqual([409, 'failed', 'NOT_CANCELLED']);
+      expect(refusal(await startOver('founderAdmin'))).toEqual([409, 'failed', 'BILLING_NOT_NEEDED']);
       t.stripe.intercept(() => { throw new Error('socket hang up'); });
       expect(refusal(await startOver())).toEqual([502, 'failed', 'STRIPE_UNAVAILABLE']);
       t.env('BILLING_STRIPE_SECRET_KEY', undefined);
@@ -596,22 +613,6 @@ describe('Integration: a school and its plan', () => {
     });
   });
 
-  describe('POST /api/billing/portal', () => {
-    const open = (who) => t.as(who, 'post', `${URL}/portal`).send({ customer: 'cus_other' });
-
-    it("opens the school's own portal, and nobody else's", async () => {
-      expect(refusal(await open('admin'))).toEqual([409, 'failed', 'NO_CUSTOMER']);
-      const mine = t.stripe.addCustomer(SCHOOL);
-      const theirs = t.stripe.addCustomer(OTHER);
-      await t.setSchool(SCHOOL, { stripe_customer_id: mine });
-      await t.setSchool(OTHER, { stripe_customer_id: theirs });
-      const res = await open('admin');
-      expect([res.status, res.body]).toEqual([200, { url: `https://billing.stripe.test/${mine}` }]);
-      expect(t.stripe.portals[0]).toMatchObject({ customer: mine, return_url: 'https://schoolmule.test/admin-panel/billing' });
-      expect((await open('otherAdmin')).body.url).toBe(`https://billing.stripe.test/${theirs}`);
-    });
-  });
-
   describe('with BILLING off', () => {
     it('there is nothing here', async () => {
       await t.setSchool(SCHOOL, { trial_ends_at: inDays(-60) });
@@ -622,7 +623,7 @@ describe('Integration: a school and its plan', () => {
           expect([res.status, res.body]).toEqual([200, { enabled: false }]);
         }
         expect((await choose('admin', 'small', 'month')).status).toBe(404);
-        expect((await t.as('admin', 'post', `${URL}/portal`)).status).toBe(404);
+        expect((await t.as('admin', 'post', `${URL}/cancel`)).status).toBe(404);
         expect((await t.as('admin', 'post', `${URL}/refresh`)).status).toBe(404);
         expect((await t.as('admin', 'post', `${URL}/start-over`)).status).toBe(404);
       }
