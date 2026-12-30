@@ -44,9 +44,41 @@ CREATE TABLE schools (
   grades_offered         TEXT[],
   setup_dismissed_at     TIMESTAMPTZ,
   signup_link_shared_at  TIMESTAMPTZ,
+  billing_exempt         BOOLEAN NOT NULL DEFAULT FALSE,  -- billing_migration.sql
+  plan                   TEXT CONSTRAINT schools_plan_check CHECK (plan IS NULL OR plan IN ('small', 'medium', 'large', 'custom')),
+  billing_interval       TEXT CONSTRAINT schools_billing_interval_check CHECK (billing_interval IS NULL OR billing_interval IN ('month', 'year')),
+  stripe_customer_id     TEXT,
+  stripe_subscription_id TEXT,
+  subscription_status    TEXT,
+  current_period_end     TIMESTAMPTZ,
+  cancel_at_period_end   BOOLEAN NOT NULL DEFAULT FALSE,
+  past_due_since         TIMESTAMPTZ,
+  custom_monthly_cents   INTEGER CONSTRAINT schools_custom_monthly_cents_check CHECK (custom_monthly_cents IS NULL OR custom_monthly_cents BETWEEN 100 AND 10000000),
   created_at             TIMESTAMPTZ DEFAULT NOW(),
   last_updated_at        TIMESTAMPTZ DEFAULT NOW()
 );
+
+-- billing_migration.sql
+CREATE UNIQUE INDEX schools_stripe_customer_idx ON schools (stripe_customer_id) WHERE stripe_customer_id IS NOT NULL;
+CREATE UNIQUE INDEX schools_stripe_subscription_idx ON schools (stripe_subscription_id) WHERE stripe_subscription_id IS NOT NULL;
+
+CREATE TABLE billing_events (
+  event_id    TEXT PRIMARY KEY,
+  type        TEXT,
+  school      TEXT,
+  received_at TIMESTAMPTZ DEFAULT NOW(),
+  handled_at  TIMESTAMPTZ,
+  error       TEXT
+);
+ALTER TABLE billing_events ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE billing_notices (
+  school  TEXT NOT NULL,
+  kind    TEXT NOT NULL,
+  sent_on DATE NOT NULL,
+  PRIMARY KEY (school, kind)
+);
+ALTER TABLE billing_notices ENABLE ROW LEVEL SECURITY;
 
 -- self_serve_signup_migration.sql
 CREATE TABLE school_signups (
