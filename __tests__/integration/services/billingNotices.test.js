@@ -1,0 +1,240 @@
+// The emails about trials, plans and payments, and the daily worker that sends
+// them: who gets which, that each goes once, and that a school nobody bills
+// never gets one. Stripe is a stand-in that takes the place of fetch.
+const mockSend = jest.fn();
+jest.mock('resend', () => ({ Resend: jest.fn(() => ({ emails: { send: mockSend } })) }));
+const { trialEnd } = require('../../../services/schoolSignup/rules');
+const { torontoDay } = require('../../../services/schools/defaults');
+const { sendDueNotices } = require('../../../services/billing/notices');
+const worker = require('../../../services/billing/worker');
+const { billingSetup, eventOf, FOUNDER, SCHOOL, OTHER, OWNER, inDays } = require('../../helpers/billingSetup');
+
+describe('billing notices', () => {
+  const t = billingSetup();
+  beforeEach(() => mockSend.mockReset().mockResolvedValue({ data: { id: 'sent' }, error: null }));
+  afterEach(() => worker.stopWorker());
+
+  /** The emails sent since the last look, as "to: subject". */
+  const sent = () => {
+    const list = mockSend.mock.calls.map(([m]) => `${[].concat(m.to).join(', ')}: ${m.subject}`);
+    mockSend.mockClear();
+    return list;
+  };
+  const html = () => mockSend.mock.calls.at(-1)[0].html;
+  const ADMIN = 'admin@example.test';
+  const endsIn = (days) => trialEnd(new Date(), days);
+  const longDay = (at) => at.toLocaleDateString('en-CA', { timeZone: 'America/Toronto', year: 'numeric', month: 'long', day: 'numeric' });
+  // OTHER is let off here, so that every email is about SCHOOL.
+  beforeEach(() => t.setSchool(OTHER, { billing_exempt: true, trial_ends_at: inDays(-100) }));
+
+  describe('a trial', () => {
+    it('is quiet until seven days are left, then says so once, and again only after more days are given', async () => {
+      await t.setSchool(SCHOOL, { trial_ends_at: endsIn(8) });
+      await worker.sweep();
+      expect(sent()).toEqual([]);
+      await t.setSchool(SCHOOL, { trial_ends_at: endsIn(7) });
+      await worker.sweep();
+      expect(html()).toContain(`ends on ${longDay(endsIn(7))}`);
+      expect(html()).toContain('https://schoolmule.test/admin-panel/billing');
+      expect(sent()).toEqual([`${ADMIN}: Your free trial ends in 7 days`]);
+      await worker.sweep();
+      expect(sent()).toEqual([]);
+      expect(await t.notices()).toEqual([`${SCHOOL} trial_ending:${torontoDay(endsIn(7))}`]);
+
+      await t.setSchool(SCHOOL, { trial_ends_at: endsIn(1) });
+      await worker.sweep();
+      expect(sent()).toEqual([`${ADMIN}: Your free trial ends tomorrow`]);
+    });
+
+    it('that ended: until when it still works, then that it is read-only, each once, and the owner hears of the second', async () => {
+      await t.setSchool(SCHOOL, { trial_ends_at: endsIn(-1) });
+      await worker.sweep();
+      expect(html()).toContain(`Choose a plan by ${longDay(endsIn(6))} to keep working`);
+      expect(sent()).toEqual([`${ADMIN}: Your free trial has ended`]);
+      await t.setSchool(SCHOOL, { trial_ends_at: endsIn(-8) });
+      await worker.sweep();
+      expect(sent().sort()).toEqual([`${ADMIN}: Playground School is now read-only`, `${OWNER}: Playground School is now read-only`]);
+      for (let i = 0; i < 3; i += 1) await worker.sweep();
+      expect(sent()).toEqual([]);
+    });
+
+    it('two servers at the same moment send one', async () => {
+      await t.setSchool(SCHOOL, { trial_ends_at: endsIn(-1) });
+      await Promise.all([sendDueNotices(SCHOOL), sendDueNotices(SCHOOL), sendDueNotices(SCHOOL)]);
+      expect(sent()).toHaveLength(1);
+    });
+
+    it('one that could not be sent is tried again', async () => {
+      await t.setSchool(SCHOOL, { trial_ends_at: endsIn(-1) });
+      mockSend.mockResolvedValue({ data: null, error: { message: 'Too many requests' } });
+      await worker.sweep();
+      expect(await t.notices()).toEqual([]);
+      mockSend.mockReset().mockResolvedValue({ data: { id: 'sent' }, error: null });
+      await worker.sweep();
+      expect(sent()).toEqual([`${ADMIN}: Your free trial has ended`]);
+    });
+  });
+
+  it('go to every full administrator and to nobody else; a school without one is told once it has', async () => {
+    await t.setSchool(SCHOOL, { trial_ends_at: endsIn(-1) });
+    const { rows: [role] } = await t.pool().query("INSERT INTO staff_roles (school, name, permissions) VALUES ($1, 'Test Role', '{users}') RETURNING role_id", [SCHOOL]);
+    const add = (email, fields = {}) => {
+      const row = { email, username: 'Test Person', password: '!', first_name: 'Test', last_name: 'Person', school: SCHOOL, role: 'ADMIN', is_verified: true, is_verified_school: true, ...fields };
+      const keys = Object.keys(row);
+      return t.pool().query(`INSERT INTO users (${keys.join(', ')}) VALUES (${keys.map((_, i) => `$${i + 1}`).join(', ')})`, Object.values(row));
+    };
+    await add('second@example.test');
+    await add('limited@example.test', { staff_role_id: role.role_id });
+    await add('left@example.test', { is_archived: true });
+    await add('unproven@example.test', { is_verified: false });
+    await t.pool().query("UPDATE users SET is_archived = true WHERE email = $1 OR email = 'second@example.test'", [ADMIN]);
+    await worker.sweep();
+    expect([sent(), await t.notices()]).toEqual([[], []]);
+    await t.pool().query("UPDATE users SET is_archived = false WHERE email = $1 OR email = 'second@example.test'", [ADMIN]);
+    await worker.sweep();
+    expect(sent()).toEqual([`${ADMIN}, second@example.test: Your free trial has ended`]);
+  });
+
+  describe('a plan', () => {
+    const paid = async (choice) => { const sub = await t.subscribe('admin', choice); await t.deliver(eventOf('checkout.session.completed', { mode: 'subscription', subscription: sub.id })); return sub; };
+
+    it('that starts: thanks to the school, and news to the owner, once however many events there are', async () => {
+      const sub = await paid({ plan: 'medium', interval: 'year' });
+      const [toSchool] = mockSend.mock.calls.map(([m]) => m).filter((m) => m.to.includes(ADMIN));
+      expect(toSchool.html).toMatch(/on the Medium plan, paid yearly\. It renews on \w+ \d+, \d{4}\./);
+      expect(sent().sort()).toEqual([`${ADMIN}: Your plan is active`, `${OWNER}: Playground School subscribed`]);
+      await t.deliver(eventOf('invoice.paid', { parent: { subscription_details: { subscription: sub.id } } }));
+      await worker.sweep();
+      expect(sent()).toEqual([]);
+    });
+
+    it('whose payment fails: by when to update the card; then read-only; and all of it again the next time', async () => {
+      const sub = await paid({ plan: 'small', interval: 'month' });
+      sent();
+      const fail = async () => { sub.status = 'past_due'; await t.deliver(eventOf('invoice.payment_failed', { subscription: sub.id })); await t.deliver(eventOf('customer.subscription.updated', sub)); };
+      await fail();
+      expect(html()).toMatch(/Update your card by \w+ \d+, \d{4} to keep working/);
+      expect(sent()).toEqual([`${ADMIN}: We couldn't take your payment`]);
+      await t.setSchool(SCHOOL, { past_due_since: inDays(-8), trial_ends_at: inDays(-60) });
+      await worker.sweep();
+      const [m] = mockSend.mock.calls.map(([x]) => x).filter((x) => x.to.includes(ADMIN));
+      expect(m.html).toContain('Update your card and everything works again');
+      expect(sent().sort()).toEqual([`${ADMIN}: Playground School is now read-only`, `${OWNER}: Playground School is now read-only`]);
+
+      sub.status = 'active';
+      await t.deliver(eventOf('customer.subscription.updated', sub));
+      expect(sent()).toEqual([]);
+      await fail();
+      expect(sent()).toEqual([`${ADMIN}: We couldn't take your payment`]);
+    });
+
+    it('that is cancelled: the owner is told once, when it is asked for', async () => {
+      const sub = await paid({ plan: 'small', interval: 'month' });
+      sent();
+      sub.cancel_at = sub.items.data[0].current_period_end;
+      await t.deliver(eventOf('customer.subscription.updated', sub));
+      expect(sent()).toEqual([`${OWNER}: Playground School cancelled its plan`]);
+      sub.status = 'canceled';
+      await t.deliver(eventOf('customer.subscription.deleted', sub));
+      expect(sent()).toEqual([]);
+    });
+
+    it('that the school outgrew: the owner is told once, and nothing is blocked', async () => {
+      const { rows: [{ id }] } = await t.pool().query('SELECT school_year_id AS id FROM school_years WHERE school = $1 AND is_active', [SCHOOL]);
+      await t.pool().query("INSERT INTO students (name, grade, school, school_year_id) SELECT 'Test Student ' || n, '5', $1, $2 FROM generate_series(1, 50) n", [SCHOOL, id]);
+      await paid({ plan: 'small', interval: 'month' });
+      expect(sent().sort()).toEqual([`${ADMIN}: Your plan is active`, `${OWNER}: Playground School outgrew its plan`, `${OWNER}: Playground School subscribed`]);
+      await worker.sweep();
+      expect(sent()).toEqual([]);
+      expect((await t.as('admin', 'post', '/api/students').send({ name: 'Test Student', grade: '5' })).status).toBe(201);
+    });
+  });
+
+  it('never about a founder, exempt or suspended school', async () => {
+    await t.setSchool(FOUNDER, { trial_ends_at: inDays(-60), subscription_status: 'unpaid', stripe_subscription_id: 'sub_9' });
+    await t.setSchool(SCHOOL, { trial_ends_at: inDays(-60), status: 'suspended' });
+    await worker.sweep();
+    for (const code of [FOUNDER, SCHOOL, OTHER, 'NOSUCHSCHOOL']) await sendDueNotices(code);
+    expect([sent(), await t.notices()]).toEqual([[], []]);
+  });
+
+  describe('the worker', () => {
+    beforeEach(() => t.setSchool(SCHOOL, { trial_ends_at: endsIn(-1) }));
+    const at = (time) => new Date(`2027-01-20T${time}-05:00`);
+
+    it('runs only where BILLING and BILLING_WORKER are both on', async () => {
+      for (const [billing, own] of [[undefined, 'on'], ['on', undefined], ['on', 'true'], [undefined, undefined]]) {
+        t.env('BILLING', billing); t.env('BILLING_WORKER', own);
+        await worker.tick(at('10:00:00'));
+        worker.startWorker();
+      }
+      t.env('BILLING', undefined);
+      await sendDueNotices(SCHOOL);
+      expect([sent(), await t.notices()]).toEqual([[], []]);
+    });
+
+    it('once a day, not before eight in the morning in Toronto', async () => {
+      t.env('BILLING_WORKER', 'on');
+      await worker.tick(at('07:59:00'));
+      expect(await t.notices()).toEqual([]);
+      await t.setSchool(SCHOOL, { trial_ends_at: new Date('2027-01-19T04:59:59.999Z') });
+      await worker.tick(at('08:00:00'));
+      expect(sent()).toEqual([`${ADMIN}: Your free trial has ended`]);
+      await t.pool().query('DELETE FROM billing_notices');
+      await worker.tick(at('15:00:00'));
+      expect(sent()).toEqual([]);
+      await worker.tick(new Date('2027-01-21T08:30:00-05:00'));
+      expect(sent()).toEqual([`${ADMIN}: Your free trial has ended`]);
+    });
+  });
+
+  describe('an event that never arrived', () => {
+    it('a school that paid is not left read-only, nor told that it is', async () => {
+      await t.setSchool(SCHOOL, { trial_ends_at: endsIn(-20) });
+      const sub = await t.subscribe('admin', { plan: 'small', interval: 'month' });
+      await worker.sweep();
+      expect(await t.school(SCHOOL)).toMatchObject({ subscription_status: 'active', stripe_subscription_id: sub.id });
+      expect(sent().sort()).toEqual([`${ADMIN}: Your plan is active`, `${OWNER}: Playground School subscribed`]);
+    });
+
+    it('a school that stopped paying does not go on for nothing', async () => {
+      const sub = await t.subscribe('admin', { plan: 'small', interval: 'month' });
+      await t.deliver(eventOf('customer.subscription.created', sub));
+      await t.setSchool(SCHOOL, { trial_ends_at: inDays(-60), current_period_end: inDays(-2) });
+      sub.status = 'canceled';
+      sub.items.data[0].current_period_end = Math.floor(inDays(-2) / 1000);
+      sent();
+      await worker.sweep();
+      expect((await t.as('admin', 'get', '/api/billing')).body.state).toBe('read_only');
+      expect(sent()).toContain(`${ADMIN}: Playground School is now read-only`);
+    });
+
+    it('a school that is paid up is not asked about, and Stripe being away stops nothing', async () => {
+      const sub = await t.subscribe('admin', { plan: 'small', interval: 'month' });
+      await t.deliver(eventOf('customer.subscription.created', sub));
+      const calls = t.stripe.calls.length;
+      await worker.sweep();
+      expect(t.stripe.calls).toHaveLength(calls);
+      sent();
+      await t.setSchool(SCHOOL, { stripe_subscription_id: null, subscription_status: null, plan: null, trial_ends_at: endsIn(-2) });
+      t.stripe.intercept(() => { throw new Error('ECONNREFUSED'); });
+      await worker.sweep();
+      expect(sent()).toEqual([`${ADMIN}: Your free trial has ended`]);
+    });
+  });
+
+  it('no email has an em dash, names Canada as where data stays, or shows what a school typed as markup', async () => {
+    await t.pool().query("UPDATE schools SET name = 'A <b>bold</b> & Sons' WHERE school_code = $1", [SCHOOL]);
+    for (const fields of [{ trial_ends_at: endsIn(3) }, { trial_ends_at: endsIn(-1) }, { trial_ends_at: endsIn(-9) }]) { await t.setSchool(SCHOOL, fields); await worker.sweep(); }
+    await t.setSchool(SCHOOL, { stripe_subscription_id: 'sub_1', subscription_status: 'past_due', past_due_since: new Date(), plan: 'small', billing_interval: 'month' });
+    await sendDueNotices(SCHOOL);
+    await t.setSchool(SCHOOL, { subscription_status: 'active', cancel_at_period_end: true, current_period_end: inDays(20) });
+    await sendDueNotices(SCHOOL);
+    const mails = mockSend.mock.calls.map(([m]) => m);
+    expect(mails.length).toBeGreaterThanOrEqual(7);
+    for (const m of mails) {
+      expect(m.html).not.toContain('<b>bold</b>');
+      expect(m.subject + m.html).not.toMatch(/—|in Canada/);
+    }
+  });
+});

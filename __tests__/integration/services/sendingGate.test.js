@@ -24,6 +24,7 @@ const outbox = require('../../../services/email/outbox');
 const notifier = require('../../../services/messageNotifier');
 const classroom = require('../../../services/classroom/classroomNotifier');
 const { setSchoolStatus } = require('../../../services/schools/schools');
+const standing = require('../../../services/schools/standing');
 const { heldSchools, noteSent, forgetNotices } = require('../../../services/email/sendingGate');
 
 const OWNER = 'owner@example.test';
@@ -34,7 +35,7 @@ describe('the email queues and the sending gate', () => {
   let pool;
   const people = {}; // school -> { teacherId, parentId, studentUserId, studentId, classId, yearId }
   const env = { ...process.env };
-  const KEYS = ['PLATFORM_OWNER_EMAILS', 'ALERT_EMAILS', 'SELF_SERVE_DAILY_EMAIL_CAP'];
+  const KEYS = ['PLATFORM_OWNER_EMAILS', 'ALERT_EMAILS', 'SELF_SERVE_DAILY_EMAIL_CAP', 'BILLING'];
 
   beforeAll(() => { getApp(); pool = getTestPool(); });
   afterEach(() => jest.restoreAllMocks());
@@ -163,6 +164,43 @@ describe('the email queues and the sending gate', () => {
       expect(await waiting(table, TRIAL)).toEqual([]);
     });
 
+    it("leaves a read-only school's email waiting and sends it once the school pays; the other school's goes out both times", async () => {
+      process.env.BILLING = 'on';
+      const titles = ['Held one', 'Other one', 'Other two'];
+      await add(TRIAL, 'Held one');
+      await add(FOUNDER, 'Other one');
+      await pool.query("UPDATE schools SET trial_ends_at = NOW() - interval '30 days'"); // the founder school's row too
+      standing.refresh();
+      await drain();
+      expect(sent(titles)).toEqual(['Other one']);
+      expect(await waiting(table, TRIAL)).toEqual([UNTOUCHED]);
+
+      await pool.query("UPDATE schools SET stripe_subscription_id = 'sub_1', subscription_status = 'active' WHERE school_code = $1", [TRIAL]);
+      standing.refresh();
+      await add(FOUNDER, 'Other two');
+      await drain();
+      expect(sent(titles)).toEqual(['Held one', 'Other two']);
+      expect(await waiting(table, TRIAL)).toEqual([]);
+    });
+
+    it('holds nobody for its bill in the days of grace, nor at all while BILLING is off', async () => {
+      const titles = ['In grace', 'Long over'];
+      process.env.BILLING = 'on';
+      await pool.query("UPDATE schools SET trial_ends_at = NOW() - interval '3 days' WHERE school_code = $1", [TRIAL]);
+      standing.refresh();
+      await add(TRIAL, 'In grace');
+      await drain();
+      expect(sent(titles)).toEqual(['In grace']);
+
+      delete process.env.BILLING;
+      await pool.query("UPDATE schools SET trial_ends_at = NOW() - interval '400 days' WHERE school_code = $1", [TRIAL]);
+      standing.refresh();
+      await add(TRIAL, 'Long over');
+      await drain();
+      expect(sent(titles)).toEqual(['Long over']);
+      expect(await toOwner(0)).toEqual([]);
+    });
+
     it("stops a trial school at its cap until tomorrow, tells the owner once, and sends all of a founder school's", async () => {
       process.env.SELF_SERVE_DAILY_EMAIL_CAP = '2';
       const titles = ['Trial one', 'Trial two', 'Trial three', 'Founder one', 'Founder two', 'Founder three'];
@@ -246,6 +284,19 @@ describe('the email queues and the sending gate', () => {
       await pool.query("UPDATE schools SET trial_ends_at = NOW() - interval '1 day' WHERE school_code = $1", [TRIAL]);
       await noteSent(db, TRIAL);
       expect(await HELD()).toEqual([TRIAL]);
+    });
+
+    it('is lifted when the school pays, or is let off', async () => {
+      process.env.SELF_SERVE_DAILY_EMAIL_CAP = '1';
+      const set = async (change) => { await pool.query(`UPDATE schools SET ${change} WHERE school_code = $1`, [TRIAL]); standing.refresh(); };
+      await noteSent(db, TRIAL, 5);
+      expect(await HELD()).toEqual([TRIAL]);
+      await set("stripe_subscription_id = 'sub_1', subscription_status = 'active'");
+      expect(await HELD()).toEqual([]);
+      await noteSent(db, TRIAL);
+      expect(await counted()).toEqual([{ school: TRIAL, sent: 5 }]);
+      await set("stripe_subscription_id = NULL, subscription_status = NULL, billing_exempt = true");
+      expect(await HELD()).toEqual([]);
     });
 
     it('several workers sending at once lose no count', async () => {
