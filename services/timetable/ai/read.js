@@ -41,7 +41,7 @@ const { ReaderUnavailable } = require('./errors');
 const { newNonce, stripFences } = require('./fence');
 const { askModel, hasKey } = require('./model');
 const { readMessages } = require('./readPrompt');
-const { toSetup } = require('./toSetup');
+const { toSetup, dropRepeatedRules } = require('./toSetup');
 const { checkQuotes } = require('./quotes');
 const { findCycle, CYCLE_REASON } = require('./cycles');
 const { addDefaultRules } = require('./defaults');
@@ -141,6 +141,11 @@ function build(reply, { template, text, fileTexts, fromPictures, notes }) {
 
   let assumptions = [...read.assumptions];
   assumptions.push(...checkQuotes(setup, { text, fileTexts, fromPictures }));
+  const repeats = dropRepeatedRules(setup);
+  if (repeats.size) {
+    assumptions = assumptions.filter((a) => !a.ruleId || !repeats.has(a.ruleId));
+    for (const id of repeats) unsure.delete(id);
+  }
   const before = new Set(setup.rules.map((r) => r.id));
   assumptions.push(...addDefaultRules(setup, unsized));
   let defaultRuleIds = setup.rules.filter((r) => !before.has(r.id)).map((r) => r.id);

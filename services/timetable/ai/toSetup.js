@@ -28,6 +28,14 @@ const WEEKDAY_KEYS = {
   friday: 5, fri: 5, saturday: 6, sat: 6, sunday: 7, sun: 7,
 };
 const MAX_DAYS = 7;
+
+/** One text for a value whatever its keys' order: two rules with the same key say the same thing. */
+const canonical = (v) => {
+  if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
+  if (v && typeof v === 'object') return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}`;
+  return JSON.stringify(v);
+};
+const ruleKey = (rule) => canonical({ kind: rule.kind, strength: rule.strength, target: rule.target, params: rule.params });
 // Room for the template's own rules on top of what was read.
 const MAX_READ_RULES = LIMITS.MAX_RULES - 10;
 
@@ -108,6 +116,9 @@ function toSetup(reply, { template }) {
     activities: [],
     rules: [],
   };
+  if (!int(r.lessonMinutes, 5, 480)) {
+    assumptions.push({ text: `You didn't say how long a ${w.lesson.one} is, so we used ${setup.defaultMinutes} minutes.` });
+  }
 
   // ── Groups, people and places.
   const capped = (key, items, max) => {
@@ -536,6 +547,9 @@ function toSetup(reply, { template }) {
     const wanted = names(p.days);
     if (!wanted.length) continue;
     const pid = resolve('people', str(p.name));
+    // A sentence about this person's times already made their rule: the list adds nothing.
+    const said = setup.rules.some((x) => x.kind === 'availability' && canonical(x.target.peopleIds || []) === canonical([pid]));
+    if (said) continue;
     const days = daysFor(wanted, str(p.name)).filter((d) => d.ranges.length);
     const open = setup.days.filter((d) => d.ranges.length);
     if (!days.length || days.length >= open.length) continue;
@@ -565,4 +579,25 @@ function toSetup(reply, { template }) {
   return { setup, unsized, unsure, unhandled, assumptions, cycle: school && r.cycle === true };
 }
 
-module.exports = { toSetup, parseTime };
+/**
+ * The same rule written twice (the model sometimes repeats one) is kept once:
+ * the copy whose quote was found in the description, else the first. Run after
+ * the quotes are checked. Changes setup.rules; returns the ids dropped.
+ */
+function dropRepeatedRules(setup) {
+  const kept = new Map();
+  const dropped = new Set();
+  for (const rule of setup.rules) {
+    const key = ruleKey(rule);
+    const first = kept.get(key);
+    if (!first) kept.set(key, rule);
+    else if (!('quote' in first.source) && 'quote' in rule.source) {
+      dropped.add(first.id);
+      kept.set(key, rule);
+    } else dropped.add(rule.id);
+  }
+  if (dropped.size) setup.rules = setup.rules.filter((r) => !dropped.has(r.id));
+  return dropped;
+}
+
+module.exports = { toSetup, parseTime, dropRepeatedRules };

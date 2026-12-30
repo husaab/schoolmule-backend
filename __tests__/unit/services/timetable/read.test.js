@@ -176,7 +176,8 @@ describe('readSchool: quotes', () => {
     const text = `${GRADE4_TEXT}\nGym should   never\nbe twice a day.`;
     const reply = grade4Reply();
     const rule = (quote, text2) => ({ kind: 'spread', strength: 'must', text: text2, quote, targets: { activities: ['Gym'] }, params: { maxPerDay: 1 } });
-    reply.rules = [rule('Gym should never be twice a day.', 'A'), rule('GYM SHOULD NEVER BE TWICE A DAY.', 'B')];
+    // Two different rules (a repeated rule is kept once, see "what live tuning found").
+    reply.rules = [rule('Gym should never be twice a day.', 'A'), { ...rule('GYM SHOULD NEVER BE TWICE A DAY.', 'B'), params: { maxDaysWithRepeats: 1 } }];
     stubModel(reply);
     const result = await readSchool({ text, template: 'school' });
     const byText = Object.fromEntries(result.setup.rules.map((r) => [r.text, r.source]));
@@ -708,5 +709,84 @@ describe('readSchool: what it says has no em dashes', () => {
     ]);
     const said = JSON.stringify([result.questions, result.assumptions, result.unhandled.map((u) => u.reason), result.summary]);
     expect(said).not.toContain('\u2014');
+  });
+});
+
+describe('readSchool: what live tuning found', () => {
+  const OAK_TEXT = `${GRADE4_TEXT} Mr. Park only comes in Monday, Wednesday and Friday.`;
+  const parkDays = () => ({
+    ...grade4Reply(),
+    people: [{ name: 'Ms. Lee' }, { name: 'Mr. Park', days: ['Monday', 'Wednesday', 'Friday'] }],
+    rules: [{
+      kind: 'availability',
+      strength: 'must',
+      text: 'Mr. Park comes in Monday, Wednesday and Friday.',
+      quote: 'Mr. Park only comes in Monday, Wednesday and Friday.',
+      targets: { people: ['Mr. Park'] },
+      params: { mode: 'only', windows: [{ day: 'Monday' }, { day: 'Wednesday' }, { day: 'Friday' }] },
+    }],
+  });
+  const parkRules = (result) =>
+    result.setup.rules.filter((r) => r.kind === 'availability' && (r.target.peopleIds || []).includes('mr-park'));
+
+  it("keeps a person's days once when a sentence already says them", async () => {
+    stubModel(parkDays());
+    const result = await readSchool({ text: OAK_TEXT, template: 'school' });
+    const rules = parkRules(result);
+    expect(rules).toHaveLength(1);
+    expect(rules[0].source).toEqual({ quote: 'Mr. Park only comes in Monday, Wednesday and Friday.' });
+    expect(result.assumptions.filter((a) => a.ruleId === rules[0].id)).toEqual([]);
+    // The template's own spread rule is the only rule not from their words.
+    expect(result.setup.rules.filter((r) => r.source.assumed === 'We read this from your description.')).toEqual([]);
+  });
+
+  it('still makes the days rule from a list when no sentence gives them', async () => {
+    stubModel({ ...parkDays(), rules: [] });
+    const result = await readSchool({ text: GRADE4_TEXT, template: 'school' });
+    const rules = parkRules(result);
+    expect(rules).toHaveLength(1);
+    expect(rules[0].text).toBe('Mr. Park works Monday, Wednesday and Friday');
+  });
+
+  it('keeps one of two rules the model wrote the same way twice', async () => {
+    const rule = parkDays().rules[0];
+    stubModel({ ...parkDays(), people: [{ name: 'Ms. Lee' }, { name: 'Mr. Park' }], rules: [rule, { ...rule, text: 'Mr. Park is in three days.' }] });
+    const result = await readSchool({ text: OAK_TEXT, template: 'school' });
+    expect(parkRules(result)).toHaveLength(1);
+    expect(parkRules(result)[0].text).toBe('Mr. Park comes in Monday, Wednesday and Friday.');
+  });
+
+  it('keeps the copy whose quote is real when a rule comes twice', async () => {
+    const rule = parkDays().rules[0];
+    const madeUp = { ...rule, text: 'Mr. Park is in three days.', quote: 'Mr. Park is here three days a week.' };
+    stubModel({ ...parkDays(), people: [{ name: 'Ms. Lee' }, { name: 'Mr. Park' }], rules: [madeUp, rule] });
+    const result = await readSchool({ text: OAK_TEXT, template: 'school' });
+    expect(parkRules(result).map((r) => r.text)).toEqual(['Mr. Park comes in Monday, Wednesday and Friday.']);
+    expect(result.assumptions.some((a) => a.ruleId && !result.setup.rules.some((r) => r.id === a.ruleId))).toBe(false);
+  });
+
+  it('says which lesson length it used when the description gives none', async () => {
+    stubModel({ ...grade4Reply(), lessonMinutes: null });
+    const result = await readSchool({ text: GRADE4_TEXT, template: 'school' });
+    expect(result.setup.defaultMinutes).toBe(40);
+    expect(result.assumptions).toContainEqual({ text: "You didn't say how long a lesson is, so we used 40 minutes." });
+  });
+
+  it('says nothing about the lesson length when the description gives it', async () => {
+    stubModel(grade4Reply());
+    const result = await readSchool({ text: GRADE4_TEXT, template: 'school' });
+    expect(result.assumptions.some((a) => /how long/.test(a.text))).toBe(false);
+  });
+
+  it('tells the model how to read places, unsure lengths, timetable grids, who takes which class and repeated days', async () => {
+    stubModel(grade4Reply());
+    await readSchool({ text: GRADE4_TEXT, template: 'league' });
+    const system = squash(systemText(sentBodies()[0]));
+    expect(system).toMatch(/A place holds one .* at a time.*no rule, and no "unhandled" line/);
+    expect(system).toMatch(/"no double Math" are maxPerDay 1/);
+    expect(system).toMatch(/two lengths .* use the first/);
+    expect(system).toMatch(/timetable grid/);
+    expect(system).toMatch(/one activity per .* with its own person/);
+    expect(system).toMatch(/"Saturday 1", "Saturday 2"/);
   });
 });
