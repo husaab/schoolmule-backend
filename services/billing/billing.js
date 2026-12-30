@@ -1,0 +1,77 @@
+// services/billing/billing.js
+//
+// Reading a school's bill: the row everything else in services/billing starts
+// from, and how it is shown to the school (Plan and billing), to the people
+// signed in (the banners) and to SchoolMule's owner (Observe → Schools).
+
+const db = require('../../config/database');
+const { COLUMNS, billingOf, hasLiveSubscription } = require('./state');
+const { PLANS, planForStudents, isOverPlan, priceCents } = require('./rules');
+
+/** How many students a school (alias `s`) has now: this year's, not the archived ones. */
+const STUDENTS = `(SELECT count(*) FROM students st JOIN school_years y ON y.school_year_id = st.school_year_id
+          WHERE st.school::text = s.school_code::text AND y.is_active AND NOT st.is_archived)::int`;
+
+/** What ownerView reads, for a query with schools as `s`. */
+const OWNER_COLUMNS = `${COLUMNS}, s.plan, s.billing_interval, s.custom_monthly_cents, ${STUDENTS} AS billing_students`;
+
+const selectSchool = `
+  SELECT s.school_code::text AS code, s.name, s.status, s.stripe_customer_id, ${OWNER_COLUMNS}
+  FROM schools s WHERE s.school_code::text = $1`;
+
+/** One school's row, or null. */
+async function getSchoolBilling(code, client = db) {
+  const { rows: [row] } = await client.query(selectSchool, [code]);
+  return row ?? null;
+}
+
+// The plan of a subscription that has ended isn't the school's any more. So a
+// school with a plan has a subscription, and changes it in Stripe's portal.
+const planNow = (row) => (hasLiveSubscription(row) ? { plan: row.plan, interval: row.billing_interval } : { plan: null, interval: null });
+
+const TAX_NOTE = 'Prices are in Canadian dollars, plus applicable taxes.';
+
+/** GET /api/billing. */
+function schoolView(row, now = new Date()) {
+  const { state, trialEndsAt, graceEndsAt, readOnlyFrom } = billingOf(row, now);
+  const { plan, interval } = planNow(row);
+  const students = row.billing_students;
+  const custom = row.custom_monthly_cents;
+  return {
+    enabled: true,
+    state,
+    plan,
+    interval,
+    trialEndsAt,
+    graceEndsAt,
+    readOnlyFrom,
+    currentPeriodEnd: row.current_period_end,
+    cancelAtPeriodEnd: row.cancel_at_period_end || row.subscription_status === 'canceled',
+    pastDueSince: row.past_due_since,
+    students,
+    recommendedPlan: planForStudents(students).key,
+    overPlan: isOverPlan(plan, students),
+    customMonthlyCents: custom,
+    plans: PLANS.map((p) => (p.key === 'custom' ? { ...p, monthlyCents: custom, annualCents: priceCents('custom', 'year', custom) } : p)),
+    taxNote: TAX_NOTE,
+  };
+}
+
+/** What each signed-in person's session says, for the banners; null when there is nothing to say. */
+function sessionView(row, now = new Date()) {
+  const { state, daysLeft, until } = billingOf(row, now);
+  return state === 'exempt' ? null : { state, daysLeft, until: until?.toISOString() ?? null };
+}
+
+/** What Observe → Schools shows of a school. */
+const ownerView = (row, now = new Date()) => ({
+  state: billingOf(row, now).state,
+  ...planNow(row),
+  currentPeriodEnd: row.current_period_end,
+  trialEndsAt: row.trial_ends_at,
+  customMonthlyCents: row.custom_monthly_cents,
+  exempt: row.billing_exempt,
+  students: row.billing_students,
+});
+
+module.exports = { OWNER_COLUMNS, getSchoolBilling, schoolView, sessionView, ownerView };

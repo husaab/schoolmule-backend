@@ -66,6 +66,7 @@ const UNFENCED_ROUTES = [
   'GET /api/registration/public/payments/:token',                 // a family's payment link (the token is the secret), rate limited
   'POST /api/registration/public/payments/:token/checkout',       // a family's payment link: open Stripe's page, rate limited
   'POST /api/payments/stripe/webhook',                            // Stripe's webhook (signature over the raw body)
+  'POST /api/billing/stripe/webhook',                             // Stripe's webhook about schools paying SchoolMule (signature over the raw body)
   'GET /api/shop/local-images/*path',                             // shop product photos on local disk: public like their bucket; mounted only when SHOP_IMAGES_LOCAL_DIR is set (development, tests)
   'GET /api/shop/public/:schoolSlug',                             // the public shop (checks an optional PARENT or shop-staff token itself), rate limited
   'POST /api/shop/public/:schoolSlug/quote',                      // the public shop: price a cart, rate limited
@@ -76,11 +77,11 @@ const UNFENCED_ROUTES = [
 ];
 
 // server.js mounts on an /api path that are not routers.
-const NON_ROUTER_MOUNTS = ['/api/finance/families/import', '/api/registration/public', '/api/media-library', '/api/terms/next-term/apply', '/api/payments/stripe/webhook']; // larger JSON body limits; Stripe's raw body
+const NON_ROUTER_MOUNTS = ['/api/finance/families/import', '/api/registration/public', '/api/media-library', '/api/terms/next-term/apply', '/api/payments/stripe/webhook', '/api/billing/stripe/webhook']; // larger JSON body limits; Stripe's raw body
 // Path-less app.use(...) calls in server.js (global middleware, not routes).
 const GLOBAL_MIDDLEWARE = [
   'realClientIp', 'cors(corsOptions)', 'jsonBodies', 'globalLimiter', 'httpLogger', 'alertRequestCounter',
-  'verifyUser', 'observeRequest', 'attachAccess', 'parentApiGate', 'resolveSchoolYear', 'errorHandler',
+  'verifyUser', 'observeRequest', 'attachAccess', 'readOnlySchool', 'parentApiGate', 'resolveSchoolYear', 'errorHandler',
 ];
 
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');

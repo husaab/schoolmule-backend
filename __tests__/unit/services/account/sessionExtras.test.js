@@ -2,11 +2,12 @@
 // sessionExtras.js). It must never fail a sign-in. Made-up people and schools.
 const db = require('../../../../config/database');
 const { sessionExtras } = require('../../../../services/account/sessionExtras');
+const { trialEnd } = require('../../../../services/schoolSignup/rules');
 
 const FOUNDER = { user_id: '550e8400-e29b-41d4-a716-446655440100', school: 'MAPLEGROVE', role: 'ADMIN' };
 const ROW = {
   has_password: false, name: 'Maple Grove Academy', logo_path: null, logo_email_path: null, last_updated_at: new Date(),
-  trial_ends_at: new Date('2027-01-29T04:59:59.999Z'), setup_open: true,
+  origin: 'self_serve', billing_exempt: false, trial_ends_at: new Date('2027-01-29T04:59:59.999Z'), subscription_status: null, setup_open: true,
 };
 
 describe('sessionExtras', () => {
@@ -19,6 +20,7 @@ describe('sessionExtras', () => {
       schoolSlug: 'maplegrove',
       schoolTrialEndsAt: '2027-01-29T04:59:59.999Z',
       schoolSetupOpen: true,
+      schoolBilling: null,
     });
     expect(db.query).toHaveBeenCalledTimes(1);
   });
@@ -36,12 +38,46 @@ describe('sessionExtras', () => {
   ])('when %s, it still answers, and offers no trial and no checklist', async (_name, arrange) => {
     arrange();
     expect(await sessionExtras(FOUNDER)).toEqual({
-      schoolName: null, schoolLogoUrl: null, hasPassword: true, schoolSlug: 'maplegrove', schoolTrialEndsAt: null, schoolSetupOpen: false,
+      schoolName: null, schoolLogoUrl: null, hasPassword: true, schoolSlug: 'maplegrove', schoolTrialEndsAt: null, schoolSetupOpen: false, schoolBilling: null,
     });
   });
 
   it('an account whose school has no record (setup_open reads null) has no checklist', async () => {
     db.query.mockResolvedValueOnce({ rows: [{ has_password: true, name: null, trial_ends_at: null, setup_open: null }] });
     expect(await sessionExtras(FOUNDER)).toMatchObject({ schoolName: null, schoolTrialEndsAt: null, schoolSetupOpen: false });
+  });
+
+  describe('the bill', () => {
+    afterEach(() => { delete process.env.BILLING; });
+    const extras = async (fields) => { db.query.mockResolvedValueOnce({ rows: [{ ...ROW, ...fields }] }); return sessionExtras(FOUNDER); };
+    const OVER = { trial_ends_at: new Date('2020-01-01T04:59:59.999Z') };
+    const PAYS = { stripe_subscription_id: 'sub_1', subscription_status: 'active' };
+
+    it('says nothing while BILLING is off, however long ago the trial ended', async () => {
+      expect(await extras(OVER)).toMatchObject({ schoolBilling: null, schoolTrialEndsAt: '2020-01-01T04:59:59.999Z' });
+      expect(await extras(PAYS)).toMatchObject({ schoolBilling: null, schoolTrialEndsAt: '2027-01-29T04:59:59.999Z' });
+    });
+
+    it('says the state, the days left and until when, in the same read', async () => {
+      process.env.BILLING = 'on';
+      // The end of a Toronto day, so many days from today.
+      const ends = trialEnd(new Date(), 3);
+      expect(await extras({ trial_ends_at: ends })).toMatchObject({
+        schoolBilling: { state: 'trial', daysLeft: 3, until: ends.toISOString() }, schoolTrialEndsAt: ends.toISOString(),
+      });
+      expect(db.query).toHaveBeenCalledTimes(1);
+      const ended = trialEnd(new Date(), -4);
+      expect((await extras({ trial_ends_at: ended })).schoolBilling).toEqual({ state: 'grace', daysLeft: 3, until: trialEnd(new Date(), 3).toISOString() });
+      expect((await extras(OVER)).schoolBilling).toEqual({ state: 'read_only', daysLeft: null, until: null });
+      expect((await extras({ ...PAYS, subscription_status: 'past_due', past_due_since: trialEnd(new Date(), -1) })).schoolBilling)
+        .toEqual({ state: 'past_due', daysLeft: 6, until: trialEnd(new Date(), 6).toISOString() });
+    });
+
+    it('a school that pays, or was let off, has no trial any more; a founder school hears nothing', async () => {
+      process.env.BILLING = 'on';
+      expect(await extras(PAYS)).toMatchObject({ schoolBilling: { state: 'active', daysLeft: null, until: null }, schoolTrialEndsAt: null });
+      expect(await extras({ billing_exempt: true })).toMatchObject({ schoolBilling: null, schoolTrialEndsAt: null });
+      expect(await extras({ origin: 'founder', trial_ends_at: null })).toMatchObject({ schoolBilling: null, schoolTrialEndsAt: null });
+    });
   });
 });

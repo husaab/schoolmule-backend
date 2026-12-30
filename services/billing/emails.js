@@ -1,0 +1,162 @@
+// services/billing/emails.js
+//
+// The emails about paying for SchoolMule, in SchoolMule's own voice and sent at
+// once: a school's administrators about its trial, its payment and its plan,
+// and SchoolMule's owner about who subscribed, cancelled or stopped paying.
+// When each one goes, and that it goes once, is notices.js's business. Every
+// function answers whether it was sent, and none throws.
+
+const { getResend, sendSafely } = require('../../utils/emailUtils');
+const { siteUrl } = require('../../utils/siteQr');
+const { platformSender } = require('../email/senderIdentity');
+const { tellOwner } = require('../email/ownerNotice');
+const { SCHOOLMULE_BRAND, renderEmail, paragraph, finePrint, button, facts, escapeHtml } = require('../../templates/emailLayout');
+const { GRACE_DAYS, PLANS, planOf } = require('./rules');
+
+const BILLING_PAGE = '/admin-panel/billing';
+const day = (value) => new Date(value).toLocaleDateString('en-CA', { timeZone: 'America/Toronto', year: 'numeric', month: 'long', day: 'numeric' });
+const inDays = (n) => (n <= 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`);
+const HOW_OFTEN = { month: 'monthly', year: 'yearly' };
+
+const NOTHING_IS_DELETED = 'Nothing is deleted: you can still open, print and export everything.';
+const FROM_PRICE = `Plans start at $${PLANS[0].monthlyCents / 100} a month, plus applicable taxes, and every plan has every feature.`;
+
+const toSchool = (to, school, { subject, heading, preheader, content, action }) => sendSafely(getResend(), {
+  ...platformSender('notification'),
+  to,
+  subject,
+  html: renderEmail({
+    brand: SCHOOLMULE_BRAND,
+    heading,
+    preheader,
+    content: [
+      ...content.map((text) => paragraph(text)),
+      button(action, `${siteUrl()}${BILLING_PAGE}`),
+      finePrint(`You get this email because you are an administrator of ${escapeHtml(school.name)} on SchoolMule.`),
+    ].join(''),
+  }),
+}, 'A billing email failed to send', { school: school.code, subject });
+
+const nameOf = (school) => `<strong>${escapeHtml(school.name)}</strong>`;
+
+// Each takes the addresses, the school's row (billing.js) and billingOf's answer.
+const SCHOOL_EMAILS = {
+  trial_ending: (to, school, { until, daysLeft }) => toSchool(to, school, {
+    subject: `Your free trial ends ${inDays(daysLeft)}`,
+    heading: `Your free trial ends ${inDays(daysLeft)}`,
+    preheader: `Choose a plan to keep ${school.name} going.`,
+    content: [
+      `The free trial of ${nameOf(school)} ends on ${day(until)}. Choose a plan to carry on. ${FROM_PRICE}`,
+      `Everything goes on working for ${GRACE_DAYS} days after that. Then SchoolMule becomes read-only until you choose a plan. ${NOTHING_IS_DELETED}`,
+    ],
+    action: 'Choose a plan',
+  }),
+
+  trial_ended: (to, school, { until }) => toSchool(to, school, {
+    subject: 'Your free trial has ended',
+    heading: 'Your free trial has ended',
+    preheader: `Choose a plan by ${day(until)} to keep working.`,
+    content: [
+      `The free trial of ${nameOf(school)} has ended. Choose a plan by ${day(until)} to keep working. ${FROM_PRICE}`,
+      `After that SchoolMule becomes read-only until you choose a plan. ${NOTHING_IS_DELETED}`,
+    ],
+    action: 'Choose a plan',
+  }),
+
+  read_only: (to, school) => {
+    // A school whose card failed still has its subscription: a new card is what it needs.
+    const hasPlan = school.hasPlan;
+    return toSchool(to, school, {
+      subject: `${school.name} is now read-only`,
+      heading: `${school.name} is now read-only`,
+      preheader: hasPlan ? 'Update your card to carry on.' : 'Choose a plan to carry on.',
+      content: [
+        hasPlan
+          ? `We still couldn't take the payment for ${nameOf(school)}, so nothing can be added or changed for now. Update your card and everything works again.`
+          : `${nameOf(school)} has no plan any more, so nothing can be added or changed for now. Choose a plan and everything works again. ${FROM_PRICE}`,
+        NOTHING_IS_DELETED,
+      ],
+      action: hasPlan ? 'Update your card' : 'Choose a plan',
+    });
+  },
+
+  payment_failed: (to, school, { until }) => toSchool(to, school, {
+    subject: "We couldn't take your payment",
+    heading: "We couldn't take your payment",
+    preheader: `Update your card by ${day(until)}.`,
+    content: [
+      `The payment for ${nameOf(school)} didn't go through. Update your card by ${day(until)} to keep working.`,
+      `After that SchoolMule becomes read-only until the payment goes through. ${NOTHING_IS_DELETED}`,
+    ],
+    action: 'Update your card',
+  }),
+
+  plan_started: (to, school) => {
+    const name = planOf(school.plan)?.name ?? 'Custom';
+    const how = HOW_OFTEN[school.billing_interval];
+    return toSchool(to, school, {
+      subject: 'Your plan is active',
+      heading: 'Thanks. Your plan is active',
+      preheader: `${school.name} is on the ${name} plan.`,
+      content: [
+        `${nameOf(school)} is on the ${name} plan${how ? `, paid ${how}` : ''}.${school.current_period_end ? ` It renews on ${day(school.current_period_end)}.` : ''}`,
+        'Your invoices and your card are on the same page. You can change or cancel your plan there too.',
+      ],
+      action: 'Plan and billing',
+    });
+  },
+};
+
+const schoolFacts = (school, extra = []) => facts([
+  ['School', escapeHtml(school.name)],
+  ['Link name', escapeHtml(school.code.toLowerCase())],
+  ['Plan', school.plan ? escapeHtml(`${planOf(school.plan).name}${HOW_OFTEN[school.billing_interval] ? `, ${HOW_OFTEN[school.billing_interval]}` : ''}`) : null],
+  ['Students', String(school.billing_students)],
+  ...extra,
+]);
+const news = (school, kind, title, text, extra) => tellOwner({
+  kind: `billing-${kind}:${school.code}`, pushKind: 'school_billing', title, preheader: text, content: paragraph(escapeHtml(text)) + schoolFacts(school, extra), push: text,
+});
+
+const OWNER_NEWS = {
+  subscribed: (school) => news(school, 'subscribed', `${school.name} subscribed`, 'A school chose a plan and paid.'),
+  canceled: (school) => news(school, 'canceled', `${school.name} cancelled its plan`, 'It keeps working until the end of what it paid for.',
+    school.current_period_end ? [['Paid until', day(school.current_period_end)]] : []),
+  read_only: (school) => news(school, 'read-only', `${school.name} is now read-only`, school.hasPlan ? "Its payment didn't go through." : 'It has no plan. You can extend its trial.'),
+  over_plan: (school) => news(school, 'over-plan', `${school.name} outgrew its plan`, `It has ${school.billing_students} students. Nothing is blocked, and its administrators are asked to move up.`),
+};
+
+const PROBLEMS = {
+  second_subscription: {
+    title: 'A school is paying twice',
+    text: 'It started a second subscription while the first is still running. Only the first one counts in SchoolMule. Cancel and refund the second one in Stripe.',
+  },
+  not_needed: {
+    title: 'A school that pays nothing has a subscription',
+    text: 'It is exempt, or one of your own schools, and Stripe is charging it. Cancel the subscription in Stripe if that is not meant.',
+  },
+  customer_mismatch: {
+    title: "A subscription doesn't match its school",
+    text: 'The subscription, its customer and the school in SchoolMule do not agree on whose it is, so no school was changed. Check the "school" label on both in Stripe.',
+  },
+  unknown_school: {
+    title: 'A subscription for no school',
+    text: 'Stripe has a subscription that names no school on SchoolMule, so no school was changed. It needs a "school" label (metadata) with the school\'s code.',
+  },
+};
+
+/** Something about money the owner has to look at: not held back by the hour's limit. */
+const noticeProblem = (problem, { subscriptionId, school = null }) => {
+  const { title, text } = PROBLEMS[problem];
+  return tellOwner({
+    kind: `billing-problem:${problem}:${subscriptionId}`,
+    pushKind: 'school_billing',
+    title,
+    preheader: text,
+    content: paragraph(escapeHtml(text)) + facts([['School', school && escapeHtml(school.toLowerCase())], ['Subscription', escapeHtml(subscriptionId)]]),
+    push: text,
+    urgent: true,
+  });
+};
+
+module.exports = { SCHOOL_EMAILS, OWNER_NEWS, PROBLEMS, noticeProblem };

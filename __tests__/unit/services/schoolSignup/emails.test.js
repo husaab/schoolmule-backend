@@ -140,7 +140,7 @@ describe('sign-up emails', () => {
       await noticeOwner({ user: founder, school });
       expect(ownerPush.send).toHaveBeenCalledTimes(1);
       db.query.mockRejectedValueOnce(new Error('database is down'));
-      await expect(noticeOwner({ user: founder, school })).resolves.toBeUndefined();
+      await expect(noticeOwner({ user: founder, school })).resolves.toBe(false);
     });
   });
 
