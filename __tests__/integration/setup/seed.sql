@@ -60,6 +60,9 @@ CREATE TABLE schools (
   subscription_amount_cents  INTEGER,
   subscription_interval      TEXT,
   subscription_discount_note TEXT,
+  billing_started_at     TIMESTAMPTZ,
+  billing_enforced       BOOLEAN NOT NULL DEFAULT FALSE,
+  billing_enforced_at    TIMESTAMPTZ,
   created_at             TIMESTAMPTZ DEFAULT NOW(),
   last_updated_at        TIMESTAMPTZ DEFAULT NOW()
 );
@@ -67,6 +70,14 @@ CREATE TABLE schools (
 -- billing_migration.sql
 CREATE UNIQUE INDEX schools_stripe_customer_idx ON schools (stripe_customer_id) WHERE stripe_customer_id IS NOT NULL;
 CREATE UNIQUE INDEX schools_stripe_subscription_idx ON schools (stripe_subscription_id) WHERE stripe_subscription_id IS NOT NULL;
+
+CREATE TABLE billing_price_schedule (
+  school        TEXT NOT NULL,
+  starts_on     DATE NOT NULL CONSTRAINT billing_price_schedule_first_check CHECK (EXTRACT(DAY FROM starts_on) = 1),
+  monthly_cents INTEGER CONSTRAINT billing_price_schedule_cents_check CHECK (monthly_cents BETWEEN 100 AND 8000000),
+  PRIMARY KEY (school, starts_on)
+);
+ALTER TABLE billing_price_schedule ENABLE ROW LEVEL SECURITY;
 
 CREATE TABLE billing_events (
   event_id    TEXT PRIMARY KEY,

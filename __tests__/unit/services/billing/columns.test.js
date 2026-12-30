@@ -44,7 +44,9 @@ describe('withBillingColumns', () => {
   });
 
   it('stands in for every column it leaves out, by the same names', () => {
-    const names = (list) => list.split(',').map((c) => c.trim().split(/\s+AS\s+|\./i).at(-1)).sort();
+    // What is worked out by a query of its own is one thing, whatever commas are in it.
+    const flat = (list) => { let out = list; while (/\([^()]*\)/.test(out)) out = out.replace(/\([^()]*\)/g, ''); return out; };
+    const names = (list) => flat(list).split(',').map((c) => c.trim().split(/(?:^|\s+)AS\s+|\./i).at(-1)).sort();
     for (const kind of ['state', 'owner']) expect(names(columns.WITHOUT[kind])).toEqual(names(columns.WITH[kind]));
   });
 });

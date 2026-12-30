@@ -52,7 +52,7 @@ describe('sessionExtras', () => {
     const extras = async (fields) => { db.query.mockResolvedValueOnce({ rows: [{ ...ROW, ...fields }] }); return sessionExtras(FOUNDER); };
     const OVER = { trial_ends_at: new Date('2020-01-01T04:59:59.999Z') };
     const PAYS = { stripe_subscription_id: 'sub_1', subscription_status: 'active', subscription_first_paid_at: new Date('2026-12-01T00:00:00Z') };
-    const NONE = { lastDay: null, ending: false, firstChargeOn: null, readOnlyFrom: null, cancelledBeforeStart: false, chooseAgainFrom: null };
+    const NONE = { ownerSet: false, lastDay: null, ending: false, firstChargeOn: null, readOnlyFrom: null, cancelledBeforeStart: false, chooseAgainFrom: null };
     const midnightAfter = (n) => new Date(trialEnd(new Date(), n).getTime() + 1).toISOString();
     const dayIn = (n) => new Date(trialEnd(new Date(), n)).toLocaleDateString('en-CA', { timeZone: 'America/Toronto' });
 
@@ -84,6 +84,15 @@ describe('sessionExtras', () => {
         .toEqual({ ...NONE, state: 'active', daysLeft: 5, until: ends.toISOString(), lastDay: dayIn(5), ending: true, readOnlyFrom: midnightAfter(5) });
       expect(await extras({ billing_exempt: true })).toMatchObject({ schoolBilling: null, schoolTrialEndsAt: null });
       expect(await extras({ origin: 'founder', trial_ends_at: null })).toMatchObject({ schoolBilling: null, schoolTrialEndsAt: null });
+    });
+
+    it('a founder school that billing was started for: its full administrators alone, unless it is read-only', async () => {
+      process.env.BILLING = 'on';
+      const started = { origin: 'founder', billing_started_at: new Date('2026-12-01T00:00:00Z'), billing_first_month: '2027-01' }; // trial days by mistake are none
+      expect(await extras({ ...started, full_admin: true })).toMatchObject({ schoolBilling: { ...NONE, ownerSet: true, state: 'invited', daysLeft: null, until: null }, schoolTrialEndsAt: null });
+      expect(await extras({ ...started, full_admin: false })).toMatchObject({ schoolBilling: null, schoolTrialEndsAt: null });
+      const held = { ...started, billing_started_at: new Date('2020-01-01'), billing_first_month: '2020-01', billing_enforced: true, billing_enforced_at: new Date('2020-01-01') };
+      expect(await extras({ ...held, full_admin: false })).toMatchObject({ schoolBilling: { ownerSet: true, state: 'read_only' } });
     });
   });
 });

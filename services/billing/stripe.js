@@ -156,8 +156,15 @@ function createClient({ secretKey, fetchImpl = (...args) => globalThis.fetch(...
     updateSubscription: async (id, params) => change(`/v1/subscriptions/${idOf('sub', id)}`, params),
     /** End it now: no last invoice, nothing given back. */
     cancelSubscription: async (id, { comment } = {}) => request('DELETE', `/v1/subscriptions/${idOf('sub', id)}`, { params: { cancellation_details: { comment } }, changes: true }),
-    /** A customer's subscriptions, without the canceled ones. */
-    listSubscriptions: async (customer) => (await get('/v1/subscriptions', { customer, limit: 100 })).data,
+    /** A customer's subscriptions, without the canceled ones unless they are asked for. */
+    listSubscriptions: async (customer, { ended = false } = {}) => (await get('/v1/subscriptions', { customer, status: ended ? 'all' : undefined, limit: 100 })).data,
+
+    // A subscription and every price it will have (agreedPlan.js).
+    createSchedule: async (params, key) => change('/v1/subscription_schedules', params, key),
+    /** A new one for a subscription that has none. Alone it changes nothing. */
+    scheduleOf: async (subscription) => post('/v1/subscription_schedules', { from_subscription: idOf('sub', subscription), expand: ['phases.items.price'] }),
+    retrieveSchedule: async (id) => get(`/v1/subscription_schedules/${idOf('sub_sched', id)}`, { expand: ['phases.items.price'] }),
+    updateSchedule: async (id, params) => change(`/v1/subscription_schedules/${idOf('sub_sched', id)}`, params),
 
     /** The active price with this lookup key, or null. */
     findPrice: async (lookupKey) => (await get('/v1/prices', { lookup_keys: [lookupKey], active: true, limit: 1 })).data[0] ?? null,
@@ -176,8 +183,8 @@ function createClient({ secretKey, fetchImpl = (...args) => globalThis.fetch(...
     /** What an invoice would be after a change to a subscription. Changes nothing. */
     previewInvoice: (params) => post('/v1/invoices/create_preview', params),
     listInvoices: async (params, expand) => (await get('/v1/invoices', { ...params, limit: 100, expand })).data,
-    /** Charge the card on file for it now. A refusal is a 402. */
-    payInvoice: async (id) => change(`/v1/invoices/${idOf('in', id)}/pay`),
+    /** Charge the card on file for it now, or another of the customer's. A refusal is a 402. */
+    payInvoice: async (id, { card } = {}) => change(`/v1/invoices/${idOf('in', id)}/pay`, { payment_method: card }),
     /** For their receipts. */
     listCharges: async (customer) => (await get('/v1/charges', { customer, limit: 100 })).data,
   };

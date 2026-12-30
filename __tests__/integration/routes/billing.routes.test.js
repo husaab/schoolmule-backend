@@ -31,8 +31,8 @@ describe('Integration: a school and its plan', () => {
       expect(res.status).toBe(200);
       expect(res.body).toEqual({
         publishableKey: 'pk_test_billing', taxOn: false, paymentMethod: null, openInvoice: null, details: null, creditCents: 0, stripeAnswered: true,
-        cancelEnds: null, cancelWouldEndOn: null, chargePending: false,
-        can: { choosePlan: true, changePlan: false, cancel: false, resume: false, updateCard: false, payNow: false, editDetails: false },
+        cancelEnds: null, cancelWouldEndOn: null, chargePending: false, ownerSet: false, terms: null, nextCharge: null, enforced: null, dueAtSetupCents: null,
+        can: { setUpPayment: false, choosePlan: true, changePlan: false, cancel: false, resume: false, updateCard: false, payNow: false, editDetails: false },
         enabled: true, state: 'trial', plan: null, interval: null, charged: null, ending: false, firstChargeOn: null, cancelledBeforeStart: false, chooseAgainFrom: null,
         until: '2100-01-29T04:59:59.999Z', lastDay: '2100-01-28', daysLeft: expect.any(Number),
         trialEndsAt: '2100-01-29T04:59:59.999Z', graceEndsAt: '2100-02-05T04:59:59.999Z', readOnlyFrom: '2100-02-05T05:00:00.000Z',
@@ -90,7 +90,7 @@ describe('Integration: a school and its plan', () => {
       await t.setSchool(SCHOOL, { trial_ends_at: inDays(-1) });
       const sub = await t.subscribe('admin', { plan: 'small', interval: 'month' });
       await t.deliver(eventOf('customer.subscription.created', sub));
-      const NONE = { lastDay: null, ending: false, firstChargeOn: null, readOnlyFrom: null, cancelledBeforeStart: false, chooseAgainFrom: null };
+      const NONE = { ownerSet: false, lastDay: null, ending: false, firstChargeOn: null, readOnlyFrom: null, cancelledBeforeStart: false, chooseAgainFrom: null };
       expect((await t.as('admin', 'get', URL)).body).toMatchObject({ state: 'active', cancelAtPeriodEnd: false, ending: false, readOnlyFrom: null });
       expect(await session('teacher')).toEqual({ ...NONE, state: 'active', daysLeft: null, until: null });
 
@@ -147,7 +147,7 @@ describe('Integration: a school and its plan', () => {
         metadata: { school: SCHOOL, plan: 'medium', interval: 'year', cents: '179000', first_charge: 'now', tax: 'off' },
         line_items: { 0: { quantity: '1', price: price.id } }, allowed_payment_method_types: { 0: 'card' }, allow_promotion_codes: 'true',
         subscription_data: { metadata: { school: SCHOOL }, description: 'Medium plan' },
-        redirect_on_completion: 'if_required', return_url: 'https://schoolmule.test/admin-panel/billing?done=1', wallet_options: { link: { display: 'never' } },
+        redirect_on_completion: 'if_required', return_url: 'https://schoolmule.test/billing?done=1', wallet_options: { link: { display: 'never' } },
         expires_at: expect.any(String),
       });
     });

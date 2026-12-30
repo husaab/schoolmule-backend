@@ -14,7 +14,9 @@ const logger = require('../../logger');
 const { bareError } = require('../../utils/bareError');
 const { siteUrl } = require('../../utils/siteQr');
 const { getSchoolBilling } = require('./billing');
-const { billingOf, hasLiveSubscription } = require('./state');
+const { billingOf, hasLiveSubscription, isAgreed } = require('./state');
+const { dueAtOnce } = require('./agreed');
+const { settle, billedMonths } = require('./agreedPlan');
 const { planOf, priceCents, billingTax, INTERVALS, BILLING_PAGE_PATH } = require('./rules');
 const { namedDay } = require('./namedDay');
 const { planOfPrice, hasBeenPaid, chargePending, BY_THE_SCHOOL } = require('./subscriptions');
@@ -31,24 +33,31 @@ const busy = () => refuse('CHECKOUT_BUSY');
 const seconds = () => Math.floor(Date.now() / 1000);
 const iso = (at) => (at ? new Date(at * 1000).toISOString() : null);
 
-/** The school's row, when there is a bill to manage. */
-async function schoolRow(code) {
+/**
+ * The school's row, when there is a bill to manage.
+ * @param {{ itsOwn?: boolean }} [options] `itsOwn`: for what only a school that chose its plan itself may do
+ */
+async function schoolRow(code, { itsOwn = false } = {}) {
   const row = await getSchoolBilling(code);
   if (!row) throw refuse('SCHOOL_NOT_FOUND');
   if (billingOf(row).state === 'exempt') throw refuse('BILLING_NOT_NEEDED');
+  if (itsOwn && isAgreed(row)) throw refuse('SET_BY_SCHOOLMULE');
   return row;
 }
 
-/** Write down what Stripe says of the subscription now. */
-async function sync(stripe, code, id) {
+/** Do something that finds out when the key is another account's: then nobody can pay, and the owner is told. */
+async function withRightAccount(stripe, code, work) {
   try {
-    await lookAt(stripe, id);
+    return await work();
   } catch (err) {
     if (!(err instanceof WrongAccountError)) throw err;
     reportWrongAccount(stripe, code);
     throw refuse('BILLING_NOT_READY');
   }
 }
+
+/** Write down what Stripe says of the subscription now. */
+const sync = (stripe, code, id) => withRightAccount(stripe, code, () => lookAt(stripe, id));
 
 /** The school's subscription as Stripe has it, ended or not; null when it isn't there or isn't this school's. */
 async function asItIsNow(stripe, row) {
@@ -84,14 +93,15 @@ const isOver = (sub) => !sub || sub.status === 'canceled';
  * @param {{ school: string, stripe: object|null }} who
  * @param {(on: { row: object, sub: object, stillMine: () => Promise<void> }) => Promise<T>} work
  * @param {{ none?: string, overIsFine?: boolean }} [options] `none`: the refusal when there is no such
- *   subscription (any more); `overIsFine`: one that has ended already is no refusal, and answers null
+ *   subscription (any more); `overIsFine`: one that has ended already is no refusal, and answers null;
+ *   `itsOwn`: see schoolRow
  * @returns {Promise<T>}
  */
-async function onSubscription({ school: code, stripe }, work, { none = null, overIsFine = false } = {}) {
-  await schoolRow(code); // one that pays nothing hears that first, whatever this server lacks
+async function onSubscription({ school: code, stripe }, work, { none = null, overIsFine = false, itsOwn = false } = {}) {
+  await schoolRow(code, { itsOwn }); // one that pays nothing hears that first, whatever this server lacks
   if (!stripe) throw refuse('BILLING_NOT_READY');
   const { id, gone, result } = await withSchoolLock(code, busy, async (stillMine) => {
-    const row = await schoolRow(code);
+    const row = await schoolRow(code, { itsOwn });
     if (!hasLiveSubscription(row)) {
       if (overIsFine && row.stripe_subscription_id) return { result: null };
       throw refuse(none ?? 'NO_SUBSCRIPTION');
@@ -123,30 +133,55 @@ const cardSession = (who) => onSubscription(who, async ({ row }) => {
   return { clientSecret: session.client_secret };
 });
 
-/** The form is done: charge the card that was typed in from now on. @returns {Promise<boolean>} whether that changed anything */
-const useNewCard = (who) => onSubscription(who, async ({ row, sub }) => {
+const changeCard = (who) => onSubscription(who, async ({ row, sub }) => {
   const came = await cards.useNewestCard(who.stripe, row, sub);
   if (came === 'none') throw refuse('NO_NEW_CARD');
-  return came === 'new';
+  return came === 'new' ? 'changed' : null;
 });
+
+/** Start the plan agreed with the school, now that its card is there. -> 'started', or null when it had been */
+async function startAgreed({ school: code, stripe }) {
+  if (!stripe) throw refuse('BILLING_NOT_READY');
+  const { id, did } = await withRightAccount(stripe, code, () => withSchoolLock(code, busy, async (stillMine) => settle(stripe, await schoolRow(code), stillMine)));
+  if (!id) throw refuse('NO_NEW_CARD');
+  await syncAfter(stripe, code, id);
+  return did === 'started' ? 'started' : null;
+}
+
+const waitsForCard = (row) => isAgreed(row) && !hasLiveSubscription(row);
+
+/**
+ * The form is done: charge the card that was typed in from now on.
+ * @returns {Promise<'changed'|'started'|null>} null: it was the one already. `started`: an agreed plan was waiting for it
+ */
+async function useNewCard(who) {
+  return waitsForCard(await schoolRow(who.school)) ? startAgreed(who) : changeCard(who);
+}
 
 // ── What is due ─────────────────────────────────────────────────────────────
 
-/** The subscription's unpaid invoices, the oldest first. Only this customer's, for this subscription. */
-async function openInvoices(stripe, sub) {
-  return (await stripe.listInvoices({ customer: sub.customer.id, subscription: sub.id, status: 'open' }))
-    .filter((i) => i.customer === sub.customer.id && i.parent?.subscription_details?.subscription === sub.id && i.amount_remaining > 0)
+/**
+ * What the school owes, the oldest first. Only this customer's, and of the
+ * subscription it has. With an agreed plan also what an earlier one left unpaid:
+ * those months were agreed to, and the plan that goes on now doesn't charge them.
+ */
+async function openInvoices(stripe, row, sub) {
+  const customer = row.stripe_customer_id;
+  const all = isAgreed(row);
+  return (await stripe.listInvoices({ customer, subscription: all ? undefined : sub.id, status: 'open' }))
+    .filter((i) => i.customer === customer && (all || i.parent?.subscription_details?.subscription === sub.id) && i.amount_remaining > 0)
     .sort((a, b) => a.created - b.created);
 }
 
 /** Charge the card for one of them. -> the cents that were paid by this */
-async function payOne(stripe, sub, invoice) {
+async function payOne(stripe, row, sub, invoice) {
   let after;
   try {
-    after = await stripe.payInvoice(invoice.id);
+    // One of an earlier subscription's would be tried on that one's card.
+    after = await stripe.payInvoice(invoice.id, isAgreed(row) ? { card: cards.inUse(sub).id } : {});
   } catch (err) {
     // Stripe's own next try may have come first: then it isn't due any more.
-    if (!(err instanceof StripeError && err.status === 400) || (await openInvoices(stripe, sub)).some((i) => i.id === invoice.id)) throw err;
+    if (!(err instanceof StripeError && err.status === 400) || (await openInvoices(stripe, row, sub)).some((i) => i.id === invoice.id)) throw err;
     return 0;
   }
   // An answer isn't a payment: with some banks it takes a while.
@@ -159,14 +194,14 @@ async function payOne(stripe, sub, invoice) {
  * @returns {Promise<{ paidCents: number, failed: Error|null }>} 0 when nothing was due. `failed`: something was
  *   paid, and then this went wrong: the first is to be written down before the second is said
  */
-const payNow = (who) => onSubscription(who, async ({ sub, stillMine }) => {
-  const due = await openInvoices(who.stripe, sub);
+const payNow = (who) => onSubscription(who, async ({ row, sub, stillMine }) => {
+  const due = await openInvoices(who.stripe, row, sub);
   if (due.length && !cards.inUse(sub)) throw refuse('NO_CARD');
   let paidCents = 0;
   try {
     for (const invoice of due) {
       await stillMine();
-      paidCents += await payOne(who.stripe, sub, invoice);
+      paidCents += await payOne(who.stripe, row, sub, invoice);
     }
   } catch (err) {
     if (!paidCents) throw err;
@@ -242,8 +277,8 @@ async function movedItem(stripe, sub, choice) {
 
 /** What changing to a plan would cost. Changes nothing. */
 async function previewChange({ school: code, stripe, plan, interval }) {
+  const row = await schoolRow(code, { itsOwn: true });
   if (!stripe) throw refuse('BILLING_NOT_READY');
-  const row = await schoolRow(code);
   if (!hasLiveSubscription(row)) throw refuse('NO_SUBSCRIPTION');
   const sub = await asItIsNow(stripe, row);
   if (isOver(sub)) {
@@ -279,7 +314,7 @@ const changePlan = ({ prorationDate, dueTodayCents, nextChargeCents, plan, inter
     });
     const was = planOfPrice(sub.items.data[0].price);
     return { before: `${was.plan}, ${was.billing_interval ?? 'other'}`, after: `${plan}, ${interval}` };
-  });
+  }, { itsOwn: true });
 };
 
 // ── Cancelling, and keeping it after all ────────────────────────────────────
@@ -313,7 +348,7 @@ const cancel = (who) => onSubscription(who, async ({ row, sub, stillMine }) => {
   if (sub.cancel_at_period_end || sub.cancel_at) return null;
   await who.stripe.updateSubscription(sub.id, { cancel_at_period_end: true });
   return 'period_end';
-}, { overIsFine: true });
+}, { overIsFine: true, itsOwn: true });
 
 /** Keep a plan that was to end. @returns {Promise<boolean>} false: it wasn't going to */
 const resume = (who) => onSubscription(who, async ({ sub }) => {
@@ -321,14 +356,14 @@ const resume = (who) => onSubscription(who, async ({ sub }) => {
   // One set for a day of its own, as Stripe's dashboard can, is cleared by its own name.
   await who.stripe.updateSubscription(sub.id, sub.cancel_at_period_end ? { cancel_at_period_end: false } : { cancel_at: '' });
   return true;
-});
+}, { itsOwn: true });
 
 /** End now a plan that was cancelled before its first charge and that Stripe still has: another can't be chosen next to it. */
 const startOver = (who) => onSubscription(who, async ({ row, sub, stillMine }) => {
   const cancelled = sub.status === 'trialing' && (sub.cancel_at_period_end || sub.cancel_at) && !row.subscription_first_paid_at;
   if (cancelled) await endNow(who.stripe, sub, stillMine);
   return Boolean(cancelled);
-}, { none: 'NOT_CANCELLED' }).then((ended) => { if (!ended) throw refuse('NOT_CANCELLED'); });
+}, { none: 'NOT_CANCELLED', itsOwn: true }).then((ended) => { if (!ended) throw refuse('NOT_CANCELLED'); });
 
 // ── Invoices, and who they are addressed to ─────────────────────────────────
 
@@ -379,7 +414,7 @@ function readDetails({ name: rawName, email: rawEmail, address: raw = null }) {
   return { name, email, address };
 }
 
-/** Who the receipts go to, and the address the tax goes by. */
+/** Who the receipts go to, and the address the tax goes by. -> 'started' when that let an agreed plan start */
 async function saveDetails({ school: code, stripe, ...typed }) {
   if (!stripe) throw refuse('BILLING_NOT_READY');
   const details = readDetails(typed);
@@ -399,6 +434,14 @@ async function saveDetails({ school: code, stripe, ...typed }) {
     throw err;
   }
   shown.forget(code);
+  if (!waitsForCard(row)) return null;
+  // An address may be what the agreed plan was waiting for.
+  try {
+    return await startAgreed({ school: code, stripe });
+  } catch (err) {
+    if (err.code !== 'NO_NEW_CARD') logger.warn({ err: bareError(err), school: code }, 'Billing: an agreed plan could not start after its details were saved');
+    return null;
+  }
 }
 
 // ── What the page shows ─────────────────────────────────────────────────────
@@ -406,15 +449,16 @@ async function saveDetails({ school: code, stripe, ...typed }) {
 const shownAddress = (a) => (a?.line1
   ? { line1: a.line1, line2: a.line2 || null, city: a.city, province: a.state, postalCode: a.postal_code, country: a.country } : null);
 
-const NOTHING = Object.freeze({ paymentMethod: null, openInvoice: null, details: null, creditCents: 0, chargePending: false, stripeAnswered: true });
+const NOTHING = Object.freeze({ paymentMethod: null, openInvoice: null, details: null, creditCents: 0, chargePending: false, dueAtSetupCents: null, stripeAnswered: true });
 
 async function askWhatToShow(row, stripe) {
   const mine = hasLiveSubscription(row) ? await asItIsNow(stripe, row) : null;
   const sub = isOver(mine) ? null : mine;
   const customer = mine?.customer ?? await stripe.findCustomer(row.stripe_customer_id);
   if (!customer || customer.deleted) return { has: { ...NOTHING, stripeAnswered: Boolean(customer) }, sub: null };
-  const owes = sub && (['past_due', 'unpaid'].includes(sub.status) || sub.latest_invoice?.status === 'open');
-  const due = owes ? await openInvoices(stripe, sub) : [];
+  const agreed = isAgreed(row);
+  const owes = agreed || (sub && (['past_due', 'unpaid'].includes(sub.status) || sub.latest_invoice?.status === 'open'));
+  const due = owes ? await openInvoices(stripe, row, sub) : [];
   const has = {
     paymentMethod: sub ? cards.shown(cards.inUse(sub)) : null,
     openInvoice: due.length ? {
@@ -425,6 +469,7 @@ async function askWhatToShow(row, stripe) {
     details: { name: customer.name ?? null, email: customer.email ?? null, address: shownAddress(customer.address) },
     creditCents: Math.max(0, -(customer.balance ?? 0)),
     chargePending: Boolean(sub) && chargePending(sub),
+    dueAtSetupCents: agreed && !sub ? dueAtOnce(row.billing_terms, new Date(), await billedMonths(stripe, customer.id)) : null,
     stripeAnswered: true,
   };
   return { has, sub };
@@ -438,7 +483,8 @@ const UNANSWERED = Object.freeze({ has: { ...NOTHING, stripeAnswered: false }, s
  *   couldn't be read". `sub`: the subscription it was read from, for this server alone
  */
 async function whatStripeHas(row, stripe) {
-  if (!row.stripe_customer_id || billingOf(row).state === 'exempt') return { has: NOTHING, sub: null };
+  if (billingOf(row).state === 'exempt') return { has: NOTHING, sub: null };
+  if (!row.stripe_customer_id) return { has: isAgreed(row) ? { ...NOTHING, dueAtSetupCents: dueAtOnce(row.billing_terms, new Date()) } : NOTHING, sub: null };
   if (!stripe) return UNANSWERED;
   const of = [row.stripe_customer_id, row.stripe_subscription_id, row.subscription_status, row.cancel_at_period_end, row.subscription_amount_cents].join();
   try {
@@ -449,18 +495,20 @@ async function whatStripeHas(row, stripe) {
   }
 }
 
-/** Which of the page's buttons do something now. */
+/** Which of the page's buttons do something now. `setUpPayment`: the first card of a founder school's agreed plan, with checkout's form. */
 function can(row, { openInvoice, chargePending: charging, stripeAnswered }) {
   const { state } = billingOf(row);
   const live = state !== 'exempt' && hasLiveSubscription(row);
   const going = live && ['active', 'trialing'].includes(row.subscription_status);
   const ending = Boolean(row.cancel_at_period_end);
+  const itsOwn = !isAgreed(row);
   return {
-    choosePlan: state !== 'exempt' && !live,
-    changePlan: going && !ending && !openInvoice && !charging,
+    setUpPayment: state !== 'exempt' && !itsOwn && !live,
+    choosePlan: state !== 'exempt' && itsOwn && !live,
+    changePlan: itsOwn && going && !ending && !openInvoice && !charging,
     // What it would do can't be said while Stripe doesn't answer, and it couldn't be done.
-    cancel: live && !ending && stripeAnswered,
-    resume: live && ending,
+    cancel: itsOwn && live && !ending && stripeAnswered,
+    resume: itsOwn && live && ending,
     updateCard: live,
     payNow: live && Boolean(openInvoice),
     editDetails: state !== 'exempt' && Boolean(row.stripe_customer_id),

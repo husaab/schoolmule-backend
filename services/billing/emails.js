@@ -13,6 +13,7 @@ const { platformSender } = require('../email/senderIdentity');
 const { tellOwner } = require('../email/ownerNotice');
 const { SCHOOLMULE_BRAND, renderEmail, paragraph, finePrint, button, facts, escapeHtml } = require('../../templates/emailLayout');
 const { GRACE_DAYS, PLANS, planOf, BILLING_PAGE_PATH } = require('./rules');
+const { inWords, monthName, dollars } = require('./agreed');
 
 /** "January 6, 2027", of an instant or of a day as state.js names it (2027-01-06). */
 const day = (value) => new Date(typeof value === 'string' && value.length === 10 ? `${value}T17:00:00Z` : value)
@@ -137,6 +138,77 @@ const SCHOOL_EMAILS = {
   },
 };
 
+// To a founder school whose price was agreed on (agreed.js). No trial, no plans
+// and no list price, and no word of read-only unless the owner holds it to paying.
+const AFTER_THAT = (lastDay) => `Do it by ${day(lastDay)}. After that SchoolMule becomes read-only until it is done. ${NOTHING_IS_DELETED}`;
+const agreedTerms = (school) => `${inWords(school.billing_terms)} Applicable taxes are added.`;
+const nextWords = ({ nextCharge }) => (nextCharge ? `${dollars(nextCharge.monthlyCents)}, plus applicable taxes, on ${day(nextCharge.on)}` : null);
+
+const AGREED_EMAILS = {
+  set_up_payment: (to, school, { lastDay }) => toSchool(to, school, {
+    subject: "Set up payment for your school's plan",
+    heading: "Set up payment for your school's plan",
+    preheader: `Add a card for ${school.name}.`,
+    content: [
+      `This is what was agreed for ${nameOf(school)}: ${agreedTerms(school)}`,
+      `Add a card on Plan and billing. It is charged on the 1st of each month that is billed. ${lastDay ? AFTER_THAT(lastDay) : 'Everything goes on working as it does now.'}`,
+    ],
+    action: 'Set up payment',
+  }),
+
+  set_up_by: (to, school, { lastDay }) => toSchool(to, school, {
+    subject: `Set up payment by ${day(lastDay)}`,
+    heading: `Set up payment by ${day(lastDay)}`,
+    preheader: `Add a card for ${school.name}.`,
+    content: [`There is no card on file for ${nameOf(school)} yet. Add one on Plan and billing. ${AFTER_THAT(lastDay)}`, agreedTerms(school)],
+    action: 'Set up payment',
+  }),
+
+  card_saved: (to, school, billing) => toSchool(to, school, {
+    subject: 'Payment is set up',
+    heading: 'Thanks. Payment is set up',
+    preheader: `The card for ${school.name} is saved.`,
+    content: [
+      `The card for ${nameOf(school)} is saved, and nothing was charged. ${nextWords(billing) ? `The first charge is ${nextWords(billing)}.` : ''}`,
+      `${agreedTerms(school)} You can change the card on Plan and billing.`,
+    ],
+    action: 'Plan and billing',
+  }),
+
+  first_payment: (to, school, billing) => toSchool(to, school, {
+    subject: 'Your first payment went through',
+    heading: 'Thanks. Your first payment went through',
+    preheader: `${school.name} has paid.`,
+    content: [
+      `The first payment for ${nameOf(school)} went through.${nextWords(billing) ? ` The next one is ${nextWords(billing)}.` : ''}`,
+      'Your invoices, your receipts and your card are on Plan and billing.',
+    ],
+    action: 'Plan and billing',
+  }),
+
+  payment_failed: (to, school, { lastDay }) => toSchool(to, school, {
+    subject: "We couldn't take your payment",
+    heading: "We couldn't take your payment",
+    preheader: 'Update your card on Plan and billing.',
+    content: [
+      `The payment for ${nameOf(school)} didn't go through. ${school.hasPlan ? 'On Plan and billing, choose Update card, and then Pay now.' : 'Add a card on Plan and billing, and then choose Pay now.'}`,
+      lastDay ? AFTER_THAT(lastDay) : 'Everything goes on working meanwhile.',
+    ],
+    action: school.hasPlan ? 'Update your card' : 'Set up payment',
+  }),
+
+  read_only: (to, school) => toSchool(to, school, {
+    subject: `${school.name} is now read-only`,
+    heading: `${school.name} is now read-only`,
+    preheader: 'Everything works again once payment is set up.',
+    content: [
+      `${school.hasPlan || school.past_due_since ? `We still couldn't take the payment for ${nameOf(school)}` : `There is still no card on file for ${nameOf(school)}`}, so nothing can be added or changed for now. Put it right on Plan and billing and everything works again.`,
+      NOTHING_IS_DELETED,
+    ],
+    action: 'Plan and billing',
+  }),
+};
+
 const schoolFacts = (school, extra = []) => facts([
   ['School', escapeHtml(school.name)],
   ['Link name', escapeHtml(school.code.toLowerCase())],
@@ -168,6 +240,23 @@ const OWNER_NEWS = {
   },
   read_only: (school) => news(school, 'read-only', `${school.name} is now read-only`, school.hasPlan ? "Its payment didn't go through." : 'It has no plan. You can extend its trial.'),
   over_plan: (school) => news(school, 'over-plan', `${school.name} outgrew its plan`, `It has ${school.billing_students} students. Nothing is blocked, and its administrators are asked to move up.`),
+};
+
+// About a founder school whose price was agreed on.
+const agreedNews = (school, kind, title, text, extra = []) => tellOwner({
+  kind: `billing-${kind}:${school.code}`, pushKind: 'school_billing', title, preheader: text, push: text,
+  content: paragraph(escapeHtml(text)) + facts([['School', escapeHtml(school.name)], ['Link name', escapeHtml(school.code.toLowerCase())], ['Agreed', escapeHtml(agreedTerms(school))], ...extra]),
+});
+const NOT_CHARGED = 'Nothing is charged for a month that began before the card was added, except the one it was added in.';
+const HELD = (school) => (school.billing_enforced ? '' : ' Nothing is blocked.');
+const AGREED_NEWS = {
+  card_saved: (school, { nextCharge, missed }) => agreedNews(school, 'set-up', `${school.name} set up payment`, `${nextCharge ? `Its next charge is on ${day(nextCharge.on)}.` : 'Nothing more is to be charged.'}`,
+    missed.length ? [['Not charged', escapeHtml(`${missed.map(monthName).join(', ')}: there was no card yet`)]] : []),
+  first_payment: (school) => agreedNews(school, 'paid', `${school.name} paid`, 'Its first payment went through.'),
+  no_card: (school) => agreedNews(school, 'no-card', `${school.name} hasn't set up payment`, `Its first billed month has begun and there is no card on file. Its administrators are reminded in SchoolMule.${HELD(school)} ${NOT_CHARGED}`),
+  payment_failed: (school) => agreedNews(school, 'late', `${school.name}'s payment failed`, `Its administrators are asked to update the card.${HELD(school)}`),
+  plan_ended: (school) => agreedNews(school, 'ended', `${school.name}'s plan ended in Stripe`, `Nothing more is charged until the school adds a card again.${HELD(school)} To end it for good, choose Stop billing.`),
+  read_only: (school) => agreedNews(school, 'read-only', `${school.name} is now read-only`, 'You chose that for when it doesn\'t pay. You can turn that off.'),
 };
 
 const PROBLEMS = {
@@ -244,4 +333,4 @@ const noticeUnknownCustomers = ({ schools, news: added, of }) => {
   });
 };
 
-module.exports = { SCHOOL_EMAILS, OWNER_NEWS, PROBLEMS, noticeProblem, noticeUnknownCustomers };
+module.exports = { SCHOOL_EMAILS, OWNER_NEWS, AGREED_EMAILS, AGREED_NEWS, PROBLEMS, noticeProblem, noticeUnknownCustomers };

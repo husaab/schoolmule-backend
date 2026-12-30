@@ -55,6 +55,7 @@ async function extendTrial(code, days, now = new Date()) {
 async function setExempt(code, exempt) {
   if (typeof exempt !== 'boolean') throw badInput('exempt must be true or false.');
   return change(code, 'billing_exempt', (row) => {
+    if (exempt && row.billing_started_at) throw new BillingError(409, 'BILLING_STARTED', 'Billing has been started for this school. Stop billing it first.');
     if (exempt && hasLiveSubscription(row)) throw hasPlan('This school has a subscription. Cancel it in Stripe first, or its card goes on being charged.');
     return exempt;
   });

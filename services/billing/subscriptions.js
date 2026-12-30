@@ -16,7 +16,7 @@
 const db = require('../../config/database');
 const { WITH } = require('./columns');
 const { skipStale } = require('../email/staleEmail');
-const { billingStateOf, hasLiveSubscription } = require('./state');
+const { billingStateOf, hasLiveSubscription, isAgreed, isLetOff } = require('./state');
 const { planOf, readLookupKey, INTERVALS } = require('./rules');
 const { isMissing, WrongAccountError } = require('./stripe');
 const { isSchoolCode } = require('../schools/schoolCode');
@@ -95,7 +95,7 @@ function paidForTo(sub, item, row, paid) {
 
 /** Has Stripe moved the period on, and not got the money yet, or tried and failed? About an hour each time. */
 const chargePending = (sub) => sub.status === 'active' && PERIOD_INVOICES.has(sub.latest_invoice?.billing_reason)
-  && ['draft', 'open'].includes(sub.latest_invoice.status);
+  && ['draft', 'open'].includes(sub.latest_invoice.status) && sub.latest_invoice.total !== 0;
 
 // Stripe ends a subscription at the second it was set to, or shortly after.
 const SLACK_SECONDS = 60;
@@ -161,7 +161,8 @@ function chargedOf(sub, now) {
  */
 function columnsOf(sub, row, now = new Date()) {
   const item = sub.items?.data?.[0];
-  const paid = hasBeenPaid(sub);
+  // A month that isn't billed has an invoice of $0, "paid" by nobody.
+  const paid = hasBeenPaid(sub) && !(isAgreed(row) && sub.latest_invoice.total === 0);
   return {
     ...planOfPrice(item?.price),
     stripe_customer_id: sub.customer.id,
@@ -281,8 +282,7 @@ async function write(client, id, { sub, row, kept }) {
     code, c.plan, c.billing_interval, c.stripe_customer_id, c.stripe_subscription_id, c.subscription_status, c.current_period_end, c.cancel_at_period_end,
     c.subscription_amount_cents, c.subscription_interval, c.subscription_discount_note, c.paid, c.billing_paid_to, c.keepLate,
   ]);
-  const exempt = row.origin !== 'self_serve' || row.billing_exempt;
-  return { school: code, problem: exempt && sub.status !== 'canceled' ? 'not_needed' : null };
+  return { school: code, problem: isLetOff(row) && sub.status !== 'canceled' ? 'not_needed' : null };
 }
 
 const TRIES = 5;

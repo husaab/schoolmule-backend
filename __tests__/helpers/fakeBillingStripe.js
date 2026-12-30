@@ -27,7 +27,7 @@ class Refusal extends Error {
 const missing = (param) => new Refusal(param === 'id' ? 404 : 400, { type: 'invalid_request_error', code: 'resource_missing', param, message: 'No such thing: secret-words' });
 
 function fakeBillingStripe() {
-  const state = { customers: new Map(), cards: new Map(), subscriptions: new Map(), prices: new Map(), products: new Map(), sessions: new Map(), calls: [], idempotent: new Map() };
+  const state = { customers: new Map(), cards: new Map(), subscriptions: new Map(), prices: new Map(), products: new Map(), sessions: new Map(), schedules: new Map(), calls: [], idempotent: new Map() };
   let n = 0;
   const id = (prefix) => `${prefix}_test${(n += 1)}`;
   /** Set to change or delay answers: (method, path, params) => undefined, a promise, or a function to run once the answer is made. May throw: `refusal`, or anything else for no answer. */
@@ -79,6 +79,32 @@ function fakeBillingStripe() {
     const total = sum + tax(sum);
     return { price, lines, tax: tax(sum), total, due: Math.max(0, total + balance), start: balance, ending: Math.min(0, total + balance), end: newEnd };
   }
+  // ── Schedules: a subscription and the prices it will have ──
+  /** The same day and hour a month on. */
+  const monthAfter = (at) => { const d = new Date(at * 1000); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), d.getUTCHours()) / 1000; };
+  const badRequest = (message) => new Refusal(400, { type: 'invalid_request_error', message });
+  function readPhases(list, start) {
+    const phases = Object.values(list);
+    if (phases.length > 10) throw badRequest('The maximum number of phases is 10.');
+    let at = start;
+    return phases.map((p) => {
+      const item = p.items[0];
+      const price = priceIn(item);
+      state.prices.set(price.id, price);
+      const phase = { start_date: at, end_date: p.end_date ? Number(p.end_date) : monthAfter(at), items: [{ price: price.id, quantity: 1 }], proration_behavior: p.proration_behavior ?? 'create_prorations', metadata: p.metadata ?? {} };
+      if (phase.end_date <= at) throw badRequest('A phase ends before it starts');
+      at = phase.end_date;
+      return phase;
+    });
+  }
+  const scheduleAs = (s) => ({ ...s, phases: s.phases.map((p) => ({ ...p, items: p.items.map((i) => ({ ...i, price: state.prices.get(i.price) })) })) });
+  /** An invoice for a month of a schedule's subscription. */
+  function monthInvoice(s, start, fields) {
+    const { price } = s.items.data[0];
+    const total = price.unit_amount + (s.automatic_tax?.enabled ? Math.round(price.unit_amount * TAX) : 0);
+    return { id: id('in'), created: now(), total, amount_due: total, lines: { data: [{ description: '1 x SchoolMule Custom plan', amount: price.unit_amount, period: { start, end: monthAfter(start) } }] }, ...fields, status: total === 0 ? 'paid' : fields.status };
+  }
+
   // A bank that wants a payment approved is a 402 as well, with a code of its own and no decline code.
   const refusedCard = (card, what) => new Refusal(402, card.fails === 'wants_approval' ? { type: 'card_error', code: `${what}_payment_intent_requires_action`, message: 'secret-words' } : { type: 'card_error', code: 'card_declined', decline_code: card.fails === true ? 'generic_decline' : card.fails, message: 'Your card was declined. secret-words' });
   const badAddress = () => new Refusal(400, { type: 'invalid_request_error', code: 'customer_tax_location_invalid', message: 'secret-words' });
@@ -98,7 +124,48 @@ function fakeBillingStripe() {
     }],
     ['GET', /^\/v1\/subscriptions$/, (_m, p) => {
       if (!usable(p.customer)) throw missing('customer');
-      return { data: [...state.subscriptions.values()].filter((s) => s.customer === p.customer && !['canceled', 'incomplete_expired'].includes(s.status)) };
+      return { data: [...state.subscriptions.values()].filter((s) => s.customer === p.customer && (p.status === 'all' || !['canceled', 'incomplete_expired'].includes(s.status))) };
+    }],
+    ['POST', /^\/v1\/subscription_schedules$/, (_m, p) => {
+      if (p.from_subscription) {
+        const s = state.subscriptions.get(p.from_subscription);
+        if (!s) throw missing('from_subscription');
+        if (s.schedule) throw badRequest('You cannot migrate a subscription that is already attached to a schedule');
+        const { price, current_period_start: start, current_period_end: end } = s.items.data[0];
+        state.prices.set(price.id, price);
+        const taken = { id: id('sub_sched'), object: 'subscription_schedule', status: 'active', customer: s.customer, subscription: s.id, end_behavior: 'release', current_phase: { start_date: start, end_date: end }, phases: [{ start_date: start, end_date: end, items: [{ price: price.id, quantity: 1 }], proration_behavior: 'create_prorations' }] };
+        state.schedules.set(taken.id, taken);
+        s.schedule = taken.id;
+        return scheduleAs(taken);
+      }
+      if (!usable(p.customer)) throw missing('customer');
+      const taxed = p.default_settings?.automatic_tax?.enabled === 'true';
+      if (taxed && !state.customers.get(p.customer).address) throw badAddress();
+      const start = Number(p.start_date);
+      if (start > now()) throw new Error('The stand-in starts a schedule at once');
+      const phases = readPhases(p.phases, start);
+      const [first] = phases;
+      const price = state.prices.get(first.items[0].price);
+      const s = stripe.addSubscription(p.customer, { price, metadata: { ...first.metadata }, automatic_tax: { enabled: taxed }, default_payment_method: p.default_settings?.default_payment_method ?? null });
+      Object.assign(s.items.data[0], { current_period_start: start, current_period_end: monthAfter(start) });
+      // Begun in the past, the month is charged only when its phase asks for prorations.
+      s.latest_invoice = first.proration_behavior === 'none' ? null : monthInvoice(s, start, { status: 'draft', billing_reason: 'subscription_create' });
+      const made = { id: id('sub_sched'), object: 'subscription_schedule', status: 'active', customer: p.customer, subscription: s.id, metadata: p.metadata, end_behavior: p.end_behavior, current_phase: { start_date: first.start_date, end_date: first.end_date }, phases };
+      state.schedules.set(made.id, made);
+      s.schedule = made.id;
+      return made;
+    }],
+    ['GET', /^\/v1\/subscription_schedules\/(\w+)$/, ([, key]) => { if (!state.schedules.has(key)) throw missing('id'); return scheduleAs(state.schedules.get(key)); }],
+    ['POST', /^\/v1\/subscription_schedules\/(\w+)$/, ([, key], p) => {
+      const schedule = state.schedules.get(key);
+      if (schedule?.status !== 'active') throw missing('id');
+      const phases = readPhases(p.phases, Number(p.phases[0].start_date));
+      if (phases[0].start_date !== schedule.current_phase.start_date) throw badRequest('The current phase has to be there, from its own start');
+      const s = state.subscriptions.get(schedule.subscription);
+      if (state.prices.get(phases[0].items[0].price).id !== s.items.data[0].price.id) throw new Error('The month that is going on was given another price');
+      schedule.phases = [...schedule.phases.filter((x) => x.end_date <= phases[0].start_date), ...phases];
+      schedule.current_phase.end_date = phases[0].end_date;
+      return schedule;
     }],
     ['GET', /^\/v1\/subscriptions\/(\w+)$/, ([, key]) => {
       const s = state.subscriptions.get(key);
@@ -134,6 +201,7 @@ function fakeBillingStripe() {
     ['DELETE', /^\/v1\/subscriptions\/(\w+)$/, ([, key], p) => {
       const s = state.subscriptions.get(key);
       if (!s || s.status === 'canceled') throw missing('id');
+      if (s.schedule) state.schedules.get(s.schedule).status = 'canceled';
       return Object.assign(s, { status: 'canceled', ended_at: now(), cancellation_details: { reason: 'cancellation_requested', comment: p.cancellation_details?.comment ?? null } });
     }],
     ['POST', /^\/v1\/invoices\/create_preview$/, (_m, p) => {
@@ -157,12 +225,12 @@ function fakeBillingStripe() {
       if (!usable(p.customer)) throw missing('customer');
       return { data: allInvoices().filter((i) => i.customer === p.customer && (!p.status || i.status === p.status) && (!p.subscription || i.parent.subscription_details.subscription === p.subscription)) };
     }],
-    ['POST', /^\/v1\/invoices\/(\w+)\/pay$/, ([, key]) => {
+    ['POST', /^\/v1\/invoices\/(\w+)\/pay$/, ([, key], p) => {
       const s = [...state.subscriptions.values()].find((x) => invoicesOf(x).some((i) => i.id === key));
       if (!s) throw missing('id');
       const invoice = [s.latest_invoice, ...(s.older ?? [])].find((i) => i.id === key);
       if (invoice.status === 'paid') throw new Refusal(400, { type: 'invalid_request_error', message: 'Invoice is already paid' });
-      const card = cardOf(s);
+      const card = p.payment_method ? state.cards.get(p.payment_method) : cardOf(s);
       if (!card || card.fails) throw refusedCard(card ?? { fails: true }, 'invoice');
       if (slowBank) return { ...invoicesOf(s).find((i) => i.id === key), attempted: true };
       Object.assign(invoice, { status: 'paid', amount_paid: invoicesOf(s).find((i) => i.id === key).amount_due });
@@ -309,10 +377,39 @@ function fakeBillingStripe() {
       Object.assign(session, { status: 'complete', subscription: sub.id, client_secret: null });
       return sub;
     },
+    /** Stripe takes the money for a draft invoice about an hour later, or tries to. */
+    take(sub, paid = true) {
+      if (sub.latest_invoice?.status === 'draft') Object.assign(sub.latest_invoice, { status: paid ? 'paid' : 'open' });
+      sub.status = paid ? 'active' : 'past_due';
+      return sub;
+    },
+    /** The 1st of the next month: the price its schedule has for it, an invoice, and the money taken or refused. */
+    nextMonth(sub, { paid = true } = {}) {
+      const item = sub.items.data[0];
+      const start = item.current_period_end;
+      const schedule = state.schedules.get(sub.schedule);
+      const phase = schedule?.phases.find((p) => start >= p.start_date && start < p.end_date);
+      if (phase) Object.assign(item, { price: state.prices.get(phase.items[0].price) });
+      if (phase) schedule.current_phase = { start_date: phase.start_date, end_date: phase.end_date };
+      if (schedule && !phase) { Object.assign(schedule, { status: 'released', subscription: null }); sub.schedule = null; }
+      sub.older = [sub.latest_invoice, ...(sub.older ?? [])].filter(Boolean);
+      Object.assign(item, { current_period_start: start, current_period_end: monthAfter(start) });
+      sub.latest_invoice = monthInvoice(sub, start, { status: paid ? 'paid' : 'open', billing_reason: 'subscription_cycle', created: start });
+      if (!paid && sub.latest_invoice.total) sub.status = 'past_due';
+      return sub;
+    },
+    /** Stripe has tried often enough: it ends the subscription. */
+    giveUp(sub) {
+      if (sub.schedule) state.schedules.get(sub.schedule).status = 'canceled';
+      return Object.assign(sub, { status: 'canceled', ended_at: now(), cancellation_details: { reason: 'payment_failed', comment: null } });
+    },
     /** ... or types in another card. -> the finished form, as Stripe's event has it */
     saveCard(clientSecret, card) {
       const session = [...state.sessions.values()].find((s) => s.client_secret === clientSecret);
       if (session?.status !== 'open' || session.mode !== 'setup') throw new Error('This card form is closed');
+      if (session.billing_address_collection === 'required' && session.customer_update?.address === 'auto') {
+        state.customers.get(session.customer).address ??= { line1: '5 Sample Road', line2: null, city: 'Ottawa', state: 'ON', postal_code: 'K1A 0B1', country: 'CA' };
+      }
       return Object.assign(session, {
         status: 'complete', client_secret: null,
         setup_intent: { id: id('seti'), status: 'succeeded', customer: session.customer, payment_method: stripe.addCard(session.customer, card), created: now() + (n += 1) },

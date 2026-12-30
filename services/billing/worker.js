@@ -1,8 +1,9 @@
 // services/billing/worker.js
 //
 // Once a day, from 8 in the morning in Toronto: asks Stripe about every school
-// that has a customer there, and sends the emails that are due because time went
-// by (a trial about to end, ended, a school now read-only).
+// that has a customer there, makes sure it has the prices agreed with a founder
+// school (agreedPlan.js), and sends the emails that are due because time went by
+// (a trial about to end, ended, a school now read-only).
 //
 // Runs only where BILLING=on and BILLING_WORKER=on, which are set on Railway
 // alone: a local backend talks to the production database and must never email
@@ -30,7 +31,7 @@ const enabled = () => billingOn() && process.env.BILLING_WORKER === 'on';
 // A suspended school hears nothing, but its subscription goes on.
 const selectSchools = `
   SELECT school_code::text AS code FROM schools
-  WHERE origin = 'self_serve' AND NOT billing_exempt AND (status = 'active' OR stripe_customer_id IS NOT NULL) ORDER BY 1`;
+  WHERE (origin = 'self_serve' OR billing_started_at IS NOT NULL) AND NOT billing_exempt AND (status = 'active' OR stripe_customer_id IS NOT NULL) ORDER BY 1`;
 
 /**
  * One pass over every school there is a bill for.

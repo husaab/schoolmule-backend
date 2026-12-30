@@ -27,6 +27,7 @@ const REFUSALS = {
   PAYMENT_PENDING: [409, 'A payment for your school is still going through. Try again later today, or contact SchoolMule.'],
   NOT_CANCELLED: [409, 'Your school has no cancelled plan to clear. Reload the page to see where it stands.'],
   CHANGED: [409, 'Something about your plan has just changed. Reload the page and try again.'],
+  SET_BY_SCHOOLMULE: [409, 'Your plan was agreed with SchoolMule. To change or stop it, talk to us.'],
   SAME_PLAN: [409, 'Your school is on that plan already.'],
   PLAN_ENDING: [409, 'Your plan is set to end. Keep your plan first, then change it.'],
   PAYMENT_DUE: [409, "There is a payment to settle first. Then you can change your plan."],

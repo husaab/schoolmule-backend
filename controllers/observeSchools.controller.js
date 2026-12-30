@@ -13,10 +13,11 @@ const mediaSettings = require('../services/media/settings');
 const { MediaError } = require('../services/media/common');
 
 const { billingOn } = require('../services/billing/rules');
-const { BillingError } = require('../services/billing/refusals');
-const { clientFromEnv, StripeError } = require('../services/billing/stripe');
+const { BillingError, ofStripe } = require('../services/billing/refusals');
+const { clientFromEnv, StripeError, WrongAccountError } = require('../services/billing/stripe');
 const { bareError } = require('../utils/bareError');
 const ownerActions = require('../services/billing/ownerActions');
+const agreedActions = require('../services/billing/agreedActions');
 
 const { SchoolError } = schools;
 
@@ -24,9 +25,16 @@ const fail = (res, err, what) => {
   if (err instanceof SchoolError || err instanceof MediaError || err instanceof BillingError) {
     return res.status(err.status).json({ status: 'failed', code: err.code, message: err.message });
   }
+  if (err instanceof WrongAccountError) {
+    return res.status(503).json({ status: 'failed', code: 'WRONG_ACCOUNT', message: "Stripe doesn't know this school's customer, so nothing was changed. Check that the key is for the right account and mode." });
+  }
   if (err instanceof StripeError) {
     logger.error({ err: bareError(err) }, `Observe schools: ${what} failed`);
-    return res.status(502).json({ status: 'failed', code: 'STRIPE_UNAVAILABLE', message: "Stripe didn't answer, so nothing was changed. Try again in a minute." });
+    const said = ofStripe(err);
+    const message = said.code === 'STRIPE_UNAVAILABLE' ? "Stripe didn't answer, so nothing was changed. Try again in a minute."
+      : said.code === 'OUTCOME_UNKNOWN' ? "Stripe didn't answer, so it isn't certain what it changed. Reload, and do it again if it isn't there."
+        : `Stripe refused that${err.code ? ` (${err.code})` : ''}, and nothing was changed.`;
+    return res.status(said.status).json({ status: 'failed', code: said.code, message });
   }
   logger.error({ err }, `Observe schools: ${what} failed`);
   return res.status(500).json({ status: 'failed', message: `Could not ${what}. Try again.` });
@@ -193,6 +201,21 @@ const setCustomPrice = changeBilling('set the price', (code, { monthlyCents }) =
 const forgetStripeCustomer = changeBilling('forget its Stripe customer', (code) => ownerActions.forgetStripeCustomer(code, clientFromEnv()),
   { action: 'school.stripe_customer_forget', summary: 'Stripe customer forgotten from Observe', key: 'stripeCustomer', label: 'Stripe customer' });
 
+// Billing a founder school at a price agreed with it. `terms`: [{ from: '2027-01', monthlyCents: 7500 | null }], in order.
+const TERMS = { key: 'terms', label: 'Monthly price from (cents)' };
+// POST /api/observe/schools/:code/billing/start { terms }
+const startBilling = changeBilling('start billing', (code, { terms }) => agreedActions.startBilling(code, terms),
+  { action: 'school.billing_start', summary: 'Billing started from Observe', ...TERMS });
+// PUT /api/observe/schools/:code/billing/terms { terms }: all of them, the billed months as they were
+const editTerms = changeBilling('change the schedule', (code, { terms }) => agreedActions.editTerms(code, terms, clientFromEnv()),
+  { action: 'school.billing_terms', summary: 'Billing schedule changed from Observe', ...TERMS });
+// POST /api/observe/schools/:code/billing/stop
+const stopBilling = changeBilling('stop billing', (code) => agreedActions.stopBilling(code, clientFromEnv()),
+  { action: 'school.billing_stop', summary: 'Billing stopped from Observe', ...TERMS });
+// POST /api/observe/schools/:code/billing/enforced { enforced: boolean }
+const setEnforced = changeBilling('change that', (code, { enforced }) => agreedActions.setEnforced(code, enforced),
+  { action: 'school.billing_enforced', summary: 'Read-only for not paying changed from Observe', key: 'enforced', label: 'Read-only when it does not pay' });
+
 // GET /api/observe/schools/signups
 const listSignups = async (req, res) => {
   try {
@@ -306,6 +329,10 @@ module.exports = {
   setBillingExempt,
   setCustomPrice,
   forgetStripeCustomer,
+  startBilling,
+  editTerms,
+  stopBilling,
+  setEnforced,
   listSignups,
   deleteSchool,
   setLogo,

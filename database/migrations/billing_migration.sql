@@ -6,6 +6,10 @@
 --                    the owner's own say: a school let off paying, or a price
 --                    of its own. Every school there today keeps the defaults,
 --                    which say nothing about paying, so nothing changes for it.
+--                    Also the start of billing for a school that was here
+--                    before sign-up opened (a founder school), which the owner
+--                    decides school by school.
+--   billing_price_schedule  what such a school agreed to pay, month by month.
 --   billing_events   Stripe's events by their id, so each one is handled once.
 --                    What an event said is not kept, only what became of it.
 --   billing_locks    one row while somebody opens a school's payment page.
@@ -51,7 +55,14 @@ ALTER TABLE schools
   ADD COLUMN IF NOT EXISTS subscription_amount_cents  INTEGER,
   ADD COLUMN IF NOT EXISTS subscription_interval      TEXT,
   -- The coupon in words, from its own fields: "20% off".
-  ADD COLUMN IF NOT EXISTS subscription_discount_note TEXT;
+  ADD COLUMN IF NOT EXISTS subscription_discount_note TEXT,
+  -- A founder school pays nothing and is never asked to, until the owner starts
+  -- billing for it: the price is agreed, in billing_price_schedule.
+  ADD COLUMN IF NOT EXISTS billing_started_at     TIMESTAMPTZ,
+  -- Such a school is never made read-only for not paying, unless the owner says so
+  -- here. Since when: it has its days of grace from then.
+  ADD COLUMN IF NOT EXISTS billing_enforced       BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS billing_enforced_at    TIMESTAMPTZ;
 
 ALTER TABLE schools
   DROP CONSTRAINT IF EXISTS schools_plan_check,
@@ -64,6 +75,16 @@ ALTER TABLE schools
 
 CREATE UNIQUE INDEX IF NOT EXISTS schools_stripe_customer_idx ON schools (stripe_customer_id) WHERE stripe_customer_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS schools_stripe_subscription_idx ON schools (stripe_subscription_id) WHERE stripe_subscription_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS billing_price_schedule (
+  school        TEXT NOT NULL,
+  -- The 1st of a month. This price counts from then until the next line.
+  starts_on     DATE NOT NULL CONSTRAINT billing_price_schedule_first_check CHECK (EXTRACT(DAY FROM starts_on) = 1),
+  -- Before tax; NULL: not billed.
+  monthly_cents INTEGER CONSTRAINT billing_price_schedule_cents_check CHECK (monthly_cents BETWEEN 100 AND 8000000),
+  PRIMARY KEY (school, starts_on)
+);
+ALTER TABLE billing_price_schedule ENABLE ROW LEVEL SECURITY;
 
 CREATE TABLE IF NOT EXISTS billing_events (
   event_id    TEXT PRIMARY KEY,

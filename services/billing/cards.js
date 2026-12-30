@@ -34,6 +34,21 @@ const shown = (method) => (method?.card
 const inUse = (sub) => sub.default_payment_method ?? sub.customer?.invoice_settings?.default_payment_method ?? null;
 
 /**
+ * The newest card this school's administrator typed in, by its finished forms.
+ * @param {number} [since] in Stripe's seconds: only one typed in from then on
+ * @returns {Promise<{ id: string, created: number }|null>}
+ */
+async function newestCard(stripe, row, since = 0) {
+  const customer = row.stripe_customer_id;
+  const [done] = (await stripe.listFinishedSetups(customer))
+    .filter((s) => s.mode === 'setup' && s.metadata?.purpose === PURPOSE && s.metadata?.school === row.code
+      && s.setup_intent?.status === 'succeeded' && idOf(s.setup_intent.customer) === customer && s.setup_intent.created >= since)
+    .sort((a, b) => b.setup_intent.created - a.setup_intent.created);
+  const id = idOf(done?.setup_intent.payment_method);
+  return id ? { id, created: done.setup_intent.created } : null;
+}
+
+/**
  * Make the newest card this school's administrator typed in the one that is
  * charged: for the customer, and for the subscription it has.
  * @param {object} stripe services/billing/stripe.js
@@ -42,19 +57,15 @@ const inUse = (sub) => sub.default_payment_method ?? sub.customer?.invoice_setti
  * @returns {Promise<'none'|'same'|'new'>}
  */
 async function useNewestCard(stripe, row, sub) {
-  const customer = row.stripe_customer_id;
-  const [done] = (await stripe.listFinishedSetups(customer))
-    .filter((s) => s.mode === 'setup' && s.metadata?.purpose === PURPOSE && s.metadata?.school === row.code
-      && s.setup_intent?.status === 'succeeded' && idOf(s.setup_intent.customer) === customer
-      // One typed in for an earlier plan is older news than the card this one was chosen with.
-      && s.setup_intent.created >= sub.created)
-    .sort((a, b) => b.setup_intent.created - a.setup_intent.created);
-  const card = idOf(done?.setup_intent.payment_method);
+  const card = await newestCard(stripe, row);
   if (!card) return 'none';
-  if (idOf(sub.default_payment_method) === card && idOf(sub.customer?.invoice_settings?.default_payment_method) === card) return 'same';
-  await stripe.updateCustomer(customer, { invoice_settings: { default_payment_method: card } });
-  await stripe.updateSubscription(sub.id, { default_payment_method: card });
+  // An agreed plan (agreedPlan.js) carries its first card itself, and its customer has none.
+  if (idOf(inUse(sub)) === card.id && [card.id, null].includes(idOf(sub.customer?.invoice_settings?.default_payment_method))) return 'same';
+  // One typed in for an earlier plan is older news than the card this one was chosen with.
+  if (card.created < sub.created) return 'none';
+  await stripe.updateCustomer(row.stripe_customer_id, { invoice_settings: { default_payment_method: card.id } });
+  await stripe.updateSubscription(sub.id, { default_payment_method: card.id });
   return 'new';
 }
 
-module.exports = { labelFor, inOurPage, shown, inUse, useNewestCard };
+module.exports = { labelFor, inOurPage, shown, inUse, newestCard, useNewestCard };

@@ -13,10 +13,12 @@
 //                  and with BILLING on also for one that pays or was let off
 //   schoolSetupOpen    the Get started checklist is open and this person is a
 //                  full admin, who can use it (services/schoolSetup)
-//   schoolBilling  { state, daysLeft, until, lastDay, ending, firstChargeOn,
+//   schoolBilling  { state, ownerSet, daysLeft, until, lastDay, ending, firstChargeOn,
 //                  readOnlyFrom, cancelledBeforeStart, chooseAgainFrom } of the
 //                  school's plan, for the banners (services/billing/state.js);
-//                  null while BILLING is off and for a school billing never touches
+//                  null while BILLING is off and for a school billing never touches.
+//                  For a founder school that billing was started for: only to its
+//                  full admins, or to everybody once it is read-only
 // Never fails a sign-in: on an error it answers the safe defaults.
 
 const db = require('../../config/database');
@@ -30,6 +32,7 @@ const { sessionView } = require('../billing/billing');
 const selectExtras = (columns) => `
   SELECT u.password_set_at IS NOT NULL AS has_password,
          s.name, s.logo_path, s.logo_email_path, s.last_updated_at, ${columns},
+         u.role = 'ADMIN' AND u.staff_role_id IS NULL AS full_admin,
          ${SETUP_OPEN} AND u.role = 'ADMIN' AND u.staff_role_id IS NULL AS setup_open
   FROM users u
   LEFT JOIN schools s ON s.school_code = u.school
@@ -47,8 +50,8 @@ async function sessionExtras(user) {
   try {
     const { rows: [row] } = await withBillingColumns(({ state }) => db.query(selectExtras(state), [user.user_id]));
     if (!row) return unknown;
-    const schoolBilling = billingOn() ? sessionView(row) : null;
-    const showTrial = !billingOn() || (schoolBilling && !PAST_TRIAL.has(schoolBilling.state));
+    const schoolBilling = billingOn() ? sessionView(row, { fullAdmin: row.full_admin }) : null;
+    const showTrial = !billingOn() || (schoolBilling && !schoolBilling.ownerSet && !PAST_TRIAL.has(schoolBilling.state));
     return {
       schoolName: row.name || null,
       schoolLogoUrl: logoUrlsFor(row).logoUrl,

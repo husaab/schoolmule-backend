@@ -10,6 +10,7 @@ const ALL_TABLES = [
   'billing_events',
   'billing_notices',
   'billing_locks',
+  'billing_price_schedule',
   'import_records',
   'import_sheets',
   'import_batches',

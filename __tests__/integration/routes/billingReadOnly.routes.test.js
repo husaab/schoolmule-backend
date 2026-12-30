@@ -155,7 +155,7 @@ describe('Integration: a read-only school', () => {
       return (token ? req.set('Authorization', `Bearer ${token}`) : req).send(body);
     };
     const signIn = await post('/api/auth/login', { email: 'teacher@example.test', password: 'test-password-1' });
-    expect([signIn.status, signIn.body.data.schoolBilling]).toEqual([200, {
+    expect([signIn.status, signIn.body.data.schoolBilling]).toEqual([200, { ownerSet: false,
       state: 'read_only', daysLeft: null, until: null, lastDay: null, ending: false, firstChargeOn: null, readOnlyFrom: expect.any(String), cancelledBeforeStart: false, chooseAgainFrom: null,
     }]);
     const me = await request(getApp()).get('/api/auth/me').set('Authorization', `Bearer ${signIn.body.data.token}`);

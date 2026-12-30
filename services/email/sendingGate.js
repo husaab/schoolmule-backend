@@ -32,13 +32,14 @@ const { ONE_ADDRESS_RE } = require('../../utils/emailUtils');
 
 const TODAY = "(NOW() AT TIME ZONE 'America/Toronto')::date";
 
-// The schools that may have to wait: the suspended ones, and those that made
-// themselves. Which of them do is standing's to say. $1 the cap
-const selectMayWait = (columns) => `/* email:held-schools */
+// The schools that may have to wait: the suspended ones, those that made
+// themselves, and a founder school that is held to paying. Which of them do is
+// standing's to say. $1 the cap
+const selectMayWait = ({ state: columns, enforced }) => `/* email:held-schools */
   SELECT s.school_code::text AS school, s.status, COALESCE(d.sent, 0) >= $1::bigint AS full, ${columns}
   FROM schools s
   LEFT JOIN school_email_daily d ON d.school = s.school_code::text AND d.day = ${TODAY}
-  WHERE s.status = 'suspended' OR s.origin = 'self_serve'`;
+  WHERE s.status = 'suspended' OR s.origin = 'self_serve' OR ${enforced}`;
 
 // $1 school, $2 emails
 const countSent = `/* email:count-sent */
@@ -82,7 +83,7 @@ const forgetNotices = () => { noticed.day = null; };
  */
 async function holds(client) {
   try {
-    const { rows } = await withBillingColumns(({ state }) => client.query(selectMayWait(state), [dailyEmailCap()]));
+    const { rows } = await withBillingColumns((columns) => client.query(selectMayWait(columns), [dailyEmailCap()]));
     const held = [];
     const readOnly = [];
     for (const row of rows) {

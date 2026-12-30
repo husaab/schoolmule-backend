@@ -18,11 +18,11 @@ const logger = require('../../logger');
 const { bareError } = require('../../utils/bareError');
 const { siteUrl } = require('../../utils/siteQr');
 const { getSchoolBilling } = require('./billing');
-const { billingOf, hasLiveSubscription } = require('./state');
+const { billingOf, hasLiveSubscription, isAgreed } = require('./state');
 const { planOf, priceCents, lookupKey, productId, billingTax, INTERVALS, CURRENCY, BILLING_PAGE_PATH } = require('./rules');
 const { StripeError, isMissing, isNotSetUp, publishableKey } = require('./stripe');
 const { lookAt, reportWrongAccount } = require('./events');
-const { inOurPage } = require('./cards');
+const { inOurPage, labelFor } = require('./cards');
 const { withSchoolLock } = require('./locks');
 const { refuse } = require('./refusals');
 
@@ -124,30 +124,54 @@ async function paymentPage(stripe, school, customer, choice, { item, pages, page
   }
 }
 
+/**
+ * The form for a founder school whose price was agreed on: it takes the card, and
+ * with it the address the tax goes by, and charges nothing. The plan starts when
+ * it is done (agreedPlan.js). No code can be typed into it, and what it costs is
+ * on our page.
+ */
+async function cardPage(stripe, school, customer) {
+  const [open] = (await stripe.listOpenCheckoutSessions(customer)).filter((s) => s.mode === 'setup' && s.client_secret && s.metadata?.first === 'yes' && s.expires_at * 1000 > Date.now() + 10 * 60_000);
+  if (open) return open.client_secret;
+  const session = await stripe.createCheckoutSession({
+    mode: 'setup',
+    customer,
+    metadata: { ...labelFor(school.code), first: 'yes' },
+    setup_intent_data: { metadata: { school: school.code } },
+    ...(billingTax() ? { billing_address_collection: 'required', customer_update: { address: 'auto' } } : {}),
+    ...inOurPage(`${billingPage()}?done=1`),
+  });
+  return session.client_secret;
+}
+
 const isGone = (err) => isMissing(err) && err.param === 'customer';
 
 /**
- * The payment form for a plan, to show in our page.
+ * The payment form for a plan, to show in our page. A founder school has no plan
+ * to choose: `plan` and `interval` are not looked at.
  * @param {{ school: string, email: string, plan: unknown, interval: unknown, stripe: object|null }} request
  * @returns {Promise<{ clientSecret: string }>}
  */
 async function startCheckout({ school: code, email, plan, interval, stripe }) {
-  if (typeof plan !== 'string' || !planOf(plan) || !INTERVALS.includes(interval)) throw refuse('BAD_INPUT');
+  const chooses = !isAgreed(await getSchoolBilling(code) ?? {});
+  if (chooses && (typeof plan !== 'string' || !planOf(plan) || !INTERVALS.includes(interval))) throw refuse('BAD_INPUT');
   if (!stripe || !publishableKey()) throw refuse('BILLING_NOT_READY');
   const { clientSecret, paid } = await withSchoolLock(code, busy, async (stillMine) => {
     const school = await getSchoolBilling(code);
     if (!school) throw refuse('SCHOOL_NOT_FOUND');
     if (billingOf(school).state === 'exempt') throw refuse('BILLING_NOT_NEEDED');
     if (hasLiveSubscription(school)) throw refuse('ALREADY_SUBSCRIBED');
-    const cents = priceCents(plan, interval, school.custom_monthly_cents);
+    if (chooses === isAgreed(school)) throw refuse('CHANGED');
+    const cents = chooses ? priceCents(plan, interval, school.custom_monthly_cents) : 0;
     if (cents === null) throw refuse('CUSTOM_PRICE_NEEDED');
     const choice = { plan, interval, cents, trialEnd: firstCharge(school) };
-    const item = await lineItem(stripe, choice);
+    const item = chooses ? await lineItem(stripe, choice) : null;
 
     const open = async (customer) => {
       const subscriptions = await stripe.listSubscriptions(customer);
       const live = subscriptions.find((s) => !['incomplete', 'incomplete_expired', 'canceled'].includes(s.status));
       if (live) return { paid: live.id };
+      if (!chooses) return { clientSecret: await cardPage(stripe, school, customer) };
       const pages = await stripe.listOpenCheckoutSessions(customer);
       const page = samePage(pages, choice);
       // A first payment that isn't through: the page it was tried on takes another

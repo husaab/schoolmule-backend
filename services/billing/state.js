@@ -11,6 +11,15 @@
 //              free trial and first charged when that ends
 //   past_due   a payment failed; seven days to fix the card
 //
+// A school of the founder's that he has started billing for (agreed.js) is
+// active, or one of two states that keep it from nothing:
+//
+//   invited         no card on file yet
+//   payment_failed  a payment failed
+//
+// Only where he said so for that school (billing_enforced) do these have a last
+// day, and past_due and read_only take their turn.
+//
 // Every one of those ends with a Toronto day (namedDay.js), but for a plan ended
 // at once, where nobody was told a day.
 //
@@ -19,6 +28,7 @@
 
 const { namedDay, atOnce, later, daysUntil, dayAfter } = require('./namedDay');
 const { GRACE_DAYS, PAST_DUE_GRACE_DAYS } = require('./rules');
+const { instantAt } = require('../staffCheckIn/clock');
 
 const date = (ms) => (ms === null || ms === undefined ? null : new Date(ms));
 /** namedDay of a column that may be empty. */
@@ -42,13 +52,46 @@ const hasLiveSubscription = (school) => Boolean(school.stripe_subscription_id) &
 /** Has any payment of this school's ever gone through, for the subscription it has or one before it? */
 const everPaid = (school) => Boolean(school.billing_first_paid_at || school.subscription_first_paid_at);
 
+/** Is this a school of the founder's that he has started billing for, at a price agreed with it? */
+const isAgreed = (school) => school.origin !== 'self_serve' && Boolean(school.billing_started_at) && school.billing_exempt !== true;
+/** Does this school pay nothing, by the owner's word? */
+const isLetOff = (school) => school.billing_exempt === true || (school.origin !== 'self_serve' && !isAgreed(school));
+
 const NOTHING = { until: null, lastDay: null, daysLeft: null, ending: false, firstChargeOn: null, readOnlyFrom: null, cancelledBeforeStart: false, chooseAgainFrom: null };
 const EXEMPT = Object.freeze({ ...NOTHING, state: 'exempt', trialEndsAt: null, graceEndsAt: null });
+
+// What Stripe says of a subscription whose last payment didn't go through: it is
+// trying again, or has given up.
+const FAILED = new Set(['past_due', 'unpaid']);
+const latest = (...instants) => new Date(Math.max(...instants.filter(Boolean).map((at) => new Date(at).getTime())));
+
+/**
+ * billingOf for a school the owner agreed a price with. No trial and no list
+ * price: a card is on file and things are well, or one of two things is to be
+ * put right. A month that isn't billed is a month in which things are well.
+ */
+function agreedOf(school, now) {
+  const status = school.subscription_status;
+  const failed = FAILED.has(status) || (status === 'canceled' && Boolean(school.past_due_since));
+  // Ended by hand in Stripe, or never begun: there is nothing the card pays for.
+  const none = !failed && (!began(school) || status === 'canceled');
+  if (!failed && !none) return { ...EXEMPT, state: 'active' };
+  if (!school.billing_enforced) return { ...EXEMPT, state: failed ? 'payment_failed' : 'invited' };
+
+  // Nobody is surprised by a deadline that had passed when it was made.
+  const from = failed ? latest(school.past_due_since, school.billing_enforced_at)
+    : latest(school.billing_started_at, school.billing_enforced_at, school.billing_first_month && instantAt(`${school.billing_first_month}-01`, 0));
+  const by = namedDay(from, failed ? PAST_DUE_GRACE_DAYS : GRACE_DAYS);
+  if (now.getTime() >= by.over) return { ...EXEMPT, state: 'read_only', readOnlyFrom: date(by.over) };
+  return {
+    ...EXEMPT, state: failed ? 'past_due' : 'invited', until: date(by.last), lastDay: by.day, daysLeft: Math.max(0, daysUntil(by.day, now)), readOnlyFrom: date(by.over),
+  };
+}
 
 /**
  * @param {object} school
  * @param {Date} [now]
- * @returns {{ state: 'exempt'|'trial'|'grace'|'read_only'|'active'|'past_due', until: Date|null, lastDay: string|null,
+ * @returns {{ state: 'exempt'|'trial'|'grace'|'read_only'|'active'|'past_due'|'invited'|'payment_failed', until: Date|null, lastDay: string|null,
  *   daysLeft: number|null, ending: boolean, firstChargeOn: Date|null, trialEndsAt: Date|null, graceEndsAt: Date|null,
  *   readOnlyFrom: Date|null, cancelledBeforeStart: boolean, chooseAgainFrom: string|null }}
  *   `lastDay`: the last day of this state, to name to a person ("by", "ends on"): 2027-01-06, a Toronto day the
@@ -63,7 +106,8 @@ const EXEMPT = Object.freeze({ ...NOTHING, state: 'exempt', trialEndsAt: null, g
  *     it: no other can be chosen until it is ended (checkout.js startOver) or `chooseAgainFrom`, the day after it ends.
  */
 function billingOf(school, now = new Date()) {
-  if (school.origin !== 'self_serve' || school.billing_exempt === true) return EXEMPT;
+  if (isLetOff(school)) return EXEMPT;
+  if (isAgreed(school)) return agreedOf(school, now);
 
   const t = now.getTime();
   const status = school.subscription_status;
@@ -138,6 +182,6 @@ const billingStateOf = (school, now = new Date()) => billingOf(school, now).stat
  * paid for lifts nothing: a card that will be refused costs nobody anything.
  * Once it has paid they never come back, whatever becomes of its card or plan.
  */
-const onTrialLimits = (school, now = new Date()) => billingStateOf(school, now) !== 'exempt' && !everPaid(school);
+const onTrialLimits = (school, now = new Date()) => school.origin === 'self_serve' && billingStateOf(school, now) !== 'exempt' && !everPaid(school);
 
-module.exports = { onTrialLimits, everPaid, billingOf, billingStateOf, hasLiveSubscription };
+module.exports = { onTrialLimits, everPaid, billingOf, billingStateOf, hasLiveSubscription, isAgreed, isLetOff };

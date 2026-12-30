@@ -60,6 +60,8 @@ async function viewAfter(req) {
 const who = (req) => ({ school: req.user.school, stripe: clientFromEnv() });
 const record = (req, action, summary, changes) => audit.record({ ...audit.actorOf(req), action, entityType: 'school', summary, ...(changes ? { changes } : {}) });
 
+const recordStart = (req) => record(req, 'billing.plan_start', 'Card added on Plan and billing, and the agreed plan started');
+
 // GET /api/billing
 const getBilling = answer('load your plan', (req) => viewOf(req.user.school));
 
@@ -72,7 +74,8 @@ const refresh = answer('load your plan', async (req) => {
   return viewOf(req.user.school);
 });
 
-// POST /api/billing/checkout { plan, interval } -> { clientSecret }
+// POST /api/billing/checkout { plan, interval } -> { clientSecret }. Nothing in the body for a plan that was agreed on:
+// its form takes the card alone, and payment-method/confirm then starts the plan.
 const checkout = answer('open the payment form', (req) => startCheckout({ ...who(req), email: req.user.email, plan: req.body?.plan, interval: req.body?.interval }));
 
 // POST /api/billing/payment-method/session -> { clientSecret }
@@ -80,7 +83,9 @@ const cardSession = answer('open the card form', (req) => manage.cardSession(who
 
 // POST /api/billing/payment-method/confirm
 const confirmCard = answer('save the card', async (req) => {
-  if (await manage.useNewCard(who(req))) await record(req, 'billing.card_change', 'Card changed on Plan and billing');
+  const did = await manage.useNewCard(who(req));
+  if (did === 'started') await recordStart(req);
+  if (did === 'changed') await record(req, 'billing.card_change', 'Card changed on Plan and billing');
   return viewAfter(req);
 });
 
@@ -130,9 +135,10 @@ const listInvoices = answer('load your invoices', async (req) => ({ invoices: aw
 // PUT /api/billing/details { name, email, address: { line1, line2, city, province, postalCode, country } | null }
 const saveDetails = answer('save the billing details', async (req) => {
   const { name, email, address } = req.body ?? {};
-  await manage.saveDetails({ ...who(req), name, email, address });
+  const did = await manage.saveDetails({ ...who(req), name, email, address });
   // Not what they are: a log never carries an address.
   await record(req, 'billing.details', 'Billing details changed on Plan and billing');
+  if (did === 'started') await recordStart(req);
   return viewAfter(req);
 });
 

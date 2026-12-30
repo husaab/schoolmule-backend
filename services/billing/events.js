@@ -19,12 +19,14 @@ const audit = require('../audit/auditLog');
 const standing = require('../schools/standing');
 const { syncSubscription, CHANGED } = require('./subscriptions');
 const { isMissing, StripeError, StripeIdError, WrongAccountError } = require('./stripe');
-const { hasLiveSubscription, billingStateOf } = require('./state');
+const { hasLiveSubscription, billingStateOf, isAgreed } = require('./state');
 const { getSchoolBilling } = require('./billing');
 const { sendDueNotices } = require('./notices');
 const { noticeProblem, PROBLEMS } = require('./emails');
 const unknownCustomers = require('./unknownCustomers');
 const cards = require('./cards');
+const { settle } = require('./agreedPlan');
+const { withSchoolLock } = require('./locks');
 const shown = require('./shown');
 
 const idOf = (value) => (typeof value === 'string' ? value : value?.id ?? null);
@@ -95,6 +97,9 @@ const settled = async () => { while (pending.size) await Promise.all(pending); }
 /** A key that isn't for a school's account: written nowhere at the school, and the owner hears of it. */
 const reportWrongAccount = (stripe, school) => follow(() => unknownCustomers.report(stripe, school));
 
+/** Send a school's due emails, without anybody waiting for them. */
+const tellSoon = (school) => { follow(() => sendDueNotices(school)); };
+
 /** After a look at a subscription is committed: it counts at once on this server, and people are told. */
 function afterSync({ school, problem }, subscriptionId) {
   if (school) { standing.refresh(school); shown.forget(school); }
@@ -105,14 +110,40 @@ function afterSync({ school, problem }, subscriptionId) {
   });
 }
 
-const schoolOfCustomer = "SELECT school_code::text AS code, stripe_customer_id, stripe_subscription_id FROM schools WHERE stripe_customer_id = $1";
+/** Somebody at the school is at it: whoever asked does so again. */
+const busy = () => Object.assign(new Error('Somebody is doing something about the bill of this school'), { code: 'school_busy' });
+const WAIT_MS = 5_000;
+
+/**
+ * Make Stripe what was agreed with a founder school (agreedPlan.js), when nobody
+ * at the school asked for it: start the plan its card was added for, or put back
+ * a price that somebody changed there. Written to the school's log.
+ * @returns {Promise<string|null>} its subscription's id
+ */
+async function settleAgreed(stripe, code, now) {
+  const { id, did } = await withSchoolLock(code, busy, async (stillMine) => {
+    const row = await getSchoolBilling(code);
+    return isAgreed(row) ? settle(stripe, row, stillMine, now) : { id: null, did: null };
+  }, { waitMs: WAIT_MS });
+  if (did === 'started') await audit.record({ school: code, action: 'billing.plan_start', entityType: 'school', summary: 'Card added, and the agreed plan started', source: 'system' });
+  if (did === 'changed') logger.warn({ school: code }, "Billing: the prices Stripe had for a school's agreed plan were not the agreed ones, and were put right");
+  return id;
+}
+
+const schoolOfCustomer = 'SELECT school_code::text AS code FROM schools WHERE stripe_customer_id = $1';
 
 /**
  * A school's administrator typed in a new card and may have closed the page
  * before it said so. The event only says whose: which card, Stripe is asked.
  */
 async function takeNewCard(stripe, customer) {
-  const { rows: [row] } = customer ? await db.query(schoolOfCustomer, [customer]) : { rows: [] };
+  const { rows: [school] } = customer ? await db.query(schoolOfCustomer, [customer]) : { rows: [] };
+  const row = school && await getSchoolBilling(school.code);
+  if (row && isAgreed(row) && !hasLiveSubscription(row)) {
+    const id = await settleAgreed(stripe, row.code);
+    if (id) await lookAt(stripe, id);
+    return { school: row.code, problem: null };
+  }
   if (!row?.stripe_subscription_id) return { school: row?.code ?? null, problem: null };
   let sub;
   try {
@@ -211,6 +242,8 @@ async function checkSchool(code, stripe, { now = new Date() } = {}) {
     const ids = new Set((await subscriptionsOf(stripe, code, customer)).map((s) => s.id));
     // One that has ended is not in that list, and its row may not know.
     if (hasLiveSubscription(row)) ids.add(row.stripe_subscription_id);
+    if (isAgreed(row)) ids.add(await settleAgreed(stripe, code, now));
+    ids.delete(null);
     for (const id of ids) await lookAt(stripe, id);
     return 'asked';
   } catch (err) {
@@ -220,4 +253,4 @@ async function checkSchool(code, stripe, { now = new Date() } = {}) {
   }
 }
 
-module.exports = { handles, handleEvent, lookAt, checkSchool, reportWrongAccount, settled, failsEveryTime };
+module.exports = { handles, handleEvent, lookAt, checkSchool, reportWrongAccount, tellSoon, settled, failsEveryTime };

@@ -25,6 +25,7 @@ describe('Integration: Observe and the bill', () => {
     expect(schools[SCHOOL].billing).toEqual({
       state: 'active', plan: 'medium', interval: 'year', charged: { amountCents: 179000, interval: 'year', discountNote: '20% off' },
       currentPeriodEnd: end.toISOString(), trialEndsAt: schools[SCHOOL].trialEndsAt, firstChargeOn: null, lastDay: null, readOnlyFrom: null, everPaid: false, paidTo: null, pastDueSince: null, customMonthlyCents: 9900, exempt: false, students: 3,
+      ownerSet: false, startedAt: null, terms: null, nextCharge: null, enforced: null,
     });
     expect(schools[OTHER].billing).toMatchObject({ state: 'trial', plan: null, interval: null, charged: null, students: 0 });
     expect(schools[FOUNDER].billing).toMatchObject({ state: 'exempt', exempt: false, trialEndsAt: null });
