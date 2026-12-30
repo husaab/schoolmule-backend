@@ -24,10 +24,18 @@ describe('Integration: Observe and the bill', () => {
     const schools = await list();
     expect(schools[SCHOOL].billing).toEqual({
       state: 'active', plan: 'medium', interval: 'year', charged: { amountCents: 179000, interval: 'year', discountNote: '20% off' },
-      currentPeriodEnd: end.toISOString(), trialEndsAt: schools[SCHOOL].trialEndsAt, firstChargeOn: null, lastDay: null, readOnlyFrom: null, everPaid: false, paidTo: null, customMonthlyCents: 9900, exempt: false, students: 3,
+      currentPeriodEnd: end.toISOString(), trialEndsAt: schools[SCHOOL].trialEndsAt, firstChargeOn: null, lastDay: null, readOnlyFrom: null, everPaid: false, paidTo: null, pastDueSince: null, customMonthlyCents: 9900, exempt: false, students: 3,
     });
     expect(schools[OTHER].billing).toMatchObject({ state: 'trial', plan: null, interval: null, charged: null, students: 0 });
     expect(schools[FOUNDER].billing).toMatchObject({ state: 'exempt', exempt: false, trialEndsAt: null });
+  });
+
+  it('says since when a payment has failed', async () => {
+    const since = inDays(-3);
+    await t.setSchool(SCHOOL, { stripe_customer_id: 'cus_1', stripe_subscription_id: 'sub_1', subscription_status: 'past_due', plan: 'small', trial_ends_at: inDays(-60), past_due_since: since });
+    const schools = await list();
+    expect(schools[SCHOOL].billing).toMatchObject({ state: 'past_due', pastDueSince: since.toISOString() });
+    expect(schools[OTHER].billing.pastDueSince).toBeNull();
   });
 
   it('says when a school that chose a plan in its trial is charged first, as the school itself is told', async () => {

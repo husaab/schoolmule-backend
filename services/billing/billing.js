@@ -101,6 +101,7 @@ function ownerView(row, now = new Date()) {
     everPaid: everPaid(row),
     paidTo: row.billing_paid_to,
     currentPeriodEnd: row.current_period_end,
+    pastDueSince: row.past_due_since,
     trialEndsAt: row.trial_ends_at,
     customMonthlyCents: row.custom_monthly_cents,
     exempt: row.billing_exempt,
