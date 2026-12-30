@@ -58,5 +58,7 @@ describe('billing rules', () => {
       expect(rules.readLookupKey(other)).toBeNull();
     }
     expect(rules.STANDARD_PRICES).toHaveLength(6);
+    // One product a plan, or Stripe's portal couldn't offer moving from one to another.
+    expect(new Set(rules.PLANS.map((p) => rules.productId(p.key))).size).toBe(4);
   });
 });

@@ -1,8 +1,9 @@
 // scripts/billing/syncStripePrices.js
 //
-// Makes SchoolMule's product and its six prices in Stripe (three plans, monthly
-// and yearly) when they are missing. Safe to run again: it changes nothing that
-// is there. Run by a person, once for a test key and once for the live one:
+// Makes SchoolMule's products (one a plan, the custom one too) and their six
+// prices in Stripe (three plans, monthly and yearly) when they are missing. Safe
+// to run again: it changes nothing that is there. Run by a person, once for a
+// test key and once for the live one:
 //
 //   BILLING_STRIPE_SECRET_KEY=... node scripts/billing/syncStripePrices.js --dry-run
 //   BILLING_STRIPE_SECRET_KEY=... node scripts/billing/syncStripePrices.js
@@ -13,15 +14,14 @@
 // lookup key to it, and give it the metadata `plan`. Schools already on the old
 // price stay on it.
 
-const { STANDARD_PRICES, CURRENCY } = require('../../services/billing/rules');
+const { PLANS, STANDARD_PRICES, CURRENCY, productId } = require('../../services/billing/rules');
 const { clientFromEnv, StripeError } = require('../../services/billing/stripe');
 
-const PRODUCT = { id: 'schoolmule_plan', name: 'SchoolMule' };
 const dollars = (cents) => `$${(cents / 100).toLocaleString('en-CA', { minimumFractionDigits: 2 })}`;
 
-async function findProduct(stripe) {
+async function findProduct(stripe, id) {
   try {
-    return await stripe.retrieveProduct(PRODUCT.id);
+    return await stripe.retrieveProduct(id);
   } catch (err) {
     if (err instanceof StripeError && err.code === 'resource_missing') return null;
     throw err;
@@ -30,11 +30,14 @@ async function findProduct(stripe) {
 
 /** @returns {Promise<boolean>} whether Stripe now has (or on a dry run, would have) every price as rules.js says */
 async function sync({ stripe, dryRun = false, log = console.log }) {
-  if (await findProduct(stripe)) log(`The product ${PRODUCT.id} is there already.`);
-  else if (dryRun) log(`Would make the product ${PRODUCT.id}.`);
-  else {
-    await stripe.createProduct(PRODUCT, `billing-product-${PRODUCT.id}`);
-    log(`Made the product ${PRODUCT.id}.`);
+  for (const { key, name } of PLANS) {
+    const id = productId(key);
+    if (await findProduct(stripe, id)) log(`The product ${id} is there already.`);
+    else if (dryRun) log(`Would make the product ${id}.`);
+    else {
+      await stripe.createProduct({ id, name: `SchoolMule ${name} plan`, metadata: { plan: key } }, `billing-product-${id}`);
+      log(`Made the product ${id}.`);
+    }
   }
 
   let right = true;
@@ -51,7 +54,7 @@ async function sync({ stripe, dryRun = false, log = console.log }) {
     } else if (dryRun) log(`Would make ${what}.`);
     else {
       await stripe.createPrice({
-        product: PRODUCT.id, currency: CURRENCY, unit_amount: cents, recurring: { interval }, lookup_key: lookupKey, tax_behavior: 'exclusive', metadata: { plan, interval },
+        product: productId(plan), currency: CURRENCY, unit_amount: cents, recurring: { interval }, lookup_key: lookupKey, tax_behavior: 'exclusive', metadata: { plan, interval },
       }, `billing-price-${lookupKey}-${cents}`);
       log(`Made ${what}.`);
     }
@@ -74,4 +77,4 @@ if (require.main === module) {
   main().then((code) => { process.exitCode = code; }, (err) => { console.error(err.message); process.exitCode = 1; });
 }
 
-module.exports = { sync, PRODUCT };
+module.exports = { sync };

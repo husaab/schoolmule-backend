@@ -3,8 +3,7 @@
 // without a key or on a dry run.
 const { execFileSync } = require('child_process');
 const path = require('path');
-const { sync, PRODUCT } = require('../../../../scripts/billing/syncStripePrices');
-const { PRODUCT_ID } = require('../../../../services/billing/checkout');
+const { sync } = require('../../../../scripts/billing/syncStripePrices');
 const { createClient } = require('../../../../services/billing/stripe');
 const { STANDARD_PRICES } = require('../../../../services/billing/rules');
 const { fakeBillingStripe } = require('../../../helpers/fakeBillingStripe');
@@ -20,20 +19,19 @@ describe('syncing the prices to Stripe', () => {
   const posts = () => stripe.calls.filter((c) => c.method === 'POST');
   const priceOf = (key) => [...stripe.prices.values()].find((p) => p.lookup_key === key);
 
-  it('makes the product and the six prices, and nothing the second time', async () => {
+  it('makes a product for each plan and the six prices, and nothing the second time', async () => {
     expect(await run()).toBe(true);
-    expect([...stripe.products.values()]).toEqual([expect.objectContaining({ id: 'schoolmule_plan' })]);
+    expect([...stripe.products.values()].map((p) => [p.id, p.name])).toEqual([
+      ['schoolmule_small', 'SchoolMule Small plan'], ['schoolmule_medium', 'SchoolMule Medium plan'],
+      ['schoolmule_large', 'SchoolMule Large plan'], ['schoolmule_custom', 'SchoolMule Custom plan'],
+    ]);
     expect([...stripe.prices.values()].map((p) => [p.lookup_key, p.unit_amount, p.currency, p.recurring.interval, p.metadata.plan, p.tax_behavior, p.product]).sort()).toEqual(
-      STANDARD_PRICES.map((p) => [p.lookupKey, p.cents, 'cad', p.interval, p.plan, 'exclusive', 'schoolmule_plan']).sort());
-    expect(posts()).toHaveLength(7);
+      STANDARD_PRICES.map((p) => [p.lookupKey, p.cents, 'cad', p.interval, p.plan, 'exclusive', `schoolmule_${p.plan}`]).sort());
+    expect(posts()).toHaveLength(10);
     expect(posts().every((c) => c.key)).toBe(true);
     expect(await run()).toBe(true);
-    expect(posts()).toHaveLength(7);
+    expect(posts()).toHaveLength(10);
     expect(lines.slice(-6).every((l) => /already/.test(l))).toBe(true);
-  });
-
-  it('makes the very product a custom plan is sold as', () => {
-    expect(PRODUCT.id).toBe(PRODUCT_ID);
   });
 
   it('fills in only what is missing', async () => {
@@ -41,13 +39,13 @@ describe('syncing the prices to Stripe', () => {
     priceOf('schoolmule_large_year').active = false;
     stripe.idempotent.clear(); // a day later
     expect(await run()).toBe(true);
-    expect(posts()).toHaveLength(8);
+    expect(posts()).toHaveLength(11);
   });
 
   it('a dry run says what it would do and does none of it', async () => {
     expect(await run({ dryRun: true })).toBe(true);
     expect(posts()).toEqual([]);
-    expect(lines.filter((l) => /^Would make/.test(l))).toHaveLength(7);
+    expect(lines.filter((l) => /^Would make/.test(l))).toHaveLength(10);
     expect(lines.join('\n')).toContain('$1,790.00');
   });
 
@@ -57,7 +55,7 @@ describe('syncing the prices to Stripe', () => {
     price.unit_amount = 9900;
     expect(await run()).toBe(false);
     expect(price.unit_amount).toBe(9900);
-    expect(posts()).toHaveLength(7);
+    expect(posts()).toHaveLength(10);
     expect(lines.join('\n')).toMatch(/schoolmule_small_month.*\$99\.00.*\$79\.00/);
   });
 

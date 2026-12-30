@@ -17,12 +17,11 @@ const logger = require('../../logger');
 const { siteUrl } = require('../../utils/siteQr');
 const { getSchoolBilling } = require('./billing');
 const { billingStateOf, hasLiveSubscription } = require('./state');
-const { planOf, priceCents, lookupKey, billingTax, INTERVALS, CURRENCY } = require('./rules');
+const { planOf, priceCents, lookupKey, productId, billingTax, INTERVALS, CURRENCY } = require('./rules');
 const { StripeError } = require('./stripe');
 const { lookAt } = require('./events');
 const { lockKey } = require('./subscriptions');
 
-const PRODUCT_ID = 'schoolmule_plan'; // made by scripts/billing/syncStripePrices.js
 const PAGE_MINUTES = 60;
 const billingPage = () => `${siteUrl()}/admin-panel/billing`;
 
@@ -71,7 +70,7 @@ async function lineItem(stripe, { plan, interval, cents }) {
   if (plan === 'custom') {
     return {
       quantity: 1,
-      price_data: { currency: CURRENCY, unit_amount: cents, recurring: { interval }, product: PRODUCT_ID, tax_behavior: 'exclusive' },
+      price_data: { currency: CURRENCY, unit_amount: cents, recurring: { interval }, product: productId(plan), tax_behavior: 'exclusive' },
     };
   }
   const price = await stripe.findPrice(lookupKey(plan, interval));
@@ -187,4 +186,4 @@ async function openPortal({ school: code, stripe }) {
   return { url };
 }
 
-module.exports = { startCheckout, openPortal, BillingError, PRODUCT_ID };
+module.exports = { startCheckout, openPortal, BillingError };

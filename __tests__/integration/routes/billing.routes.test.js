@@ -108,7 +108,7 @@ describe('Integration: a school and its plan', () => {
       await t.setSchool(SCHOOL, { custom_monthly_cents: 45150 });
       expect((await choose('admin', 'custom', 'year')).status).toBe(200);
       expect(t.stripe.called('POST', '/v1/checkout/sessions')[0].params.line_items).toEqual({
-        0: { quantity: '1', price_data: { currency: 'cad', unit_amount: '451500', recurring: { interval: 'year' }, product: 'schoolmule_plan', tax_behavior: 'exclusive' } },
+        0: { quantity: '1', price_data: { currency: 'cad', unit_amount: '451500', recurring: { interval: 'year' }, product: 'schoolmule_custom', tax_behavior: 'exclusive' } },
       });
     });
 
