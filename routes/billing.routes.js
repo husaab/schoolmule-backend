@@ -30,6 +30,7 @@ const stripeLimiter = perPerson(30);
 const lookLimiter = perPerson(60);
 // Each try is a charge the bank sees, and a card being guessed at looks like this.
 const payLimiter = perPerson(10);
+const changeLimiter = perPerson(10);
 
 // Asking Stripe again, once every ten seconds a school, whoever asks.
 const refreshLimiter = rateLimit({
@@ -48,7 +49,7 @@ router.post('/payment-method/session', stripeLimiter, c.cardSession);
 router.post('/payment-method/confirm', stripeLimiter, c.confirmCard);
 router.post('/pay-now', payLimiter, c.payNow);
 router.post('/change-plan/preview', lookLimiter, c.previewChange);
-router.post('/change-plan', payLimiter, c.changePlan);
+router.post('/change-plan', changeLimiter, c.changePlan);
 router.post('/cancel', stripeLimiter, c.cancel);
 router.post('/resume', stripeLimiter, c.resume);
 router.post('/start-over', stripeLimiter, c.startOver);
@@ -57,4 +58,4 @@ router.put('/details', stripeLimiter, c.saveDetails);
 
 module.exports = router;
 module.exports.refreshLimiter = refreshLimiter;
-module.exports.perPersonLimiters = [stripeLimiter, lookLimiter, payLimiter];
+module.exports.perPersonLimiters = [stripeLimiter, lookLimiter, payLimiter, changeLimiter];

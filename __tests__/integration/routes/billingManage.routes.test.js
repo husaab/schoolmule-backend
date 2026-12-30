@@ -271,7 +271,7 @@ describe('Integration: managing a plan', () => {
       expect([changes(), (await audits()).length]).toEqual([[], 2]);
     });
 
-    it.each([['insufficient_funds', /enough money/], ['expired_card', /expired/], ['authentication_required', /Add the card again/], ['do_not_honor', /ask your bank/]])('says what a person can do about %s', async (why, words) => {
+    it.each([['insufficient_funds', /enough money/], ['expired_card', /expired/], ['authentication_required', /Add the card again/], ['wants_approval', /Add the card again/], ['do_not_honor', /ask your bank/]])('says what a person can do about %s', async (why, words) => {
       const sub = await late();
       t.stripe.cards.get(sub.default_payment_method).fails = why;
       expect((await post('/pay-now')).body).toMatchObject({ code: 'CARD_DECLINED', message: expect.stringMatching(words) });
@@ -290,7 +290,8 @@ describe('Integration: managing a plan', () => {
       const sub = await late();
       sub.default_payment_method = null;
       expect(refusal(await post('/pay-now'))).toEqual([409, 'failed', 'NO_CARD']);
-      for (let i = 0; i < 9; i += 1) await post('/pay-now');
+      // Trying plans doesn't use these up.
+      for (let i = 0; i < 9; i += 1) { await post('/change-plan', {}); expect((await post('/pay-now')).body.code).toBe('NO_CARD'); }
       const limited = await post('/pay-now');
       expect([refusal(limited), limited.body.retryAfterSeconds > 0]).toEqual([[429, 'failed', 'TOO_MANY_TRIES'], true]);
     });
@@ -304,7 +305,7 @@ describe('Integration: managing a plan', () => {
       const sub = await paying();
       const seen = await look({ plan: 'medium', interval: 'month' });
       expect(seen).toEqual({
-        plan: 'medium', interval: 'month', dueTodayCents: expect.any(Number), taxTodayCents: 0, creditCents: 0, nextChargeCents: 17900,
+        plan: 'medium', interval: 'month', dueTodayCents: expect.any(Number), taxTodayCents: 0, creditUsedCents: 0, creditCents: 0, nextChargeCents: 17900,
         nextChargeOn: new Date(sub.items.data[0].current_period_end * 1000).toISOString(), prorationDate: expect.any(Number),
         lines: [{ description: 'Unused time', amountCents: expect.any(Number) }, { description: 'Remaining time', amountCents: expect.any(Number) }],
       });
@@ -328,6 +329,17 @@ describe('Integration: managing a plan', () => {
       expect(seen).toMatchObject({ dueTodayCents: 0, creditCents: expect.any(Number), nextChargeCents: 0 });
       expect(seen.creditCents).toBeGreaterThan(7900);
       expect((await agree(seen)).body).toMatchObject({ plan: 'small', creditCents: seen.creditCents });
+
+      // The next one is paid with it first: what is shown adds up, and says nothing about the change before.
+      const up = await look({ plan: 'small', interval: 'year' });
+      expect(up.lines).toHaveLength(2);
+      expect(up).toMatchObject({ creditUsedCents: seen.creditCents, creditCents: 0 });
+      expect(up.lines[0].amountCents + up.lines[1].amountCents + up.taxTodayCents - up.creditUsedCents).toBe(up.dueTodayCents);
+      expect((await agree(up)).status).toBe(200);
+      const { invoices } = (await t.as('admin', 'get', `${URL}/invoices`)).body;
+      expect(invoices.map((i) => [i.amountCents, i.chargedCents, Boolean(i.receiptUrl)])).toEqual([
+        [up.dueTodayCents + up.creditUsedCents, up.dueTodayCents, true], [-seen.creditCents, 0, false], [27500, 27500, true],
+      ]);
     });
 
     it('from monthly to yearly', async () => {
@@ -392,6 +404,8 @@ describe('Integration: managing a plan', () => {
       expect([refusal(res), res.body.message]).toEqual([[402, 'failed', 'CARD_DECLINED'], expect.stringContaining('enough money')]);
       expect(await get()).toMatchObject({ plan: 'small', state: 'active', openInvoice: null });
       expect(await audits()).toEqual([]);
+      t.stripe.cards.get(sub.default_payment_method).fails = 'wants_approval';
+      expect((await agree(await look({ plan: 'medium', interval: 'month' }))).body).toMatchObject({ code: 'CARD_DECLINED', message: expect.stringContaining('Add the card again') });
     });
 
     it.each([
@@ -406,6 +420,13 @@ describe('Integration: managing a plan', () => {
       expect(refusal(await post('/change-plan/preview', choice))).toEqual([409, 'failed', code]);
       expect(refusal(await agree({ ...choice, prorationDate: Math.floor(Date.now() / 1000), dueTodayCents: 0, nextChargeCents: 17900 }))).toEqual([409, 'failed', code]);
       expect(changes()).toEqual([]);
+    });
+
+    // Stripe makes the invoice of a renewal and charges it an hour later.
+    it('says what is going on in the hour a renewal is being charged: nothing for the person to settle', async () => {
+      const sub = await paying();
+      sub.latest_invoice = { id: 'in_new', status: 'draft', billing_reason: 'subscription_cycle' };
+      expect((await post('/change-plan/preview', { plan: 'medium', interval: 'month' })).body).toMatchObject({ code: 'PAYMENT_DUE', message: 'Your payment is being taken right now. Try again in an hour or two.' });
     });
 
     it('needs a plan of ours, another one than now, and for a custom one the price that was set', async () => {
@@ -469,6 +490,11 @@ describe('Integration: managing a plan', () => {
       const sub = await chosen();
       expect((await post('/cancel')).body).toMatchObject({ state: 'trial', plan: null, cancelledBeforeStart: false, can: { choosePlan: true, cancel: false } });
       expect(sub.status).toBe('canceled');
+      // Pressed twice: it is cancelled, which is what was asked.
+      quiet();
+      const again = await post('/cancel');
+      expect([again.status, again.body.plan, changes()]).toEqual([200, null, []]);
+      expect(await audits()).toHaveLength(1);
       expect((await post('/checkout', { plan: 'medium', interval: 'year' })).status).toBe(200);
     });
 
@@ -502,9 +528,16 @@ describe('Integration: managing a plan', () => {
     it('finds out that the plan has ended already, rather than ending something', async () => {
       const sub = await paying();
       Object.assign(sub, { status: 'canceled', ended_at: Math.floor(Date.now() / 1000) }); // and its event is on its way
-      expect(refusal(await post('/cancel'))).toEqual([409, 'failed', 'CHANGED']);
-      expect(await get()).toMatchObject({ plan: null, can: { choosePlan: true } });
-      expect(changes()).toEqual([]);
+      const res = await post('/cancel');
+      expect([res.status, res.body]).toEqual([200, expect.objectContaining({ plan: null, can: expect.objectContaining({ choosePlan: true }) })]);
+      expect([changes(), await audits()]).toEqual([[], []]);
+    });
+
+    it("that it can't be kept any more is said, and there is nothing to cancel without a plan", async () => {
+      const sub = await paying();
+      Object.assign(sub, { status: 'canceled', ended_at: Math.floor(Date.now() / 1000) });
+      expect(refusal(await post('/resume'))).toEqual([409, 'failed', 'CHANGED']);
+      expect(refusal(await post('/cancel', undefined, 'otherAdmin'))).toEqual([409, 'failed', 'NO_SUBSCRIPTION']);
     });
   });
 
@@ -524,9 +557,9 @@ describe('Integration: managing a plan', () => {
       const file = (id) => `https://pay.stripe.test/${id}/pdf`;
       expect([res.status, res.body]).toEqual([200, {
         invoices: [
-          { number: 'TEST-in_open', date: expect.any(String), amountCents: 7900, status: 'unpaid', pdfUrl: file('in_open'), receiptUrl: null },
-          { number: `TEST-${paid.id}`, date: expect.any(String), amountCents: 7900, status: 'paid', pdfUrl: file(paid.id), receiptUrl: `https://pay.stripe.test/receipts/${paid.id}` },
-          { number: 'TEST-in_void', date: expect.any(String), amountCents: 1200, status: 'void', pdfUrl: file('in_void'), receiptUrl: null },
+          { number: 'TEST-in_open', date: expect.any(String), amountCents: 7900, chargedCents: 0, status: 'unpaid', pdfUrl: file('in_open'), receiptUrl: null },
+          { number: `TEST-${paid.id}`, date: expect.any(String), amountCents: 7900, chargedCents: 7900, status: 'paid', pdfUrl: file(paid.id), receiptUrl: `https://pay.stripe.test/receipts/${paid.id}` },
+          { number: 'TEST-in_void', date: expect.any(String), amountCents: 1200, chargedCents: 0, status: 'void', pdfUrl: file('in_void'), receiptUrl: null },
         ],
       }]);
       expect((await t.as('otherAdmin', 'get', `${URL}/invoices`)).body).toEqual({ invoices: [] });

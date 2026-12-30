@@ -52,7 +52,7 @@ async function sync(stripe, code, id) {
   }
 }
 
-/** The school's subscription as Stripe has it, or null when it isn't there, has ended, or isn't this school's. */
+/** The school's subscription as Stripe has it, ended or not; null when it isn't there or isn't this school's. */
 async function asItIsNow(stripe, row) {
   let sub;
   try {
@@ -61,27 +61,33 @@ async function asItIsNow(stripe, row) {
     if (isMissing(err)) return null;
     throw err;
   }
-  const ours = sub.customer?.id === row.stripe_customer_id && sub.metadata?.school === row.code;
-  return ours && sub.status !== 'canceled' ? sub : null;
+  return sub.customer?.id === row.stripe_customer_id && sub.metadata?.school === row.code ? sub : null;
 }
+
+const isOver = (sub) => !sub || sub.status === 'canceled';
 
 /**
  * Do something to the school's own subscription.
  * @template T
  * @param {{ school: string, stripe: object|null }} who
  * @param {(on: { row: object, sub: object, stillMine: () => Promise<void> }) => Promise<T>} work
- * @param {{ none?: string }} [options] `none`: the refusal when there is no such subscription (any more)
+ * @param {{ none?: string, overIsFine?: boolean }} [options] `none`: the refusal when there is no such
+ *   subscription (any more); `overIsFine`: one that has ended already is no refusal, and answers null
  * @returns {Promise<T>}
  */
-async function onSubscription({ school: code, stripe }, work, { none = null } = {}) {
+async function onSubscription({ school: code, stripe }, work, { none = null, overIsFine = false } = {}) {
   if (!stripe) throw refuse('BILLING_NOT_READY');
   const { id, gone, result } = await withSchoolLock(code, busy, async (stillMine) => {
     const row = await schoolRow(code);
-    if (!hasLiveSubscription(row)) throw refuse(none ?? 'NO_SUBSCRIPTION');
+    if (!hasLiveSubscription(row)) {
+      if (overIsFine && row.stripe_subscription_id) return { result: null };
+      throw refuse(none ?? 'NO_SUBSCRIPTION');
+    }
     const sub = await asItIsNow(stripe, row);
-    return { id: row.stripe_subscription_id, gone: !sub, result: sub && await work({ row, sub, stillMine }) };
+    const over = isOver(sub);
+    return { id: row.stripe_subscription_id, gone: over && !(sub && overIsFine), result: over ? null : await work({ row, sub, stillMine }) };
   });
-  await sync(stripe, code, id);
+  if (id) await sync(stripe, code, id);
   if (gone) throw refuse(none ?? 'CHANGED');
   return result;
 }
@@ -144,7 +150,10 @@ const PREVIEW_SECONDS = 15 * 60;
 function wanted({ plan, interval }, row, sub) {
   if (typeof plan !== 'string' || !planOf(plan) || !INTERVALS.includes(interval)) throw refuse('BAD_INPUT');
   // Not on top of a charge that hasn't gone through: Stripe would give back time that was never paid for.
-  if (!['active', 'trialing'].includes(sub.status) || sub.pause_collection || ['open', 'draft'].includes(sub.latest_invoice?.status)) throw refuse('PAYMENT_DUE');
+  const good = ['active', 'trialing'].includes(sub.status) && !sub.pause_collection;
+  // A renewal's invoice is a draft for an hour before the card is charged.
+  if (good && sub.latest_invoice?.status === 'draft') throw refuse('PAYMENT_DUE', 'PAYMENT_UNDER_WAY');
+  if (!good || sub.latest_invoice?.status === 'open') throw refuse('PAYMENT_DUE');
   if (sub.cancel_at_period_end || sub.cancel_at) throw refuse('PLAN_ENDING');
   // A custom plan costs what SchoolMule's owner has set, and nothing else.
   const cents = priceCents(plan, interval, row.custom_monthly_cents);
@@ -177,7 +186,10 @@ async function priced(stripe, sub, choice, item, date) {
     interval: choice.interval,
     dueTodayCents: today.amount_due,
     taxTodayCents: (today.total_taxes ?? []).reduce((sum, tax) => sum + tax.amount, 0),
-    lines: trialing ? [] : today.lines.data.map((line) => ({ description: line.description, amountCents: line.amount })),
+    // A change made earlier in the period leaves lines of $0 behind.
+    lines: trialing ? [] : today.lines.data.filter((line) => line.amount !== 0).map((line) => ({ description: line.description, amountCents: line.amount })),
+    // The lines and the tax, less this, are what is due today (or go to the credit, when that is below nothing).
+    creditUsedCents: Math.max(0, today.total - today.amount_due),
     creditCents,
     nextChargeCents: Math.max(0, next.total - creditCents),
     nextChargeOn: iso(trialing ? sub.trial_end : next.period_end),
@@ -197,7 +209,7 @@ async function previewChange({ school: code, stripe, plan, interval }) {
   const row = await schoolRow(code);
   if (!hasLiveSubscription(row)) throw refuse('NO_SUBSCRIPTION');
   const sub = await asItIsNow(stripe, row);
-  if (!sub) {
+  if (isOver(sub)) {
     await sync(stripe, code, row.stripe_subscription_id);
     throw refuse('CHANGED');
   }
@@ -263,7 +275,7 @@ const cancel = (who) => onSubscription(who, async ({ row, sub, stillMine }) => {
   if (sub.cancel_at_period_end || sub.cancel_at) return null;
   await who.stripe.updateSubscription(sub.id, { cancel_at_period_end: true });
   return 'period_end';
-});
+}, { overIsFine: true });
 
 /** Keep a plan that was to end. @returns {Promise<boolean>} false: it wasn't going to */
 const resume = (who) => onSubscription(who, async ({ sub }) => {
@@ -296,7 +308,8 @@ async function invoices({ school: code, stripe }) {
     return all.filter((i) => i.customer === customer && STATUS[i.status] && i.total !== 0).map((i) => ({
       number: i.number,
       date: iso(i.created),
-      amountCents: i.total,
+      amountCents: i.total, // below nothing: left over from a dearer plan, and kept as credit
+      chargedCents: i.amount_paid ?? 0, // to the card, so without what credit paid for
       status: STATUS[i.status],
       pdfUrl: i.invoice_pdf ?? null,
       receiptUrl: (i.payments?.data ?? []).map((p) => receipts.get(p.payment?.payment_intent)).find(Boolean) ?? null,
@@ -358,8 +371,9 @@ const shownAddress = (a) => (a?.line1
 const NOTHING = Object.freeze({ paymentMethod: null, openInvoice: null, details: null, creditCents: 0, stripeAnswered: true });
 
 async function askWhatToShow(row, stripe) {
-  const sub = hasLiveSubscription(row) ? await asItIsNow(stripe, row) : null;
-  const customer = sub?.customer ?? await stripe.findCustomer(row.stripe_customer_id);
+  const mine = hasLiveSubscription(row) ? await asItIsNow(stripe, row) : null;
+  const sub = isOver(mine) ? null : mine;
+  const customer = mine?.customer ?? await stripe.findCustomer(row.stripe_customer_id);
   if (!customer || customer.deleted) return { ...NOTHING, stripeAnswered: Boolean(customer) };
   const owes = sub && (['past_due', 'unpaid'].includes(sub.status) || sub.latest_invoice?.status === 'open');
   const due = owes ? await openInvoices(stripe, sub) : [];

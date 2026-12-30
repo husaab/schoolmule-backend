@@ -56,7 +56,7 @@ function fakeBillingStripe() {
     return {
       number: `TEST-${i.id}`, created: s.created, invoice_pdf: `https://pay.stripe.test/${i.id}/pdf`, hosted_invoice_url: `https://invoice.stripe.test/${i.id}`, due_date: null,
       payments: { data: i.status === 'paid' && due ? [{ status: 'paid', payment: { type: 'payment_intent', payment_intent: `pi_${i.id}` } }] : [] },
-      ...i, total, amount_due: due, amount_remaining: i.status === 'paid' ? 0 : due, customer: s.customer, parent: { type: 'subscription_details', subscription_details: { subscription: s.id } },
+      ...i, total, amount_due: due, amount_paid: i.status === 'paid' ? due : 0, amount_remaining: i.status === 'paid' ? 0 : due, customer: s.customer, parent: { type: 'subscription_details', subscription_details: { subscription: s.id } },
     };
   });
   const allInvoices = () => [...state.subscriptions.values()].flatMap(invoicesOf);
@@ -72,11 +72,14 @@ function fakeBillingStripe() {
     const newEnd = price.recurring.interval === line.price.recurring.interval ? line.current_period_end : start + lengthOf(price);
     const left = (end) => (end - date) / (end - start);
     const lines = [['Unused time', -Math.round(line.price.unit_amount * left(line.current_period_end))], ['Remaining time', Math.round(price.unit_amount * left(newEnd))]];
+    // Each change made earlier in the period leaves its own lines, of nothing.
+    if (s.changed) lines.push(['Unused time on the plan before', 0]);
     const sum = lines[0][1] + lines[1][1];
     const total = sum + tax(sum);
     return { price, lines, tax: tax(sum), total, due: Math.max(0, total + balance), start: balance, ending: Math.min(0, total + balance), end: newEnd };
   }
-  const refusedCard = (card) => new Refusal(402, { type: 'card_error', code: 'card_declined', decline_code: card.fails === true ? 'generic_decline' : card.fails, message: 'Your card was declined. secret-words' });
+  // A bank that wants a payment approved is a 402 as well, with a code of its own and no decline code.
+  const refusedCard = (card, what) => new Refusal(402, card.fails === 'wants_approval' ? { type: 'card_error', code: `${what}_payment_intent_requires_action`, message: 'secret-words' } : { type: 'card_error', code: 'card_declined', decline_code: card.fails === true ? 'generic_decline' : card.fails, message: 'Your card was declined. secret-words' });
   const badAddress = () => new Refusal(400, { type: 'invalid_request_error', code: 'customer_tax_location_invalid', message: 'secret-words' });
 
   const routes = [
@@ -112,10 +115,12 @@ function fakeBillingStripe() {
         if (p.proration_behavior !== 'always_invoice') throw new Error('The stand-in only invoices a change at once');
         const q = quote(s, p.items[0], Number(p.proration_date), taxed);
         const card = cardOf(s);
-        if (q.due > 0 && (!card || card.fails)) throw p.payment_behavior === 'error_if_incomplete' ? refusedCard(card ?? { fails: true }) : new Error('The stand-in takes error_if_incomplete only');
+        if (q.due > 0 && (!card || card.fails)) throw p.payment_behavior === 'error_if_incomplete' ? refusedCard(card ?? { fails: true }, 'subscription') : new Error('The stand-in takes error_if_incomplete only');
+        [s.latest_invoice, ...(s.older ?? [])].forEach((i) => Object.assign(i, { total: invoicesOf(s).find((x) => x.id === i.id).total })); // of the plan it was for
         s.older = [s.latest_invoice, ...(s.older ?? [])];
         s.latest_invoice = { id: id('in'), status: 'paid', billing_reason: 'subscription_update', total: q.total, amount_due: q.due, amount_paid: q.due, created: now() };
         state.customers.get(s.customer).balance = q.ending;
+        s.changed = true;
         Object.assign(s.items.data[0], { price: q.price, current_period_end: q.end });
       }
       if (p.automatic_tax) s.automatic_tax = { enabled: taxed };
@@ -157,7 +162,7 @@ function fakeBillingStripe() {
       const invoice = [s.latest_invoice, ...(s.older ?? [])].find((i) => i.id === key);
       if (invoice.status === 'paid') throw new Refusal(400, { type: 'invalid_request_error', message: 'Invoice is already paid' });
       const card = cardOf(s);
-      if (!card || card.fails) throw refusedCard(card ?? { fails: true });
+      if (!card || card.fails) throw refusedCard(card ?? { fails: true }, 'invoice');
       Object.assign(invoice, { status: 'paid', amount_paid: invoicesOf(s).find((i) => i.id === key).amount_due });
       if (['past_due', 'unpaid'].includes(s.status) && !invoicesOf(s).some((i) => i.status === 'open')) s.status = 'active';
       return invoicesOf(s).find((i) => i.id === key);
