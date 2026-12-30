@@ -252,6 +252,20 @@ describe('the site guide', () => {
     expect([admin, office, teacher].map((who) => guide.canOpen(entry, who))).toEqual([true, false, false]);
   });
 
+  it('points at Plan and billing for what SchoolMule costs, for a full admin, and at Finance for what families pay', () => {
+    for (const query of ['plan and billing', 'choose a plan', 'upgrade our plan', 'our free trial', 'cancel our subscription', 'what does schoolmule cost', 'pricing', 'why is schoolmule read-only']) {
+      const hits = guide.find(query);
+      expect({ query, top: hits[0]?.entry.path, clear: guide.isClear(hits) }).toEqual({ query, top: '/admin-panel/billing', clear: true });
+    }
+    for (const query of ['when does our free trial end', 'update our credit card']) expect({ query, top: top(query) }).toEqual({ query, top: 'plan-and-billing' });
+    // Pages these words already led to.
+    for (const query of ['invoices', 'tuition fees', 'quickbooks', 'family invoices']) expect({ query, top: top(query) }).toEqual({ query, top: 'tuition' });
+    for (const query of ['connect stripe', 'card payments', 'take payments online', 'payouts']) expect({ query, top: top(query) }).toEqual({ query, top: 'payments' });
+    const entry = ENTRIES.find((e) => e.id === 'plan-and-billing');
+    const office = { isStaffView: true, isFullAdmin: false, permissions: new Set(['users', 'school_setup', 'finance']) };
+    expect([admin, office, teacher].map((who) => guide.canOpen(entry, who))).toEqual([true, false, false]);
+  });
+
   it('finds nothing for something that is not in the app', () => {
     expect(guide.find('xyzzy plugh')).toEqual([]);
     expect(guide.find('')).toEqual([]);

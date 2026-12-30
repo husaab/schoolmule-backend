@@ -23,7 +23,7 @@ const PASSWORD = 'test-password-1';
 const MAPLE = 'MAPLEGROVE';
 const OLD = 'ALHAADIACADEMY'; // a school the owner made: nothing about it may change
 const DAY = 24 * 60 * 60 * 1000;
-const NEW_FIELDS = ['schoolSetupOpen', 'schoolSlug', 'schoolTrialEndsAt'];
+const NEW_FIELDS = ['schoolBilling', 'schoolSetupOpen', 'schoolSlug', 'schoolTrialEndsAt'];
 const ROUTES = [
   ['get', ''], ['post', '/shared'], ['post', '/dismiss'], ['post', '/reopen'], ['put', '/logo'], ['delete', '/logo'], ['get', '/signup-qr'],
 ];
@@ -126,10 +126,10 @@ describe('Integration: setting up a school from the inside', () => {
       expect((await signIn('second.admin@example.test')).schoolSetupOpen).toBe(true);
     });
 
-    it('an existing school gains the three fields and nothing else', async () => {
+    it('an existing school gains these fields and nothing else', async () => {
       await addUser('admin.old@example.test', { school: OLD, role: 'ADMIN' });
       const session = await signIn('admin.old@example.test');
-      expect(session).toMatchObject({ schoolSlug: 'alhaadiacademy', schoolTrialEndsAt: null, schoolSetupOpen: false });
+      expect(session).toMatchObject({ schoolSlug: 'alhaadiacademy', schoolTrialEndsAt: null, schoolSetupOpen: false, schoolBilling: null });
       expect(Object.keys(session).filter((k) => !NEW_FIELDS.includes(k)).sort()).toEqual([
         'accessRole', 'activeSchoolYear', 'activeTerm', 'avatar', 'baseRole', 'createdAt', 'email', 'fullName', 'hasPassword', 'isFullAdmin',
         'isPlatformOwner', 'isTeachingStaff', 'isVerified', 'isVerifiedSchool', 'lastModifiedAt', 'permissions', 'photoUrl', 'role', 'roles',

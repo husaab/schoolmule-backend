@@ -445,6 +445,33 @@ describe('Muley: turns, tools and who it answers', () => {
       expect(await ask()).toEqual(NOT);
     });
 
+    it('points to Plan and billing only at a school that has a plan to choose, and only while billing is on', async () => {
+      const ask = async (token = {}) => {
+        const fake = script([[toolCall('find_feature', { query: 'choose a plan', class: null }, 'find')], [text('Here.')]]);
+        const { of } = await turn({ message: 'where do I choose a plan?' }, token);
+        const { results } = JSON.parse(fake.calls.at(-1).messages.at(-1).content);
+        return { offered: results.some((r) => r.title === 'Plan and billing'), button: of('card')[0]?.card.href ?? null };
+      };
+      const NOT = { offered: false, button: null };
+      const set = async (fields) => { await pool.query(`UPDATE schools SET ${fields} WHERE school_code = 'ALHAADIACADEMY'`); require('../../../services/schools/standing').refresh(); };
+      const was = process.env.BILLING;
+      try {
+        process.env.BILLING = 'on';
+        expect(await ask()).toMatchObject(NOT); // a school SchoolMule's owner made
+        await set("origin = 'self_serve', trial_ends_at = NOW() + interval '9 days'");
+        expect(await ask()).toEqual({ offered: true, button: '/admin-panel/billing' });
+        expect((await ask(TEACHER_A)).button).toBeNull();
+        // Read-only: Muley still answers, and still says where the way out is.
+        await set("trial_ends_at = NOW() - interval '90 days'");
+        expect(await ask()).toEqual({ offered: true, button: '/admin-panel/billing' });
+        await set('billing_exempt = true');
+        expect(await ask()).toMatchObject(NOT);
+        await set('billing_exempt = false');
+        delete process.env.BILLING;
+        expect(await ask()).toMatchObject(NOT);
+      } finally { if (was === undefined) delete process.env.BILLING; else process.env.BILLING = was; }
+    });
+
     it('points to Bring in your lists only where the tool is on', async () => {
       const ask = async (token = {}) => {
         const fake = script([[toolCall('find_feature', { query: 'import students from a spreadsheet', class: null }, 'find')], [text('Here.')]]);
