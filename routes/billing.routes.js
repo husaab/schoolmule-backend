@@ -11,6 +11,11 @@ const router = express.Router();
 router.use(c.requireBilling);
 router.use(requireFullAdmin);
 
+/** Too soon: with the seconds until it may be asked again. */
+const tooSoon = (message) => (req, res) => res.status(429).json({
+  status: 'failed', code: 'TOO_MANY_TRIES', message, retryAfterSeconds: Math.max(1, Math.ceil((req.rateLimit.resetTime - Date.now()) / 1000)),
+});
+
 // Each press asks Stripe several things.
 const stripeLimiter = rateLimit({
   windowMs: 10 * 60 * 1000,
@@ -18,7 +23,7 @@ const stripeLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   keyGenerator: (req) => req.user.userId,
-  message: { status: 'failed', code: 'TOO_MANY_TRIES', message: 'Too many tries. Wait a few minutes and try again.' },
+  handler: tooSoon('Too many tries. Wait a few minutes and try again.'),
 });
 
 // Asking Stripe again, once every ten seconds a school, whoever asks.
@@ -28,12 +33,13 @@ const refreshLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   keyGenerator: (req) => req.user.school,
-  message: { status: 'failed', code: 'TOO_MANY_TRIES', message: 'Wait a few seconds and try again.' },
+  handler: tooSoon('Wait a few seconds and try again.'),
 });
 
 router.get('/', c.getBilling);
 router.post('/refresh', refreshLimiter, c.refresh);
 router.post('/checkout', stripeLimiter, c.checkout);
+router.post('/start-over', stripeLimiter, c.beginAgain);
 router.post('/portal', stripeLimiter, c.portal);
 
 module.exports = router;

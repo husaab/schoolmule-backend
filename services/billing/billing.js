@@ -6,7 +6,7 @@
 
 const db = require('../../config/database');
 const { WITH } = require('./columns');
-const { billingOf, hasLiveSubscription } = require('./state');
+const { billingOf, hasLiveSubscription, everPaid } = require('./state');
 const { PLANS, planForStudents, isOverPlan, priceCents } = require('./rules');
 
 /** How many students a school (alias `s`) has now: this year's, not the archived ones. */
@@ -41,9 +41,9 @@ const chargedNow = (row) => (hasLiveSubscription(row) && row.subscription_amount
 
 const TAX_NOTE = 'Prices are in Canadian dollars, plus applicable taxes.';
 
-/** GET /api/billing. */
+/** GET /api/billing. Its dates are state.js's: `lastDay` is the day to name to a person, `readOnlyFrom` the midnight after it. */
 function schoolView(row, now = new Date()) {
-  const { state, ending, firstChargeOn, trialEndsAt, graceEndsAt, readOnlyFrom } = billingOf(row, now);
+  const { state, until, lastDay, daysLeft, ending, firstChargeOn, trialEndsAt, graceEndsAt, readOnlyFrom, cancelledBeforeStart, chooseAgainFrom } = billingOf(row, now);
   const { plan, interval } = planNow(row);
   const students = row.billing_students;
   const custom = row.custom_monthly_cents;
@@ -53,6 +53,9 @@ function schoolView(row, now = new Date()) {
     plan,
     interval,
     charged: chargedNow(row),
+    until,
+    lastDay,
+    daysLeft,
     trialEndsAt,
     graceEndsAt,
     readOnlyFrom,
@@ -60,6 +63,8 @@ function schoolView(row, now = new Date()) {
     cancelAtPeriodEnd: row.cancel_at_period_end || row.subscription_status === 'canceled',
     ending,
     firstChargeOn,
+    cancelledBeforeStart,
+    chooseAgainFrom,
     pastDueSince: row.past_due_since,
     students,
     recommendedPlan: planForStudents(students).key,
@@ -72,22 +77,35 @@ function schoolView(row, now = new Date()) {
 
 /** What each signed-in person's session says, for the banners; null when there is nothing to say. */
 function sessionView(row, now = new Date()) {
-  const { state, daysLeft, until, ending, firstChargeOn, readOnlyFrom } = billingOf(row, now);
+  const { state, daysLeft, until, lastDay, ending, firstChargeOn, readOnlyFrom, cancelledBeforeStart, chooseAgainFrom } = billingOf(row, now);
   const iso = (at) => at?.toISOString() ?? null;
-  return state === 'exempt' ? null : { state, daysLeft, until: iso(until), ending, firstChargeOn: iso(firstChargeOn), readOnlyFrom: iso(readOnlyFrom) };
+  return state === 'exempt' ? null : {
+    state, daysLeft, until: iso(until), lastDay, ending, firstChargeOn: iso(firstChargeOn), readOnlyFrom: iso(readOnlyFrom), cancelledBeforeStart, chooseAgainFrom,
+  };
 }
 
-/** What Observe → Schools shows of a school. */
-const ownerView = (row, now = new Date()) => ({
-  state: billingOf(row, now).state,
-  firstChargeOn: billingOf(row, now).firstChargeOn,
-  ...planNow(row),
-  charged: chargedNow(row),
-  currentPeriodEnd: row.current_period_end,
-  trialEndsAt: row.trial_ends_at,
-  customMonthlyCents: row.custom_monthly_cents,
-  exempt: row.billing_exempt,
-  students: row.billing_students,
-});
+/**
+ * What Observe → Schools shows of a school. `paidTo`: the end of the last period
+ * that was paid for, null when none ever was; `currentPeriodEnd` moves on when
+ * Stripe sends an invoice, paid or not.
+ */
+function ownerView(row, now = new Date()) {
+  const { state, lastDay, firstChargeOn, readOnlyFrom } = billingOf(row, now);
+  return {
+    state,
+    lastDay,
+    readOnlyFrom,
+    firstChargeOn,
+    ...planNow(row),
+    charged: chargedNow(row),
+    everPaid: everPaid(row),
+    paidTo: row.billing_paid_to,
+    currentPeriodEnd: row.current_period_end,
+    trialEndsAt: row.trial_ends_at,
+    customMonthlyCents: row.custom_monthly_cents,
+    exempt: row.billing_exempt,
+    students: row.billing_students,
+  };
+}
 
 module.exports = { ownerColumns, getSchoolBilling, schoolView, sessionView, ownerView };

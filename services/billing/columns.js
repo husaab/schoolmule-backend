@@ -13,6 +13,7 @@ const UNDEFINED_COLUMN = '42703';
 // name -> what stands in for it before the migration
 const STATE = {
   billing_exempt: 'FALSE', stripe_subscription_id: 'NULL::text', subscription_status: 'NULL::text', subscription_first_paid_at: 'NULL::timestamptz',
+  billing_first_paid_at: 'NULL::timestamptz', billing_paid_to: 'NULL::timestamptz',
   current_period_end: 'NULL::timestamptz', cancel_at_period_end: 'FALSE', past_due_since: 'NULL::timestamptz',
 };
 const OWNER = {

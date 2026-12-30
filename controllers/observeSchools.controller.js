@@ -14,6 +14,8 @@ const { MediaError } = require('../services/media/common');
 
 const { billingOn } = require('../services/billing/rules');
 const { BillingError } = require('../services/billing/checkout');
+const { clientFromEnv, StripeError } = require('../services/billing/stripe');
+const { bareError } = require('../utils/bareError');
 const ownerActions = require('../services/billing/ownerActions');
 
 const { SchoolError } = schools;
@@ -21,6 +23,10 @@ const { SchoolError } = schools;
 const fail = (res, err, what) => {
   if (err instanceof SchoolError || err instanceof MediaError || err instanceof BillingError) {
     return res.status(err.status).json({ status: 'failed', code: err.code, message: err.message });
+  }
+  if (err instanceof StripeError) {
+    logger.error({ err: bareError(err) }, `Observe schools: ${what} failed`);
+    return res.status(502).json({ status: 'failed', code: 'STRIPE_UNAVAILABLE', message: "Stripe didn't answer, so nothing was changed. Try again in a minute." });
   }
   logger.error({ err }, `Observe schools: ${what} failed`);
   return res.status(500).json({ status: 'failed', message: `Could not ${what}. Try again.` });
@@ -183,6 +189,9 @@ const setBillingExempt = changeBilling('change that', (code, { exempt }) => owne
 // POST /api/observe/schools/:code/custom-price { monthlyCents: integer | null }
 const setCustomPrice = changeBilling('set the price', (code, { monthlyCents }) => ownerActions.setCustomPrice(code, monthlyCents),
   { action: 'school.custom_price', summary: 'Custom price changed from Observe', key: 'customMonthlyCents', label: 'Monthly price (cents)' });
+// POST /api/observe/schools/:code/forget-stripe-customer
+const forgetStripeCustomer = changeBilling('forget its Stripe customer', (code) => ownerActions.forgetStripeCustomer(code, clientFromEnv()),
+  { action: 'school.stripe_customer_forget', summary: 'Stripe customer forgotten from Observe', key: 'stripeCustomer', label: 'Stripe customer' });
 
 // GET /api/observe/schools/signups
 const listSignups = async (req, res) => {
@@ -296,6 +305,7 @@ module.exports = {
   extendTrial,
   setBillingExempt,
   setCustomPrice,
+  forgetStripeCustomer,
   listSignups,
   deleteSchool,
   setLogo,

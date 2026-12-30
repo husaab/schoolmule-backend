@@ -283,18 +283,86 @@ describe('billing notices', () => {
       expect(sent().filter((m) => m.includes("doesn't know"))).toEqual([]);
     });
 
-    it('a school that is paid up is not asked about, and Stripe being away stops nothing', async () => {
+    it('a year that is paid for, and cancelled: known the next morning, not in a year', async () => {
+      await t.setSchool(SCHOOL, { trial_ends_at: inDays(-60) });
+      const sub = await t.subscribe('admin', { plan: 'small', interval: 'year' });
+      await t.deliver(eventOf('customer.subscription.created', sub));
+      sent();
+      Object.assign(sub, { status: 'canceled', ended_at: Math.floor(Date.now() / 1000), cancellation_details: { reason: 'payment_disputed' } }); // and its event is lost
+      await worker.sweep();
+      expect((await t.as('admin', 'get', '/api/billing')).body).toMatchObject({ state: 'read_only', plan: null });
+      expect(sent()).toContain(`${ADMIN}: Playground School is now read-only`);
+    });
+
+    it('every school with a subscription is asked about each day, a suspended one too; one that never was a customer is not', async () => {
+      await t.setSchool(OTHER, { billing_exempt: false, trial_ends_at: inDays(10) });
       const sub = await t.subscribe('admin', { plan: 'small', interval: 'month' });
       await t.deliver(eventOf('customer.subscription.created', sub));
-      const calls = t.stripe.calls.length;
-      await worker.sweep();
-      expect(t.stripe.calls).toHaveLength(calls);
-      sent();
-      await t.setSchool(SCHOOL, { stripe_subscription_id: null, subscription_status: null, plan: null, trial_ends_at: endsIn(-2) });
+      for (const status of ['active', 'suspended']) {
+        await t.setSchool(SCHOOL, { status });
+        const before = t.stripe.calls.length;
+        await worker.sweep();
+        const asked = t.stripe.calls.slice(before);
+        expect([status, asked.map((c) => c.path)]).toEqual([status, ['/v1/subscriptions', `/v1/subscriptions/${sub.id}`]]);
+      }
+    });
+
+    it('Stripe being away stops nothing', async () => {
+      await t.setSchool(SCHOOL, { trial_ends_at: endsIn(-2), stripe_customer_id: t.stripe.addCustomer(SCHOOL) });
       t.stripe.intercept(() => { throw new Error('ECONNREFUSED'); });
       await worker.sweep();
       expect(sent()).toEqual([`${ADMIN}: Your free trial has ended`]);
     });
+  });
+
+  describe('a plan cancelled before its first charge', () => {
+    const { addDays } = require('../../../services/staffCheckIn/clock');
+    const SAID = (from) => `Your plan was cancelled before it started. You can choose one again from ${longDay(new Date(`${from}T17:00:00Z`))}, or undo the cancellation under Manage billing.`;
+    const chosenAndCancelled = async (ends) => {
+      await t.setSchool(SCHOOL, { trial_ends_at: ends });
+      const sub = await t.subscribe('admin', { plan: 'small', interval: 'month' });
+      sub.cancel_at = sub.trial_end;
+      await t.deliver(eventOf('customer.subscription.updated', sub));
+      return sub;
+    };
+
+    it('its emails about the trial say so, and never to choose a plan it can\'t choose yet', async () => {
+      await chosenAndCancelled(endsIn(6));
+      const mail = mockSend.mock.calls.map(([m]) => m).find((m) => m.subject === 'Your free trial ends in 6 days');
+      expect(mail.html).toContain(SAID(addDays(torontoDay(new Date()), 7)));
+      expect(mail.html).toContain('Manage billing</a>');
+      expect(mail.html).not.toContain('Choose a plan');
+      sent();
+      // The trial is over, and Stripe has not told us that it closed the old one.
+      const ended = endsIn(-1);
+      await t.setSchool(SCHOOL, { trial_ends_at: ended, current_period_end: new Date(Math.floor(ended / 1000) * 1000) });
+      await sendDueNotices(SCHOOL);
+      expect(html()).toContain(SAID(torontoDay(new Date())));
+      expect(html()).not.toContain('Choose a plan');
+      expect(sent()).toEqual([`${ADMIN}: Your free trial has ended`]);
+    });
+
+    it('once it is ended the emails say to choose a plan again', async () => {
+      await chosenAndCancelled(endsIn(12));
+      expect((await t.as('admin', 'post', '/api/billing/start-over')).status).toBe(200);
+      sent();
+      await t.setSchool(SCHOOL, { trial_ends_at: endsIn(5) });
+      await sendDueNotices(SCHOOL);
+      expect(html()).toContain('Choose a plan');
+      expect(html()).not.toContain('cancelled before it started');
+    });
+  });
+
+  it('the days emails name are the last ones that work', async () => {
+    await t.setSchool(SCHOOL, { trial_ends_at: inDays(-60), stripe_subscription_id: 'sub_1', subscription_status: 'past_due', past_due_since: inDays(-1), subscription_first_paid_at: inDays(-50), billing_first_paid_at: inDays(-50) });
+    await sendDueNotices(SCHOOL);
+    const { lastDay, readOnlyFrom } = (await t.as('admin', 'get', '/api/billing')).body;
+    expect(html()).toContain(`Update your card by ${longDay(new Date(`${lastDay}T17:00:00Z`))} to keep working`);
+    const { billingOf } = require('../../../services/billing/state');
+    const { getSchoolBilling } = require('../../../services/billing/billing');
+    const row = await getSchoolBilling(SCHOOL);
+    const states = [-1, 0].map((ms) => billingOf(row, new Date(Date.parse(readOnlyFrom) + ms)).state);
+    expect([states, torontoDay(new Date(Date.parse(readOnlyFrom) - 1))]).toEqual([['past_due', 'read_only'], lastDay]);
   });
 
   it('no email has an em dash, names Canada as where data stays, or shows what a school typed as markup', async () => {

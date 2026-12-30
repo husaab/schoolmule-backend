@@ -6,7 +6,7 @@ const logger = require('../logger');
 const { bareError } = require('../utils/bareError');
 const { billingOn } = require('../services/billing/rules');
 const { getSchoolBilling, schoolView } = require('../services/billing/billing');
-const { startCheckout, openPortal, BillingError } = require('../services/billing/checkout');
+const { startCheckout, startOver, openPortal, BillingError } = require('../services/billing/checkout');
 const { clientFromEnv, StripeError } = require('../services/billing/stripe');
 const { checkSchool } = require('../services/billing/events');
 
@@ -44,7 +44,7 @@ const getBilling = answer('load your plan', (req) => viewOf(req.user.school));
 // doesn't answer, it is what is known here.
 const refresh = answer('load your plan', async (req) => {
   const stripe = clientFromEnv();
-  if (stripe) await checkSchool(req.user.school, stripe, { always: true });
+  if (stripe) await checkSchool(req.user.school, stripe);
   return viewOf(req.user.school);
 });
 
@@ -53,7 +53,14 @@ const checkout = answer('open the payment page', (req) => startCheckout({
   school: req.user.school, email: req.user.email, plan: req.body?.plan, interval: req.body?.interval, stripe: clientFromEnv(),
 }));
 
+// POST /api/billing/start-over: a plan cancelled before its first charge is ended
+// now, and the plans can be chosen again. Answers as GET does.
+const beginAgain = answer('clear your cancelled plan', async (req) => {
+  await startOver({ school: req.user.school, stripe: clientFromEnv() });
+  return viewOf(req.user.school);
+});
+
 // POST /api/billing/portal
 const portal = answer('open your billing page', (req) => openPortal({ school: req.user.school, stripe: clientFromEnv() }));
 
-module.exports = { requireBilling, getBilling, refresh, checkout, portal };
+module.exports = { requireBilling, getBilling, refresh, checkout, beginAgain, portal };

@@ -9,6 +9,7 @@ process.env.EMAIL_DELIVER_RESERVED_DOMAINS = 'true';
 const ALL_TABLES = [
   'billing_events',
   'billing_notices',
+  'billing_locks',
   'import_records',
   'import_sheets',
   'import_batches',

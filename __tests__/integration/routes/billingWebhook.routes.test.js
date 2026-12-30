@@ -13,7 +13,7 @@ jest.mock('../../../logger', () => {
 const request = require('supertest');
 const { getApp } = require('../setup/integrationApp');
 const standing = require('../../../services/schools/standing');
-const { billingSetup, eventOf, end, FOUNDER, SCHOOL, OTHER, OWNER, DAY, inDays } = require('../../helpers/billingSetup');
+const { billingSetup, eventOf, end, FOUNDER, SCHOOL, OTHER, OWNER, inDays } = require('../../helpers/billingSetup');
 
 describe("Integration: Stripe's billing webhook", () => {
   const t = billingSetup();
@@ -372,7 +372,7 @@ describe("Integration: Stripe's billing webhook", () => {
       expect((await standing.standingOf(SCHOOL)).billing).toBe('active');
       // The next period begins, its invoice void: Stripe still says active.
       Object.assign(sub, { latest_invoice: { id: 'in_2', status: 'void', billing_reason: 'subscription_cycle' } });
-      Object.assign(sub.items.data[0], { current_period_start: Math.floor(Date.now() / 1000) - 60, current_period_end: Math.floor(Date.now() / 1000) + 30 * 86_400 });
+      Object.assign(sub.items.data[0], { current_period_start: Math.floor(inDays(-2) / 1000), current_period_end: Math.floor(inDays(28) / 1000) });
       await t.deliver(about('customer.subscription.updated', sub));
       expect(await t.school(SCHOOL)).toMatchObject({ subscription_status: 'paused' });
       expect((await standing.standingOf(SCHOOL)).billing).toBe('read_only');
@@ -380,6 +380,26 @@ describe("Integration: Stripe's billing webhook", () => {
       sub.latest_invoice.status = 'paid';
       await t.deliver(about('customer.subscription.resumed', sub));
       expect((await standing.standingOf(SCHOOL)).billing).toBe('active');
+    });
+
+    it("Stripe giving up on the card doesn't take back the day the school was told, nor bring the trial limits back", async () => {
+      await t.setSchool(SCHOOL, { trial_ends_at: inDays(-400) });
+      const sub = await paying(SCHOOL, { interval: 'year', days: 365 });
+      await t.deliver(about('customer.subscription.created', sub));
+      sub.items.data[0].current_period_start = Math.floor(inDays(-3) / 1000);
+      await fail(sub);
+      await t.setSchool(SCHOOL, { past_due_since: inDays(-3) });
+      const told = (await t.as('admin', 'get', '/api/billing')).body;
+      expect(told).toMatchObject({ state: 'past_due', daysLeft: 4 });
+      expect(await standing.standingOf(SCHOOL)).toMatchObject({ billing: 'past_due', onTrial: false });
+
+      end(sub);
+      sub.cancellation_details = { reason: 'payment_failed' };
+      await t.deliver(about('customer.subscription.deleted', sub));
+      expect((await t.as('admin', 'get', '/api/billing')).body).toMatchObject({ state: 'active', ending: true, plan: null, lastDay: told.lastDay, readOnlyFrom: told.readOnlyFrom });
+      expect((await t.as('admin', 'post', '/api/students').send({ name: 'Test Student', grade: '5' })).status).toBe(201);
+      await t.setSchool(SCHOOL, { past_due_since: inDays(-8) });
+      expect(await standing.standingOf(SCHOOL)).toMatchObject({ billing: 'read_only', onTrial: false });
     });
 
     it('a first payment that never went through starts nothing', async () => {
@@ -578,7 +598,8 @@ describe("Integration: Stripe's billing webhook", () => {
     await t.deliver(about('customer.subscription.updated', sub));
     const day = new Date(sub.cancel_at * 1000).toISOString();
     const view = async () => (await t.as('admin', 'get', '/api/billing')).body;
-    expect(await view()).toMatchObject({ state: 'active', ending: true, currentPeriodEnd: day, readOnlyFrom: day });
+    const { torontoDay } = require('../../../services/schools/defaults');
+    expect(await view()).toMatchObject({ state: 'active', ending: true, currentPeriodEnd: day, lastDay: torontoDay(new Date(day)) });
     end(sub, sub.cancel_at); // and so it does
     sub.cancel_at = Math.floor(inDays(-1) / 1000); sub.ended_at = sub.cancel_at;
     await t.deliver(about('customer.subscription.deleted', sub));
@@ -639,7 +660,7 @@ describe("Integration: Stripe's billing webhook", () => {
     await t.deliver(about('invoice.payment_failed', sub));
     expect(await state()).toBe('past_due');
     expect((await t.as('admin', 'post', '/api/students').send({})).status).not.toBe(402);
-    await t.setSchool(SCHOOL, { past_due_since: new Date(Date.now() - 7 * DAY - 5 * 3_600_000) });
+    await t.setSchool(SCHOOL, { past_due_since: inDays(-8) });
     expect(await state()).toBe('read_only');
     expect((await t.as('admin', 'post', '/api/students').send({})).status).toBe(402);
     expect((await t.as('admin', 'post', '/api/billing/portal')).status).toBe(200);

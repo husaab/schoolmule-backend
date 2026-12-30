@@ -22,7 +22,7 @@ const { billingSetup, eventOf, PEOPLE, SCHOOL, OTHER, FOUNDER, inDays } = requir
 
 const MIGRATION = path.join(__dirname, '../../../database/migrations/billing_migration.sql');
 const COLUMNS = [
-  'billing_exempt', 'plan', 'billing_interval', 'stripe_customer_id', 'stripe_subscription_id', 'subscription_status', 'subscription_first_paid_at',
+  'billing_exempt', 'plan', 'billing_interval', 'stripe_customer_id', 'stripe_subscription_id', 'subscription_status', 'subscription_first_paid_at', 'billing_first_paid_at', 'billing_paid_to',
   'current_period_end', 'cancel_at_period_end', 'past_due_since', 'custom_monthly_cents', 'subscription_amount_cents', 'subscription_interval', 'subscription_discount_note',
 ];
 

@@ -21,6 +21,7 @@ describe('what is kept of a subscription', () => {
       plan: 'medium', billing_interval: 'year', stripe_customer_id: 'cus_1', stripe_subscription_id: 'sub_1',
       subscription_status: 'active', current_period_end: new Date(END), cancel_at_period_end: false,
       subscription_amount_cents: 179000, subscription_interval: 'year', subscription_discount_note: null, paid: true,
+      billing_paid_to: new Date(END), keepLate: false,
     });
   });
 
@@ -186,4 +187,44 @@ describe('whether it has been paid for', () => {
     ['changed during the trial', 'trialing', { ...TRIAL, latest_invoice: invoice('paid', 'subscription_update') }, false],
     ['a renewal that failed', 'past_due', { latest_invoice: invoice('open') }, false],
   ])('%s', (_name, status, fields, expected) => expect(paid(status, fields)).toBe(expected));
+});
+
+describe('to when it was paid for, whatever period Stripe has moved on to', () => {
+  const paidUntil = (status, fields, row) => columnsOf(sub(status, fields), row).billing_paid_to?.toISOString() ?? null;
+  const BEFORE = { ...NO_ROW, billing_paid_to: new Date(START) };
+
+  it.each([
+    ['paid', 'active', { latest_invoice: invoice('paid') }, NO_ROW, END],
+    ['a renewal that failed: to where the last paid period ended', 'past_due', { latest_invoice: invoice('open') }, BEFORE, START],
+    ['a first charge that failed: never', 'past_due', { trial_end: sec(START), latest_invoice: invoice('open') }, NO_ROW, null],
+    ['chosen in the free trial: never', 'trialing', { trial_end: sec(END), latest_invoice: invoice('paid', 'subscription_create') }, NO_ROW, null],
+    ['the trial just over, the card not tried yet: never', 'active', { trial_end: sec(START), latest_invoice: invoice('draft') }, NO_ROW, null],
+    ['given up on after a paid period', 'canceled', { ended_at: sec(END) - 86_400, latest_invoice: invoice('open') }, BEFORE, START],
+    ['a new plan, not charged yet, after an older one', 'trialing', { trial_end: sec(END) }, BEFORE, START],
+  ])('%s', (_name, status, fields, row, expected) => expect(paidUntil(status, fields, row)).toBe(expected));
+
+  it('one ended at once was paid to then, and no further', () => {
+    const CUT = '2027-06-15T12:00:00.000Z';
+    expect(paidUntil('canceled', { ended_at: sec(CUT) }, { ...NO_ROW, billing_paid_to: new Date(END) })).toBe(CUT);
+  });
+});
+
+describe('how it ended', () => {
+  const PAST_DUE = { stripe_subscription_id: 'sub_1', subscription_status: 'past_due', current_period_end: new Date(END) };
+  const kept = (fields) => columnsOf(sub('canceled', fields), NO_ROW);
+
+  it.each([
+    ['at the end of its period', { ended_at: sec(END), cancel_at_period_end: true }, true],
+    ['at the end of its period, a few seconds late', { ended_at: sec(END) + 40, cancel_at: sec(END) }, true],
+    ['on the day that was set', { ended_at: sec('2027-05-09T10:00:00Z'), cancel_at: sec('2027-05-09T10:00:00Z') }, true],
+    ['at once', { ended_at: sec('2027-05-09T10:00:00Z') }, false],
+    ['at once, though it was to end later', { ended_at: sec('2027-05-09T10:00:00Z'), cancel_at_period_end: true }, false],
+  ])('%s: a day was named for it, or not', (_name, fields, planned) => expect(kept(fields).cancel_at_period_end).toBe(planned));
+
+  it("Stripe giving up on the card keeps the day the school was told to fix it by; nothing else does", () => {
+    const late = (status, reason) => columnsOf(sub(status, { ended_at: status === 'canceled' ? sec(END) - 99_999 : null, cancellation_details: { reason }, latest_invoice: invoice('open') }), PAST_DUE).keepLate;
+    expect([late('canceled', 'payment_failed'), late('unpaid', null)]).toEqual([true, true]);
+    for (const reason of ['cancellation_requested', 'payment_disputed', null]) expect([reason, late('canceled', reason)]).toEqual([reason, false]);
+    expect(columnsOf(sub('active'), PAST_DUE).keepLate).toBe(false);
+  });
 });

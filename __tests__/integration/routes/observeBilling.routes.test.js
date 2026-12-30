@@ -3,7 +3,7 @@
 jest.mock('resend', () => ({ Resend: jest.fn(() => ({ emails: { send: jest.fn().mockResolvedValue({ data: { id: 'sent' }, error: null }) } })) }));
 const { torontoDay } = require('../../../services/schools/defaults');
 const { addDays } = require('../../../services/staffCheckIn/clock');
-const { billingSetup, eventOf, FOUNDER, SCHOOL, OTHER, inDays } = require('../../helpers/billingSetup');
+const { billingSetup, eventOf, endTrial, charge, FOUNDER, SCHOOL, OTHER, inDays } = require('../../helpers/billingSetup');
 
 describe('Integration: Observe and the bill', () => {
   const t = billingSetup();
@@ -14,7 +14,7 @@ describe('Integration: Observe and the bill', () => {
     return Object.fromEntries(res.body.data.map((s) => [s.code, s]));
   };
   const audits = async () => (await t.pool().query('SELECT school::text AS school, action, changes FROM audit_log ORDER BY ts')).rows;
-  const ACTIONS = [['trial', { days: 5 }], ['billing-exempt', { exempt: true }], ['custom-price', { monthlyCents: 45150 }]];
+  const ACTIONS = [['forget-stripe-customer', {}], ['trial', { days: 5 }], ['billing-exempt', { exempt: true }], ['custom-price', { monthlyCents: 45150 }]];
 
   it('shows each school its state, plan and price', async () => {
     const { rows: [{ id }] } = await t.pool().query('SELECT school_year_id AS id FROM school_years WHERE school = $1 AND is_active', [SCHOOL]);
@@ -24,7 +24,7 @@ describe('Integration: Observe and the bill', () => {
     const schools = await list();
     expect(schools[SCHOOL].billing).toEqual({
       state: 'active', plan: 'medium', interval: 'year', charged: { amountCents: 179000, interval: 'year', discountNote: '20% off' },
-      currentPeriodEnd: end.toISOString(), trialEndsAt: schools[SCHOOL].trialEndsAt, firstChargeOn: null, customMonthlyCents: 9900, exempt: false, students: 3,
+      currentPeriodEnd: end.toISOString(), trialEndsAt: schools[SCHOOL].trialEndsAt, firstChargeOn: null, lastDay: null, readOnlyFrom: null, everPaid: false, paidTo: null, customMonthlyCents: 9900, exempt: false, students: 3,
     });
     expect(schools[OTHER].billing).toMatchObject({ state: 'trial', plan: null, interval: null, charged: null, students: 0 });
     expect(schools[FOUNDER].billing).toMatchObject({ state: 'exempt', exempt: false, trialEndsAt: null });
@@ -38,6 +38,86 @@ describe('Integration: Observe and the bill', () => {
     const schools = await list();
     expect(schools[SCHOOL].billing).toMatchObject({ state: 'active', plan: 'small', firstChargeOn });
     expect(schools[OTHER].billing).toMatchObject({ state: 'trial', firstChargeOn: null });
+  });
+
+  it('says whether a school ever paid, and to when, whatever period Stripe has moved on to', async () => {
+    const billing = async () => (await list())[SCHOOL].billing;
+    const about = (sub, type) => t.deliver(eventOf(type, type.startsWith('invoice') ? { subscription: sub.id } : sub));
+    const sub = await t.subscribe('admin', { plan: 'small', interval: 'month' });
+    await about(sub, 'customer.subscription.created');
+    expect(await billing()).toMatchObject({ everPaid: false, paidTo: null });
+    // Its trial ends, and the first charge fails: Stripe's period is a month on, and nothing was paid.
+    await t.setSchool(SCHOOL, { trial_ends_at: inDays(-0.1) });
+    endTrial(sub);
+    charge(sub, false);
+    await about(sub, 'invoice.payment_failed');
+    expect(await billing()).toMatchObject({ state: 'past_due', everPaid: false, paidTo: null, currentPeriodEnd: expect.any(String) });
+
+    charge(sub);
+    await about(sub, 'invoice.paid');
+    const paidTo = new Date(sub.items.data[0].current_period_end * 1000).toISOString();
+    expect(await billing()).toMatchObject({ state: 'active', everPaid: true, paidTo });
+    // A month later the renewal fails.
+    endTrial(sub);
+    charge(sub, false);
+    await about(sub, 'invoice.payment_failed');
+    const late = await billing();
+    expect(late).toMatchObject({ state: 'past_due', everPaid: true, paidTo });
+    expect(late.currentPeriodEnd > paidTo).toBe(true);
+  });
+
+  describe('forgetting its customer in Stripe', () => {
+    const forget = (code = SCHOOL, who = 'owner') => act(code, 'forget-stripe-customer', {}, who);
+    const ROW = "SELECT stripe_customer_id, stripe_subscription_id, subscription_status, subscription_first_paid_at, billing_first_paid_at, billing_paid_to, current_period_end, cancel_at_period_end, past_due_since, plan, billing_interval, subscription_amount_cents, subscription_interval, subscription_discount_note FROM schools WHERE school_code = $1";
+    const row = async () => (await t.pool().query(ROW, [SCHOOL])).rows[0];
+    const CLEAN = Object.fromEntries(['stripe_customer_id', 'stripe_subscription_id', 'subscription_status', 'subscription_first_paid_at', 'billing_first_paid_at', 'billing_paid_to', 'current_period_end', 'past_due_since', 'plan', 'billing_interval', 'subscription_amount_cents', 'subscription_interval', 'subscription_discount_note'].map((c) => [c, null]).concat([['cancel_at_period_end', false]]));
+    const paying = async () => {
+      await t.setSchool(SCHOOL, { trial_ends_at: inDays(-60), custom_monthly_cents: 45150 });
+      const sub = await t.subscribe('admin', { plan: 'custom', interval: 'month' });
+      await t.deliver(eventOf('customer.subscription.created', sub));
+      return sub;
+    };
+
+    it('clears a school made with a test key, under the live one, and it can choose a plan', async () => {
+      const sub = await paying();
+      t.stripe.wrongAccount();
+      const res = await forget();
+      expect(res.status).toBe(200);
+      expect(res.body.data.billing).toMatchObject({ state: 'read_only', plan: null, everPaid: false, paidTo: null, customMonthlyCents: 45150 });
+      expect(await row()).toEqual(CLEAN);
+      expect(await audits()).toEqual([{ school: SCHOOL, action: 'school.stripe_customer_forget', changes: [{ key: 'stripeCustomer', label: 'Stripe customer', before: sub.customer, after: null }] }]);
+      expect((await t.as('admin', 'post', '/api/billing/checkout').send({ plan: 'small', interval: 'month' })).status).toBe(200);
+      expect((await forget(OTHER)).status).toBe(200); // nothing to forget, and nothing written down
+      expect(await audits()).toHaveLength(1);
+    });
+
+    it('is refused while Stripe, asked first, still has a subscription that can be charged', async () => {
+      const sub = await paying();
+      const before = await row();
+      for (const status of ['active', 'trialing', 'past_due', 'unpaid', 'paused', 'incomplete']) {
+        sub.status = status;
+        const res = await forget();
+        expect([status, res.status, res.body.code]).toEqual([status, 409, 'HAS_SUBSCRIPTION']);
+      }
+      t.stripe.intercept(() => { throw new Error('socket hang up'); });
+      expect((await forget()).status).toBe(502);
+      t.env('BILLING_STRIPE_SECRET_KEY', undefined);
+      expect([(await forget()).status, (await forget()).body.code]).toEqual([503, 'BILLING_NOT_READY']);
+      expect(await row()).toEqual(before);
+      expect(await audits()).toEqual([]);
+    });
+
+    it("is allowed once that has ended, also when the customer was deleted; it is the owner's alone", async () => {
+      const sub = await paying();
+      for (const who of ['admin', 'founderAdmin', 'teacher']) expect((await forget(SCHOOL, who)).status).toBe(403);
+      t.stripe.deleteCustomer(sub.customer);
+      expect((await forget()).status).toBe(200);
+      expect(await row()).toEqual(CLEAN);
+      // In the same account Stripe repeats its first answer, the deleted customer: a new one is made all the same.
+      expect((await t.as('admin', 'post', '/api/billing/checkout').send({ plan: 'small', interval: 'month' })).status).toBe(200);
+      expect((await row()).stripe_customer_id).not.toBe(sub.customer);
+      expect((await forget('NOSUCHSCHOOL')).status).toBe(404);
+    });
   });
 
   it("is the owner's alone", async () => {

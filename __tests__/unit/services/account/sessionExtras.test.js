@@ -52,7 +52,9 @@ describe('sessionExtras', () => {
     const extras = async (fields) => { db.query.mockResolvedValueOnce({ rows: [{ ...ROW, ...fields }] }); return sessionExtras(FOUNDER); };
     const OVER = { trial_ends_at: new Date('2020-01-01T04:59:59.999Z') };
     const PAYS = { stripe_subscription_id: 'sub_1', subscription_status: 'active', subscription_first_paid_at: new Date('2026-12-01T00:00:00Z') };
-    const NONE = { ending: false, firstChargeOn: null, readOnlyFrom: null };
+    const NONE = { lastDay: null, ending: false, firstChargeOn: null, readOnlyFrom: null, cancelledBeforeStart: false, chooseAgainFrom: null };
+    const midnightAfter = (n) => new Date(trialEnd(new Date(), n).getTime() + 1).toISOString();
+    const dayIn = (n) => new Date(trialEnd(new Date(), n)).toLocaleDateString('en-CA', { timeZone: 'America/Toronto' });
 
     it('says nothing while BILLING is off, however long ago the trial ended', async () => {
       expect(await extras(OVER)).toMatchObject({ schoolBilling: null, schoolTrialEndsAt: '2020-01-01T04:59:59.999Z' });
@@ -64,14 +66,14 @@ describe('sessionExtras', () => {
       // The end of a Toronto day, so many days from today.
       const ends = trialEnd(new Date(), 3);
       expect(await extras({ trial_ends_at: ends })).toMatchObject({
-        schoolBilling: { ...NONE, state: 'trial', daysLeft: 3, until: ends.toISOString(), readOnlyFrom: trialEnd(new Date(), 10).toISOString() }, schoolTrialEndsAt: ends.toISOString(),
+        schoolBilling: { ...NONE, state: 'trial', daysLeft: 3, until: ends.toISOString(), lastDay: dayIn(3), readOnlyFrom: midnightAfter(10) }, schoolTrialEndsAt: ends.toISOString(),
       });
       expect(db.query).toHaveBeenCalledTimes(1);
       const ended = trialEnd(new Date(), -4);
-      expect((await extras({ trial_ends_at: ended })).schoolBilling).toEqual({ ...NONE, state: 'grace', daysLeft: 3, until: trialEnd(new Date(), 3).toISOString(), readOnlyFrom: trialEnd(new Date(), 3).toISOString() });
-      expect((await extras(OVER)).schoolBilling).toEqual({ ...NONE, state: 'read_only', daysLeft: null, until: null, readOnlyFrom: '2020-01-08T04:59:59.999Z' });
+      expect((await extras({ trial_ends_at: ended })).schoolBilling).toEqual({ ...NONE, state: 'grace', daysLeft: 3, until: trialEnd(new Date(), 3).toISOString(), lastDay: dayIn(3), readOnlyFrom: midnightAfter(3) });
+      expect((await extras(OVER)).schoolBilling).toEqual({ ...NONE, state: 'read_only', daysLeft: null, until: null, readOnlyFrom: '2020-01-08T05:00:00.000Z' });
       expect((await extras({ ...PAYS, subscription_status: 'past_due', past_due_since: trialEnd(new Date(), -1) })).schoolBilling)
-        .toEqual({ ...NONE, state: 'past_due', daysLeft: 6, until: trialEnd(new Date(), 6).toISOString(), readOnlyFrom: trialEnd(new Date(), 6).toISOString() });
+        .toEqual({ ...NONE, state: 'past_due', daysLeft: 6, until: trialEnd(new Date(), 6).toISOString(), lastDay: dayIn(6), readOnlyFrom: midnightAfter(6) });
     });
 
     it('a school that pays, or was let off, has no trial any more; a founder school hears nothing', async () => {
@@ -79,7 +81,7 @@ describe('sessionExtras', () => {
       expect(await extras(PAYS)).toMatchObject({ schoolBilling: { ...NONE, state: 'active', daysLeft: null, until: null }, schoolTrialEndsAt: null });
       const ends = trialEnd(new Date(), 5);
       expect((await extras({ ...PAYS, ...OVER, cancel_at_period_end: true, current_period_end: ends })).schoolBilling)
-        .toEqual({ ...NONE, state: 'active', daysLeft: 5, until: ends.toISOString(), ending: true, readOnlyFrom: ends.toISOString() });
+        .toEqual({ ...NONE, state: 'active', daysLeft: 5, until: ends.toISOString(), lastDay: dayIn(5), ending: true, readOnlyFrom: midnightAfter(5) });
       expect(await extras({ billing_exempt: true })).toMatchObject({ schoolBilling: null, schoolTrialEndsAt: null });
       expect(await extras({ origin: 'founder', trial_ends_at: null })).toMatchObject({ schoolBilling: null, schoolTrialEndsAt: null });
     });

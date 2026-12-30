@@ -122,7 +122,7 @@ describe('the billing Stripe client', () => {
   });
 
   describe('from the environment', () => {
-    const KEYS = ['BILLING_STRIPE_SECRET_KEY', 'BILLING_STRIPE_API_BASE', 'STRIPE_SECRET_KEY'];
+    const KEYS = ['BILLING_STRIPE_SECRET_KEY', 'BILLING_STRIPE_API_BASE', 'STRIPE_SECRET_KEY', 'BILLING_ALLOW_TEST_KEY', 'NODE_ENV'];
     const env = { ...process.env };
     afterEach(() => KEYS.forEach((k) => { if (env[k] === undefined) delete process.env[k]; else process.env[k] = env[k]; }));
 
@@ -134,6 +134,22 @@ describe('the billing Stripe client', () => {
       expect(clientFromEnv()).toBeNull();
       process.env.BILLING_STRIPE_SECRET_KEY = KEY;
       expect(clientFromEnv()).toMatchObject({ livemode: false });
+    });
+
+    it('is null with a test key on the production server, unless that is said on purpose; a live key always works', () => {
+      process.env.NODE_ENV = 'production';
+      for (const key of ['sk_test_1', 'rk_test_1']) {
+        process.env.BILLING_STRIPE_SECRET_KEY = key;
+        for (const allowed of [undefined, '', 'true', 'ON']) {
+          if (allowed === undefined) delete process.env.BILLING_ALLOW_TEST_KEY; else process.env.BILLING_ALLOW_TEST_KEY = allowed;
+          expect([key, allowed, clientFromEnv()]).toEqual([key, allowed, null]);
+        }
+        process.env.BILLING_ALLOW_TEST_KEY = 'on';
+        expect(clientFromEnv()).toMatchObject({ livemode: false });
+      }
+      delete process.env.BILLING_ALLOW_TEST_KEY;
+      process.env.BILLING_STRIPE_SECRET_KEY = 'sk_live_1';
+      expect(clientFromEnv()).toMatchObject({ livemode: true });
     });
 
     it('may talk to a stand-in with a test key, never with a live one', async () => {

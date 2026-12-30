@@ -8,6 +8,7 @@
 --                    which say nothing about paying, so nothing changes for it.
 --   billing_events   Stripe's events by their id, so each one is handled once.
 --                    What an event said is not kept, only what became of it.
+--   billing_locks    one row while somebody opens a school's payment page.
 --   billing_notices  which billing emails a school was sent. `kind` names the
 --                    occasion too (trial_ending:2027-01-28), so an email goes
 --                    once for each, and again after the owner extends a trial.
@@ -33,7 +34,13 @@ ALTER TABLE schools
   -- When the first payment for this subscription went through: a plan chosen in
   -- the free trial isn't charged until that ends, and lifts no limit until then.
   ADD COLUMN IF NOT EXISTS subscription_first_paid_at TIMESTAMPTZ,
-  -- When what the school paid for ends (services/billing/subscriptions.js).
+  -- The school's first payment ever, whatever subscription it has now; never
+  -- cleared: the trial limits don't come back to a school that has paid.
+  ADD COLUMN IF NOT EXISTS billing_first_paid_at  TIMESTAMPTZ,
+  -- The end of the last period that was paid for. Not current_period_end, which
+  -- Stripe moves on when it sends an invoice, paid or not.
+  ADD COLUMN IF NOT EXISTS billing_paid_to        TIMESTAMPTZ,
+  -- When the plan ends or renews (services/billing/subscriptions.js).
   ADD COLUMN IF NOT EXISTS current_period_end     TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS cancel_at_period_end   BOOLEAN NOT NULL DEFAULT FALSE,
   ADD COLUMN IF NOT EXISTS past_due_since         TIMESTAMPTZ,
@@ -78,5 +85,16 @@ CREATE TABLE IF NOT EXISTS billing_notices (
   PRIMARY KEY (school, kind)
 );
 ALTER TABLE billing_notices ENABLE ROW LEVEL SECURITY;
+
+-- Who is opening a school's payment page now (services/billing/locks.js): one at
+-- a time, so that a school can't be sold two plans. A row that ran out counts for
+-- nothing. A table and not an advisory lock: behind a connection pooler a
+-- session's lock may be let go of early, or never.
+CREATE TABLE IF NOT EXISTS billing_locks (
+  school     TEXT PRIMARY KEY,
+  holder     UUID NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL
+);
+ALTER TABLE billing_locks ENABLE ROW LEVEL SECURITY;
 
 COMMIT;

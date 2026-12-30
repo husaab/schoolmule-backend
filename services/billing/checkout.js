@@ -8,8 +8,9 @@
 // A school must not end up with two subscriptions, so before a payment page is
 // opened Stripe is asked whether there is one already (its event may be on its
 // way), and a school has one page open at a time: a second press gets the same
-// page, and choosing something else closes the first. If two are paid all the
-// same, subscriptions.js notices.
+// page, and choosing something else closes the first. One request at a time does
+// this for a school (locks.js). If two are paid all the same, subscriptions.js
+// notices.
 
 const { createHash } = require('crypto');
 const db = require('../../config/database');
@@ -18,8 +19,9 @@ const { siteUrl } = require('../../utils/siteQr');
 const { getSchoolBilling } = require('./billing');
 const { billingOf, hasLiveSubscription } = require('./state');
 const { planOf, priceCents, lookupKey, productId, billingTax, INTERVALS, CURRENCY } = require('./rules');
-const { StripeError, isMissing } = require('./stripe');
+const { StripeError, WrongAccountError, isMissing } = require('./stripe');
 const { lookAt, reportWrongAccount } = require('./events');
+const { withSchoolLock } = require('./locks');
 
 const PAGE_MINUTES = 60;
 // Stripe takes the end of a free trial only when it is this far off
@@ -47,31 +49,12 @@ const REFUSALS = {
   CUSTOM_PRICE_NEEDED: [400, 'Contact SchoolMule for a price for your school.'],
   CHECKOUT_BUSY: [409, 'Someone at your school is paying right now. Wait a minute and try again.'],
   PAYMENT_PENDING: [409, 'A payment for your school is still going through. Try again later today, or contact SchoolMule.'],
+  NOT_CANCELLED: [409, 'Your school has no cancelled plan to clear. Reload the page to see where it stands.'],
   NO_CUSTOMER: [409, 'There is nothing to manage yet. Choose a plan first.'],
   BILLING_NOT_READY: [503, "Paying online isn't ready yet. Contact SchoolMule."],
 };
 const refuse = (code, why = code) => new BillingError(REFUSALS[why][0], code, REFUSALS[why][1]);
-
-/** One request at a time opens a school's payment page, on any server. */
-const lockKey = (code) => `billing-checkout:${code}`;
-
-/** Run `work(client)` while no other request of this school is at it; refused, not queued, when one is. */
-async function withSchoolLock(code, work) {
-  const client = await db.connect();
-  let broken;
-  try {
-    const { rows: [{ mine }] } = await client.query('SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS mine', [lockKey(code)]);
-    if (!mine) throw refuse('CHECKOUT_BUSY');
-    try {
-      return await work(client);
-    } finally {
-      // A connection that couldn't let go of the lock is closed, which does.
-      await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [lockKey(code)]).catch((err) => { broken = err; });
-    }
-  } finally {
-    client.release(broken);
-  }
-}
+const busy = () => refuse('CHECKOUT_BUSY');
 
 /** The line to pay for. The price shown on our page is the one that is charged, or nothing is. */
 async function lineItem(stripe, { plan, interval, cents }) {
@@ -96,12 +79,13 @@ const setCustomer = `
   WHERE school_code::text = $1 AND stripe_customer_id IS NOT DISTINCT FROM $3::text RETURNING stripe_customer_id`;
 
 /** Make the school's customer. The key makes a retry after a lost answer find the same one, not make another. */
-async function makeCustomer(client, stripe, school, email) {
+async function makeCustomer(stripe, school, email, stillMine) {
   const before = school.stripe_customer_id;
   const who = createHash('sha256').update(JSON.stringify([school.name, email, before])).digest('hex').slice(0, 32);
+  await stillMine();
   const { id } = await stripe.createCustomer({ name: school.name, email, school: school.code }, `billing-customer-${school.code}-${who}`);
-  const { rows } = await client.query(setCustomer, [school.code, id, before]);
-  if (!rows.length) throw refuse('CHECKOUT_BUSY');
+  const { rows } = await db.query(setCustomer, [school.code, id, before]);
+  if (!rows.length) throw busy();
   return id;
 }
 
@@ -118,23 +102,24 @@ function firstCharge(school, now = new Date()) {
 const labelOf = ({ plan, interval, cents, trialEnd }) => ({ plan, interval, cents: String(cents), first_charge: trialEnd ? String(trialEnd) : 'now' });
 const wanted = (session, choice) => Object.entries(labelOf(choice)).every(([key, value]) => session.metadata?.[key] === value);
 
-/** The one page the school may pay on: the open one when it is for the same thing, or a new one. */
-async function paymentPage(stripe, school, customer, choice, item) {
-  let page = null;
-  for (const session of await stripe.listOpenCheckoutSessions(customer)) {
-    if (!page && session.url && wanted(session, choice) && session.expires_at * 1000 > Date.now() + 10 * 60_000) page = session;
-    else {
-      try {
-        await stripe.expireCheckoutSession(session.id);
-      } catch (err) {
-        // It can't be closed because it was just paid on.
-        if (err instanceof StripeError && err.status === 400) throw refuse('CHECKOUT_BUSY');
-        throw err;
-      }
+/** The open page for the same thing, with time left to pay on it. */
+const samePage = (pages, choice) => pages.find((session) => session.url && wanted(session, choice) && session.expires_at * 1000 > Date.now() + 10 * 60_000) ?? null;
+
+/** The one page the school may pay on: `page`, when there is one for the same thing, or a new one. The others of `pages` are closed. */
+async function paymentPage(stripe, school, customer, choice, { item, pages, page, stillMine }) {
+  for (const session of pages) {
+    if (session === page) continue;
+    try {
+      await stripe.expireCheckoutSession(session.id);
+    } catch (err) {
+      // It can't be closed because it was just paid on.
+      if (err instanceof StripeError && err.status === 400) throw busy();
+      throw err;
     }
   }
   if (page) return page.url;
 
+  await stillMine();
   const session = await stripe.createCheckoutSession({
     mode: 'subscription',
     customer,
@@ -164,8 +149,8 @@ const isGone = (err) => isMissing(err) && err.param === 'customer';
 async function startCheckout({ school: code, email, plan, interval, stripe }) {
   if (typeof plan !== 'string' || !planOf(plan) || !INTERVALS.includes(interval)) throw refuse('BAD_INPUT');
   if (!stripe) throw refuse('BILLING_NOT_READY');
-  const { url, paid } = await withSchoolLock(code, async (client) => {
-    const school = await getSchoolBilling(code, client);
+  const { url, paid } = await withSchoolLock(code, busy, async (stillMine) => {
+    const school = await getSchoolBilling(code);
     if (!school) throw refuse('SCHOOL_NOT_FOUND');
     if (billingOf(school).state === 'exempt') throw refuse('BILLING_NOT_NEEDED');
     if (hasLiveSubscription(school)) throw refuse('ALREADY_SUBSCRIBED');
@@ -178,11 +163,17 @@ async function startCheckout({ school: code, email, plan, interval, stripe }) {
       const subscriptions = await stripe.listSubscriptions(customer);
       const live = subscriptions.find((s) => !['incomplete', 'incomplete_expired', 'canceled'].includes(s.status));
       if (live) return { paid: live.id };
+      const pages = await stripe.listOpenCheckoutSessions(customer);
+      const page = samePage(pages, choice);
+      // A first payment that isn't through: the page it was tried on takes another
+      // card while it is open. Without it, a second payment could go through as well.
       const pending = subscriptions.some((s) => s.status === 'incomplete' && s.created > Date.now() / 1000 - PENDING_SECONDS);
-      if (pending) throw refuse('CHECKOUT_BUSY', 'PAYMENT_PENDING');
-      return { url: await paymentPage(stripe, school, customer, choice, item) };
+      if (pending && !page) throw refuse('CHECKOUT_BUSY', 'PAYMENT_PENDING');
+      return { url: await paymentPage(stripe, school, customer, choice, { item, pages, page, stillMine }) };
     };
-    if (!school.stripe_customer_id) return open(await makeCustomer(client, stripe, school, email));
+    // Stripe answers a repeated request with its first answer, for a day: what is
+    // "made" here may be a customer that was deleted, and forgotten here, since.
+    if (!school.stripe_customer_id) school.stripe_customer_id = await makeCustomer(stripe, school, email, stillMine);
     try {
       return await open(school.stripe_customer_id);
     } catch (err) {
@@ -196,13 +187,55 @@ async function startCheckout({ school: code, email, plan, interval, stripe }) {
       }
       if (!customer.deleted) throw err;
       // Somebody deleted the customer in Stripe, and its subscriptions with it.
-      return open(await makeCustomer(client, stripe, school, email));
+      return open(await makeCustomer(stripe, school, email, stillMine));
     }
   });
   if (url) return { url };
   // It has paid, and we hadn't heard yet.
   await lookAt(stripe, paid);
   throw refuse('ALREADY_SUBSCRIBED');
+}
+
+/** A subscription as Stripe has it; null when it says there is none (lookAt finds out what that means). */
+async function asItIsNow(stripe, id) {
+  try {
+    return await stripe.retrieveSubscription(id);
+  } catch (err) {
+    if (isMissing(err)) return null;
+    throw err;
+  }
+}
+
+/**
+ * End, now, a plan that was cancelled before its first charge. Stripe would keep
+ * it to the end of the free trial, and no other can be chosen next to it. The
+ * school goes on with its own trial. Nothing was paid, so nothing is given back.
+ * @param {{ school: string, stripe: object|null }} request
+ */
+async function startOver({ school: code, stripe }) {
+  if (!stripe) throw refuse('BILLING_NOT_READY');
+  const { id, ended } = await withSchoolLock(code, busy, async (stillMine) => {
+    const school = await getSchoolBilling(code);
+    if (!school) throw refuse('SCHOOL_NOT_FOUND');
+    if (!billingOf(school).cancelledBeforeStart) throw refuse('NOT_CANCELLED');
+    const sub = await asItIsNow(stripe, school.stripe_subscription_id);
+    // Not as it was last heard of: the cancellation may have been taken back, or
+    // the trial be over and the card about to be charged.
+    const cancelled = sub?.status === 'trialing' && (sub.cancel_at_period_end || sub.cancel_at) && sub.customer?.id === school.stripe_customer_id;
+    if (cancelled) {
+      await stillMine();
+      await stripe.cancelSubscription(sub.id);
+    }
+    return { id: school.stripe_subscription_id, ended: cancelled };
+  });
+  try {
+    await lookAt(stripe, id);
+  } catch (err) {
+    if (!(err instanceof WrongAccountError)) throw err;
+    reportWrongAccount(stripe, code);
+    throw refuse('BILLING_NOT_READY');
+  }
+  if (!ended) throw refuse('NOT_CANCELLED');
 }
 
 /** Where to send this administrator to change the card, see invoices or cancel. */
@@ -215,4 +248,4 @@ async function openPortal({ school: code, stripe }) {
   return { url };
 }
 
-module.exports = { startCheckout, openPortal, BillingError };
+module.exports = { startCheckout, startOver, openPortal, firstCharge, BillingError };

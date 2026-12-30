@@ -5,7 +5,8 @@ const logger = require('../../../../logger');
 const worker = require('../../../../services/billing/worker');
 
 describe('starting the billing worker', () => {
-  const was = { BILLING: process.env.BILLING, BILLING_WORKER: process.env.BILLING_WORKER };
+  const KEYS = ['BILLING', 'BILLING_WORKER', 'BILLING_STRIPE_SECRET_KEY', 'BILLING_ALLOW_TEST_KEY', 'NODE_ENV'];
+  const was = Object.fromEntries(KEYS.map((key) => [key, process.env[key]]));
   const set = (key, value) => { if (value === undefined) delete process.env[key]; else process.env[key] = value; };
   beforeEach(() => jest.clearAllMocks());
   afterEach(() => { worker.stopWorker(); Object.entries(was).forEach(([key, value]) => set(key, value)); });
@@ -19,5 +20,20 @@ describe('starting the billing worker', () => {
     expect(logger.error).toHaveBeenCalledTimes(lines);
     if (lines) expect(logger.error.mock.calls[0][0]).toContain('BILLING_WORKER');
     expect(logger.info).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['sk_test_unit', 'production', undefined, true], ['rk_test_unit', 'production', 'yes', true],
+    ['sk_test_unit', 'production', 'on', false], ['sk_live_unit', 'production', undefined, false], ['sk_test_unit', 'test', undefined, false], [undefined, 'production', undefined, false],
+  ])('key %s, NODE_ENV %s, BILLING_ALLOW_TEST_KEY %s: says the test key is refused: %s', (key, env, allowed, says) => {
+    set('BILLING', 'on'); set('BILLING_WORKER', 'off'); set('BILLING_STRIPE_SECRET_KEY', key); set('NODE_ENV', env); set('BILLING_ALLOW_TEST_KEY', allowed);
+    worker.startWorker();
+    const lines = logger.error.mock.calls.map(([line]) => line).filter((line) => line.includes('BILLING_ALLOW_TEST_KEY'));
+    expect(lines).toHaveLength(says ? 1 : 0);
+    expect(JSON.stringify(logger.error.mock.calls)).not.toContain('_test_unit');
+    logger.error.mockClear();
+    set('BILLING', undefined);
+    worker.startWorker();
+    expect(logger.error).not.toHaveBeenCalled();
   });
 });

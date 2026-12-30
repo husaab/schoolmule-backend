@@ -79,7 +79,7 @@ function failsEveryTime(err) {
 // What follows a change is not Stripe's to wait for: emails, and the owner's alert.
 const pending = new Set();
 function follow(work) {
-  const running = work().catch((err) => logger.error({ err }, 'Billing: what follows a change failed')).finally(() => pending.delete(running));
+  const running = work().catch((err) => logger.error({ err: bareError(err) }, 'Billing: what follows a change failed')).finally(() => pending.delete(running));
   pending.add(running);
   return running;
 }
@@ -149,10 +149,6 @@ async function lookAt(stripe, subscriptionId) {
   return result;
 }
 
-/** Chosen and not due yet, or paid for: active alone may still wait for its first payment. */
-const isSettledWith = (row, now) => new Date(row.current_period_end ?? 0) > now
-  && (row.subscription_status === 'trialing' || (row.subscription_status === 'active' && Boolean(row.subscription_first_paid_at)));
-
 /** A customer's subscriptions that have not ended; none when the customer was deleted. */
 async function subscriptionsOf(stripe, code, customer) {
   try {
@@ -165,19 +161,19 @@ async function subscriptionsOf(stripe, code, customer) {
 }
 
 /**
- * Ask Stripe about a school whose bill doesn't look right from here: it was
- * once at checkout, and isn't recorded as paid up. An event that never arrived
- * would otherwise leave a school that paid read-only, or one that stopped
- * paying at work. Never throws.
+ * Ask Stripe about a school that was ever at checkout, however right its bill
+ * looks from here. An event that never arrived would otherwise leave a school
+ * that paid read-only, or one that cancelled its year at work for the rest of it.
+ * Never throws.
  * @param {string} code
  * @param {object} stripe
- * @param {{ now?: Date, always?: boolean }} [options] `always`: also when it looks right (the school asked)
+ * @param {{ now?: Date }} [options]
  */
-async function checkSchool(code, stripe, { now = new Date(), always = false } = {}) {
+async function checkSchool(code, stripe, { now = new Date() } = {}) {
   try {
     const row = await getSchoolBilling(code);
     const customer = row?.stripe_customer_id;
-    if (!customer || billingStateOf(row, now) === 'exempt' || (!always && isSettledWith(row, now))) return;
+    if (!customer || billingStateOf(row, now) === 'exempt') return;
     const ids = new Set((await subscriptionsOf(stripe, code, customer)).map((s) => s.id));
     // One that has ended is not in that list, and its row may not know.
     if (hasLiveSubscription(row)) ids.add(row.stripe_subscription_id);

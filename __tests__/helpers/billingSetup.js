@@ -20,7 +20,7 @@ const inDays = (n) => new Date(Date.now() + n * DAY);
 
 const ENV = {
   BILLING: 'on', BILLING_STRIPE_SECRET_KEY: 'sk_test_billing', BILLING_STRIPE_WEBHOOK_SECRET: SECRET, BILLING_TAX: undefined, BILLING_WORKER: undefined,
-  BILLING_STRIPE_API_BASE: undefined, PLATFORM_OWNER_EMAILS: OWNER, FRONTEND_URL: 'https://schoolmule.test', ALERT_EMAILS: undefined,
+  BILLING_STRIPE_API_BASE: undefined, BILLING_ALLOW_TEST_KEY: undefined, NODE_ENV: process.env.NODE_ENV, PLATFORM_OWNER_EMAILS: OWNER, FRONTEND_URL: 'https://schoolmule.test', ALERT_EMAILS: undefined,
 };
 const ids = { admin: 1, teacher: 2, parent: 3, otherAdmin: 4, founderAdmin: 5, owner: 6 };
 const userId = (who) => `550e8400-e29b-41d4-a716-44665544100${ids[who]}`;

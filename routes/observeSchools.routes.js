@@ -17,6 +17,7 @@ router.post('/:code/resume', c.resumeSchool);
 router.post('/:code/trial', c.extendTrial);
 router.post('/:code/billing-exempt', c.setBillingExempt);
 router.post('/:code/custom-price', c.setCustomPrice);
+router.post('/:code/forget-stripe-customer', c.forgetStripeCustomer);
 router.put('/:code/logo', singleImage({ field: 'logo', maxBytes: LOGO_MAX_BYTES }), c.setLogo);
 router.delete('/:code/logo', c.removeLogo);
 router.patch('/:code/media-library', c.setMediaLibrary);

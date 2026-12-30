@@ -138,10 +138,10 @@ describe('standing', () => {
     it("moves on with the clock, without another read", async () => {
       process.env.BILLING = 'on';
       const ends = new Date('2027-02-05T04:59:59.999Z');
-      const now = jest.spyOn(Date, 'now').mockReturnValue(ends.getTime() + 7 * DAY - 1);
+      const now = jest.spyOn(Date, 'now').mockReturnValue(ends.getTime() + 7 * DAY);
       answer({ ...SELF_MADE, trial_ends_at: ends });
       expect((await standing.standingOf('MAPLEGROVE')).billing).toBe('grace');
-      now.mockReturnValue(ends.getTime() + 7 * DAY);
+      now.mockReturnValue(ends.getTime() + 7 * DAY + 1); // the midnight after its last day
       expect((await standing.standingOf('MAPLEGROVE')).billing).toBe('read_only');
       expect(asked()).toHaveLength(1);
     });

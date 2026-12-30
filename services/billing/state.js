@@ -11,28 +11,18 @@
 //              free trial and first charged when that ends
 //   past_due   a payment failed; seven days to fix the card
 //
+// Every one of those ends with a Toronto day (namedDay.js), but for a plan ended
+// at once, where nobody was told a day.
+//
 // `school` is a schools row, with at least columns.js's `state` list. The
 // switch (rules.billingOn) is the caller's to check.
 
-const clock = require('../staffCheckIn/clock');
-const { torontoDay } = require('../schools/defaults');
+const { namedDay, atOnce, later, daysUntil, dayAfter } = require('./namedDay');
 const { GRACE_DAYS, PAST_DUE_GRACE_DAYS } = require('./rules');
 
-const DAY_MS = 86_400_000;
-const MINUTE_MS = 60_000;
-
-const time = (value) => (value === null || value === undefined ? null : new Date(value).getTime());
-const date = (ms) => (ms === null ? null : new Date(ms));
-
-/** The same time of day in Toronto, n days later: a deadline at the end of a day stays there when the clocks change. */
-function sameTimeDaysLater(from, n) {
-  const ms = time(from);
-  const { date: day, minute } = clock.torontoNow(new Date(ms));
-  return new Date(clock.instantAt(clock.addDays(day, n), minute).getTime() + (ms % MINUTE_MS));
-}
-
-/** Whole Toronto days from now to a date: 0 on its own day. */
-const daysUntil = (ms, now) => Math.round((Date.parse(torontoDay(new Date(ms))) - Date.parse(torontoDay(now))) / DAY_MS);
+const date = (ms) => (ms === null || ms === undefined ? null : new Date(ms));
+/** namedDay of a column that may be empty. */
+const dayOf = (value, n) => (value === null || value === undefined ? null : namedDay(value, n));
 
 const GOING_ON = new Set(['active', 'trialing']);
 // Its first payment never went through, so it never began.
@@ -49,73 +39,93 @@ const began = (school) => Boolean(school.subscription_status) && !NEVER_BEGAN.ha
  */
 const hasLiveSubscription = (school) => Boolean(school.stripe_subscription_id) && began(school) && school.subscription_status !== 'canceled';
 
-const EXEMPT = Object.freeze({ state: 'exempt', until: null, daysLeft: null, ending: false, firstChargeOn: null, trialEndsAt: null, graceEndsAt: null, readOnlyFrom: null });
+/** Has any payment of this school's ever gone through, for the subscription it has or one before it? */
+const everPaid = (school) => Boolean(school.billing_first_paid_at || school.subscription_first_paid_at);
+
+const NOTHING = { until: null, lastDay: null, daysLeft: null, ending: false, firstChargeOn: null, readOnlyFrom: null, cancelledBeforeStart: false, chooseAgainFrom: null };
+const EXEMPT = Object.freeze({ ...NOTHING, state: 'exempt', trialEndsAt: null, graceEndsAt: null });
 
 /**
  * @param {object} school
  * @param {Date} [now]
- * @returns {{ state: 'exempt'|'trial'|'grace'|'read_only'|'active'|'past_due', until: Date|null, daysLeft: number|null,
- *   ending: boolean, firstChargeOn: Date|null, trialEndsAt: Date|null, graceEndsAt: Date|null, readOnlyFrom: Date|null }}
- *   `ending`: active, and the plan was cancelled: it ends at `until`.
+ * @returns {{ state: 'exempt'|'trial'|'grace'|'read_only'|'active'|'past_due', until: Date|null, lastDay: string|null,
+ *   daysLeft: number|null, ending: boolean, firstChargeOn: Date|null, trialEndsAt: Date|null, graceEndsAt: Date|null,
+ *   readOnlyFrom: Date|null, cancelledBeforeStart: boolean, chooseAgainFrom: string|null }}
+ *   `lastDay`: the last day of this state, to name to a person ("by", "ends on"): 2027-01-06, a Toronto day the
+ *     school works all of. `until` is its last millisecond, `daysLeft` the days to it. For a trial, the grace, a
+ *     late payment and a plan that is ending.
+ *   `readOnlyFrom`: the instant the school becomes read-only if nothing changes, or did: a midnight, the one after
+ *     the last day it works. Null when it won't.
+ *   `ending`: active, and the plan was cancelled.
  *   `firstChargeOn`: a plan was chosen in the free trial, and the card is charged then.
- *   `until`: when trial, grace, past_due or an ending plan is over. `readOnlyFrom`:
- *   when the school becomes read-only if nothing changes, or did; null when it won't.
+ *   `trialEndsAt`, `graceEndsAt`: the last millisecond of the last day of each.
+ *   `cancelledBeforeStart`: a plan chosen in the free trial was cancelled before its first charge, and Stripe still has
+ *     it: no other can be chosen until it is ended (checkout.js startOver) or `chooseAgainFrom`, the day after it ends.
  */
 function billingOf(school, now = new Date()) {
   if (school.origin !== 'self_serve' || school.billing_exempt === true) return EXEMPT;
 
   const t = now.getTime();
-  const trialEnd = time(school.trial_ends_at);
-  const graceEnd = trialEnd === null ? null : sameTimeDaysLater(trialEnd, GRACE_DAYS).getTime();
-  const answer = (state, { until = null, readOnlyFrom = null, ending = false, firstChargeOn = null } = {}) => ({
+  const status = school.subscription_status;
+  const stopped = began(school) && STOPPED.has(status);
+  const neverCharged = !school.subscription_first_paid_at;
+  // The day a person was told to fix the card by. It holds also when Stripe stops trying sooner.
+  const fixBy = dayOf(school.past_due_since, PAST_DUE_GRACE_DAYS);
+
+  const trial = dayOf(school.trial_ends_at);
+  const grace = trial && later(namedDay(trial.last, GRACE_DAYS), stopped && neverCharged ? fixBy : null);
+
+  const paidTo = school.current_period_end ? new Date(school.current_period_end).getTime() : null;
+  const cancelledBeforeStart = status === 'trialing' && neverCharged && school.cancel_at_period_end === true && paidTo !== null;
+
+  const answer = (state, { by = null, readOnly = null, ...more } = {}) => ({
+    ...NOTHING,
     state,
-    until: date(until),
-    daysLeft: until === null ? null : Math.max(0, daysUntil(until, now)),
-    ending,
-    firstChargeOn: date(firstChargeOn),
-    trialEndsAt: date(trialEnd),
-    graceEndsAt: date(graceEnd),
-    readOnlyFrom: date(readOnlyFrom),
+    until: date(by?.last),
+    lastDay: by?.day ?? null,
+    daysLeft: by ? Math.max(0, daysUntil(by.day, now)) : null,
+    trialEndsAt: date(trial?.last),
+    graceEndsAt: date(grace?.last),
+    readOnlyFrom: date(readOnly?.over),
+    cancelledBeforeStart,
+    chooseAgainFrom: cancelledBeforeStart ? dayAfter(namedDay(paidTo).day) : null,
+    ...more,
   });
   const onTrialClock = () => {
-    if (t < trialEnd) return answer('trial', { until: trialEnd, readOnlyFrom: graceEnd });
-    if (t < graceEnd) return answer('grace', { until: graceEnd, readOnlyFrom: graceEnd });
-    return answer('read_only', { readOnlyFrom: graceEnd });
+    if (t < trial.over) return answer('trial', { by: trial, readOnly: grace });
+    return t < grace.over ? answer('grace', { by: grace, readOnly: grace }) : answer('read_only', { readOnly: grace });
   };
 
-  const status = school.subscription_status;
-  if (!began(school)) {
-    // Its trial was cleared by hand: on no clock, as the trial limits have always read it.
-    return trialEnd === null ? EXEMPT : onTrialClock();
-  }
+  // Its trial was cleared by hand: on no clock, as the trial limits have always read it.
+  if (!began(school)) return trial ? onTrialClock() : EXEMPT;
 
-  const paidTo = time(school.current_period_end) ?? 0;
-
-  // Chosen in the free trial and cancelled before the first charge: nothing was
-  // paid and nothing will be, so the school is back on its own trial, to its last
-  // moment, and then in the days of grace. Stripe may still have the subscription
-  // (`trialing`, set to stop when the trial ends) or have ended it already.
-  const neverCharged = !school.subscription_first_paid_at;
-  if (neverCharged && status === 'canceled') return trialEnd === null ? answer('read_only', { readOnlyFrom: Math.min(paidTo, t) }) : onTrialClock();
-  if (status === 'trialing' && school.cancel_at_period_end && trialEnd !== null && trialEnd >= paidTo) return onTrialClock();
-
-  // Trial days that run past what was paid for were given since, and count.
-  const trialOutlasts = trialEnd !== null && trialEnd > paidTo;
-  const endingPlan = { ending: true, until: paidTo, readOnlyFrom: trialOutlasts ? graceEnd : paidTo };
+  // Chosen in the free trial, and nothing was paid and nothing will be: the
+  // school is back on its own trial, to its last moment, and then in the days of
+  // grace. Stripe may still have the subscription (`trialing`, set to stop when
+  // the trial ends) or have ended it already.
+  if (trial && stopped && neverCharged) return onTrialClock();
+  if (trial && status === 'trialing' && school.cancel_at_period_end && trial.last >= (paidTo ?? 0)) return onTrialClock();
 
   if (status === 'past_due') {
-    const since = time(school.past_due_since);
-    if (since === null) return answer('past_due');
-    const until = sameTimeDaysLater(since, PAST_DUE_GRACE_DAYS).getTime();
-    return t <= until ? answer('past_due', { until, readOnlyFrom: until }) : answer('read_only', { readOnlyFrom: until });
+    if (!fixBy) return answer('past_due');
+    return t < fixBy.over ? answer('past_due', { by: fixBy, readOnly: fixBy }) : answer('read_only', { readOnly: fixBy });
   }
-  if (STOPPED.has(status)) {
-    if (t < paidTo) return answer('active', endingPlan);
-    return trialOutlasts ? onTrialClock() : answer('read_only', { readOnlyFrom: paidTo });
+
+  // The last day of the plan, by Stripe's own time of day. One that was cancelled
+  // and ended as planned was said to end on that day; one ended at once wasn't.
+  const endedAtOnce = status === 'canceled' && !school.cancel_at_period_end;
+  const plan = later(endedAtOnce ? atOnce(paidTo ?? 0) : namedDay(paidTo ?? 0), stopped ? fixBy : null);
+  // Trial days that run past the plan were given since, and count.
+  const trialOutlasts = Boolean(trial) && trial.over > plan.over;
+  const endingPlan = { ending: true, by: plan, readOnly: trialOutlasts ? grace : plan };
+
+  if (stopped) {
+    if (t < plan.over) return answer('active', endingPlan);
+    return trialOutlasts ? onTrialClock() : answer('read_only', { readOnly: plan });
   }
   // Paying, or a status this code has never heard of: a mistake must not lock out a school that pays.
   if (GOING_ON.has(status) && school.cancel_at_period_end && paidTo) return answer('active', endingPlan);
-  return answer('active', { firstChargeOn: status === 'trialing' ? paidTo || null : null });
+  return answer('active', { firstChargeOn: status === 'trialing' ? date(paidTo) : null });
 }
 
 /** The state alone. */
@@ -126,10 +136,8 @@ const billingStateOf = (school, now = new Date()) => billingOf(school, now).stat
  * that made itself, also past its trial's last day, until its first payment
  * goes through, it is let off or somebody clears its trial. A plan that isn't
  * paid for lifts nothing: a card that will be refused costs nobody anything.
+ * Once it has paid they never come back, whatever becomes of its card or plan.
  */
-function onTrialLimits(school, now = new Date()) {
-  const state = billingStateOf(school, now);
-  return state !== 'exempt' && !(state === 'active' && school.subscription_first_paid_at);
-}
+const onTrialLimits = (school, now = new Date()) => billingStateOf(school, now) !== 'exempt' && !everPaid(school);
 
-module.exports = { onTrialLimits, billingOf, billingStateOf, hasLiveSubscription, sameTimeDaysLater };
+module.exports = { onTrialLimits, everPaid, billingOf, billingStateOf, hasLiveSubscription };

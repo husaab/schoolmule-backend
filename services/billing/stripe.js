@@ -123,6 +123,8 @@ function createClient({ secretKey, fetchImpl = (...args) => globalThis.fetch(...
 
     /** With its customer, last invoice and coupons: whose it is, whether it is paid and what is taken off are read from them. */
     retrieveSubscription: async (id) => get(`/v1/subscriptions/${idOf('sub', id)}`, { expand: ['customer', 'latest_invoice', 'discounts.source.coupon'] }),
+    /** End it now: no last invoice, nothing given back. */
+    cancelSubscription: async (id) => request('DELETE', `/v1/subscriptions/${idOf('sub', id)}`),
     /** A customer's subscriptions, without the canceled ones. */
     listSubscriptions: async (customer) => (await get('/v1/subscriptions', { customer, limit: 100 })).data,
 
@@ -142,16 +144,26 @@ function createClient({ secretKey, fetchImpl = (...args) => globalThis.fetch(...
 }
 
 /**
- * The client this server is set up for; null without a secret key.
+ * A test key on the production server: schools would "pay" with cards that charge
+ * nothing, and become customers the live key doesn't know. It is refused unless
+ * BILLING_ALLOW_TEST_KEY=on says that this is meant.
+ */
+const testKeyRefused = () => {
+  const key = process.env.BILLING_STRIPE_SECRET_KEY;
+  return isSecretKey(key) && key.includes('_test_') && process.env.NODE_ENV === 'production' && process.env.BILLING_ALLOW_TEST_KEY !== 'on';
+};
+
+/**
+ * The client this server is set up for; null without a secret key it may use.
  * BILLING_STRIPE_API_BASE points it at a stand-in for end-to-end runs, and is
  * ignored with a live key.
  * @param {{ timeoutMs?: number }} [options]
  */
 function clientFromEnv({ timeoutMs } = {}) {
   const secretKey = process.env.BILLING_STRIPE_SECRET_KEY;
-  if (!isSecretKey(secretKey)) return null;
+  if (!isSecretKey(secretKey) || testKeyRefused()) return null;
   const standIn = secretKey.includes('_test_') && process.env.BILLING_STRIPE_API_BASE;
   return createClient({ secretKey, timeoutMs, ...(standIn ? { base: standIn.replace(/\/+$/, '') } : {}) });
 }
 
-module.exports = { createClient, clientFromEnv, isMissing, StripeError, StripeIdError, WrongAccountError, API_VERSION };
+module.exports = { createClient, clientFromEnv, testKeyRefused, isMissing, StripeError, StripeIdError, WrongAccountError, API_VERSION };

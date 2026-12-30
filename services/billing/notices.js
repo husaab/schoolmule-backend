@@ -12,8 +12,9 @@
 
 const db = require('../../config/database');
 const logger = require('../../logger');
+const { bareError } = require('../../utils/bareError');
 const { torontoDay } = require('../schools/defaults');
-const { billingOf, hasLiveSubscription } = require('./state');
+const { billingOf, hasLiveSubscription, everPaid } = require('./state');
 const { billingOn, isOverPlan, BANNER_FROM_DAYS_LEFT } = require('./rules');
 const { getSchoolBilling } = require('./billing');
 const { SCHOOL_EMAILS, OWNER_NEWS } = require('./emails');
@@ -63,7 +64,7 @@ async function sendDueNotices(code, now = new Date()) {
     const row = await getSchoolBilling(code);
     if (!row) return;
     const billing = billingOf(row, now);
-    const school = { ...row, hasPlan: hasLiveSubscription(row) };
+    const school = { ...row, hasPlan: hasLiveSubscription(row), everPaid: everPaid(row) };
     if (!inTrouble(billing.state)) await db.query(release, [code, TROUBLE]);
 
     let admins = null;
@@ -79,7 +80,7 @@ async function sendDueNotices(code, now = new Date()) {
       if (!sent) await db.query(release, [code, [kind]]);
     }
   } catch (err) {
-    logger.error({ err, school: code }, "Billing: a school's notices failed");
+    logger.error({ err: bareError(err), school: code }, "Billing: a school's notices failed");
   }
 }
 

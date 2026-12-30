@@ -49,6 +49,11 @@ function fakeBillingStripe() {
       if (!s) throw missing('id');
       return { ...s, customer: state.customers.get(s.customer) };
     }],
+    ['DELETE', /^\/v1\/subscriptions\/(\w+)$/, ([, key]) => {
+      const s = state.subscriptions.get(key);
+      if (!s || s.status === 'canceled') throw missing('id');
+      return Object.assign(s, { status: 'canceled', ended_at: now(), cancellation_details: { reason: 'cancellation_requested' } });
+    }],
     ['GET', /^\/v1\/prices$/, (_m, p) => ({ data: [...state.prices.values()].filter((x) => x.active && Object.values(p.lookup_keys).includes(x.lookup_key)) })],
     ['POST', /^\/v1\/prices$/, (_m, p) => {
       const price = {
@@ -130,7 +135,7 @@ function fakeBillingStripe() {
       for (const s of state.subscriptions.values()) if (s.customer === key && s.status !== 'canceled') Object.assign(s, { status: 'canceled', ended_at: now() });
     },
     /** From now on the key is another account's: it has never heard of anything here. */
-    wrongAccount() { state.customers.clear(); state.subscriptions.clear(); state.sessions.clear(); },
+    wrongAccount() { state.customers.clear(); state.subscriptions.clear(); state.sessions.clear(); state.idempotent.clear(); },
     addSubscription(customer, { school, plan = 'small', interval = 'month', status = 'active', days = 30, invoice = 'paid', reason = 'subscription_create', price, ...fields } = {}) {
       const s = {
         id: id('sub'), object: 'subscription', status, customer, metadata: school ? { school } : {}, created: now(), cancel_at_period_end: false, cancel_at: null, ended_at: null, trial_end: null, pause_collection: null,

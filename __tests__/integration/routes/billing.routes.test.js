@@ -4,6 +4,8 @@
 jest.mock('resend', () => ({ Resend: jest.fn(() => ({ emails: { send: jest.fn().mockResolvedValue({ data: { id: 'sent' }, error: null }) } })) }));
 const { billingSetup, eventOf, endTrial, charge, end, PEOPLE, FOUNDER, SCHOOL, OTHER, inDays } = require('../../helpers/billingSetup');
 
+const { trialEnd } = require('../../../services/schoolSignup/rules');
+
 const URL = '/api/billing';
 
 describe('Integration: a school and its plan', () => {
@@ -27,8 +29,9 @@ describe('Integration: a school and its plan', () => {
       const res = await t.as('admin', 'get', URL);
       expect(res.status).toBe(200);
       expect(res.body).toEqual({
-        enabled: true, state: 'trial', plan: null, interval: null, charged: null, ending: false, firstChargeOn: null,
-        trialEndsAt: '2100-01-29T04:59:59.999Z', graceEndsAt: '2100-02-05T04:59:59.999Z', readOnlyFrom: '2100-02-05T04:59:59.999Z',
+        enabled: true, state: 'trial', plan: null, interval: null, charged: null, ending: false, firstChargeOn: null, cancelledBeforeStart: false, chooseAgainFrom: null,
+        until: '2100-01-29T04:59:59.999Z', lastDay: '2100-01-28', daysLeft: expect.any(Number),
+        trialEndsAt: '2100-01-29T04:59:59.999Z', graceEndsAt: '2100-02-05T04:59:59.999Z', readOnlyFrom: '2100-02-05T05:00:00.000Z',
         currentPeriodEnd: null, cancelAtPeriodEnd: false, pastDueSince: null,
         students: 51, recommendedPlan: 'medium', overPlan: false, customMonthlyCents: null,
         plans: [
@@ -83,16 +86,21 @@ describe('Integration: a school and its plan', () => {
       await t.setSchool(SCHOOL, { trial_ends_at: inDays(-1) });
       const sub = await t.subscribe('admin', { plan: 'small', interval: 'month' });
       await t.deliver(eventOf('customer.subscription.created', sub));
-      const NONE = { ending: false, firstChargeOn: null, readOnlyFrom: null };
+      const NONE = { lastDay: null, ending: false, firstChargeOn: null, readOnlyFrom: null, cancelledBeforeStart: false, chooseAgainFrom: null };
       expect((await t.as('admin', 'get', URL)).body).toMatchObject({ state: 'active', cancelAtPeriodEnd: false, ending: false, readOnlyFrom: null });
       expect(await session('teacher')).toEqual({ ...NONE, state: 'active', daysLeft: null, until: null });
 
       const end = sub.items.data[0].current_period_end;
       sub.cancel_at = end;
       await t.deliver(eventOf('customer.subscription.updated', sub));
-      const until = new Date(end * 1000).toISOString();
-      expect((await t.as('admin', 'get', URL)).body).toMatchObject({ state: 'active', cancelAtPeriodEnd: true, ending: true, currentPeriodEnd: until });
-      expect(await session('teacher')).toEqual({ ...NONE, state: 'active', daysLeft: 30, until, ending: true, readOnlyFrom: until });
+      // The day it ends is said, and is a day the school works all of.
+      const { torontoDay } = require('../../../services/schools/defaults');
+      const lastDay = torontoDay(new Date(end * 1000));
+      const view = (await t.as('admin', 'get', URL)).body;
+      expect(view).toMatchObject({ state: 'active', cancelAtPeriodEnd: true, ending: true, currentPeriodEnd: new Date(end * 1000).toISOString(), lastDay });
+      expect(torontoDay(new Date(view.until))).toBe(lastDay);
+      expect(Date.parse(view.readOnlyFrom) - Date.parse(view.until)).toBe(1);
+      expect(await session('teacher')).toEqual({ ...NONE, state: 'active', daysLeft: 30, until: view.until, lastDay, ending: true, readOnlyFrom: view.readOnlyFrom });
 
       sub.cancel_at = null; // changed their mind
       await t.deliver(eventOf('customer.subscription.updated', sub));
@@ -234,6 +242,72 @@ describe('Integration: a school and its plan', () => {
       expect((await choose('admin', 'small', 'month')).status).toBe(200);
     });
 
+    // A card that is refused leaves an unfinished subscription behind, and the page open to try another card.
+    it('gives back the page that is still open after a card was refused; refuses only when there is none for that plan', async () => {
+      const first = await choose('admin', 'small', 'month');
+      const { stripe_customer_id: customer } = await t.school(SCHOOL);
+      t.stripe.addSubscription(customer, { school: SCHOOL, status: 'incomplete', invoice: 'open' });
+      const again = await choose('admin', 'small', 'month');
+      expect([again.status, again.body.url]).toEqual([200, first.body.url]);
+      expect(refusal(await choose('admin', 'large', 'year'))).toEqual([409, 'failed', 'CHECKOUT_BUSY']);
+      expect([...t.stripe.sessions.values()].map((s) => s.status)).toEqual(['open']);
+    });
+
+    describe('one at a time, by a row of its own', () => {
+      const locks = async () => (await t.pool().query('SELECT school, expires_at > NOW() AS held FROM billing_locks')).rows;
+
+      it('holds no connection and no session lock while Stripe is asked, and leaves nothing behind', async () => {
+        const db = require('../../../config/database');
+        const connect = jest.spyOn(db, 'connect'); // query borrows a connection for itself, with a callback
+        const during = [];
+        t.stripe.intercept(async () => {
+          const inUse = db.totalCount - db.idleCount;
+          const { rows: [r] } = await t.pool().query(`SELECT (SELECT count(*)::int FROM pg_locks WHERE locktype = 'advisory') AS advisory,
+            (SELECT count(*)::int FROM pg_stat_activity WHERE datname = current_database() AND state LIKE 'idle in transaction%') AS idle`);
+          during.push({ ...r, inUse, locks: await locks() });
+        });
+        expect((await choose('admin', 'small', 'month')).status).toBe(200);
+        expect(during.length).toBeGreaterThan(3);
+        for (const d of during) expect(d).toEqual({ advisory: 0, idle: 0, inUse: 0, locks: [{ school: SCHOOL, held: true }] });
+        expect(connect.mock.calls.filter((args) => !args.length)).toEqual([]);
+        expect(await locks()).toEqual([]);
+        t.stripe.intercept(() => { throw new Error('socket hang up'); });
+        expect((await choose('admin', 'small', 'month')).status).toBe(502);
+        expect(await locks()).toEqual([]);
+      });
+
+      it('one that a server left behind counts for nothing once it has run out', async () => {
+        const left = (seconds) => t.pool().query(`INSERT INTO billing_locks (school, holder, expires_at) VALUES ($1, gen_random_uuid(), NOW() + make_interval(secs => $2))
+          ON CONFLICT (school) DO UPDATE SET expires_at = EXCLUDED.expires_at`, [SCHOOL, seconds]);
+        await left(30);
+        expect(refusal(await choose('admin', 'small', 'month'))).toEqual([409, 'failed', 'CHECKOUT_BUSY']);
+        expect(t.stripe.calls).toEqual([]);
+        expect((await choose('otherAdmin', 'small', 'month')).status).toBe(200);
+        await left(-1);
+        expect((await choose('admin', 'small', 'month')).status).toBe(200);
+      });
+
+      it('one that took too long, and was taken by somebody else, sells nothing and lets the other be', async () => {
+        t.stripe.intercept(async (method, path) => {
+          if (path === '/v1/subscriptions') await t.pool().query('UPDATE billing_locks SET holder = gen_random_uuid()');
+        });
+        expect(refusal(await choose('admin', 'small', 'month'))).toEqual([409, 'failed', 'CHECKOUT_BUSY']);
+        expect(t.stripe.sessions.size).toBe(0);
+        expect(await locks()).toEqual([{ school: SCHOOL, held: true }]);
+      });
+    });
+
+    it('takes no test key on the production server, unless it is said on purpose', async () => {
+      t.env('NODE_ENV', 'production');
+      expect(refusal(await choose('admin', 'small', 'month'))).toEqual([503, 'failed', 'BILLING_NOT_READY']);
+      expect(t.stripe.calls).toEqual([]);
+      expect((await t.as('admin', 'get', URL)).body).toMatchObject({ enabled: true, state: 'trial' });
+      t.env('BILLING_ALLOW_TEST_KEY', 'yes');
+      expect((await choose('admin', 'small', 'month')).status).toBe(503);
+      t.env('BILLING_ALLOW_TEST_KEY', 'on');
+      expect((await choose('admin', 'small', 'month')).status).toBe(200);
+    });
+
     it('opens no second page when the first was paid on this very moment', async () => {
       await choose('admin', 'small', 'month');
       t.stripe.intercept((method, path) => { if (path.endsWith('/expire')) t.stripe.sessions.forEach((s) => { s.status = 'complete'; }); });
@@ -324,7 +398,7 @@ describe('Integration: a school and its plan', () => {
     const sessionParams = () => t.stripe.called('POST', '/v1/checkout/sessions').at(-1).params;
 
     it('charges nothing until the trial ends, and keeps the trial limits until the first payment', async () => {
-      const ends = new Date(Math.floor(inDays(20) / 1000) * 1000 + 999);
+      const ends = trialEnd(new Date(), 20);
       await t.setSchool(SCHOOL, { trial_ends_at: ends });
       const sub = await t.subscribe('admin', { plan: 'medium', interval: 'month' });
       expect(sessionParams().subscription_data.trial_end).toBe(String(seconds(ends)));
@@ -334,7 +408,7 @@ describe('Integration: a school and its plan', () => {
       expect(await standing()).toMatchObject({ billing: 'active', onTrial: true });
 
       // The trial ends: Stripe says active at once, and tries the card an hour later.
-      await t.setSchool(SCHOOL, { trial_ends_at: inDays(-0.02) });
+      await t.setSchool(SCHOOL, { trial_ends_at: trialEnd(new Date(), -1) });
       endTrial(sub);
       await t.deliver(eventOf('customer.subscription.updated', sub));
       expect(await view()).toMatchObject({ state: 'active', firstChargeOn: null });
@@ -376,13 +450,9 @@ describe('Integration: a school and its plan', () => {
       expect(await t.school(SCHOOL)).toMatchObject({ subscription_first_paid_at: null });
     });
 
-    it.each([
-      ['two days and a bit', 48 * 3_600_000 + 6 * 60_000, true],
-      ['less than Stripe takes', 48 * 3_600_000 + 4 * 60_000, false],
-      ['an hour', 3_600_000, false],
-      ['nothing: it is over', -3_600_000, false],
-    ])('with %s left the first charge waits for the end: %#', async (_left, ms, waits) => {
-      const ends = new Date(Date.now() + ms);
+    // The last two days, to the minute: __tests__/unit/services/billing/firstCharge.test.js.
+    it.each([[3, true], [1, false], [0, false], [-1, false]])('with a trial that ends in %i days the first charge waits for the end: %p', async (days, waits) => {
+      const ends = trialEnd(new Date(), days);
       await t.setSchool(SCHOOL, { trial_ends_at: ends });
       expect((await choose('admin', 'small', 'month')).status).toBe(200);
       expect(sessionParams().subscription_data.trial_end).toBe(waits ? String(seconds(ends)) : undefined);
@@ -411,6 +481,71 @@ describe('Integration: a school and its plan', () => {
     });
   });
 
+  describe('POST /api/billing/start-over', () => {
+    const startOver = (who = 'admin') => t.as(who, 'post', `${URL}/start-over`).send({ school: OTHER, subscription: 'sub_other' });
+    const cancelled = async () => {
+      const sub = await t.subscribe('admin', { plan: 'medium', interval: 'month' });
+      sub.cancel_at = sub.trial_end; // as the portal does
+      await t.deliver(eventOf('customer.subscription.updated', sub));
+      return sub;
+    };
+
+    it('ends now a plan that was cancelled before its first charge, so that one can be chosen again', async () => {
+      const sub = await cancelled();
+      const before = (await t.as('admin', 'get', URL)).body;
+      const { addDays } = require('../../../services/staffCheckIn/clock');
+      expect(before).toMatchObject({ state: 'trial', plan: 'medium', cancelledBeforeStart: true, chooseAgainFrom: addDays(before.lastDay, 1) });
+      expect(await session('admin')).toMatchObject({ state: 'trial', cancelledBeforeStart: true, chooseAgainFrom: before.chooseAgainFrom });
+      expect(refusal(await choose('admin', 'small', 'month'))).toEqual([409, 'failed', 'ALREADY_SUBSCRIBED']);
+
+      const res = await startOver();
+      expect([res.status, res.body]).toEqual([200, expect.objectContaining({ enabled: true, state: 'trial', plan: null, cancelledBeforeStart: false, chooseAgainFrom: null, lastDay: before.lastDay })]);
+      expect(t.stripe.called('DELETE', `/v1/subscriptions/${sub.id}`)).toHaveLength(1);
+      expect(sub.status).toBe('canceled');
+      expect(await session('admin')).toMatchObject({ state: 'trial', cancelledBeforeStart: false });
+      expect((await choose('admin', 'small', 'month')).status).toBe(200);
+    });
+
+    it.each([
+      ['no plan at all', async () => {}],
+      ['a plan nobody cancelled', async () => { const sub = await t.subscribe(); await t.deliver(eventOf('customer.subscription.created', sub)); }],
+      ['a plan that was paid for and is ending', async () => {
+        await t.setSchool(SCHOOL, { trial_ends_at: inDays(-1) });
+        const sub = await t.subscribe();
+        sub.cancel_at = sub.items.data[0].current_period_end;
+        await t.deliver(eventOf('customer.subscription.updated', sub));
+      }],
+      // We think it is cancelled. Stripe is asked first, and knows better.
+      ['a cancellation taken back a moment ago', async () => { const sub = await cancelled(); sub.cancel_at = null; }],
+      ['a trial that has just ended', async () => { const sub = await cancelled(); endTrial(sub); }],
+      ['one that is gone from Stripe', async () => { const sub = await cancelled(); t.stripe.subscriptions.delete(sub.id); }],
+    ])('ends nothing with %s', async (_name, arrange) => {
+      await arrange();
+      expect(refusal(await startOver())).toEqual([409, 'failed', 'NOT_CANCELLED']);
+      expect(t.stripe.calls.filter((c) => c.method === 'DELETE')).toEqual([]);
+    });
+
+    it("is for full administrators, for their own school, and says so when Stripe can't be asked", async () => {
+      const sub = await cancelled();
+      for (const who of ['teacher', 'parent']) expect((await startOver(who)).status).toBe(403);
+      expect(refusal(await startOver('otherAdmin'))).toEqual([409, 'failed', 'NOT_CANCELLED']);
+      expect(refusal(await startOver('founderAdmin'))).toEqual([409, 'failed', 'NOT_CANCELLED']);
+      t.stripe.intercept(() => { throw new Error('socket hang up'); });
+      expect(refusal(await startOver())).toEqual([502, 'failed', 'STRIPE_UNAVAILABLE']);
+      t.env('BILLING_STRIPE_SECRET_KEY', undefined);
+      expect(refusal(await startOver())).toEqual([503, 'failed', 'BILLING_NOT_READY']);
+      expect(sub.status).toBe('trialing');
+    });
+
+    it("writes nothing, and says it isn't ready, with a key of another account", async () => {
+      await cancelled();
+      const before = await t.school(SCHOOL);
+      t.stripe.wrongAccount();
+      expect(refusal(await startOver())).toEqual([503, 'failed', 'BILLING_NOT_READY']);
+      expect(await t.school(SCHOOL)).toEqual(before);
+    });
+  });
+
   describe('POST /api/billing/refresh', () => {
     const refresh = (who = 'admin') => t.as(who, 'post', `${URL}/refresh`).send({ school: OTHER });
 
@@ -433,7 +568,11 @@ describe('Integration: a school and its plan', () => {
 
     it('is asked once in ten seconds a school, whoever presses', async () => {
       expect((await refresh()).status).toBe(200);
-      expect(refusal(await refresh())).toEqual([429, 'failed', 'TOO_MANY_TRIES']);
+      const tooSoon = await refresh();
+      expect(refusal(tooSoon)).toEqual([429, 'failed', 'TOO_MANY_TRIES']);
+      expect(Number.isInteger(tooSoon.body.retryAfterSeconds)).toBe(true);
+      expect(tooSoon.body.retryAfterSeconds).toBeGreaterThanOrEqual(1);
+      expect(tooSoon.body.retryAfterSeconds).toBeLessThanOrEqual(10);
       expect((await refresh('otherAdmin')).status).toBe(200);
     });
 
@@ -485,6 +624,7 @@ describe('Integration: a school and its plan', () => {
         expect((await choose('admin', 'small', 'month')).status).toBe(404);
         expect((await t.as('admin', 'post', `${URL}/portal`)).status).toBe(404);
         expect((await t.as('admin', 'post', `${URL}/refresh`)).status).toBe(404);
+        expect((await t.as('admin', 'post', `${URL}/start-over`)).status).toBe(404);
       }
       expect(t.stripe.calls).toEqual([]);
     });

@@ -51,6 +51,8 @@ CREATE TABLE schools (
   stripe_subscription_id TEXT,
   subscription_status    TEXT,
   subscription_first_paid_at TIMESTAMPTZ,
+  billing_first_paid_at  TIMESTAMPTZ,
+  billing_paid_to        TIMESTAMPTZ,
   current_period_end     TIMESTAMPTZ,
   cancel_at_period_end   BOOLEAN NOT NULL DEFAULT FALSE,
   past_due_since         TIMESTAMPTZ,
@@ -83,6 +85,13 @@ CREATE TABLE billing_notices (
   PRIMARY KEY (school, kind)
 );
 ALTER TABLE billing_notices ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE billing_locks (
+  school     TEXT PRIMARY KEY,
+  holder     UUID NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL
+);
+ALTER TABLE billing_locks ENABLE ROW LEVEL SECURITY;
 
 -- self_serve_signup_migration.sql
 CREATE TABLE school_signups (

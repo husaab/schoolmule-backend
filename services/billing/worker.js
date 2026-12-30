@@ -1,8 +1,8 @@
 // services/billing/worker.js
 //
-// Once a day, from 8 in the morning in Toronto: asks Stripe about the schools
-// whose bill doesn't look right from here, and sends the emails that are due
-// because time went by (a trial about to end, ended, a school now read-only).
+// Once a day, from 8 in the morning in Toronto: asks Stripe about every school
+// that has a customer there, and sends the emails that are due because time went
+// by (a trial about to end, ended, a school now read-only).
 //
 // Runs only where BILLING=on and BILLING_WORKER=on, which are set on Railway
 // alone: a local backend talks to the production database and must never email
@@ -13,7 +13,7 @@ const logger = require('../../logger');
 const { bareError } = require('../../utils/bareError');
 const { torontoNow } = require('../staffCheckIn/clock');
 const { billingOn } = require('./rules');
-const { clientFromEnv } = require('./stripe');
+const { clientFromEnv, testKeyRefused } = require('./stripe');
 const { checkSchool, settled } = require('./events');
 const { sendDueNotices } = require('./notices');
 const unknownCustomers = require('./unknownCustomers');
@@ -27,9 +27,10 @@ let running = false;
 
 const enabled = () => billingOn() && process.env.BILLING_WORKER === 'on';
 
+// A suspended school hears nothing, but its subscription goes on.
 const selectSchools = `
   SELECT school_code::text AS code FROM schools
-  WHERE origin = 'self_serve' AND NOT billing_exempt AND status = 'active' ORDER BY 1`;
+  WHERE origin = 'self_serve' AND NOT billing_exempt AND (status = 'active' OR stripe_customer_id IS NOT NULL) ORDER BY 1`;
 
 /** One pass over every school there is a bill for. */
 async function sweep(now = new Date()) {
@@ -51,13 +52,16 @@ async function tick(now = new Date()) {
     await sweep(now);
     lastDay = date;
   } catch (err) {
-    logger.error({ err }, 'Billing worker failed');
+    logger.error({ err: bareError(err) }, 'Billing worker failed');
   } finally {
     running = false;
   }
 }
 
 function startWorker() {
+  if (billingOn() && testKeyRefused()) {
+    logger.error('BILLING_STRIPE_SECRET_KEY is a test key and this is the production server: nobody can pay until it is a live one, or BILLING_ALLOW_TEST_KEY=on says a test key is meant');
+  }
   if (billingOn() && !enabled()) {
     logger.error('BILLING is on and BILLING_WORKER is not: schools get no emails about their trial or plan, and one whose Stripe event is lost stays wrong');
   }

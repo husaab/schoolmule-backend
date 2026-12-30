@@ -83,6 +83,31 @@ function hasBeenPaid(sub) {
   return !sub.trial_end || (status === 'paid' && amount > 0);
 }
 
+/**
+ * The end of the last period that was paid for, by this subscription or an
+ * earlier one; null when none ever was. One ended at once was paid to then.
+ */
+function paidForTo(sub, item, row, paid) {
+  const to = paid ? date(item?.current_period_end) : row.billing_paid_to && new Date(row.billing_paid_to);
+  const ended = sub.status === 'canceled' ? date(sub.ended_at) : null;
+  return to && ended && ended < to ? ended : to || null;
+}
+
+// Stripe ends a subscription at the second it was set to, or shortly after.
+const SLACK_SECONDS = 60;
+
+/** Set to stop with this period, or ended when it was set to: a day that was told to people (state.js). */
+function endsAsPlanned(sub, item) {
+  // The customer portal sets cancel_at, not cancel_at_period_end. A date further
+  // off than this period says nothing yet: it renews first.
+  const planned = item ? Math.min(item.current_period_end, sub.cancel_at || Infinity) : null;
+  if (sub.status === 'canceled') return Boolean(planned && sub.ended_at) && sub.ended_at >= planned - SLACK_SECONDS;
+  return Boolean(sub.cancel_at_period_end || (sub.cancel_at && item && sub.cancel_at <= item.current_period_end));
+}
+
+/** The school was told a day to fix its card by. It holds though Stripe has stopped trying: not when somebody ended the plan. */
+const gaveUpOnCard = (sub) => sub.status === 'unpaid' || (sub.status === 'canceled' && sub.cancellation_details?.reason === 'payment_failed');
+
 const dollars = (cents) => `$${cents % 100 ? (cents / 100).toFixed(2) : cents / 100}`;
 const months = (n) => (n === 1 ? '1 month' : `${n} months`);
 
@@ -118,23 +143,24 @@ function chargedOf(sub, now) {
 }
 
 /**
- * What the schools row keeps of a subscription as Stripe tells it, and whether
- * it has been `paid` for. `row`: the school's as it is. Pure.
+ * What the schools row keeps of a subscription as Stripe tells it, whether it has
+ * been `paid` for, and whether to keep the day its card failed (`keepLate`).
+ * `row`: the school's as it is. Pure.
  */
 function columnsOf(sub, row, now = new Date()) {
   const item = sub.items?.data?.[0];
-  // The customer portal sets cancel_at, not cancel_at_period_end. A date further
-  // off than this period says nothing yet: it renews first.
-  const stopsNow = sub.cancel_at_period_end || (sub.cancel_at && item && sub.cancel_at <= item.current_period_end);
+  const paid = hasBeenPaid(sub);
   return {
     ...planOfPrice(item?.price),
     stripe_customer_id: sub.customer.id,
     stripe_subscription_id: sub.id,
     subscription_status: statusOf(sub),
     current_period_end: paidTo(sub, item, row),
-    cancel_at_period_end: Boolean(stopsNow),
+    cancel_at_period_end: endsAsPlanned(sub, item),
     ...chargedOf(sub, now),
-    paid: hasBeenPaid(sub),
+    billing_paid_to: paidForTo(sub, item, row, paid),
+    paid,
+    keepLate: gaveUpOnCard(sub),
   };
 }
 
@@ -149,7 +175,9 @@ const selectHolder = `
 const update = `
   UPDATE schools SET plan = $2, billing_interval = $3, stripe_customer_id = $4,
          past_due_since = CASE WHEN $6::text = 'past_due'
-           THEN COALESCE(CASE WHEN stripe_subscription_id = $5 THEN past_due_since END, NOW()) END,
+             THEN COALESCE(CASE WHEN stripe_subscription_id = $5 THEN past_due_since END, NOW())
+           WHEN $14::boolean AND stripe_subscription_id = $5 THEN past_due_since END,
+         billing_first_paid_at = COALESCE(billing_first_paid_at, CASE WHEN $12::boolean THEN NOW() END), billing_paid_to = $13,
          subscription_first_paid_at = COALESCE(
            CASE WHEN stripe_subscription_id = $5 THEN subscription_first_paid_at END, CASE WHEN $12::boolean THEN NOW() END),
          stripe_subscription_id = $5, subscription_status = $6, current_period_end = $7, cancel_at_period_end = $8,
@@ -231,11 +259,15 @@ async function write(client, id, { sub, row, kept }) {
 
   const c = columnsOf(sub, row);
   const sameSub = row.stripe_subscription_id === sub.id;
-  const after = { ...row, ...c, subscription_first_paid_at: (sameSub && row.subscription_first_paid_at) || (c.paid ? new Date() : null) };
+  const after = {
+    ...row, ...c,
+    subscription_first_paid_at: (sameSub && row.subscription_first_paid_at) || (c.paid ? new Date() : null),
+    past_due_since: c.subscription_status === 'past_due' || c.keepLate ? row.past_due_since : null,
+  };
   if (billingStateOf(row) === 'read_only' && billingStateOf(after) !== 'read_only') await skipStale(client, code);
   await client.query(update, [
     code, c.plan, c.billing_interval, c.stripe_customer_id, c.stripe_subscription_id, c.subscription_status, c.current_period_end, c.cancel_at_period_end,
-    c.subscription_amount_cents, c.subscription_interval, c.subscription_discount_note, c.paid,
+    c.subscription_amount_cents, c.subscription_interval, c.subscription_discount_note, c.paid, c.billing_paid_to, c.keepLate,
   ]);
   const exempt = row.origin !== 'self_serve' || row.billing_exempt;
   return { school: code, problem: exempt && sub.status !== 'canceled' ? 'not_needed' : null };

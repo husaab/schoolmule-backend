@@ -15,7 +15,9 @@ const { SCHOOLMULE_BRAND, renderEmail, paragraph, finePrint, button, facts, esca
 const { GRACE_DAYS, PLANS, planOf } = require('./rules');
 
 const BILLING_PAGE = '/admin-panel/billing';
-const day = (value) => new Date(value).toLocaleDateString('en-CA', { timeZone: 'America/Toronto', year: 'numeric', month: 'long', day: 'numeric' });
+/** "January 6, 2027", of an instant or of a day as state.js names it (2027-01-06). */
+const day = (value) => new Date(typeof value === 'string' && value.length === 10 ? `${value}T17:00:00Z` : value)
+  .toLocaleDateString('en-CA', { timeZone: 'America/Toronto', year: 'numeric', month: 'long', day: 'numeric' });
 const inDays = (n) => (n <= 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`);
 const HOW_OFTEN = { month: 'monthly', year: 'yearly' };
 
@@ -45,28 +47,36 @@ const planWords = (school) => ({ name: planOf(school.plan)?.name ?? 'Custom', ho
 const chargedWords = ({ subscription_amount_cents: cents, subscription_discount_note: note }) => (
   `$${(cents / 100).toLocaleString('en-CA', { minimumFractionDigits: cents % 100 ? 2 : 0 })}${note ? ` (${escapeHtml(note)})` : ''}`);
 
+// While Stripe still has a plan that was cancelled before its first charge, no
+// other can be chosen: "choose a plan" would lead nowhere.
+const CANCELLED = 'Your plan was cancelled before it started.';
+const chooseAgain = (from) => `${CANCELLED} You can choose one again from ${day(from)}, or undo the cancellation under Manage billing.`;
+
 // Each takes the addresses, the school's row (billing.js) and billingOf's answer.
+// A day is always `lastDay`: the school works all of it.
 const SCHOOL_EMAILS = {
-  trial_ending: (to, school, { until, daysLeft }) => toSchool(to, school, {
+  trial_ending: (to, school, { lastDay, daysLeft, cancelledBeforeStart, chooseAgainFrom }) => toSchool(to, school, {
     subject: `Your free trial ends ${inDays(daysLeft)}`,
     heading: `Your free trial ends ${inDays(daysLeft)}`,
-    preheader: `Choose a plan to keep ${school.name} going.`,
+    preheader: cancelledBeforeStart ? CANCELLED : `Choose a plan to keep ${school.name} going.`,
     content: [
-      `The free trial of ${nameOf(school)} ends on ${day(until)}. Choose a plan to carry on. ${FROM_PRICE}`,
-      `Everything goes on working for ${GRACE_DAYS} days after that. Then SchoolMule becomes read-only until you choose a plan. ${NOTHING_IS_DELETED}`,
+      `The free trial of ${nameOf(school)} ends on ${day(lastDay)}. ${cancelledBeforeStart ? chooseAgain(chooseAgainFrom) : `Choose a plan to carry on. ${FROM_PRICE}`}`,
+      `Everything goes on working for ${GRACE_DAYS} days after that. Then SchoolMule becomes read-only until your school has a plan. ${NOTHING_IS_DELETED}`,
     ],
-    action: 'Choose a plan',
+    action: cancelledBeforeStart ? 'Manage billing' : 'Choose a plan',
   }),
 
-  trial_ended: (to, school, { until }) => toSchool(to, school, {
+  trial_ended: (to, school, { lastDay, cancelledBeforeStart, chooseAgainFrom }) => toSchool(to, school, {
     subject: 'Your free trial has ended',
     heading: 'Your free trial has ended',
-    preheader: `Choose a plan by ${day(until)} to keep working.`,
+    preheader: cancelledBeforeStart ? CANCELLED : `Choose a plan by ${day(lastDay)} to keep working.`,
     content: [
-      `The free trial of ${nameOf(school)} has ended. Choose a plan by ${day(until)} to keep working. ${FROM_PRICE}`,
-      `After that SchoolMule becomes read-only until you choose a plan. ${NOTHING_IS_DELETED}`,
+      `The free trial of ${nameOf(school)} has ended. ${cancelledBeforeStart
+        ? `${chooseAgain(chooseAgainFrom)} Everything goes on working until the end of ${day(lastDay)}.`
+        : `Choose a plan by ${day(lastDay)} to keep working. ${FROM_PRICE}`}`,
+      `After that SchoolMule becomes read-only until your school has a plan. ${NOTHING_IS_DELETED}`,
     ],
-    action: 'Choose a plan',
+    action: cancelledBeforeStart ? 'Manage billing' : 'Choose a plan',
   }),
 
   read_only: (to, school) => {
@@ -79,19 +89,19 @@ const SCHOOL_EMAILS = {
       content: [
         hasPlan
           ? `We still couldn't take the payment for ${nameOf(school)}, so nothing can be added or changed for now. Update your card and everything works again.`
-          : `${nameOf(school)} has no plan any more, so nothing can be added or changed for now. Choose a plan and everything works again. ${FROM_PRICE}`,
+          : `${nameOf(school)} has no plan${school.everPaid ? ' any more' : ''}, so nothing can be added or changed for now. Choose a plan and everything works again. ${FROM_PRICE}`,
         NOTHING_IS_DELETED,
       ],
       action: hasPlan ? 'Update your card' : 'Choose a plan',
     });
   },
 
-  payment_failed: (to, school, { until }) => toSchool(to, school, {
+  payment_failed: (to, school, { lastDay }) => toSchool(to, school, {
     subject: "We couldn't take your payment",
     heading: "We couldn't take your payment",
-    preheader: `Update your card by ${day(until)}.`,
+    preheader: `Update your card by ${day(lastDay)}.`,
     content: [
-      `The payment for ${nameOf(school)} didn't go through. Update your card by ${day(until)} to keep working.`,
+      `The payment for ${nameOf(school)} didn't go through. Update your card by ${day(lastDay)} to keep working.`,
       `After that SchoolMule becomes read-only until the payment goes through. ${NOTHING_IS_DELETED}`,
     ],
     action: 'Update your card',
@@ -142,8 +152,8 @@ const news = (school, kind, title, text, extra) => tellOwner({
 // it paid for or at once, with days of its own trial left or not.
 const WHAT_NOW = {
   active: () => 'It keeps working until the end of what it paid for.',
-  trial: ({ until }) => `It is back on its free trial, which ends on ${day(until)}.`,
-  grace: ({ until }) => `Its free trial is over, and it becomes read-only on ${day(until)} unless it chooses a plan.`,
+  trial: ({ lastDay }) => `It is back on its free trial, which ends on ${day(lastDay)}.`,
+  grace: ({ readOnlyFrom }) => `Its free trial is over, and it becomes read-only on ${day(readOnlyFrom)} unless it chooses a plan.`,
   past_due: () => "It asked to stop at the end of this period, and its last payment didn't go through.",
   read_only: () => 'Its plan is over and it is read-only now.',
 };
@@ -154,7 +164,7 @@ const OWNER_NEWS = {
   canceled: (school, billing) => {
     const paid = Boolean(school.subscription_first_paid_at);
     return news(school, 'canceled', `${school.name} cancelled its plan`, `${paid ? '' : 'It had not been charged yet. '}${WHAT_NOW[billing.state](billing)}`,
-      paid && billing.state === 'active' && billing.until ? [['Paid until', day(billing.until)]] : []);
+      paid && billing.state === 'active' && billing.lastDay ? [['Works until the end of', day(billing.lastDay)]] : []);
   },
   read_only: (school) => news(school, 'read-only', `${school.name} is now read-only`, school.hasPlan ? "Its payment didn't go through." : 'It has no plan. You can extend its trial.'),
   over_plan: (school) => news(school, 'over-plan', `${school.name} outgrew its plan`, `It has ${school.billing_students} students. Nothing is blocked, and its administrators are asked to move up.`),
