@@ -235,8 +235,11 @@ afterEach(() => {
       const lessons = option.sessions.filter((s) => !isCombined(s));
 
       // Gym onto a Wednesday lesson of the same class: Mr. Patel doesn't teach on Wednesdays.
-      const gym = lessons.find((s) => s.courseName === 'Gym' && s.teacherId === 'mr-patel');
-      const wednesday = lessons.find((s) => s.classGroupId === gym.classGroupId && s.day === 3 && s.teacherId !== gym.teacherId && lengthOf(s) === lengthOf(gym));
+      const onWednesday = (gym) => lessons.find((s) => s.classGroupId === gym.classGroupId && s.day === 3 && s.teacherId !== gym.teacherId && lengthOf(s) === lengthOf(gym));
+      const gyms = lessons.filter((s) => s.courseName === 'Gym' && s.teacherId === 'mr-patel' && onWednesday(s));
+      expect(gyms.length).toBeGreaterThan(0);
+      const gym = gyms[0];
+      const wednesday = onWednesday(gym);
       const refused = await checkSwap(swapped(option.sessions, key(gym), key(wednesday)), key(gym), key(wednesday));
       expect(refused.status).toBe(200);
       expect(refused.body.tone).toBe('error');
