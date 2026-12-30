@@ -5,7 +5,7 @@
 const crypto = require('crypto');
 const db = require('../../../../config/database');
 const share = require('../../../../services/timetable/share');
-const { birchSetup, birchWeek, leagueSetup } = require('./setupFixtures');
+const { birchSetup, birchWeek, leagueSetup, campSetup, at } = require('./setupFixtures');
 
 const ID = '11111111-2222-4333-8444-555555555555';
 const OTHER = '11111111-2222-4333-8444-666666666666';
@@ -229,10 +229,28 @@ describe('sharedView', () => {
     }]);
   });
 
-  it('numbers a labelled template\'s days the way the build did (1, 2, ... in order)', () => {
+  it('numbers a labelled template\'s days by their own iso, the way the build does', () => {
     const out = view(leagueSetup(), []);
     expect(out.template).toBe('league');
-    expect(out.days.map((d) => [d.label, d.iso])).toEqual([['Saturday', 1], ['Sunday', 2]]);
+    expect(out.days.map((d) => [d.label, d.iso])).toEqual([['Saturday', 6], ['Sunday', 7]]);
+    const older = leagueSetup();
+    delete older.days[1].iso;
+    expect(view(older, []).days.map((d) => [d.label, d.iso])).toEqual([['Saturday', 6], ['Sunday', 2]]);
+  });
+
+  it('a camp whose day 3 was deleted: each lesson is under its own day\'s name', () => {
+    const swim = (sessionIndex, day) => ({
+      courseId: 'otters-swim', sessionIndex, courseName: 'Swimming', classGroupId: 'otters', teacherId: 'sam', roomId: 'pool',
+      day, startMin: at(10), endMin: at(11),
+    });
+    const out = view(campSetup(), [swim(0, 1), swim(1, 2), swim(2, 4)]);
+    expect(out.days.map((d) => [d.iso, d.label])).toEqual([[1, 'Day 1'], [2, 'Day 2'], [4, 'Day 4']]);
+    const label = (s) => out.days.find((d) => d.iso === s.day).label;
+    expect(out.sessions.map(label)).toEqual(['Day 1', 'Day 2', 'Day 4']);
+    expect(out.days.find((d) => d.iso === 4).breaks).toEqual([{ id: 'lunch', label: 'Lunch', startMin: at(12), endMin: at(13) }]);
+    // A download names the same days.
+    const args = share.exportArgs({ title: 'Option 1', schoolName: 'Cedar Day Camp', setup: campSetup(), sessions: [swim(2, 4)], view: 'class' });
+    expect(args.names.days).toEqual([{ iso: 1, label: 'Day 1' }, { iso: 2, label: 'Day 2' }, { iso: 4, label: 'Day 4' }]);
   });
 
   it('names a round robin\'s games too', () => {

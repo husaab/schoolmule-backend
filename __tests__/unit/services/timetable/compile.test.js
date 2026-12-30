@@ -6,7 +6,8 @@ const { TEMPLATES } = require('../../../../services/timetable/templates');
 const { validateSetup } = require('../../../../services/timetable/setupSchema');
 const { validateAndNormalize } = require('../../../../services/scheduleSolver/normalize');
 const { checkRules } = require('../../../../services/scheduleSolver/rules');
-const { at, k8Setup, mapleSetup, leagueSetup, MATH_IDS, QURAN_IDS } = require('./setupFixtures');
+const { at, k8Setup, mapleSetup, leagueSetup, campSetup, MATH_IDS, QURAN_IDS } = require('./setupFixtures');
+const { validateCandidate } = require('../../../../services/scheduleSolver/validator');
 
 const ruleById = (input, id) => input.rules.find((r) => r.ruleId === id);
 const teacher = (input, id) => input.teachers.find((t) => t.teacherId === id);
@@ -467,16 +468,48 @@ describe('compileSetup: rules', () => {
 });
 
 describe('compileSetup: other templates', () => {
-  it('numbers labelled days 1 to N in order and carries the labels', () => {
+  it('numbers every template\'s days by their own iso, the one the web keeps, and carries the labels', () => {
     const setup = leagueSetup();
-    setup.days.splice(1, 0, { id: 'rain-day', label: 'Rain day', iso: 6, ranges: [], breaks: [] });
+    setup.days.splice(1, 0, { id: 'rain-day', label: 'Rain day', iso: 3, ranges: [], breaks: [] });
     const { input, idMap } = compiled(setup);
-    expect(input.days.map((d) => [d.day, d.label])).toEqual([[1, 'Saturday'], [3, 'Sunday']]);
+    expect(input.days.map((d) => [d.day, d.label])).toEqual([[6, 'Saturday'], [7, 'Sunday']]);
     expect(idMap.days).toEqual({
-      1: { id: 'saturday', label: 'Saturday' },
-      2: { id: 'rain-day', label: 'Rain day' },
-      3: { id: 'sunday', label: 'Sunday' },
+      3: { id: 'rain-day', label: 'Rain day' },
+      6: { id: 'saturday', label: 'Saturday' },
+      7: { id: 'sunday', label: 'Sunday' },
     });
+  });
+
+  it('numbers a day by its place in the list only when an older setup gave it no iso', () => {
+    const setup = leagueSetup();
+    delete setup.days[1].iso;
+    const { input, idMap } = compiled(setup);
+    expect(input.days.map((d) => [d.day, d.label])).toEqual([[6, 'Saturday'], [2, 'Sunday']]);
+    expect(idMap.days[2]).toEqual({ id: 'sunday', label: 'Sunday' });
+  });
+
+  it('a camp whose day 3 was deleted: rules, breaks and hours land on Day 4, not on the third day in the list', () => {
+    const setup = campSetup();
+    setup.rules.push({
+      id: 'sam-leaves-early',
+      kind: 'availability',
+      strength: 'must',
+      target: { peopleIds: ['sam'] },
+      params: { mode: 'never', windows: [{ dayId: 'day-4', startMin: at(15), endMin: at(16) }] },
+      source: { quote: 'Sam leaves at 3 on the last day.' },
+      text: 'Sam leaves at 3:00 on Day 4',
+    });
+    const { input, idMap } = compiled(setup);
+    expect(input.days.map((d) => [d.day, d.label])).toEqual([[1, 'Day 1'], [2, 'Day 2'], [4, 'Day 4']]);
+    expect(idMap.days).toEqual({ 1: { id: 'day-1', label: 'Day 1' }, 2: { id: 'day-2', label: 'Day 2' }, 4: { id: 'day-4', label: 'Day 4' } });
+    expect(ruleById(input, 'no-early-swim').params.windows).toEqual([{ day: 4, startMin: at(9), endMin: at(10) }]);
+    expect(input.fixedBlocks).toEqual([{ label: 'Lunch', day: 4, startMin: at(12), endMin: at(13), classGroupIds: [] }]);
+    expect(teacher(input, 'sam')).toMatchObject({ allowedDays: [1, 2, 4], excludedWindows: [{ day: 4, startMin: at(15), endMin: at(16) }] });
+    // A swim on Day 4 at 9:00 breaks the rule; the same swim on Day 2 doesn't.
+    const swim = (day, startMin) => ({ courseId: 'otters-swim', courseName: 'Swimming', classGroupId: 'otters', teacherId: 'sam', roomId: 'pool', day, startMin, endMin: startMin + 60 });
+    const codes = (sessions) => validateCandidate(input, { sessions: sessions.map((s, i) => ({ ...s, sessionIndex: i })) }).map((v) => v.code);
+    expect(codes([swim(1, at(9)), swim(2, at(9)), swim(4, at(9))])).toContain('RULE_WINDOW');
+    expect(codes([swim(1, at(9)), swim(2, at(9)), swim(4, at(10))])).toEqual([]);
   });
 
   it('expands the round robin into 15 combined games with a pool of officials', () => {

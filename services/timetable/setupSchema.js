@@ -19,7 +19,7 @@
 // Optional fields may also be null, which reads as not set.
 
 const LIMITS = require('../../config/timetableLimits');
-const { TEMPLATES, wordsFor } = require('./templates');
+const { TEMPLATES, wordsFor, dayNumber } = require('./templates');
 
 const TEMPLATE_IDS = Object.keys(TEMPLATES);
 const RULE_KINDS = ['window', 'availability', 'spread', 'consecutive', 'load', 'same_time', 'order', 'avoid_after'];
@@ -193,6 +193,13 @@ function validateSetup(setup) {
       if (!isInt(day.iso, 1, 7)) add(`${p}/iso`, `${label} needs to be a weekday.`);
       else if (isoSeen.has(day.iso)) add(`${p}/iso`, `${label} is the same weekday as ${isoSeen.get(day.iso)}.`);
       else isoSeen.set(day.iso, label);
+    } else {
+      // The day number lessons and rules use (templates.js dayNumber). A day
+      // deleted leaves a gap; an older day with none counts by its place.
+      const number = dayNumber(setup.template, day, i);
+      if (!isUnset(day.iso) && !isInt(day.iso, 1, 7)) add(`${p}/iso`, `${label} needs a day number from 1 to 7.`);
+      else if (isoSeen.has(number)) add(`${p}/iso`, `${label} has the same day number as ${isoSeen.get(number)}.`);
+      else isoSeen.set(number, label);
     }
     if (!Array.isArray(day.ranges)) {
       add(`${p}/ranges`, `${label} needs a list of open hours.`);

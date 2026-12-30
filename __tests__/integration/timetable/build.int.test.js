@@ -13,7 +13,8 @@ const request = require('supertest');
 const { getApp } = require('../setup/integrationApp');
 const { getTestPool } = require('../setup/setupTestDB');
 const logger = require('../../../logger');
-const { birchSetup, birchWeek, at } = require('../../unit/services/timetable/setupFixtures');
+const { birchSetup, birchWeek, at, frenchSetup, frenchClosestReply, CHEN_CORE } = require('../../unit/services/timetable/setupFixtures');
+const { CLOSEST_BUDGET_MS } = require('../../../config/timetableLimits');
 
 const OWNER = 'owner@example.test';
 const PEPPER = 'integration-test-pepper-not-a-real-secret';
@@ -209,6 +210,39 @@ describe('POST /api/timetable/workspace/build', () => {
     const runRow = (await q('SELECT status, counted, explanation FROM timetable_runs WHERE workspace_id = $1', [id])).rows[0];
     expect(runRow).toMatchObject({ status: 'infeasible', counted: false });
     expect(runRow.explanation.causes).toEqual(res.body.explanation.causes);
+  });
+
+  it('nothing fits: the closest week to look at, never saved and never counted', async () => {
+    const { token, id } = await makeWorkspace(frenchSetup());
+    solver.handle = async (call) => {
+      if (call.body.mode === 'closest') return [200, frenchClosestReply()];
+      if (call.body.config.candidateCount === 3) {
+        return [200, { ok: false, phase: 'search', diagnostics: [{ code: 'INFEASIBLE', message: 'x' }], partial: null, explanation: { core: CHEN_CORE, minimal: true }, meta: { timedOut: false } }];
+      }
+      return [200, { ok: false, phase: 'search', diagnostics: [], partial: null, meta: { timedOut: false } }];
+    };
+    const res = await build(token);
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ ok: false, reason: 'infeasible', runsLeft: 3 });
+    expect(res.body.explanation.causes[0].text).toMatch(/^Ms\. Chen teaches French to Grade 4 and Grade 5/);
+    expect(res.body.closest).toMatchObject({ placedCount: 25, unplacedCount: 9, best: true });
+    expect(res.body.closest.unplaced).toEqual([
+      { activityId: 'g4-french', groupId: 'g4', count: 4, text: '4 French lessons for Grade 4' },
+      { activityId: 'g5-french', groupId: 'g5', count: 5, text: '5 French lessons for Grade 5' },
+    ]);
+    expect(res.body.closest.sessions).toHaveLength(25);
+    const asked = solver.calls.filter((c) => c.body.mode === 'closest');
+    expect(asked).toHaveLength(1);
+    expect(asked[0].path).toBe('/solve');
+    expect(asked[0].body.config.timeBudgetMs).toBe(CLOSEST_BUDGET_MS);
+    expect((await q('SELECT runs_used FROM timetable_workspaces WHERE id = $1', [id])).rows[0].runs_used).toBe(0);
+    expect((await q('SELECT count(*)::int AS n FROM timetable_schedules WHERE workspace_id = $1', [id])).rows[0].n).toBe(0);
+    const rows = (await q('SELECT status, counted, options, explanation FROM timetable_runs WHERE workspace_id = $1', [id])).rows;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ status: 'infeasible', counted: false, options: null });
+    expect(rows[0].explanation.closest).toEqual({ placedCount: 25, unplacedCount: 9, best: true });
+    expect(JSON.stringify(rows[0].explanation)).not.toMatch(/sessionIndex|placedSessions/);
+    expect((await withToken('get', '/api/timetable/workspace/schedules', token)).body).toEqual([]);
   });
 
   it('busy and timeout are uncounted, with a try-again line', async () => {

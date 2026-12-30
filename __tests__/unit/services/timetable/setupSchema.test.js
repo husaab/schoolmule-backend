@@ -2,7 +2,7 @@
 
 const { validateSetup } = require('../../../../services/timetable/setupSchema');
 const LIMITS = require('../../../../config/timetableLimits');
-const { k8Setup, mapleSetup, leagueSetup } = require('./setupFixtures');
+const { k8Setup, mapleSetup, leagueSetup, campSetup } = require('./setupFixtures');
 
 const messages = (result) => result.errors.map((e) => e.message);
 const paths = (result) => result.errors.map((e) => e.path);
@@ -197,10 +197,27 @@ describe('validateSetup: days, lists and activities', () => {
     expect(paths(validateSetup(setup))).toEqual(['/days/1/iso']);
   });
 
-  it('lets other templates repeat or skip iso: their days are counted in order', () => {
-    const setup = leagueSetup();
-    setup.days[1].iso = 6;
-    expect(validateSetup(setup).ok).toBe(true);
+  it('lets other templates skip a day number, as when a day was deleted, but never repeat one', () => {
+    expect(validateSetup(campSetup())).toEqual({ ok: true, errors: [] });
+    const twice = leagueSetup();
+    twice.days[1].iso = 6;
+    expect(validateSetup(twice).errors).toEqual([{ path: '/days/1/iso', message: 'Sunday has the same day number as Saturday.' }]);
+  });
+
+  it('reads an older day with no number as its place in the list, and refuses a number that is not 1 to 7', () => {
+    const older = leagueSetup();
+    delete older.days[0].iso;
+    expect(validateSetup(older).ok).toBe(true);
+    const clash = campSetup();
+    delete clash.days[2].iso; // third in the list, so day 3: free
+    expect(validateSetup(clash).ok).toBe(true);
+    clash.days[0].iso = 3;
+    expect(paths(validateSetup(clash))).toEqual(['/days/2/iso']);
+    for (const bad of [0, 8, 2.5, '2']) {
+      const setup = campSetup();
+      setup.days[1].iso = bad;
+      expect(validateSetup(setup).errors).toEqual([{ path: '/days/1/iso', message: 'Day 2 needs a day number from 1 to 7.' }]);
+    }
   });
 
   it('rejects overlapping ranges, bad times and breaks for unknown groups', () => {

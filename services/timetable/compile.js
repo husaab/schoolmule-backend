@@ -12,9 +12,11 @@
 //   which never clashes with anything. groupIds[0] is classGroupId and the
 //   whole list is classGroupIds. minutes defaults to setup.defaultMinutes;
 //   maxPerDay defaults to perWeek (no daily cap: spreading is a rule).
-//   Days with hours become days: ISO `iso` for a school, 1..N in order for
-//   the other templates, each with its label. Each break is a fixed block on
-//   its day, for its groups or, without groupIds, for everyone.
+//   Days with hours become days, each with its label, numbered by their own
+//   `iso` for every template (templates.js dayNumber): the web keeps a day's
+//   iso when another day is deleted, so a rule's dayId, a lesson's day and the
+//   web's grid agree. Each break is a fixed block on its day, for its groups
+//   or, without groupIds, for everyone.
 //
 // Rules: setup kinds map onto solver kinds with their ids compiled
 // (activityIds -> courseIds, peopleIds -> teacherIds, groupIds ->
@@ -43,7 +45,7 @@
 // solverRuleId is the first of solverRuleIds) and which teachers' fields
 // now carry it.
 
-const { TEMPLATES } = require('./templates');
+const { TEMPLATES, dayNumber } = require('./templates');
 const { expandPairings } = require('./roundRobin');
 
 // The solver's grid when config.snapMinutes is unset (normalize.js
@@ -178,7 +180,7 @@ function compileSetup(setup, { budgetMs, candidateCount } = {}) {
   // ── Days, hours and breaks.
   const isoOf = new Map();
   setup.days.forEach((d, i) => {
-    const iso = template.dayMode === 'weekday' ? d.iso : i + 1;
+    const iso = dayNumber(setup.template, d, i);
     isoOf.set(d.id, iso);
     idMap.days[iso] = { id: d.id, label: d.label };
   });

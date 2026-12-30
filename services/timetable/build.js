@@ -2,7 +2,7 @@
 //
 //   buildForWorkspace(ws, { pins, baseScheduleId, instruction }) -> BuildResult
 //     { ok: true, run: { id, options: [{ index, scheduleId, title, meta, sessions, metrics }] }, runsLeft }
-//     { ok: false, reason: 'infeasible', explanation: { causes, fixes }, message?, runsLeft }
+//     { ok: false, reason: 'infeasible', explanation: { causes, fixes }, message?, closest?, runsLeft }
 //     { ok: false, reason: 'busy' | 'timeout' | 'limit' | 'error', message, runsLeft }
 //   plus `setup` when an instruction changed the setup first.
 //
@@ -16,7 +16,23 @@
 // while runs_used < FREE_RUNS, so two builds racing for the last free one
 // count once and the other is told `limit`. Everything else is free.
 // When nothing fits, the solver's core is worded (causes.js) and fixes are
-// proposed and each checked by building it (fixes.js).
+// proposed and each checked by building it (fixes.js). Causes and fixes come
+// only from that path.
+//
+// The closest timetable (closest.js) is asked for at the same time, from the
+// public solver with its own CLOSEST_BUDGET_MS: the week with the most lessons
+// placed and every Must kept, to look at only. It goes out as `closest` and is
+// never saved, never counted and never a run option; the run row notes only
+// its counts. Its every lesson passes the validator, with exactly the lessons
+// it leaves out allowed short. Anything wrong with it (off, busy, timeout, a
+// bad answer, a throw, the validator) leaves it out and the build goes on. It
+// isn't asked for when the build ran out of time with no explanation (that
+// reply is timeout).
+//
+// Time: the build's reply is due BUILD_DEADLINE_MS after it began. After the
+// build's own solve, no solver call (explain, a fix check, the closest week)
+// starts unless its budget plus the client's grace ends by then; the closest
+// week's budget is cut to fit, down to CLOSEST_MIN_BUDGET_MS.
 //
 // baseScheduleId is not sent to the solver: with base sessions an
 // impossible pin comes back as "nothing new" with no explanation. The pins
@@ -27,7 +43,8 @@
 // limit. runsLeft in a reply that didn't count is read again at the end, so a
 // build that ran alongside another one says what is really left. Each fix is
 // checked with this build's pins. Logs carry only the workspace id, status,
-// time and whether it counted: never the setup or a name.
+// time and whether it counted (the closest week: what became of it, and codes):
+// never the setup or a name.
 
 const logger = require('../../logger');
 const { compileSetup } = require('./compile');
@@ -37,6 +54,7 @@ const { wordsFor } = require('./templates');
 const { naming } = require('./naming');
 const { usableCore, describeCore, nothingWorded } = require('./causes');
 const { proposeFixes, verifyFixes } = require('./fixes');
+const { readClosest } = require('./closest');
 const { nameOptions, preferencesFor } = require('./options');
 const solverClient = require('./solverClient');
 const runs = require('./runs');
@@ -46,7 +64,10 @@ const { validateAndNormalize, SolverInputError } = require('../scheduleSolver/no
 const { screenCandidates } = require('../scheduleSolver/validator');
 const { consume } = require('./limits');
 const { notifyOwner } = require('./notifyOwner');
-const { FREE_RUNS, PUBLIC_BUDGET_MS, EXPLAIN_BUDGET_MS, MAX_SESSIONS_PER_WEEK } = require('../../config/timetableLimits');
+const {
+  FREE_RUNS, PUBLIC_BUDGET_MS, EXPLAIN_BUDGET_MS, FIX_CHECK_BUDGET_MS, MAX_SESSIONS_PER_WEEK,
+  CLOSEST_BUDGET_MS, CLOSEST_MIN_BUDGET_MS, SOLVER_GRACE_MS, BUILD_DEADLINE_MS,
+} = require('../../config/timetableLimits');
 
 const MESSAGES = {
   limit: "You've used your 3 free timetables.",
@@ -118,6 +139,44 @@ async function runsLeftNow(workspaceId, fallback) {
     return used === null || used === undefined ? fallback : runsLeftOf(used);
   } catch {
     return fallback;
+  }
+}
+
+// What became of the closest week, said once per build. A refusal of the
+// solver's or ours is a warning; being busy, out of time or simply not found isn't.
+const CLOSEST_WARN = new Set(['error', 'input', 'internal', 'malformed', 'unmapped', 'oracle', 'threw']);
+
+/**
+ * The closest week for an infeasible build, or null. Never throws, so it can
+ * run alongside explain and the fix checks; `deadline` is when the build's
+ * reply is due (Date.now() terms).
+ */
+async function closestWeek(ws, { input, idMap, n, deadline }) {
+  const started = Date.now();
+  const said = (outcome) => {
+    const level = CLOSEST_WARN.has(outcome) ? 'warn' : 'info';
+    logger[level]({ event: 'timetable_closest', workspaceId: ws.id, outcome, elapsedMs: Date.now() - started }, 'Timetable closest');
+  };
+  try {
+    const budgetMs = Math.min(CLOSEST_BUDGET_MS, Math.floor(deadline - Date.now() - SOLVER_GRACE_MS));
+    if (budgetMs < CLOSEST_MIN_BUDGET_MS) {
+      said('deadline');
+      return null;
+    }
+    const answer = await solverClient.solve({ ...input, mode: 'closest', config: { ...input.config, timeBudgetMs: budgetMs } }, { publicTool: true });
+    const read = readClosest(answer, { input, idMap, n });
+    if (read.dropped) {
+      logger.warn({ workspaceId: ws.id, mode: 'closest', dropped: read.dropped }, 'Left-out lessons the setup does not have were dropped from the closest timetable');
+    }
+    if (read.outcome === 'oracle') {
+      logger.error({ code: 'SOLVER_ORACLE_MISMATCH', mode: 'closest', workspaceId: ws.id, codes: read.codes }, 'The closest timetable failed the validator and was left out');
+    }
+    said(read.ok ? 'shown' : read.outcome);
+    return read.ok ? read.closest : null;
+  } catch (err) {
+    logger.warn({ workspaceId: ws.id, mode: 'closest', errName: err && err.name }, 'The closest timetable could not be made');
+    said('threw');
+    return null;
   }
 }
 
@@ -213,22 +272,41 @@ async function attempt(ws, { pins, instruction }, state) {
   let explanation = envelope.explanation;
   const timedOut = Boolean(envelope.meta && envelope.meta.timedOut);
   if (!explanation && timedOut) return refuse('timeout', MESSAGES.timeout);
+  const deadline = state.started + BUILD_DEADLINE_MS;
+  // A solver call with this budget answers, or gives up, by the deadline.
+  const inTime = (budgetMs) => Date.now() + budgetMs + SOLVER_GRACE_MS <= deadline;
+  const n = naming({ input, idMap, setup });
+  // Asked for now, so it runs alongside explain and the fix checks.
+  const closestAsked = closestWeek(ws, { input, idMap, n, deadline });
   if (!explanation) {
-    explanation = await solverClient.explain({ ...input, config: { ...input.config, timeBudgetMs: EXPLAIN_BUDGET_MS } }, { publicTool: true });
+    if (inTime(EXPLAIN_BUDGET_MS)) {
+      explanation = await solverClient.explain({ ...input, config: { ...input.config, timeBudgetMs: EXPLAIN_BUDGET_MS } }, { publicTool: true });
+    } else {
+      logger.info({ workspaceId: ws.id, reason: 'deadline' }, 'No time left to ask the solver why nothing fits');
+    }
   }
   const core = usableCore(explanation);
-  const n = naming({ input, idMap, setup });
   const causes = core ? describeCore(core, { input, n }) : [];
-  // Each fix is built with the same locked lessons as this build.
-  const fixes = core ? await verifyFixes(setup, proposeFixes(setup, core, idMap), { pins: pinList }) : [];
+  // Each fix is built with the same locked lessons as this build, and only
+  // when its check can finish by the deadline.
+  const solveInTime = (check, opts) => {
+    if (inTime(Number(check && check.config && check.config.timeBudgetMs) || FIX_CHECK_BUDGET_MS)) return solverClient.solve(check, opts);
+    logger.info({ workspaceId: ws.id, reason: 'deadline' }, 'A fix was not checked: no time left');
+    return Promise.resolve({ ok: false, phase: 'deadline' });
+  };
+  const fixes = core ? await verifyFixes(setup, proposeFixes(setup, core, idMap), { pins: pinList, solve: solveInTime }) : [];
+  const closest = await closestAsked;
   const body = {
     ok: false,
     reason: 'infeasible',
     explanation: { causes, fixes },
     ...(causes.length ? {} : { message: nothingWorded(n) }),
+    ...(closest ? { closest } : {}),
     runsLeft: left,
   };
-  return done('infeasible', body, { explanation: { causes, fixes, core: core || [] } });
+  // The run row notes the closest week's counts, never its lessons.
+  const noted = closest ? { closest: { placedCount: closest.placedCount, unplacedCount: closest.unplacedCount, best: closest.best } } : {};
+  return done('infeasible', body, { explanation: { causes, fixes, core: core || [], ...noted } });
 }
 
 async function succeed(ws, { setup, input, idMap, kept, started, done }) {

@@ -95,6 +95,20 @@ module.exports = {
   PUBLIC_BUDGET_MS: 20000,
   FIX_CHECK_BUDGET_MS: 5000,
   EXPLAIN_BUDGET_MS: 8000, // asking why nothing fits, when the build's answer didn't say
+  // The closest timetable when nothing fits: its own solve, never what the
+  // build left over. 8 s is what the solver was measured at (65 overloaded
+  // schools: 64 answers, 46 proved closest, the 18 largest the best found in
+  // time), and the same as explain's, so the two end together when both run.
+  // Under CLOSEST_MIN_BUDGET_MS a big school's model takes most of the time
+  // just to build, so it isn't asked for.
+  CLOSEST_BUDGET_MS: 8000,
+  CLOSEST_MIN_BUDGET_MS: 3000,
+  // The public solver client waits this long past a call's budget before it gives up (solverClient.js).
+  SOLVER_GRACE_MS: 5000,
+  // A build's reply is out by this long after it began, under the proxy's 60 s:
+  // no solver call after the build's own (explain, a fix check, the closest
+  // timetable) starts unless its answer, grace included, is due by then.
+  BUILD_DEADLINE_MS: 50000,
   // Size caps on a setup
   MAX_GROUPS: 80,
   MAX_PEOPLE: 150,

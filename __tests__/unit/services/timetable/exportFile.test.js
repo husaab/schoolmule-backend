@@ -50,7 +50,7 @@ describe('exportFile', () => {
 
   it('numbers a labelled template\'s days the way the build did', async () => {
     await exportFile(base({ setup: leagueSetup(), sessions: [] }));
-    expect(renderSchedulePdf.mock.calls[0][0].names.days.map((d) => [d.iso, d.label])).toEqual([[1, 'Saturday'], [2, 'Sunday']]);
+    expect(renderSchedulePdf.mock.calls[0][0].names.days.map((d) => [d.iso, d.label])).toEqual([[6, 'Saturday'], [7, 'Sunday']]);
   });
 
   it('makes an Excel file', async () => {

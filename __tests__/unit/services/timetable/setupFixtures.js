@@ -306,4 +306,119 @@ function birchWeek() {
   ];
 }
 
-module.exports = { at, k8Setup, mapleSetup, everythingSetup, leagueSetup, birchSetup, birchWeek, K8_GROUPS, MATH_IDS, QURAN_IDS, TEAMS };
+// ── Pine Hill School: one French teacher with too few mornings ────────────
+// Monday to Friday 8:00 to 2:40, ten 40-minute periods a day. Ms. Chen teaches
+// French to Grade 4 and Grade 5, 12 times a week each, but she is in only on
+// Monday, Tuesday and Wednesday from 8:00 to 11:20: 15 periods for 24 French
+// lessons, so 9 can't be placed. Math is once a day for each class.
+
+const pineDay = (id, label, iso) => ({ id, label, iso, ranges: [{ startMin: at(8), endMin: at(14, 40) }], breaks: [] });
+const CHEN_CORE = [
+  { type: 'course_demand', courseId: 'g4-french' },
+  { type: 'course_demand', courseId: 'g5-french' },
+  { type: 'teacher_days', teacherId: 'ms-chen' },
+  { type: 'teacher_windows', teacherId: 'ms-chen' },
+];
+
+const frenchSetup = () => ({
+  version: 1,
+  template: 'school',
+  defaultMinutes: 40,
+  days: [pineDay('mon', 'Monday', 1), pineDay('tue', 'Tuesday', 2), pineDay('wed', 'Wednesday', 3), pineDay('thu', 'Thursday', 4), pineDay('fri', 'Friday', 5)],
+  groups: [{ id: 'g4', name: 'Grade 4' }, { id: 'g5', name: 'Grade 5' }],
+  people: [
+    { id: 'ms-chen', name: 'Ms. Chen' },
+    { id: 'test-teacher', name: 'Test Teacher' },
+    { id: 'other-teacher', name: 'Other Teacher' },
+  ],
+  places: [],
+  activities: [
+    { id: 'g4-french', name: 'French', groupIds: ['g4'], peopleIds: ['ms-chen'], perWeek: 12, maxPerDay: 5 },
+    { id: 'g5-french', name: 'French', groupIds: ['g5'], peopleIds: ['ms-chen'], perWeek: 12, maxPerDay: 5 },
+    { id: 'g4-math', name: 'Math', groupIds: ['g4'], peopleIds: ['test-teacher'], perWeek: 5, maxPerDay: 1 },
+    { id: 'g5-math', name: 'Math', groupIds: ['g5'], peopleIds: ['other-teacher'], perWeek: 5, maxPerDay: 1 },
+  ],
+  rules: [
+    {
+      id: 'chen-mornings',
+      kind: 'availability',
+      strength: 'must',
+      target: { peopleIds: ['ms-chen'] },
+      params: { mode: 'only', windows: ['mon', 'tue', 'wed'].map((dayId) => ({ dayId, startMin: at(8), endMin: at(11, 20) })) },
+      source: { quote: 'Ms. Chen only comes Monday, Tuesday and Wednesday mornings.' },
+      text: 'Ms. Chen only comes Monday, Tuesday and Wednesday mornings',
+    },
+  ],
+});
+
+/**
+ * The closest week for Pine Hill: Ms. Chen's 15 mornings full of French (8 for
+ * Grade 4, 7 for Grade 5) and all 10 Math lessons, so 4 French lessons for
+ * Grade 4 and 5 for Grade 5 are left out. Every Must holds.
+ */
+function frenchClosestWeek() {
+  const lesson = (courseId, sessionIndex, classGroupId, courseName, day, startMin, teacherId) => ({
+    courseId, sessionIndex, courseName, classGroupId, teacherId, roomId: null, day, startMin, endMin: startMin + 40, pinned: false,
+  });
+  const mornings = [at(8), at(8, 40), at(9, 20), at(10), at(10, 40)];
+  const who = { 1: ['g4', 'g4', 'g4', 'g5', 'g5'], 2: ['g4', 'g4', 'g4', 'g5', 'g5'], 3: ['g4', 'g4', 'g5', 'g5', 'g5'] };
+  const next = { g4: 0, g5: 0 };
+  const out = [];
+  for (const day of [1, 2, 3]) {
+    who[day].forEach((g, k) => out.push(lesson(`${g}-french`, next[g]++, g, 'French', day, mornings[k], 'ms-chen')));
+  }
+  for (const day of [1, 2, 3, 4, 5]) {
+    out.push(lesson('g4-math', day - 1, 'g4', 'Math', day, at(13, 20), 'test-teacher'));
+    out.push(lesson('g5-math', day - 1, 'g5', 'Math', day, at(13, 20), 'other-teacher'));
+  }
+  return out;
+}
+
+/** The solver's closest answer for Pine Hill (schedule-solver generate._closest). */
+const frenchClosestReply = ({ sessions = frenchClosestWeek(), optimal = true } = {}) => ({
+  ok: true,
+  mode: 'closest',
+  partial: {
+    placedSessions: sessions,
+    unplaced: [
+      { courseId: 'g4-french', classGroupId: 'g4', count: 4 },
+      { courseId: 'g5-french', classGroupId: 'g5', count: 5 },
+    ],
+  },
+  meta: { requested: 1, returned: 1, elapsedMs: 760, timedOut: !optimal, seed: 3, nodes: 1234, warnings: [], optimal, budgetMs: 8000 },
+});
+
+// ── Cedar Day Camp: day 3 was deleted ─────────────────────────────────
+// Days keep the iso the web gave them, so Day 1, Day 2 and Day 4 are 1, 2
+// and 4. Swimming is never on Day 4 before 10:00, and lunch is on Day 4 only.
+
+const campSetup = () => ({
+  version: 1,
+  template: 'camp',
+  defaultMinutes: 60,
+  days: [
+    { id: 'day-1', label: 'Day 1', iso: 1, ranges: [{ startMin: at(9), endMin: at(16) }], breaks: [] },
+    { id: 'day-2', label: 'Day 2', iso: 2, ranges: [{ startMin: at(9), endMin: at(16) }], breaks: [] },
+    { id: 'day-4', label: 'Day 4', iso: 4, ranges: [{ startMin: at(9), endMin: at(16) }], breaks: [{ id: 'lunch', label: 'Lunch', startMin: at(12), endMin: at(13) }] },
+  ],
+  groups: [{ id: 'otters', name: 'Otters' }],
+  people: [{ id: 'sam', name: 'Sam' }],
+  places: [{ id: 'pool', name: 'Pool' }],
+  activities: [{ id: 'otters-swim', name: 'Swimming', groupIds: ['otters'], peopleIds: ['sam'], placeId: 'pool', perWeek: 3, maxPerDay: 1 }],
+  rules: [
+    {
+      id: 'no-early-swim',
+      kind: 'window',
+      strength: 'must',
+      target: { activityIds: ['otters-swim'] },
+      params: { mode: 'never', windows: [{ dayId: 'day-4', startMin: at(9), endMin: at(10) }] },
+      source: { quote: 'No swimming before 10 on the last day.' },
+      text: 'No swimming before 10:00 on Day 4',
+    },
+  ],
+});
+
+module.exports = {
+  at, k8Setup, mapleSetup, everythingSetup, leagueSetup, birchSetup, birchWeek, K8_GROUPS, MATH_IDS, QURAN_IDS, TEAMS,
+  frenchSetup, frenchClosestWeek, frenchClosestReply, CHEN_CORE, campSetup,
+};

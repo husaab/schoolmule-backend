@@ -21,8 +21,10 @@ const { notifyOwner } = require('../../../../services/timetable/notifyOwner');
 const { verifyFixes } = require('../../../../services/timetable/fixes');
 const logger = require('../../../../logger');
 const { buildForWorkspace, alertDailyCap, BuildError, MESSAGES } = require('../../../../services/timetable/build');
-const { PUBLIC_BUDGET_MS, EXPLAIN_BUDGET_MS } = require('../../../../config/timetableLimits');
-const { birchSetup, birchWeek, at } = require('./setupFixtures');
+const {
+  PUBLIC_BUDGET_MS, EXPLAIN_BUDGET_MS, FIX_CHECK_BUDGET_MS, CLOSEST_BUDGET_MS, CLOSEST_MIN_BUDGET_MS, BUILD_DEADLINE_MS, SOLVER_GRACE_MS,
+} = require('../../../../config/timetableLimits');
+const { birchSetup, birchWeek, at, frenchSetup, frenchClosestWeek, frenchClosestReply, CHEN_CORE } = require('./setupFixtures');
 
 const WS_ID = '00000000-0000-4000-8000-000000000001';
 const workspace = (over = {}) => ({ id: WS_ID, runs_used: 0, setup: birchSetup(), ...over });
@@ -127,7 +129,7 @@ describe('builds that do not count', () => {
     expect(out.explanation.causes[0].text).toBe('Gym for Grade 4 is 3 times a week, at most 1 a day, but Mr. Patel is in on only 2 days. That comes from "Mr. Patel doesn\'t teach on Wednesdays".');
     expect(out.explanation.fixes.map((f) => f.id)).toEqual(['widen:mr-patel:wed', 'share:mr-patel']);
     expect(out.message).toBeUndefined();
-    expect(verifyFixes).toHaveBeenCalledWith(setup, expect.arrayContaining([expect.objectContaining({ id: 'widen:mr-patel:wed' })]), { pins: [] });
+    expect(verifyFixes).toHaveBeenCalledWith(setup, expect.arrayContaining([expect.objectContaining({ id: 'widen:mr-patel:wed' })]), expect.objectContaining({ pins: [] }));
     expect(runs.saveCountedRun).not.toHaveBeenCalled();
     expect(runs.recordRun).toHaveBeenCalledWith(WS_ID, expect.objectContaining({
       status: 'infeasible',
@@ -288,6 +290,432 @@ describe('every build is a run', () => {
     revise.mockRejectedValue(refusal);
     runs.recordRun.mockRejectedValue(new Error('db down'));
     await expect(buildForWorkspace(workspace(), { instruction: 'x' })).rejects.toBe(refusal);
+  });
+});
+
+// ── The closest timetable when nothing fits ─────────────────────────────────
+// The web reads `closest` strictly (schoolmule src/lib/timetable/flow.ts
+// closestFrom): anything malformed drops all of it. This is that reader, rule for rule.
+const isWhole = (v, min) => Number.isInteger(v) && v >= min;
+function readsAsClosest(c) {
+  if (!c || typeof c !== 'object' || !Array.isArray(c.sessions) || !Array.isArray(c.unplaced)) return false;
+  if (!isWhole(c.placedCount, 1) || !isWhole(c.unplacedCount, 1) || typeof c.best !== 'boolean') return false;
+  const lesson = (s) => Boolean(s) && typeof s === 'object' && typeof s.courseId === 'string' && typeof s.classGroupId === 'string'
+    && typeof s.teacherId === 'string' && ['sessionIndex', 'day', 'startMin', 'endMin'].every((k) => typeof s[k] === 'number');
+  const leftOut = (u) => Boolean(u) && typeof u === 'object' && typeof u.activityId === 'string' && typeof u.groupId === 'string'
+    && typeof u.text === 'string' && u.text.trim() !== '' && isWhole(u.count, 1);
+  return c.sessions.length > 0 && c.sessions.every(lesson) && c.unplaced.length > 0 && c.unplaced.every(leftOut);
+}
+
+const isClosestCall = (input) => Boolean(input && input.mode === 'closest');
+const closestCalls = () => solverClient.solve.mock.calls.filter(([input]) => isClosestCall(input));
+const mainCalls = () => solverClient.solve.mock.calls.filter(([input]) => !isClosestCall(input));
+const CHEN_INFEASIBLE = () => infeasible({ core: CHEN_CORE, minimal: true });
+/** The build's solve says nothing fits; the closest call gets `closest` (an answer, or a function of the input). */
+function nothingFits({ main = CHEN_INFEASIBLE(), closest = frenchClosestReply() } = {}) {
+  solverClient.solve.mockImplementation(async (input, opts) => {
+    if (!isClosestCall(input)) return typeof main === 'function' ? main(input, opts) : main;
+    return typeof closest === 'function' ? closest(input, opts) : closest;
+  });
+}
+const french = (over = {}) => workspace({ setup: frenchSetup(), ...over });
+const reply = (change) => {
+  const r = frenchClosestReply();
+  change(r);
+  return r;
+};
+const wait = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms));
+const CHEN_CAUSE = 'Ms. Chen teaches French to Grade 4 and Grade 5, 12 times a week. That\'s 24 lessons, but Ms. Chen is in for only 15 periods. That comes from "Ms. Chen only comes Monday, Tuesday and Wednesday mornings".';
+const LEFT_OUT = [
+  { activityId: 'g4-french', groupId: 'g4', count: 4, text: '4 French lessons for Grade 4' },
+  { activityId: 'g5-french', groupId: 'g5', count: 5, text: '5 French lessons for Grade 5' },
+];
+const causesOf = (out) => out.explanation.causes.map((c) => c.text);
+const recorded = () => runs.recordRun.mock.calls.map(([, r]) => r);
+
+describe('the closest timetable when nothing fits', () => {
+  beforeEach(() => solverClient.solve.mockReset());
+
+  it('overloaded French: the 25 lessons that fit, and the 9 French lessons left out, in words', async () => {
+    nothingFits();
+    const out = await buildForWorkspace(french());
+    expect(out).toMatchObject({ ok: false, reason: 'infeasible', runsLeft: 3 });
+    expect(causesOf(out)).toEqual([CHEN_CAUSE]);
+    expect(out.closest).toEqual({ sessions: frenchClosestWeek(), unplaced: LEFT_OUT, placedCount: 25, unplacedCount: 9, best: true });
+    expect(Object.keys(out.closest).sort()).toEqual(['best', 'placedCount', 'sessions', 'unplaced', 'unplacedCount']);
+    expect(readsAsClosest(out.closest)).toBe(true);
+    expect(out.closest.unplaced.filter((u) => u.activityId.endsWith('-french')).reduce((n, u) => n + u.count, 0)).toBe(9);
+    expect(out.closest.sessions.filter((s) => s.courseId.endsWith('-math'))).toHaveLength(10);
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it('asks the public solver for it with its own budget and the build\'s locked lessons', async () => {
+    const pin = { courseId: 'g4-french', sessionIndex: 0, day: 1, startMin: at(8), teacherId: 'ms-chen', roomId: null };
+    nothingFits();
+    const out = await buildForWorkspace(french(), { pins: [pin] });
+    expect(closestCalls()).toHaveLength(1);
+    const [[input, opts]] = closestCalls();
+    expect(opts).toEqual({ publicTool: true });
+    expect(input.mode).toBe('closest');
+    expect(input.config.timeBudgetMs).toBe(CLOSEST_BUDGET_MS);
+    expect(input.pins).toEqual([pin]);
+    expect(input.courses.map((c) => c.courseId)).toEqual(['g4-french', 'g5-french', 'g4-math', 'g5-math']);
+    expect(mainCalls()[0][0]).not.toHaveProperty('mode');
+    expect(out.closest).toMatchObject({ placedCount: 25, unplacedCount: 9 });
+  });
+
+  it('uses each template\'s words for what is left out', async () => {
+    nothingFits();
+    const camp = { ...frenchSetup(), template: 'camp' };
+    const out = await buildForWorkspace(workspace({ setup: camp }));
+    expect(out.closest.unplaced.map((u) => u.text)).toEqual(['4 French activities for Grade 4', '5 French activities for Grade 5']);
+    const r = frenchClosestReply();
+    r.partial.placedSessions = r.partial.placedSessions.filter((s) => !(s.courseId === 'g4-math' && s.sessionIndex === 4));
+    r.partial.unplaced.push({ courseId: 'g4-math', classGroupId: 'g4', count: 1 });
+    nothingFits({ closest: r });
+    expect((await buildForWorkspace(french())).closest.unplaced.at(-1)).toEqual({ activityId: 'g4-math', groupId: 'g4', count: 1, text: '1 Math lesson for Grade 4' });
+  });
+
+  it('is "best" only when the solver proved no week places more', async () => {
+    nothingFits({ closest: frenchClosestReply({ optimal: false }) });
+    const notProved = await buildForWorkspace(french());
+    expect(notProved.closest.best).toBe(false);
+    expect(readsAsClosest(notProved.closest)).toBe(true);
+    nothingFits({ closest: reply((r) => { delete r.meta.optimal; }) });
+    expect((await buildForWorkspace(french())).closest.best).toBe(false);
+    nothingFits({ closest: reply((r) => { r.meta.optimal = 'yes'; }) });
+    expect((await buildForWorkspace(french())).closest.best).toBe(false);
+  });
+
+  it('is never saved, never counted and never a run: the run row only notes it', async () => {
+    nothingFits();
+    const out = await buildForWorkspace(french({ runs_used: 1 }));
+    expect(out.runsLeft).toBe(2);
+    expect(out).not.toHaveProperty('run');
+    expect(JSON.stringify(out.closest)).not.toMatch(/scheduleId|runId|"index"|"title"/);
+    expect(runs.saveCountedRun).not.toHaveBeenCalled();
+    expect(recorded()).toHaveLength(1);
+    const [row] = recorded();
+    expect(row.status).toBe('infeasible');
+    expect(row.explanation.closest).toEqual({ placedCount: 25, unplacedCount: 9, best: true });
+    expect(JSON.stringify(row)).not.toMatch(/sessionIndex|placedSessions/);
+  });
+
+  it('logs what became of it, never a name', async () => {
+    nothingFits();
+    await buildForWorkspace(french());
+    const line = info.mock.calls.find(([o]) => o && o.event === 'timetable_closest')[0];
+    expect(line).toMatchObject({ workspaceId: WS_ID, outcome: 'shown' });
+    const all = JSON.stringify([...info.mock.calls, ...logger.warn.mock.calls, ...logger.error.mock.calls]);
+    expect(all).not.toMatch(/Chen|French|Grade|Pine/);
+  });
+
+  it('is not asked for when the build ran out of time with no explanation', async () => {
+    nothingFits({ main: { ...infeasible(undefined), meta: { timedOut: true } } });
+    const out = await buildForWorkspace(french());
+    expect(out).toEqual({ ok: false, reason: 'timeout', message: MESSAGES.timeout, runsLeft: 3 });
+    expect(closestCalls()).toHaveLength(0);
+  });
+
+  it('is not asked for when the build fits, is busy or is refused', async () => {
+    for (const main of [solved(), { ok: false, phase: 'busy' }, { ok: false, phase: 'timeout' }, { ok: false, phase: 'input', diagnostics: [{ code: 'X' }] }]) {
+      nothingFits({ main });
+      await buildForWorkspace(workspace());
+    }
+    expect(closestCalls()).toHaveLength(0);
+  });
+
+  const nothingPlaced = reply((r) => {
+    r.partial.placedSessions = [];
+    r.partial.unplaced = [
+      { courseId: 'g4-french', classGroupId: 'g4', count: 12 }, { courseId: 'g5-french', classGroupId: 'g5', count: 12 },
+      { courseId: 'g4-math', classGroupId: 'g4', count: 5 }, { courseId: 'g5-math', classGroupId: 'g5', count: 5 },
+    ];
+  });
+  it.each([
+    ['off', { ok: false, phase: 'off' }],
+    ['busy', { ok: false, phase: 'busy' }],
+    ['timed out', { ok: false, phase: 'timeout' }],
+    ['an error', { ok: false, phase: 'error', status: 500 }],
+    ['an input refusal', { ok: false, phase: 'input', diagnostics: [{ code: 'INVALID_MODE', message: 'Solver mode must be "closest" when set.' }] }],
+    ['its own failure', { ok: false, mode: 'closest', phase: 'search', diagnostics: [{ code: 'UNPLACEABLE_SESSION', message: 'x' }], partial: null, explanation: { core: [{ type: 'pin', courseId: 'g4-french', sessionIndex: 0 }], minimal: true }, meta: { timedOut: true } }],
+    ['as a normal build, with no mode', reply((r) => { delete r.mode; })],
+    ['with candidates instead', { ok: true, candidates: [{ candidateIndex: 0, sessions: frenchClosestWeek() }], meta: {} }],
+    ['with no partial', reply((r) => { delete r.partial; })],
+    ['with no list of lessons', reply((r) => { r.partial.placedSessions = null; })],
+    ['with a lesson that has no teacher', reply((r) => { delete r.partial.placedSessions[0].teacherId; })],
+    ['with a lesson on a day that is a word', reply((r) => { r.partial.placedSessions[0].day = 'Monday'; })],
+    ['with a lesson index that is not whole', reply((r) => { r.partial.placedSessions[0].sessionIndex = 0.5; })],
+    ['with something that is not a lesson', reply((r) => { r.partial.placedSessions.push('x'); })],
+    ['with no list of what is left out', reply((r) => { r.partial.unplaced = {}; })],
+    ['with a left-out count of 0', reply((r) => { r.partial.unplaced[0].count = 0; })],
+    ['with a left-out count that is not whole', reply((r) => { r.partial.unplaced[0].count = 3.5; })],
+    ['with a left-out item that is not an item', reply((r) => { r.partial.unplaced.push(null); })],
+    ['with a left-out item with no ids', reply((r) => { delete r.partial.unplaced[0].courseId; })],
+    ['with nothing placed', nothingPlaced],
+  ])('is left out when the closest answer comes back %s, and the build still says why', async (_label, answer) => {
+    nothingFits({ closest: answer });
+    const out = await buildForWorkspace(french());
+    expect(out).toMatchObject({ ok: false, reason: 'infeasible', runsLeft: 3 });
+    expect(causesOf(out)).toEqual([CHEN_CAUSE]);
+    expect(out).not.toHaveProperty('closest');
+    expect(recorded()[0].explanation).not.toHaveProperty('closest');
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it('is left out when nothing was left out: a full week is not a closest one', async () => {
+    const setup = birchSetup();
+    nothingFits({ main: infeasible({ core: [], minimal: false }), closest: { ...frenchClosestReply(), partial: { placedSessions: birchWeek(), unplaced: [] } } });
+    const out = await buildForWorkspace(workspace({ setup }));
+    expect(out).toMatchObject({ reason: 'infeasible' });
+    expect(out).not.toHaveProperty('closest');
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it('is left out, and the build goes on, when asking for it throws', async () => {
+    nothingFits({ closest: async () => { throw new Error('socket hang up'); } });
+    const thrown = await buildForWorkspace(french());
+    expect(thrown).toMatchObject({ reason: 'infeasible' });
+    expect(causesOf(thrown)).toEqual([CHEN_CAUSE]);
+    expect(thrown).not.toHaveProperty('closest');
+    const getter = frenchClosestReply();
+    Object.defineProperty(getter.partial, 'placedSessions', { get() { throw new TypeError('unreadable'); } });
+    nothingFits({ closest: getter });
+    const unreadable = await buildForWorkspace(french());
+    expect(unreadable).toMatchObject({ reason: 'infeasible' });
+    expect(unreadable).not.toHaveProperty('closest');
+    expect(logger.warn).toHaveBeenCalledWith(expect.objectContaining({ mode: 'closest', errName: 'TypeError' }), expect.any(String));
+  });
+
+  describe('the validator checks every lesson it places', () => {
+    const mismatch = (codes) => expect(logger.error).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'SOLVER_ORACLE_MISMATCH', mode: 'closest', workspaceId: WS_ID, codes: expect.arrayContaining(codes) }),
+      expect.any(String),
+    );
+
+    it('drops a week that breaks a Must, and says so as an oracle mismatch', async () => {
+      // Thursday: Ms. Chen is not in.
+      const sessions = frenchClosestWeek().map((s) => (s.courseId === 'g4-french' && s.sessionIndex === 0 ? { ...s, day: 4 } : s));
+      nothingFits({ closest: frenchClosestReply({ sessions }) });
+      const out = await buildForWorkspace(french());
+      expect(out).not.toHaveProperty('closest');
+      expect(causesOf(out)).toEqual([CHEN_CAUSE]);
+      mismatch(['EXCLUSION_BREACH']);
+    });
+
+    it('drops a week whose left-out lessons do not add up to what it placed', async () => {
+      nothingFits({ closest: reply((r) => { r.partial.unplaced[0].count = 3; }) });
+      expect(await buildForWorkspace(french())).not.toHaveProperty('closest');
+      mismatch(['WRONG_SESSION_COUNT']);
+    });
+
+    it('drops a week where a locked lesson moved', async () => {
+      // The closest week has Grade 5 French on Tuesday at 10:00, not this locked Grade 4 lesson.
+      const pin = { courseId: 'g4-french', sessionIndex: 0, day: 2, startMin: at(10), teacherId: 'ms-chen', roomId: null };
+      nothingFits();
+      const out = await buildForWorkspace(french(), { pins: [pin] });
+      expect(out).not.toHaveProperty('closest');
+      mismatch(['PIN_MOVED']);
+    });
+
+    // Birch Lane with French and Spanish as a split lesson, 2 a week each, and one of each left out.
+    const splitSetup = () => {
+      const setup = birchSetup();
+      setup.people.push({ id: 'ms-chen', name: 'Ms. Chen' }, { id: 'other-teacher', name: 'Other Teacher' });
+      setup.activities.push(
+        { id: 'g4-french', name: 'French', groupIds: ['g4'], peopleIds: ['ms-chen'], perWeek: 2, parallelGroup: 'languages' },
+        { id: 'g4-spanish', name: 'Spanish', groupIds: ['g4'], peopleIds: ['other-teacher'], perWeek: 2, parallelGroup: 'languages' },
+      );
+      return setup;
+    };
+    const lang = (courseId, sessionIndex, day, startMin) => ({
+      courseId, sessionIndex, courseName: courseId === 'g4-french' ? 'French' : 'Spanish', classGroupId: 'g4',
+      teacherId: courseId === 'g4-french' ? 'ms-chen' : 'other-teacher', roomId: null, day, startMin, endMin: startMin + 40,
+    });
+    const splitAnswer = (langs) => ({
+      ok: true,
+      mode: 'closest',
+      partial: {
+        placedSessions: [...birchWeek(), ...langs],
+        unplaced: [{ courseId: 'g4-french', classGroupId: 'g4', count: 1 }, { courseId: 'g4-spanish', classGroupId: 'g4', count: 1 }],
+      },
+      meta: { optimal: true, timedOut: false },
+    });
+
+    it('lets a split lesson left out be one that "can\'t be paired", and keeps the pair side by side', async () => {
+      const build = async (langs) => {
+        nothingFits({ main: infeasible({ core: [], minimal: false }), closest: splitAnswer(langs) });
+        return buildForWorkspace(workspace({ setup: splitSetup() }));
+      };
+      const together = await build([lang('g4-french', 0, 1, at(10, 30)), lang('g4-spanish', 0, 1, at(10, 30))]);
+      expect(together.closest.unplaced.map((u) => u.text)).toEqual(['1 French lesson for Grade 4', '1 Spanish lesson for Grade 4']);
+      // Spanish keeps lesson 1, not lesson 0: the validator can't pair it, which is the shortfall.
+      const renumbered = await build([lang('g4-french', 0, 1, at(10, 30)), lang('g4-spanish', 1, 1, at(10, 30))]);
+      expect(renumbered.closest).toMatchObject({ placedCount: 10, unplacedCount: 2 });
+      expect(logger.error).not.toHaveBeenCalled();
+    });
+
+    it('drops a week where a split lesson runs without its partner', async () => {
+      nothingFits({
+        main: infeasible({ core: [], minimal: false }),
+        closest: splitAnswer([lang('g4-french', 0, 1, at(10, 30)), lang('g4-spanish', 0, 2, at(10, 30))]),
+      });
+      expect(await buildForWorkspace(workspace({ setup: splitSetup() }))).not.toHaveProperty('closest');
+      mismatch(['PARALLEL_MISMATCH']);
+    });
+  });
+
+  describe('left-out lessons that are not in the setup', () => {
+    it('drops those items and keeps the rest when the counts still add up', async () => {
+      nothingFits({ closest: reply((r) => {
+        r.partial.unplaced.push({ courseId: 'ghost', classGroupId: 'g4', count: 2 }, { courseId: 'g4-math', classGroupId: 'nowhere', count: 1 });
+      }) });
+      const out = await buildForWorkspace(french());
+      expect(out.closest).toMatchObject({ unplaced: LEFT_OUT, unplacedCount: 9, placedCount: 25 });
+      expect(logger.warn).toHaveBeenCalledWith(expect.objectContaining({ mode: 'closest', dropped: 2 }), expect.any(String));
+      expect(logger.error).not.toHaveBeenCalled();
+    });
+
+    it('leaves it out when the dropped items leave the counts short', async () => {
+      // Grade 4 French is not Grade 5's: the item doesn't map back, and 4 French lessons go unaccounted for.
+      nothingFits({ closest: reply((r) => { r.partial.unplaced[0].classGroupId = 'g5'; }) });
+      const out = await buildForWorkspace(french());
+      expect(out).not.toHaveProperty('closest');
+      expect(causesOf(out)).toEqual([CHEN_CAUSE]);
+      expect(logger.warn).toHaveBeenCalledWith(expect.objectContaining({ mode: 'closest', dropped: 1 }), expect.any(String));
+      expect(logger.error).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('time', () => {
+    let now;
+    beforeEach(() => {
+      now = 5000000;
+      jest.spyOn(Date, 'now').mockImplementation(() => now);
+    });
+    // The build's own solve answers `ms` after the build began (with no explanation for `null`).
+    const mainTakes = (ms, explanation = { core: CHEN_CORE, minimal: true }) => () => {
+      now += ms;
+      return infeasible(explanation === null ? undefined : explanation);
+    };
+
+    it('runs alongside the fix checks, not after them', async () => {
+      const events = [];
+      nothingFits({ closest: async () => {
+        events.push('closest asked');
+        await wait();
+        events.push('closest answered');
+        return frenchClosestReply();
+      } });
+      verifyFixes.mockImplementation(async (_setup, fixes) => {
+        events.push('fixes started');
+        await wait();
+        events.push('fixes done');
+        return fixes.slice(0, 1);
+      });
+      const out = await buildForWorkspace(french());
+      expect(events.indexOf('closest asked')).toBeLessThan(events.indexOf('fixes done'));
+      expect(events.indexOf('fixes started')).toBeLessThan(events.indexOf('closest answered'));
+      expect(out.closest).toMatchObject({ unplacedCount: 9 });
+      expect(out.explanation.fixes).toHaveLength(1);
+    });
+
+    it('runs alongside the question why, when the build did not say', async () => {
+      const events = [];
+      nothingFits({
+        main: infeasible(undefined),
+        closest: async () => {
+          events.push('closest asked');
+          await wait();
+          events.push('closest answered');
+          return frenchClosestReply();
+        },
+      });
+      solverClient.explain.mockImplementation(async () => {
+        events.push('explain asked');
+        await wait();
+        events.push('explain answered');
+        return { core: CHEN_CORE, minimal: true };
+      });
+      const out = await buildForWorkspace(french());
+      expect(events.indexOf('closest asked')).toBeLessThan(events.indexOf('explain answered'));
+      expect(events.indexOf('explain asked')).toBeLessThan(events.indexOf('closest answered'));
+      expect(causesOf(out)).toEqual([CHEN_CAUSE]);
+      expect(out.closest).toMatchObject({ unplacedCount: 9 });
+    });
+
+    it('gets its whole budget while there is time, and a shorter one near the deadline', async () => {
+      nothingFits({ main: mainTakes(BUILD_DEADLINE_MS - SOLVER_GRACE_MS - CLOSEST_BUDGET_MS) });
+      await buildForWorkspace(french());
+      expect(closestCalls()[0][0].config.timeBudgetMs).toBe(CLOSEST_BUDGET_MS);
+      solverClient.solve.mockClear();
+      nothingFits({ main: mainTakes(BUILD_DEADLINE_MS - SOLVER_GRACE_MS - CLOSEST_MIN_BUDGET_MS - 1000) });
+      const out = await buildForWorkspace(french());
+      expect(closestCalls()[0][0].config.timeBudgetMs).toBe(CLOSEST_MIN_BUDGET_MS + 1000);
+      expect(out.closest).toMatchObject({ unplacedCount: 9 });
+    });
+
+    it('is skipped when its answer could not come back before the deadline', async () => {
+      nothingFits({ main: mainTakes(BUILD_DEADLINE_MS - SOLVER_GRACE_MS - CLOSEST_MIN_BUDGET_MS + 1) });
+      const out = await buildForWorkspace(french());
+      expect(closestCalls()).toHaveLength(0);
+      expect(out).toMatchObject({ reason: 'infeasible' });
+      expect(causesOf(out)).toEqual([CHEN_CAUSE]);
+      expect(out).not.toHaveProperty('closest');
+      expect(info).toHaveBeenCalledWith(expect.objectContaining({ event: 'timetable_closest', outcome: 'deadline' }), expect.any(String));
+    });
+
+    it('starts no fix check that could not finish by the deadline', async () => {
+      nothingFits({ main: mainTakes(BUILD_DEADLINE_MS - SOLVER_GRACE_MS - FIX_CHECK_BUDGET_MS + 1) });
+      await buildForWorkspace(french());
+      const [, , { solve, pins }] = verifyFixes.mock.calls[0];
+      expect(pins).toEqual([]);
+      const check = { config: { timeBudgetMs: FIX_CHECK_BUDGET_MS, candidateCount: 1 } };
+      solverClient.solve.mockClear();
+      expect(await solve(check, { publicTool: true })).toMatchObject({ ok: false });
+      expect(solverClient.solve).not.toHaveBeenCalled();
+      // With the time to finish, a check goes to the public solver as it is.
+      now -= 10000;
+      solverClient.solve.mockResolvedValue({ ok: true, candidates: [] });
+      expect(await solve(check, { publicTool: true })).toEqual({ ok: true, candidates: [] });
+      expect(solverClient.solve).toHaveBeenCalledWith(check, { publicTool: true });
+    });
+
+    it('does not ask why when the answer could not come back before the deadline', async () => {
+      nothingFits({ main: mainTakes(BUILD_DEADLINE_MS - SOLVER_GRACE_MS - EXPLAIN_BUDGET_MS + 1, null) });
+      const out = await buildForWorkspace(french());
+      expect(solverClient.explain).not.toHaveBeenCalled();
+      expect(out).toMatchObject({
+        reason: 'infeasible',
+        explanation: { causes: [], fixes: [] },
+        message: "These lessons don't fit in the week as set up. Try fewer lessons or more open time.",
+      });
+      expect(info).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: WS_ID, reason: 'deadline' }), expect.any(String));
+    });
+  });
+
+  describe('why nothing fits comes from the build, never from the closest answer', () => {
+    it('words the build\'s own core and checks fixes for it, whatever the closest answer says', async () => {
+      const decoy = { ...frenchClosestReply(), explanation: { core: [{ type: 'pin', courseId: 'g4-math', sessionIndex: 0 }], minimal: true }, diagnostics: [{ code: 'PIN_CONFLICT', message: 'x' }] };
+      nothingFits({ closest: decoy });
+      const shown = await buildForWorkspace(french());
+      nothingFits({ closest: { ok: false, mode: 'closest', phase: 'search', diagnostics: [{ code: 'PIN_CONFLICT', message: 'x' }], explanation: decoy.explanation, meta: {} } });
+      const failed = await buildForWorkspace(french());
+      expect(shown.closest).toBeDefined();
+      expect(shown.explanation).toEqual(failed.explanation);
+      expect(causesOf(shown)).toEqual([CHEN_CAUSE]);
+      expect(solverClient.explain).not.toHaveBeenCalled();
+      for (const [, proposed] of verifyFixes.mock.calls) expect(proposed.map((f) => f.id)).toContain('widen:ms-chen:thu+fri');
+    });
+
+    it('asks the explainer, not the closest answer, when the build did not say', async () => {
+      nothingFits({ main: infeasible(undefined), closest: { ...frenchClosestReply(), explanation: { core: [{ type: 'pin', courseId: 'g4-math', sessionIndex: 0 }] } } });
+      solverClient.explain.mockResolvedValue({ core: CHEN_CORE, minimal: true });
+      const out = await buildForWorkspace(french());
+      expect(solverClient.explain).toHaveBeenCalledTimes(1);
+      expect(solverClient.explain.mock.calls[0][0]).not.toHaveProperty('mode');
+      expect(causesOf(out)).toEqual([CHEN_CAUSE]);
+    });
   });
 });
 

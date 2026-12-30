@@ -66,7 +66,8 @@ describe('whyNot', () => {
   it("uses the template's words: a league's day is no weekday", () => {
     const setup = leagueSetup();
     const c = compiled(setup);
-    expect(c.n.onDays(1)).toBe('on Saturday');
+    // Its days go by their own iso: Saturday is 6.
+    expect(c.n.onDays(6)).toBe('on Saturday');
   });
 });
 

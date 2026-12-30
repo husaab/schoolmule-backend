@@ -27,7 +27,7 @@
 
 const crypto = require('crypto');
 const db = require('../../config/database');
-const { TEMPLATES, wordsFor } = require('./templates');
+const { TEMPLATES, wordsFor, dayNumber } = require('./templates');
 const { expandPairings } = require('./roundRobin');
 const { isUuid } = require('./runs');
 
@@ -172,16 +172,16 @@ function setupNames(setup) {
 
 /**
  * The days with their hours and breaks. `iso` is the day number the build
- * gave its lessons (services/timetable/compile.js): the weekday for a school,
- * 1, 2, 3... in order for the other templates.
+ * gave its lessons (templates.js dayNumber, as compile.js uses it): the
+ * weekday for a school, the day's own iso for the other templates.
  */
 function setupDays(setup) {
   if (!isObj(setup)) return [];
-  const weekdays = (TEMPLATES[templateOf(setup)] || TEMPLATES.school).dayMode === 'weekday';
+  const template = templateOf(setup);
   return list(setup.days)
     .map((d, i) => {
       if (!isObj(d)) return null;
-      const iso = weekdays ? d.iso : i + 1;
+      const iso = dayNumber(template, d, i);
       if (!Number.isInteger(iso)) return null;
       return {
         id: str(d.id),

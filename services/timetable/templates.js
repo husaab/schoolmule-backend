@@ -201,4 +201,16 @@ function wordsFor(template) {
   return { one: t.one, many: t.many, lesson: t.lesson, slot: t.slot };
 }
 
-module.exports = { TEMPLATES, TEMPLATE_ORDER, wordsFor, listText };
+/**
+ * The number a setup's day goes by everywhere: the solver input, its rules'
+ * windows, a timetable's lessons and a shared page. A school's day is its
+ * weekday. Any other template's day keeps the `iso` the web gave it, which
+ * stays put when another day is deleted; only an older day with no whole
+ * number there goes by its place in the list (1, 2, 3...).
+ */
+function dayNumber(template, day, index) {
+  if ((TEMPLATES[template] || TEMPLATES.school).dayMode === 'weekday') return day.iso;
+  return Number.isInteger(day && day.iso) ? day.iso : index + 1;
+}
+
+module.exports = { TEMPLATES, TEMPLATE_ORDER, wordsFor, listText, dayNumber };

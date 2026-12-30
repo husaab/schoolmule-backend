@@ -15,8 +15,8 @@
 // The in-app planner keeps its own client (services/scheduleSolver/run.js).
 
 const logger = require('../../logger');
+const { SOLVER_GRACE_MS: GRACE_MS } = require('../../config/timetableLimits');
 
-const GRACE_MS = 5000;
 const DEFAULT_BUDGET_MS = 20000;
 
 const baseUrl = (publicTool) => {
