@@ -233,11 +233,14 @@ describe('Integration: a founder school at an agreed price', () => {
       expect((await school('post', '/checkout')).body.clientSecret).toBe(clientSecret); // the same form
       const form = t.stripe.saveCard(clientSecret);
       const event = () => eventOf('checkout.session.completed', form);
+      t.stripe.intercept(() => new Promise((resolve) => { setTimeout(resolve, 60); }));
       const all = await Promise.all([t.deliver(event()), school('post', '/payment-method/confirm'), t.deliver(event())]);
       await settled();
+      t.stripe.intercept(null);
       expect(all[0].status).toBe(200);
       expect(all[2].status).toBe(200);
-      expect([200, 409]).toContain(all[1].status);
+      // Stripe's event is often there first: the page waits for it, and isn't told that somebody else is at it.
+      expect([all[1].status, all[1].body.state]).toEqual([200, 'active']);
       expect((await school('post', '/payment-method/confirm')).status).toBe(200);
       await t.deliver(event());
       await checkSchool(FOUNDER, clientFromEnv());
@@ -437,6 +440,22 @@ describe('Integration: a founder school at an agreed price', () => {
       expect(await page()).toMatchObject({ state: 'invited', dueAtSetupCents: 0 });
       const { sub: next } = await addCard();
       expect([next.latest_invoice, ahead(next, ['2027-02'])]).toEqual([null, [7500]]);
+    });
+
+    it('and starts it again after a payment that never went through: the school is asked for a card, as at first', async () => {
+      const sub = await paying();
+      t.stripe.nextMonth(sub, { paid: false });
+      await about(sub, 'invoice.payment_failed');
+      t.stripe.giveUp(sub);
+      await about(sub, 'customer.subscription.deleted');
+      await owner('post', '/billing/stop');
+      setClock('2027-05-10T15:00:00Z');
+      mockSend.mockClear();
+      await begin([{ from: '2027-05', monthlyCents: 8000 }]);
+      expect([(await page()).state, mails().map(([, s]) => s)]).toEqual(['invited', ["Set up payment for your school's plan"]]);
+      // The owner hears that nothing came of it, once, when a week has gone by.
+      for (const day of ['2027-05-16', '2027-05-18', '2027-05-25']) { setClock(`${day}T15:00:00Z`); await sendDueNotices(FOUNDER); }
+      expect(mails().slice(1)).toEqual([[OWNER, expect.stringMatching(/ hasn't set up payment$/)]]);
     });
 
     it("not when Stripe doesn't answer: the school would go on being charged", async () => {

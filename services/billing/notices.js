@@ -15,11 +15,12 @@ const logger = require('../../logger');
 const { bareError } = require('../../utils/bareError');
 const { torontoDay } = require('../schools/defaults');
 const { billingOf, hasLiveSubscription, everPaid, isAgreed } = require('./state');
-const { nextCharge, missedMonths, monthOf, centsIn } = require('./agreed');
+const { nextCharge, missedMonths, monthOf, centsIn, anchorOf } = require('./agreed');
 const { billingOn, isOverPlan, BANNER_FROM_DAYS_LEFT } = require('./rules');
 const { getSchoolBilling } = require('./billing');
 const { SCHOOL_EMAILS, OWNER_NEWS, AGREED_EMAILS, AGREED_NEWS } = require('./emails');
 
+const NO_CARD_DAYS = 7;
 const TROUBLE = ['payment_failed', 'read_only', 'owner:read_only', 'owner:payment_failed'];
 const inTrouble = (state) => ['past_due', 'read_only', 'payment_failed'].includes(state);
 
@@ -58,7 +59,11 @@ function dueOfAgreed(school, now) {
   // Started again after it was stopped, it is asked again.
   if (state === 'invited') list.push({ kind: `set_up_payment:${start}`, email: 'set_up_payment' });
   if (state === 'invited' && lastDay) list.push({ kind: `set_up_by:${lastDay}`, email: 'set_up_by' });
-  if (state === 'invited' && centsIn(school.billing_terms ?? [], monthOf(now))) list.push({ kind: `owner:no_card:${start}`, news: 'no_card' });
+  // The owner, who has just started it or knows when it begins: once a week of it has gone by.
+  const since = Math.max(start, school.billing_first_month ? anchorOf(school.billing_first_month) * 1000 : 0);
+  if (state === 'invited' && now - since >= NO_CARD_DAYS * 86_400_000 && centsIn(school.billing_terms ?? [], monthOf(now))) {
+    list.push({ kind: `owner:no_card:${start}`, news: 'no_card' });
+  }
   if (state === 'payment_failed' || state === 'past_due') both('payment_failed', 'payment_failed');
   if (state === 'read_only') both('read_only', 'read_only');
 

@@ -145,20 +145,25 @@ async function takeNewCard(stripe, customer) {
     return { school: row.code, problem: null };
   }
   if (!row?.stripe_subscription_id) return { school: row?.code ?? null, problem: null };
+  // Under the school's lock: the page says the same at about the same moment, and it is to be done, and logged, once.
+  await withSchoolLock(row.code, busy, () => changeCard(stripe, row), { waitMs: WAIT_MS });
+  shown.forget(row.code);
+  return { school: row.code, problem: null };
+}
+
+async function changeCard(stripe, row) {
   let sub;
   try {
     sub = await stripe.retrieveSubscription(row.stripe_subscription_id);
   } catch (err) {
     if (!isMissing(err)) throw err;
-    if (!(await stripe.findCustomer(customer))) throw new WrongAccountError(row.code);
-    return { school: row.code, problem: null };
+    if (!(await stripe.findCustomer(row.stripe_customer_id))) throw new WrongAccountError(row.code);
+    return;
   }
   // 'new' once: when the page has said it already, or Stripe sends this again, it is the same card by then.
-  if (sub.status !== 'canceled' && sub.customer?.id === customer && await cards.useNewestCard(stripe, row, sub) === 'new') {
+  if (sub.status !== 'canceled' && sub.customer?.id === row.stripe_customer_id && await cards.useNewestCard(stripe, row, sub) === 'new') {
     await audit.record({ school: row.code, action: 'billing.card_change', entityType: 'school', summary: 'Card changed on Plan and billing', source: 'system' });
   }
-  shown.forget(row.code);
-  return { school: row.code, problem: null };
 }
 
 const nameOf = (err) => String(err.code ?? err.name).slice(0, 100);

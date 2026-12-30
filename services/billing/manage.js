@@ -94,10 +94,10 @@ const isOver = (sub) => !sub || sub.status === 'canceled';
  * @param {(on: { row: object, sub: object, stillMine: () => Promise<void> }) => Promise<T>} work
  * @param {{ none?: string, overIsFine?: boolean }} [options] `none`: the refusal when there is no such
  *   subscription (any more); `overIsFine`: one that has ended already is no refusal, and answers null;
- *   `itsOwn`: see schoolRow
+ *   `itsOwn`: see schoolRow; `waitMs`: how long to wait for somebody else who is at it
  * @returns {Promise<T>}
  */
-async function onSubscription({ school: code, stripe }, work, { none = null, overIsFine = false, itsOwn = false } = {}) {
+async function onSubscription({ school: code, stripe }, work, { none = null, overIsFine = false, itsOwn = false, waitMs = 0 } = {}) {
   await schoolRow(code, { itsOwn }); // one that pays nothing hears that first, whatever this server lacks
   if (!stripe) throw refuse('BILLING_NOT_READY');
   const { id, gone, result } = await withSchoolLock(code, busy, async (stillMine) => {
@@ -109,7 +109,7 @@ async function onSubscription({ school: code, stripe }, work, { none = null, ove
     const sub = await asItIsNow(stripe, row);
     const over = isOver(sub);
     return { id: row.stripe_subscription_id, gone: over && !(sub && overIsFine), result: over ? null : await work({ row, sub, stillMine }) };
-  });
+  }, { waitMs });
   if (gone) {
     await sync(stripe, code, id);
     throw refuse(none ?? 'CHANGED');
@@ -133,16 +133,20 @@ const cardSession = (who) => onSubscription(who, async ({ row }) => {
   return { clientSecret: session.client_secret };
 });
 
+// Stripe's event about the same form often comes first, and does what is to be
+// done: the page waits for that rather than hear that somebody is at it.
+const WAIT_MS = 8_000;
+
 const changeCard = (who) => onSubscription(who, async ({ row, sub }) => {
   const came = await cards.useNewestCard(who.stripe, row, sub);
   if (came === 'none') throw refuse('NO_NEW_CARD');
   return came === 'new' ? 'changed' : null;
-});
+}, { waitMs: WAIT_MS });
 
 /** Start the plan agreed with the school, now that its card is there. -> 'started', or null when it had been */
 async function startAgreed({ school: code, stripe }) {
   if (!stripe) throw refuse('BILLING_NOT_READY');
-  const { id, did } = await withRightAccount(stripe, code, () => withSchoolLock(code, busy, async (stillMine) => settle(stripe, await schoolRow(code), stillMine)));
+  const { id, did } = await withRightAccount(stripe, code, () => withSchoolLock(code, busy, async (stillMine) => settle(stripe, await schoolRow(code), stillMine), { waitMs: WAIT_MS }));
   if (!id) throw refuse('NO_NEW_CARD');
   await syncAfter(stripe, code, id);
   return did === 'started' ? 'started' : null;

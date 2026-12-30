@@ -94,7 +94,8 @@ async function startBilling(code, input, now = new Date()) {
     if (row.billing_started_at) throw new BillingError(409, 'ALREADY_STARTED', 'Billing has been started for this school. Change its schedule instead.');
     if (hasLiveSubscription(row)) throw new BillingError(409, 'HAS_SUBSCRIPTION', 'This school has a subscription in Stripe already. Cancel it there first.');
     // Terms left from a school of the same name that was deleted go with this.
-    return { columns: { billing_started_at: new Date(), billing_enforced: false, billing_enforced_at: null }, terms };
+    // And what a plan before this one still owed is no trouble of this one's.
+    return { columns: { billing_started_at: new Date(), billing_enforced: false, billing_enforced_at: null, past_due_since: null }, terms };
   });
   tellSoon(code);
   return { before: null, after: written(terms) };

@@ -283,6 +283,17 @@ describe('Integration: managing a plan', () => {
       expect(sub.default_payment_method).toBe(last.setup_intent.payment_method);
     });
 
+    it('is changed once, and logged once, when the page and Stripe say it at the same moment', async () => {
+      const sub = await paying();
+      const form = await newCard();
+      t.stripe.intercept(() => new Promise((resolve) => { setTimeout(resolve, 40); }));
+      const both = await Promise.all([post('/payment-method/confirm'), t.deliver(eventOf('checkout.session.completed', form)), post('/payment-method/confirm')]);
+      expect(both.map((r) => r.status)).toEqual([200, 200, 200]);
+      expect(both[0].body.paymentMethod.last4).toBe('4444');
+      expect((await audits()).map((a) => a.action)).toEqual(['billing.card_change']);
+      expect(t.stripe.called('POST', `/v1/subscriptions/${sub.id}`)).toHaveLength(1);
+    });
+
     // Stripe may send an event again days later.
     it('is not one that was typed in for an earlier plan: the card this plan was paid with stays', async () => {
       const sub = await paying();
