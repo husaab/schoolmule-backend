@@ -261,14 +261,18 @@ const endNow = async (stripe, sub, stillMine) => {
 };
 
 /**
- * Cancel the plan: at the end of what was paid for. When nothing was paid for, or
- * the last payment didn't go through, there is no such end, and Stripe would go on
- * trying the card: it ends now.
+ * Is there a time that was paid for, at whose end a cancelled plan can end? Not
+ * when nothing was ever paid, or the last payment didn't go through.
+ */
+const isPaidFor = (row, { status, owes }) => Boolean(row.subscription_first_paid_at) && ['active', 'trialing'].includes(status) && !owes;
+
+/**
+ * Cancel the plan: at the end of what was paid for. When there is no such end,
+ * Stripe would go on trying the card: it ends now.
  * @returns {Promise<'now'|'period_end'|null>} null: it was cancelled already
  */
 const cancel = (who) => onSubscription(who, async ({ row, sub, stillMine }) => {
-  const paidFor = Boolean(row.subscription_first_paid_at) && ['active', 'trialing'].includes(sub.status) && sub.latest_invoice?.status !== 'open';
-  if (!paidFor) {
+  if (!isPaidFor(row, { status: sub.status, owes: sub.latest_invoice?.status === 'open' })) {
     await endNow(who.stripe, sub, stillMine);
     return 'now';
   }
@@ -420,4 +424,10 @@ function can(row, { openInvoice }) {
   };
 }
 
-module.exports = { cardSession, useNewCard, payNow, previewChange, changePlan, cancel, resume, startOver, invoices, saveDetails, whatStripeHas, can };
+/** Which way cancelling would go now, to say so before it is confirmed; null when there is nothing to cancel. */
+const cancelEnds = (row, { openInvoice }) => {
+  if (!can(row, { openInvoice }).cancel) return null;
+  return isPaidFor(row, { status: row.subscription_status, owes: Boolean(openInvoice) }) ? 'period_end' : 'now';
+};
+
+module.exports = { cardSession, useNewCard, payNow, previewChange, changePlan, cancel, resume, startOver, invoices, saveDetails, whatStripeHas, can, cancelEnds };

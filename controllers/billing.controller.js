@@ -43,7 +43,7 @@ async function viewOf(school) {
   const row = await getSchoolBilling(school);
   if (!row) throw refusal('SCHOOL_NOT_FOUND');
   const has = await manage.whatStripeHas(row, clientFromEnv({ timeoutMs: SHOW_TIMEOUT_MS }));
-  return { ...schoolView(row), publishableKey: publishableKey(), taxOn: billingTax(), ...has, can: manage.can(row, has) };
+  return { ...schoolView(row), publishableKey: publishableKey(), taxOn: billingTax(), ...has, can: manage.can(row, has), cancelEnds: manage.cancelEnds(row, has) };
 }
 
 const who = (req) => ({ school: req.user.school, stripe: clientFromEnv() });

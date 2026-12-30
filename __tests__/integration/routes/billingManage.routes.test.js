@@ -517,6 +517,29 @@ describe('Integration: managing a plan', () => {
       expect((await t.as('admin', 'post', '/api/students').send({ name: 'Test Student', grade: '5' })).status).toBe(201);
     });
 
+    it('the page can say beforehand which of the two it will be', async () => {
+      const kinds = [];
+      const ends = async () => { require('../../../services/billing/shown').forget(); kinds.push((await get()).cancelEnds); };
+      await ends(); // no plan
+      const sub = await chosen();
+      await ends();
+      await t.setSchool(SCHOOL, { trial_ends_at: inDays(-1) });
+      endTrial(sub);
+      await about(sub, 'customer.subscription.updated');
+      await ends(); // the hour before the first charge
+      charge(sub);
+      await about(sub, 'invoice.paid');
+      await ends();
+      sub.latest_invoice = { id: 'in_late', status: 'open', billing_reason: 'subscription_cycle' };
+      sub.status = 'past_due';
+      await about(sub, 'invoice.payment_failed');
+      await ends();
+      expect(kinds).toEqual([null, 'now', 'now', 'period_end', 'now']);
+      await post('/cancel');
+      await ends();
+      expect(kinds.at(-1)).toBeNull();
+    });
+
     it('one at a time with everything else', async () => {
       const sub = await paying();
       t.stripe.intercept(() => new Promise((resolve) => { setTimeout(resolve, 25); }));

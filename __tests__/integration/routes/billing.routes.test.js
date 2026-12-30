@@ -31,6 +31,7 @@ describe('Integration: a school and its plan', () => {
       expect(res.status).toBe(200);
       expect(res.body).toEqual({
         publishableKey: 'pk_test_billing', taxOn: false, paymentMethod: null, openInvoice: null, details: null, creditCents: 0, stripeAnswered: true,
+        cancelEnds: null,
         can: { choosePlan: true, changePlan: false, cancel: false, resume: false, updateCard: false, payNow: false, editDetails: false },
         enabled: true, state: 'trial', plan: null, interval: null, charged: null, ending: false, firstChargeOn: null, cancelledBeforeStart: false, chooseAgainFrom: null,
         until: '2100-01-29T04:59:59.999Z', lastDay: '2100-01-28', daysLeft: expect.any(Number),
