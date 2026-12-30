@@ -7,14 +7,18 @@ const mockPushes = jest.fn().mockResolvedValue([]);
 jest.mock('../../../services/push/expoClient', () => ({
   ...jest.requireActual('../../../services/push/expoClient'), sendBatch: (...args) => mockPushes(...args),
 }));
-// One outbox kind with a plain email, so the queue is what is tested.
-jest.mock('../../../services/bells/alertEmail', () => ({
-  ...jest.requireActual('../../../services/bells/alertEmail'),
-  bellAlertHandler: {
-    build: async (job, siblings) => ({
-      message: { to: [job.recipient_email], subject: [job, ...siblings].map((j) => j.payload.title).join(' + '), html: 'Hello' },
-    }),
-  },
+// A few outbox kinds with a plain email, so the queue is what is tested.
+const mockPlain = {
+  build: async (job, siblings) => ({
+    message: { to: [job.recipient_email], subject: [job, ...siblings].map((j) => j.payload.title).join(' + '), html: 'Hello' },
+  }),
+};
+jest.mock('../../../services/bells/alertEmail', () => ({ ...jest.requireActual('../../../services/bells/alertEmail'), bellAlertHandler: mockPlain }));
+jest.mock('../../../services/payments/emails', () => ({
+  ...jest.requireActual('../../../services/payments/emails'), receiptHandler: mockPlain, refundHandler: mockPlain, requestHandler: mockPlain,
+}));
+jest.mock('../../../services/shop/orderEmails', () => ({
+  ...jest.requireActual('../../../services/shop/orderEmails'), receivedHandler: mockPlain, readyHandler: mockPlain,
 }));
 
 const { getApp } = require('../setup/integrationApp');
@@ -26,6 +30,8 @@ const classroom = require('../../../services/classroom/classroomNotifier');
 const { setSchoolStatus } = require('../../../services/schools/schools');
 const standing = require('../../../services/schools/standing');
 const { heldSchools, noteSent, forgetNotices } = require('../../../services/email/sendingGate');
+const { extendTrial, setExempt } = require('../../../services/billing/ownerActions');
+const { lookAt, settled } = require('../../../services/billing/events');
 
 const OWNER = 'owner@example.test';
 const FOUNDER = 'ALHAADIACADEMY'; // made by SchoolMule's owner, like every school before sign-up opened
@@ -233,6 +239,95 @@ describe('the email queues and the sending gate', () => {
       await drain();
       expect(sent(['Trial one', 'Founder one'])).toEqual(['Founder one', 'Trial one']);
       expect(await waiting(table, TRIAL)).toEqual([]);
+    });
+  });
+
+  /** What Stripe answers about a subscription of the trial school that has just been paid for. */
+  const paid = {
+    retrieveSubscription: async (id) => ({
+      id, status: 'active', metadata: { school: TRIAL }, customer: { id: 'cus_1', metadata: { school: TRIAL } }, discounts: [],
+      items: { data: [{ current_period_start: Math.floor(Date.now() / 1000), current_period_end: Math.floor(Date.now() / 1000) + 30 * 86_400,
+        price: { lookup_key: 'schoolmule_small_month', currency: 'cad', unit_amount: 7900, recurring: { interval: 'month', interval_count: 1 } } }] },
+      latest_invoice: { status: 'paid', billing_reason: 'subscription_create' },
+    }),
+  };
+  const suspend = () => setSchoolStatus(TRIAL, { status: 'suspended' });
+  const endTrial = async () => {
+    process.env.BILLING = 'on';
+    await pool.query("UPDATE schools SET trial_ends_at = NOW() - interval '90 days' WHERE school_code = $1", [TRIAL]);
+    standing.refresh();
+  };
+  const COMES_BACK = {
+    'is resumed': [suspend, () => setSchoolStatus(TRIAL, { status: 'active' })],
+    pays: [endTrial, async () => { await lookAt(paid, 'sub_1'); await settled(); }],
+    'is given more days': [endTrial, () => extendTrial(TRIAL, 10)],
+    'is let off paying': [endTrial, () => setExempt(TRIAL, true)],
+  };
+
+  describe.each(Object.keys(QUEUES))('%s, when a school comes back', (table) => {
+    const { add, drain } = QUEUES[table];
+    /** What was just put in, waiting since then. */
+    const since = (school, ago) => pool.query(
+      `UPDATE ${table} SET send_after = NOW() - $2::interval, created_at = NOW() - $2::interval WHERE school = $1 AND created_at > NOW() - interval '1 hour'`, [school, ago]);
+    const TITLES = ['Too old', 'Still news', 'Next door'];
+
+    it.each(Object.keys(COMES_BACK))('and %s: what waited over seven days goes to nobody, the rest goes out', async (way) => {
+      const [hold, back] = COMES_BACK[way];
+      await add(TRIAL, 'Too old');
+      await since(TRIAL, '7 days 1 minute');
+      await add(TRIAL, 'Still news');
+      await since(TRIAL, '6 days 23 hours 59 minutes');
+      await add(FOUNDER, 'Next door');
+      await since(FOUNDER, '30 days');
+      await hold();
+      await pool.query(`UPDATE ${table} SET send_after = NOW() + interval '1 day' WHERE school = $1`, [FOUNDER]); // not yet
+      await drain();
+      expect(sent(TITLES)).toEqual([]);
+      expect(await waiting(table, TRIAL)).toEqual([UNTOUCHED, UNTOUCHED]);
+
+      await pool.query(`UPDATE ${table} SET send_after = NOW() - interval '30 days' WHERE school = $1`, [FOUNDER]);
+      await back();
+      await drain();
+      expect(sent(TITLES)).toEqual(['Next door', 'Still news']);
+      const { rows } = await pool.query(`SELECT status, attempts, ${table === 'email_outbox' ? 'skip_reason' : 'last_error'} AS why FROM ${table} WHERE school = $1 AND status <> 'sent'`, [TRIAL]);
+      expect(rows).toEqual([{ status: 'skipped', attempts: 0, why: 'waited too long' }]);
+    });
+  });
+
+  describe('receipts', () => {
+    const KINDS = { payment_receipt: 'Receipt', payment_refund: 'Refund', shop_order_received: 'Order', payment_request: 'Please pay', shop_order_ready: 'Ready' };
+    const TITLES = Object.values(KINDS);
+    const RECEIPTS = ['Order', 'Receipt', 'Refund'];
+    const addAll = (ago) => outbox.enqueue(db, Object.entries(KINDS).map(([kind, title]) => outboxRow(TRIAL, title, { kind })))
+      .then(() => pool.query("UPDATE email_outbox SET send_after = NOW() - $1::interval, created_at = NOW() - $1::interval", [ago]));
+    const drain = () => QUEUES.email_outbox.drain();
+
+    it('go out at a read-only school, and nothing else does', async () => {
+      await endTrial();
+      await addAll('1 second');
+      await drain();
+      expect(sent(TITLES)).toEqual(RECEIPTS);
+      expect(await waiting('email_outbox', TRIAL)).toEqual([UNTOUCHED, UNTOUCHED]);
+    });
+
+    it("wait at a suspended school, also one that is read-only too, and go out when it is resumed, however late", async () => {
+      await endTrial();
+      await suspend();
+      await addAll('40 days');
+      await drain();
+      expect(sent(TITLES)).toEqual([]);
+      await setSchoolStatus(TRIAL, { status: 'active' });
+      await drain();
+      expect(sent(TITLES)).toEqual(RECEIPTS);
+      expect((await pool.query("SELECT kind FROM email_outbox WHERE status = 'skipped' ORDER BY kind")).rows.map((r) => r.kind)).toEqual(['payment_request', 'shop_order_ready']);
+    });
+
+    it('wait at a school that is at its cap for the day, read-only or not', async () => {
+      process.env.SELF_SERVE_DAILY_EMAIL_CAP = '0';
+      await endTrial();
+      await addAll('1 second');
+      await drain();
+      expect(sent(TITLES)).toEqual([]);
     });
   });
 

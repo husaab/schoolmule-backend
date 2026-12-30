@@ -32,7 +32,7 @@ const {
 } = require('../services/classroom/studentLogin');
 const { photoUrlFor } = require('../services/profile/photos');
 const { sessionExtras } = require('../services/account/sessionExtras');
-const { isSuspended, isShutOut, SCHOOL_SUSPENDED } = require('../services/schools/standing');
+const { closedToPublic, isShutOut, SCHOOL_SUSPENDED } = require('../services/schools/standing');
 const { logoUrlsFor } = require('../services/schools/brand');
 const { getSchoolName } = require('../utils/schoolUtils');
 const studentAccountQueries = require('../queries/studentAccount.queries');
@@ -310,7 +310,8 @@ const passwordNotSetMessage = (user) => {
     if (!SIGNUP_ROLES.includes(role)) {
       return { status: 400, message: "Please sign up as a teacher or a parent." };
     }
-    if (await isSuspended(school)) return { ...SCHOOL_SUSPENDED };
+    const closed = await closedToPublic(school);
+    if (closed) return { ...closed };
 
     const client = await db.connect();
 
@@ -624,7 +625,8 @@ const namesFromIdentity = (identity) => {
 };
 
 const createProviderAccount = async ({ identity, school, role, provider }) => {
-  if (await isSuspended(school)) throw { ...SCHOOL_SUSPENDED };
+  const closed = await closedToPublic(school);
+  if (closed) throw { ...closed };
   const [firstName, lastName] = namesFromIdentity(identity);
   try {
     const { rows } = await db.query(SIGN_IN_PROVIDERS[provider].create, [

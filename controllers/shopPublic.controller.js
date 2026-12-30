@@ -18,7 +18,7 @@ require('../services/shop/ledgerSource');
 const jwt = require('jsonwebtoken');
 const db = require('../config/database');
 const logger = require('../logger');
-const publicQueries = require('../queries/registrationPublic.queries');
+const { openSchoolBySlug } = require('../services/schools/publicSchool');
 const orderQueries = require('../queries/shopOrders.queries');
 const { ChargeError } = require('../services/payments/charges');
 const { ensureAccess, can } = require('../services/access/access');
@@ -48,7 +48,7 @@ function fail(res, error, action) {
 }
 
 async function schoolOf(slug) {
-  const { rows: [school] } = await db.query(publicQueries.selectSchoolBySlug, [String(slug || '')]);
+  const school = await openSchoolBySlug(slug);
   if (!school) throw new ShopError(404, 'School not found');
   return school;
 }

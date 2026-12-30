@@ -9,7 +9,8 @@ const db = require('../../config/database');
 const standing = require('../schools/standing');
 const { trialEnd } = require('../schoolSignup/rules');
 const { getSchoolBilling } = require('./billing');
-const { hasLiveSubscription } = require('./state');
+const { billingStateOf, hasLiveSubscription } = require('./state');
+const { skipStale } = require('../email/staleEmail');
 const { CUSTOM_MIN_CENTS, CUSTOM_MAX_CENTS } = require('./rules');
 const { BillingError } = require('./checkout');
 
@@ -26,6 +27,7 @@ async function change(code, column, decide) {
     if (!rows.length) throw new BillingError(404, 'SCHOOL_NOT_FOUND', "That school doesn't exist.");
     const row = await getSchoolBilling(code, client);
     const after = decide(row);
+    if (billingStateOf(row) === 'read_only' && billingStateOf({ ...row, [column]: after }) !== 'read_only') await skipStale(client, code);
     await client.query(`UPDATE schools SET ${column} = $2 WHERE school_code::text = $1`, [code, after]);
     await client.query('COMMIT');
     standing.refresh(code);

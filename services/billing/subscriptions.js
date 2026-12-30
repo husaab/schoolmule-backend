@@ -15,7 +15,8 @@
 
 const db = require('../../config/database');
 const { WITH } = require('./columns');
-const { hasLiveSubscription } = require('./state');
+const { skipStale } = require('../email/staleEmail');
+const { billingStateOf, hasLiveSubscription } = require('./state');
 const { planOf, readLookupKey, INTERVALS } = require('./rules');
 const { StripeError } = require('./stripe');
 const { isSchoolCode } = require('../schools/schoolCode');
@@ -216,6 +217,9 @@ async function write(client, id, { sub, row, kept }) {
   if (held.length) return { school: null, problem: 'customer_mismatch' };
 
   const c = columnsOf(sub, row);
+  const sameSub = row.stripe_subscription_id === sub.id;
+  const after = { ...row, ...c, subscription_first_paid_at: (sameSub && row.subscription_first_paid_at) || (c.paid ? new Date() : null) };
+  if (billingStateOf(row) === 'read_only' && billingStateOf(after) !== 'read_only') await skipStale(client, code);
   await client.query(update, [
     code, c.plan, c.billing_interval, c.stripe_customer_id, c.stripe_subscription_id, c.subscription_status, c.current_period_end, c.cancel_at_period_end,
     c.subscription_amount_cents, c.subscription_interval, c.subscription_discount_note, c.paid,

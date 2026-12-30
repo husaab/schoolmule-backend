@@ -30,6 +30,7 @@ const { hasLiveSubscription } = require('../billing/state');
 const { billingOn } = require('../billing/rules');
 const { withBillingColumns } = require('../billing/columns');
 const { ownerColumns, ownerView } = require('../billing/billing');
+const { skipStale } = require('../email/staleEmail');
 const accessStore = require('../access/accessStore');
 
 class SchoolError extends Error {
@@ -352,8 +353,13 @@ async function setSchoolStatus(code, { status, reason } = {}) {
   if (status !== 'active' && status !== 'suspended') throw new SchoolError(400, 'BAD_INPUT', "The status is 'active' or 'suspended'.");
   if (!(await getSchoolRow(code))) throw notFound();
   if (status === 'active') {
-    await db.query(
-      "UPDATE schools SET status = 'active', suspended_at = NULL, suspended_reason = NULL WHERE school_code::text = $1", [code]);
+    await withTransaction(async (client) => {
+      const { rows: [row] } = await client.query('SELECT status FROM schools WHERE school_code::text = $1 FOR NO KEY UPDATE', [code]);
+      // Its email waited too: what is weeks old goes to nobody.
+      if (row?.status === 'suspended') await skipStale(client, code);
+      await client.query(
+        "UPDATE schools SET status = 'active', suspended_at = NULL, suspended_reason = NULL WHERE school_code::text = $1", [code]);
+    });
   } else {
     const note = typeof reason === 'string' ? reason.trim() || null : null;
     await db.query(
@@ -420,14 +426,17 @@ async function deleteSchool(code) {
   return row;
 }
 
-/** The public /signup directory: listed schools in order, name and logo only. A suspended one keeps its place but isn't shown. */
+/** A read-only school takes nobody new, so nobody is shown the way to it. `row`: with billing's `state` list */
+const takesPeople = (row) => standing.standingOfRow(row).billing !== 'read_only';
+
+/** The public /signup directory: listed schools in order, name and logo only. A suspended or read-only one keeps its place but isn't shown. */
 async function listDirectory() {
-  const { rows } = await db.query(`
-    SELECT school_code::text AS code, name, signup_position, logo_path, logo_email_path, last_updated_at
-    FROM schools WHERE signup_listed AND status = 'active'
-    ORDER BY signup_position NULLS LAST, name
-  `);
-  return rows.map((r) => ({
+  const { rows } = await withBillingColumns(({ state }) => db.query(`
+    SELECT s.school_code::text AS code, s.name, s.signup_position, s.logo_path, s.logo_email_path, s.last_updated_at, ${state}
+    FROM schools s WHERE s.signup_listed AND s.status = 'active'
+    ORDER BY s.signup_position NULLS LAST, s.name
+  `));
+  return rows.filter(takesPeople).map((r) => ({
     code: r.code,
     slug: r.code.toLowerCase(),
     name: r.name,
@@ -439,11 +448,11 @@ async function listDirectory() {
 // ── One school at a time, for someone who isn't signed in ───
 // A school that made itself isn't in the directory, but its own link and a
 // search find it. One the owner made and keeps off /signup stays hidden, and a
-// suspended one is never there.
-const selectFindable = `
-  SELECT school_code::text AS code, name, logo_path, logo_email_path, last_updated_at
-  FROM schools
-  WHERE status = 'active' AND (signup_listed OR origin = 'self_serve')`;
+// suspended or read-only one is never there.
+const selectFindable = (columns) => `
+  SELECT s.school_code::text AS code, s.name, s.logo_path, s.logo_email_path, s.last_updated_at, ${columns}
+  FROM schools s
+  WHERE s.status = 'active' AND (s.signup_listed OR s.origin = 'self_serve')`;
 const toFound = (r) => ({ code: r.code, slug: r.code.toLowerCase(), name: r.name, logoUrl: logoUrlsFor(r).logoUrl });
 
 const SEARCH_MIN = 3;
@@ -454,8 +463,8 @@ const SEARCH_LIMIT = 8;
 async function findSchoolBySlug(slug) {
   const code = String(slug ?? '').toUpperCase();
   if (!isSchoolCode(code)) return null;
-  const { rows: [row] } = await db.query(`${selectFindable} AND school_code::text = $1`, [code]);
-  return row ? toFound(row) : null;
+  const { rows: [row] } = await withBillingColumns(({ state }) => db.query(`${selectFindable(state)} AND s.school_code::text = $1`, [code]));
+  return row && takesPeople(row) ? toFound(row) : null;
 }
 
 /** Schools whose name contains `q`, at most 8, the ones that begin with it first. */
@@ -465,12 +474,13 @@ async function findSchools(q) {
     throw new SchoolError(400, 'BAD_INPUT', `Type ${SEARCH_MIN} to ${SEARCH_MAX} characters of the school's name.`);
   }
   // strpos and not LIKE: a typed % or _ is only a character.
-  const { rows } = await db.query(
-    `${selectFindable} AND strpos(lower(name), lower($1)) > 0
-     ORDER BY strpos(lower(name), lower($1)), name LIMIT ${SEARCH_LIMIT}`,
+  // Read-only schools are few, and left out after: the limit is on what is shown.
+  const { rows } = await withBillingColumns(({ state }) => db.query(
+    `${selectFindable(state)} AND strpos(lower(s.name), lower($1)) > 0
+     ORDER BY strpos(lower(s.name), lower($1)), s.name LIMIT ${SEARCH_LIMIT * 5}`,
     [text],
-  );
-  return rows.map(toFound);
+  ));
+  return rows.filter(takesPeople).slice(0, SEARCH_LIMIT).map(toFound);
 }
 
 module.exports = {

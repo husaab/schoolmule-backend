@@ -1,6 +1,7 @@
 const registrationPublicQueries = {
   // The school a public page belongs to: its forms, their files and its shop.
-  // A suspended school has none.
+  // A suspended school has none. Asked through services/schools/publicSchool.js,
+  // which leaves out a read-only one too.
   selectSchoolBySlug: `
     SELECT school_id, school_code, name, slug
     FROM schools

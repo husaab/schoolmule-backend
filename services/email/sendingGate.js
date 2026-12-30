@@ -5,11 +5,13 @@
 // heldSchools before each claim and leave those schools' jobs where they are:
 // not failed, not counted as a try, due as before. Three kinds of school wait:
 //   suspended        until SchoolMule's owner resumes it
-//   read-only        it stopped paying (services/billing), until it pays
+//   read-only        it stopped paying (services/billing), until it pays. Its
+//                    receipts (services/email/staleEmail.js) still go
 //   over its cap     a self-made school on a trial that sent its emails for the
 //                    day (SELF_SERVE_DAILY_EMAIL_CAP), until tomorrow in Toronto
 // Each email that goes out is counted with noteSent. Every other school is
-// never counted and never waits.
+// never counted and never waits. What waited too long is skipped when the school
+// comes back (services/email/staleEmail.js).
 //
 // Neither of those throws. When the gate can't be read nobody waits, so a fault
 // here can't stop the email of the schools that were here before it.
@@ -72,22 +74,35 @@ function noticeOnce(school) {
 /** Forget which notices were tried (tests). */
 const forgetNotices = () => { noticed.day = null; };
 
-/** The schools whose jobs the next claim must skip. Tells the owner, once a day, about each one at its cap. */
-async function heldSchools(client) {
+/**
+ * The schools whose jobs the next claim must skip: `held` for everything,
+ * `readOnly` for everything but receipts. Tells the owner, once a day, about
+ * each one at its cap.
+ * @returns {Promise<{ held: string[], readOnly: string[] }>}
+ */
+async function holds(client) {
   try {
     const { rows } = await withBillingColumns(({ state }) => client.query(selectMayWait(state), [dailyEmailCap()]));
     const held = [];
+    const readOnly = [];
     for (const row of rows) {
       const { status, onTrial, billing } = standingOfRow(row);
       const capped = status === 'active' && onTrial && row.full;
       if (capped) noticeOnce(row.school);
-      if (capped || status === 'suspended' || billing === 'read_only') held.push(row.school);
+      if (capped || status === 'suspended') held.push(row.school);
+      else if (billing === 'read_only') readOnly.push(row.school);
     }
-    return held;
+    return { held, readOnly };
   } catch (err) {
     logger.warn({ err }, 'The email gate could not be read; every school sends');
-    return [];
+    return { held: [], readOnly: [] };
   }
+}
+
+/** The same in one list, for the queues that hold no receipts. */
+async function heldSchools(client) {
+  const { held, readOnly } = await holds(client);
+  return [...held, ...readOnly];
 }
 
 /** An email of this school's went out. */
@@ -134,4 +149,4 @@ async function refuseDirect(school, { emails, typed = [] }) {
   return refusal(429, 'EMAILS_FULL', "Your school has reached today's email limit. Try again tomorrow.");
 }
 
-module.exports = { heldSchools, noteSent, takeEmails, refuseDirect, forgetNotices };
+module.exports = { holds, heldSchools, noteSent, takeEmails, refuseDirect, forgetNotices };

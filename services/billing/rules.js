@@ -42,6 +42,10 @@ const CUSTOM_MIN_CENTS = 100;
 // this still fits (docs.stripe.com/currencies, maximum charge amounts).
 const CUSTOM_MAX_CENTS = 8_000_000;
 
+// Email that waited longer than this while a school was read-only or suspended is
+// not sent when it comes back (services/email/staleEmail.js).
+const STALE_EMAIL_DAYS = 7;
+
 /** Only `on` switches it on, and only where its tables are. */
 const billingOn = () => process.env.BILLING === 'on' && !columnsMissing();
 const billingTax = () => process.env.BILLING_TAX === 'on';
@@ -78,7 +82,7 @@ const readLookupKey = (key) => {
 };
 
 module.exports = {
-  GRACE_DAYS, PAST_DUE_GRACE_DAYS, BANNER_FROM_DAYS_LEFT, CURRENCY, ANNUAL_MONTHS, INTERVALS,
+  GRACE_DAYS, PAST_DUE_GRACE_DAYS, STALE_EMAIL_DAYS, BANNER_FROM_DAYS_LEFT, CURRENCY, ANNUAL_MONTHS, INTERVALS,
   PLANS, planOf, CUSTOM_MIN_CENTS, CUSTOM_MAX_CENTS, STANDARD_PRICES,
   billingOn, billingTax, planForStudents, isOverPlan, priceCents, productId, lookupKey, readLookupKey,
 };

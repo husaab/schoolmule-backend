@@ -24,7 +24,8 @@ const logger = require('../../logger');
 const q = require('../../queries/emailOutbox.queries');
 const { getResend, sendOrThrow } = require('../../utils/emailUtils');
 const pushEvents = require('../push/pushEvents');
-const { heldSchools, noteSent } = require('./sendingGate');
+const { holds, noteSent } = require('./sendingGate');
+const { RECEIPT_KINDS } = require('./staleEmail');
 
 const MAX_ATTEMPTS = 3;
 const DRAIN_LIMIT = 40;
@@ -150,7 +151,7 @@ async function processJob(job, { now = new Date(), held = [] } = {}) {
   }
   const handler = resolve();
   const { rows: siblings } = job.coalesce_key && job.recipient_email
-    ? await db.query(q.claimSiblings, [job.kind, job.recipient_email, job.coalesce_key, job.id, held])
+    ? await db.query(q.claimSiblings, [job.kind, job.recipient_email, job.coalesce_key, job.id, held.held, held.readOnly, RECEIPT_KINDS])
     : { rows: [] };
   const all = [job, ...siblings];
   try {
@@ -204,10 +205,10 @@ async function recordFailure(jobs, error) {
 async function drainOutbox({ limit = DRAIN_LIMIT, pauseMs = PAUSE_MS, now } = {}) {
   let handled = 0;
   while (handled < limit && !disabled) {
-    const held = await heldSchools(db);
+    const held = await holds(db);
     let rows;
     try {
-      ({ rows } = await db.query(q.claimDue, [held]));
+      ({ rows } = await db.query(q.claimDue, [held.held, held.readOnly, RECEIPT_KINDS]));
     } catch (error) {
       if (error?.code === UNDEFINED_TABLE) {
         disabled = 'email_outbox_migration.sql has not been applied';

@@ -73,11 +73,29 @@ const SCHOOL_READ_ONLY = Object.freeze({
   message: "SchoolMule is read-only for your school right now, so this wasn't saved.",
 });
 
+// To somebody outside who wants in. It says nothing about why.
+const SCHOOL_CLOSED = Object.freeze({
+  status: 403,
+  code: 'SCHOOL_CLOSED',
+  message: "This school isn't taking new sign-ups right now. Please contact the school.",
+});
+
 /** @param {string} code */
 const isSuspended = async (code) => (await standingOf(code)).status === 'suspended';
 
 /** Has the school stopped paying, so that nothing may be changed? Never while BILLING is off. @param {string} code */
 const isReadOnly = async (code) => billingOn() && (await standingOf(code)).billing === 'read_only';
+
+/**
+ * Why a school takes nobody and nothing new from outside (a sign-up, a form, an
+ * order, a payment), as the answer to give; null when it does. It is suspended,
+ * or read-only: what came in then nobody at the school could do anything with.
+ * @param {string} code
+ */
+async function closedToPublic(code) {
+  if (await isSuspended(code)) return SCHOOL_SUSPENDED;
+  return (await isReadOnly(code)) ? SCHOOL_CLOSED : null;
+}
 
 /**
  * The platform owner is never kept out of a suspended school. Someone previewing
@@ -90,4 +108,4 @@ const isExempt = async ({ userId, user_id: rowId, email, impersonator }) =>
 /** Is this person (a session's token or a users row) kept out because their school is suspended? */
 const isShutOut = async (user) => (await isSuspended(user.school)) && !(await isExempt(user));
 
-module.exports = { standingOf, standingOfRow, refresh, isSuspended, isReadOnly, isExempt, isShutOut, SCHOOL_SUSPENDED, SCHOOL_READ_ONLY, TTL_MS };
+module.exports = { standingOf, standingOfRow, refresh, isSuspended, isReadOnly, closedToPublic, isExempt, isShutOut, SCHOOL_SUSPENDED, SCHOOL_READ_ONLY, TTL_MS };
