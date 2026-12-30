@@ -596,6 +596,72 @@ describe('DELETE /api/timetable/workspace', () => {
     expect((await withToken('get', '/api/timetable/workspace', token)).status).toBe(401);
     expect((await withToken('get', '/api/timetable/workspace', other.token)).status).toBe(200);
   });
+
+  it('keeps the free timetables used: the same email signing up again has none left', async () => {
+    const ip = nextIp();
+    const email = 'used.them.all@example.test';
+    const { token, workspace } = await makeWorkspace(email, {}, ip);
+    await getTestPool().query('UPDATE timetable_workspaces SET runs_used = 3 WHERE id = $1', [workspace.id]);
+    expect((await withToken('delete', '/api/timetable/workspace', token)).status).toBe(200);
+    expect(await rowFor(email)).toBeUndefined();
+
+    await requestCode(email, ip);
+    const again = await verify({ email, code: lastCode(email), ...details({ schoolName: 'Fresh Start Academy' }) }, ip);
+    expect(again.status).toBe(200);
+    expect(again.body.workspace).toMatchObject({ schoolName: 'Fresh Start Academy', runsUsed: 3, runsLeft: 0 });
+  });
+
+  it('keeps only a keyed hash of the email and the count: no email and no name', async () => {
+    const ip = nextIp();
+    const email = 'gone.for.good@example.test';
+    const { token, workspace } = await makeWorkspace(email, { personName: 'Leaving Person' }, ip);
+    await getTestPool().query('UPDATE timetable_workspaces SET runs_used = 2 WHERE id = $1', [workspace.id]);
+    expect((await withToken('delete', '/api/timetable/workspace', token)).status).toBe(200);
+
+    const { emailKey } = require('../../../services/timetable/emailCode');
+    const { rows } = await getTestPool().query('SELECT * FROM timetable_email_runs');
+    expect(rows).toEqual([{ email_key: emailKey(email), runs_used: 2, updated_at: expect.any(Date) }]);
+    const stored = JSON.stringify(rows);
+    for (const words of [email, 'gone.for.good', 'Leaving Person', 'Maple Grove Academy']) expect(stored).not.toContain(words);
+  });
+
+  it('never lowers the count kept: a second delete with fewer used keeps the higher one', async () => {
+    const ip = nextIp();
+    const email = 'came.back@example.test';
+    const first = await makeWorkspace(email, {}, ip);
+    await getTestPool().query('UPDATE timetable_workspaces SET runs_used = 2 WHERE id = $1', [first.workspace.id]);
+    await withToken('delete', '/api/timetable/workspace', first.token);
+    await requestCode(email, ip);
+    const second = await verify({ email, code: lastCode(email), ...details() }, ip);
+    expect(second.body.workspace).toMatchObject({ runsUsed: 2, runsLeft: 1 });
+    // Brought down by hand: the kept count stays the higher of the two.
+    await getTestPool().query('UPDATE timetable_workspaces SET runs_used = 1 WHERE id = $1', [second.body.workspace.id]);
+    await withToken('delete', '/api/timetable/workspace', second.body.token);
+    const { rows } = await getTestPool().query('SELECT runs_used FROM timetable_email_runs');
+    expect(rows).toEqual([{ runs_used: 2 }]);
+  });
+
+  it('keeps nothing for an email that never used a free timetable', async () => {
+    const { token } = await makeWorkspace('never.built@example.test');
+    expect((await withToken('delete', '/api/timetable/workspace', token)).status).toBe(200);
+    expect((await getTestPool().query('SELECT * FROM timetable_email_runs')).rows).toEqual([]);
+  });
+
+  it('its migration can run again, and makes the same table as the test database has', async () => {
+    const pool = getTestPool();
+    const sql = require('fs').readFileSync(require('path').join(__dirname, '../../../database/migrations/timetable_email_runs_migration.sql'), 'utf8');
+    await pool.query(sql);
+    await pool.query(sql);
+    const { rows } = await pool.query(
+      `SELECT column_name, data_type, is_nullable FROM information_schema.columns
+        WHERE table_name = 'timetable_email_runs' ORDER BY ordinal_position`,
+    );
+    expect(rows).toEqual([
+      { column_name: 'email_key', data_type: 'text', is_nullable: 'NO' },
+      { column_name: 'runs_used', data_type: 'integer', is_nullable: 'NO' },
+      { column_name: 'updated_at', data_type: 'timestamp with time zone', is_nullable: 'NO' },
+    ]);
+  });
 });
 
 describe('move-request and want-more', () => {

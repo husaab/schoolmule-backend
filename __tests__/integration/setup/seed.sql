@@ -3042,6 +3042,15 @@ CREATE INDEX IF NOT EXISTS timetable_schedules_run
 ALTER TABLE timetable_runs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE timetable_schedules ENABLE ROW LEVEL SECURITY;
 
+-- Timetable generator free timetables used, kept after a workspace is deleted
+-- (timetable_email_runs_migration.sql). Keyed by a hash of the email only.
+CREATE TABLE IF NOT EXISTS timetable_email_runs (
+  email_key  TEXT        PRIMARY KEY,
+  runs_used  INTEGER     NOT NULL CHECK (runs_used >= 0),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE timetable_email_runs ENABLE ROW LEVEL SECURITY;
+
 -- School asset history (school_asset_versions_migration.sql). The private
 -- storage bucket is not mirrored here: storage is mocked in tests.
 CREATE TABLE IF NOT EXISTS school_asset_versions (

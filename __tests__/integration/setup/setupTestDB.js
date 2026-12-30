@@ -8,6 +8,7 @@ process.env.EMAIL_DELIVER_RESERVED_DOMAINS = 'true';
 // All tables in the test schema — order doesn't matter with CASCADE
 const ALL_TABLES = [
   'timetable_limit_counters',
+  'timetable_email_runs',
   'timetable_schedules',
   'timetable_runs',
   'timetable_email_codes',

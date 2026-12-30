@@ -17,10 +17,16 @@
 //
 // Marketing consent (CASL) is false unless the box was ticked, and consent_at
 // is set only then. A later sign-in never changes consent or the names.
+//
+// The 3 free timetables belong to the email, not the workspace. Deleting a
+// workspace keeps how many it used in timetable_email_runs, under
+// emailKey(email) (a keyed hash: no email, no name), and a new workspace for
+// the same email starts from that count. A later delete keeps the higher one.
 
 const crypto = require('crypto');
 const db = require('../../config/database');
-const { consumeCode } = require('./emailCode');
+const logger = require('../../logger');
+const { consumeCode, emailKey } = require('./emailCode');
 const { checkInput } = require('./ai/requests');
 const { ReaderError } = require('./ai/errors');
 const { TEMPLATES } = require('./templates');
@@ -153,14 +159,26 @@ function setupFrom(raw) {
 
 // ─── Queries ───────────────────────────────────────────────────────────────
 
+// A new workspace starts from the free timetables its email used before
+// (a deleted workspace's count, kept under the email's key).
 const INSERT_SQL = `
   INSERT INTO timetable_workspaces
     (email, school_name, person_name, role, template, setup, marketing_consent, consent_at,
-     token_hash, token_expires_at, created_ip)
+     token_hash, token_expires_at, created_ip, runs_used)
   VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::boolean, CASE WHEN $7::boolean THEN now() END,
-          $8, now() + make_interval(days => $9::int), $10::inet)
+          $8, now() + make_interval(days => $9::int), $10::inet,
+          COALESCE((SELECT runs_used FROM timetable_email_runs WHERE email_key = $11), 0))
   ON CONFLICT (email) DO NOTHING
   RETURNING ${COLUMNS}`;
+
+// What a deleted workspace leaves: its email's key and the free timetables
+// used, never lowered.
+const KEEP_RUNS_SQL = `
+  INSERT INTO timetable_email_runs (email_key, runs_used)
+  VALUES ($1, $2)
+  ON CONFLICT (email_key) DO UPDATE
+    SET runs_used = GREATEST(timetable_email_runs.runs_used, EXCLUDED.runs_used),
+        updated_at = now()`;
 
 // A sign-in: a new token, nothing else changes.
 const ROTATE_SQL = `
@@ -209,7 +227,7 @@ async function openWorkspace({ email, code, create, tokenHash: hash, ip }) {
       const { rows } = await client.query(INSERT_SQL, [
         email, create.schoolName, create.personName, create.role, create.template,
         create.setup ? JSON.stringify(create.setup) : null, create.marketingConsent === true,
-        hash, TOKEN_TTL_DAYS, ip || null,
+        hash, TOKEN_TTL_DAYS, ip || null, emailKey(email),
       ]);
       row = rows[0] || null;
     }
@@ -239,13 +257,24 @@ async function saveSetup(id, setup) {
   return rows[0] || null;
 }
 
-/** Delete the workspace and its email codes. Later tables cascade from the workspace. */
+/**
+ * Delete the workspace and its email codes. Later tables cascade from the
+ * workspace. In the same transaction, the free timetables it used are kept
+ * under the email's key (only when it used any), so signing up again with
+ * the same email doesn't start over.
+ */
 async function removeWorkspace({ id, email }) {
+  const key = emailKey(email);
   const client = await db.connect();
   try {
     await client.query('BEGIN');
     await client.query('DELETE FROM timetable_email_codes WHERE email = $1', [email]);
-    await client.query('DELETE FROM timetable_workspaces WHERE id = $1', [id]);
+    // The count as it is at the delete: a build counting at the same moment
+    // either lands first (and is kept) or finds no workspace (and counts nothing).
+    const { rows } = await client.query('DELETE FROM timetable_workspaces WHERE id = $1 RETURNING runs_used', [id]);
+    const used = rows.length ? Number(rows[0].runs_used) || 0 : 0;
+    if (used > 0 && key) await client.query(KEEP_RUNS_SQL, [key, used]);
+    else if (used > 0) logger.warn({ workspaceId: id, runsUsed: used }, 'A deleted timetable workspace had an email with no key: its free timetables were not kept');
     await client.query('COMMIT');
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
