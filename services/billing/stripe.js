@@ -7,7 +7,8 @@
 // Read before changing it (December 2026, version 2026-12-16.endive):
 //   https://docs.stripe.com/api/checkout/sessions/create
 //   https://docs.stripe.com/api/subscriptions/object
-//   https://docs.stripe.com/api/customer_portal/sessions/create
+//   https://docs.stripe.com/api/invoices/create_preview
+//   https://docs.stripe.com/api/invoices/pay
 //   https://docs.stripe.com/api/prices/list
 //   https://docs.stripe.com/api/idempotent_requests
 
@@ -17,12 +18,18 @@ const BASE = 'https://api.stripe.com';
 const API_VERSION = '2026-12-16.endive';
 const TIMEOUT_MS = 15_000;
 
-/** What Stripe refused or didn't answer: its status and codes. Never its words or body, which can quote what was sent. */
+/**
+ * What Stripe refused or didn't answer: its status and codes. Never its words or
+ * body, which can quote what was sent.
+ * `unsure`: a school's plan, card or money may have changed all the same. The
+ * request that would change it got no proper answer, or another one of the same
+ * client had gone through before.
+ */
 class StripeError extends Error {
-  constructor(method, path, { status = null, code = null, type = null, param = null, declineCode = null } = {}) {
+  constructor(method, path, { status = null, code = null, type = null, param = null, declineCode = null, unsure = false } = {}) {
     super(`Stripe: ${method} ${path} failed (${[status, code ?? type].filter(Boolean).join(' ') || 'no answer'})`);
     this.name = 'StripeError';
-    Object.assign(this, { status, code, type, param, declineCode });
+    Object.assign(this, { status, code, type, param, declineCode, unsure });
   }
 }
 
@@ -40,6 +47,18 @@ class StripeIdError extends Error {
  * see findCustomer.
  */
 const isMissing = (err) => err instanceof StripeError && ['resource_missing', 'livemode_mismatch'].includes(err.code);
+
+const TAX_NOT_SET_UP = 'account_tax_not_set_up';
+/**
+ * Is it the account, or the key, that isn't set up for what was asked? No price or
+ * product of ours in it, no address of our own office for the tax, or a key without
+ * the right: nothing a school can do, and trying again changes nothing.
+ */
+const isNotSetUp = (err) => err instanceof StripeError && (
+  [401, 403].includes(err.status) || err.code === TAX_NOT_SET_UP || (isMissing(err) && /price|product/.test(err.param ?? '')));
+
+/** Stripe's code; or ours for the one refusal that has none and is told apart only by its words. */
+const codeOf = (error) => error?.code ?? (/head office/i.test(error?.message ?? '') ? TAX_NOT_SET_UP : undefined);
 
 /**
  * Stripe has never had the customer a school is recorded with: the key isn't for
@@ -73,7 +92,9 @@ function idOf(prefix, id) {
 /** @param {{ secretKey: string, fetchImpl?: typeof fetch, base?: string, timeoutMs?: number }} options */
 function createClient({ secretKey, fetchImpl = (...args) => globalThis.fetch(...args), base = BASE, timeoutMs = TIMEOUT_MS }) {
   const livemode = secretKey.includes('_live_');
-  async function request(method, path, { params = {}, idempotencyKey } = {}) {
+  let changed = false;
+  /** @param {{ changes?: boolean }} options `changes`: it changes a school's plan, card or money */
+  async function request(method, path, { params = {}, idempotencyKey, changes = false } = {}) {
     const encoded = encode(params).join('&');
     const headers = { Authorization: `Bearer ${secretKey}`, 'Stripe-Version': API_VERSION };
     const init = { method, headers, signal: AbortSignal.timeout(timeoutMs) };
@@ -91,16 +112,21 @@ function createClient({ secretKey, fetchImpl = (...args) => globalThis.fetch(...
       res = await fetchImpl(url, init);
       text = await res.text();
     } catch (err) {
-      throw new StripeError(method, path, { code: err.name });
+      throw new StripeError(method, path, { code: err.name, unsure: changes || changed });
     }
     let json = null;
     try { json = JSON.parse(text); } catch { /* not JSON: refused below */ }
-    if (!res.ok) throw new StripeError(method, path, { status: res.status, code: json?.error?.code, type: json?.error?.type, param: json?.error?.param, declineCode: json?.error?.decline_code });
-    if (json === null) throw new StripeError(method, path, { status: res.status });
+    if (!res.ok) {
+      const { type, param, decline_code: declineCode } = json?.error ?? {};
+      throw new StripeError(method, path, { status: res.status, code: codeOf(json?.error), type, param, declineCode, unsure: changed || (changes && res.status >= 500) });
+    }
+    if (json === null) throw new StripeError(method, path, { status: res.status, unsure: changes || changed });
+    if (changes) changed = true;
     return json;
   }
   const get = (path, params) => request('GET', path, { params });
   const post = (path, params, idempotencyKey) => request('POST', path, { params, idempotencyKey });
+  const change = (path, params, idempotencyKey) => request('POST', path, { params, idempotencyKey, changes: true });
 
   return {
     livemode,
@@ -121,15 +147,15 @@ function createClient({ secretKey, fetchImpl = (...args) => globalThis.fetch(...
       }
     },
 
-    updateCustomer: async (id, params) => post(`/v1/customers/${idOf('cus', id)}`, params),
+    updateCustomer: async (id, params) => change(`/v1/customers/${idOf('cus', id)}`, params),
 
     /** With its customer, card, last invoice and coupons: whose it is, whether it is paid and what is taken off are read from them. */
     retrieveSubscription: async (id) => get(`/v1/subscriptions/${idOf('sub', id)}`, {
       expand: ['customer.invoice_settings.default_payment_method', 'default_payment_method', 'latest_invoice', 'discounts.source.coupon'],
     }),
-    updateSubscription: async (id, params) => post(`/v1/subscriptions/${idOf('sub', id)}`, params),
+    updateSubscription: async (id, params) => change(`/v1/subscriptions/${idOf('sub', id)}`, params),
     /** End it now: no last invoice, nothing given back. */
-    cancelSubscription: async (id, { comment } = {}) => request('DELETE', `/v1/subscriptions/${idOf('sub', id)}`, { params: { cancellation_details: { comment } } }),
+    cancelSubscription: async (id, { comment } = {}) => request('DELETE', `/v1/subscriptions/${idOf('sub', id)}`, { params: { cancellation_details: { comment } }, changes: true }),
     /** A customer's subscriptions, without the canceled ones. */
     listSubscriptions: async (customer) => (await get('/v1/subscriptions', { customer, limit: 100 })).data,
 
@@ -151,20 +177,21 @@ function createClient({ secretKey, fetchImpl = (...args) => globalThis.fetch(...
     previewInvoice: (params) => post('/v1/invoices/create_preview', params),
     listInvoices: async (params, expand) => (await get('/v1/invoices', { ...params, limit: 100, expand })).data,
     /** Charge the card on file for it now. A refusal is a 402. */
-    payInvoice: async (id) => post(`/v1/invoices/${idOf('in', id)}/pay`),
+    payInvoice: async (id) => change(`/v1/invoices/${idOf('in', id)}/pay`),
     /** For their receipts. */
     listCharges: async (customer) => (await get('/v1/charges', { customer, limit: 100 })).data,
   };
 }
 
 /**
- * A test key on the production server: schools would "pay" with cards that charge
- * nothing, and become customers the live key doesn't know. It is refused unless
- * BILLING_ALLOW_TEST_KEY=on says that this is meant.
+ * A test key: schools would "pay" with cards that charge nothing, and become
+ * customers the live key doesn't know. It is refused unless
+ * BILLING_ALLOW_TEST_KEY=on says that this is meant, whatever else the server
+ * says about itself.
  */
 const testKeyRefused = () => {
   const key = process.env.BILLING_STRIPE_SECRET_KEY;
-  return isSecretKey(key) && key.includes('_test_') && process.env.NODE_ENV === 'production' && process.env.BILLING_ALLOW_TEST_KEY !== 'on';
+  return isSecretKey(key) && key.includes('_test_') && process.env.BILLING_ALLOW_TEST_KEY !== 'on';
 };
 
 /**
@@ -191,4 +218,4 @@ function clientFromEnv({ timeoutMs } = {}) {
   return createClient({ secretKey, timeoutMs, ...(standIn ? { base: standIn.replace(/\/+$/, '') } : {}) });
 }
 
-module.exports = { createClient, clientFromEnv, publishableKey, testKeyRefused, isMissing, StripeError, StripeIdError, WrongAccountError, API_VERSION };
+module.exports = { createClient, clientFromEnv, publishableKey, testKeyRefused, isMissing, isNotSetUp, StripeError, StripeIdError, WrongAccountError, API_VERSION };

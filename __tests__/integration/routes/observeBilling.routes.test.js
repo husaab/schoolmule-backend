@@ -97,6 +97,10 @@ describe('Integration: Observe and the bill', () => {
       expect((await t.as('admin', 'post', '/api/billing/checkout').send({ plan: 'small', interval: 'month' })).status).toBe(200);
       expect((await forget(OTHER)).status).toBe(200); // nothing to forget, and nothing written down
       expect(await audits()).toHaveLength(1);
+      // A subscription without a customer is something, too.
+      await t.setSchool(OTHER, { stripe_subscription_id: 'sub_alone', subscription_status: 'canceled' });
+      expect((await forget(OTHER)).status).toBe(200);
+      expect((await audits())[1]).toMatchObject({ school: OTHER, changes: [{ before: 'sub_alone', after: null }] });
     });
 
     it('is refused while Stripe, asked first, still has a subscription that can be charged', async () => {

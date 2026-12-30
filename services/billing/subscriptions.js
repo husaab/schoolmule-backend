@@ -93,6 +93,10 @@ function paidForTo(sub, item, row, paid) {
   return to && ended && ended < to ? ended : to || null;
 }
 
+/** Has Stripe moved the period on, and not got the money yet, or tried and failed? About an hour each time. */
+const chargePending = (sub) => sub.status === 'active' && PERIOD_INVOICES.has(sub.latest_invoice?.billing_reason)
+  && ['draft', 'open'].includes(sub.latest_invoice.status);
+
 // Stripe ends a subscription at the second it was set to, or shortly after.
 const SLACK_SECONDS = 60;
 
@@ -308,4 +312,4 @@ async function syncSubscription(stripe, id, inTransaction, customer = null) {
   throw new Error('The school kept changing while Stripe was asked about its subscription');
 }
 
-module.exports = { syncSubscription, columnsOf, planOfPrice, BY_THE_SCHOOL, CHANGED };
+module.exports = { syncSubscription, columnsOf, planOfPrice, hasBeenPaid, chargePending, BY_THE_SCHOOL, CHANGED };

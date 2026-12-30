@@ -15,6 +15,7 @@
 const db = require('../../config/database');
 const logger = require('../../logger');
 const { bareError } = require('../../utils/bareError');
+const audit = require('../audit/auditLog');
 const standing = require('../schools/standing');
 const { syncSubscription, CHANGED } = require('./subscriptions');
 const { isMissing, StripeError, StripeIdError, WrongAccountError } = require('./stripe');
@@ -121,7 +122,10 @@ async function takeNewCard(stripe, customer) {
     if (!(await stripe.findCustomer(customer))) throw new WrongAccountError(row.code);
     return { school: row.code, problem: null };
   }
-  if (sub.status !== 'canceled' && sub.customer?.id === customer) await cards.useNewestCard(stripe, row, sub);
+  // 'new' once: when the page has said it already, or Stripe sends this again, it is the same card by then.
+  if (sub.status !== 'canceled' && sub.customer?.id === customer && await cards.useNewestCard(stripe, row, sub) === 'new') {
+    await audit.record({ school: row.code, action: 'billing.card_change', entityType: 'school', summary: 'Card changed on Plan and billing', source: 'system' });
+  }
   shown.forget(row.code);
   return { school: row.code, problem: null };
 }
@@ -197,19 +201,22 @@ async function subscriptionsOf(stripe, code, customer) {
  * @param {string} code
  * @param {object} stripe
  * @param {{ now?: Date }} [options]
+ * @returns {Promise<'nothing'|'asked'|'failed'>} `nothing`: there was nothing to ask
  */
 async function checkSchool(code, stripe, { now = new Date() } = {}) {
   try {
     const row = await getSchoolBilling(code);
     const customer = row?.stripe_customer_id;
-    if (!customer || billingStateOf(row, now) === 'exempt') return;
+    if (!customer || billingStateOf(row, now) === 'exempt') return 'nothing';
     const ids = new Set((await subscriptionsOf(stripe, code, customer)).map((s) => s.id));
     // One that has ended is not in that list, and its row may not know.
     if (hasLiveSubscription(row)) ids.add(row.stripe_subscription_id);
     for (const id of ids) await lookAt(stripe, id);
+    return 'asked';
   } catch (err) {
     logger.warn({ err: bareError(err), school: code }, 'Billing: a school could not be checked with Stripe');
     if (err instanceof WrongAccountError) reportWrongAccount(stripe, code);
+    return 'failed';
   }
 }
 

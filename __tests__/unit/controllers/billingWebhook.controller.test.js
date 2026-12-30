@@ -9,7 +9,7 @@ const { receive } = require('../../../controllers/billingWebhook.controller');
 const { signed, eventOf } = require('../../helpers/fakeBillingStripe');
 
 describe("the billing webhook's own questions to Stripe", () => {
-  const ENV = { BILLING: 'on', BILLING_STRIPE_SECRET_KEY: 'sk_test_unit', BILLING_STRIPE_WEBHOOK_SECRET: 'whsec_unit', BILLING_STRIPE_API_BASE: undefined };
+  const ENV = { BILLING: 'on', BILLING_STRIPE_SECRET_KEY: 'sk_test_unit', BILLING_ALLOW_TEST_KEY: 'on', BILLING_STRIPE_WEBHOOK_SECRET: 'whsec_unit', BILLING_STRIPE_API_BASE: undefined };
   const was = {};
   const set = (key, value) => { if (value === undefined) delete process.env[key]; else process.env[key] = value; };
   beforeEach(() => Object.entries(ENV).forEach(([key, value]) => { was[key] = process.env[key]; set(key, value); }));

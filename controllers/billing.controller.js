@@ -11,7 +11,7 @@ const { billingOn, billingTax } = require('../services/billing/rules');
 const { getSchoolBilling, schoolView } = require('../services/billing/billing');
 const { startCheckout } = require('../services/billing/checkout');
 const manage = require('../services/billing/manage');
-const { BillingError, refuse: refusal } = require('../services/billing/refusals');
+const { BillingError, refuse: refusal, ofStripe } = require('../services/billing/refusals');
 const { clientFromEnv, publishableKey, StripeError } = require('../services/billing/stripe');
 const { checkSchool } = require('../services/billing/events');
 
@@ -31,9 +31,10 @@ const answer = (what, fn) => async (req, res) => {
   try {
     return res.json(await fn(req));
   } catch (err) {
-    if (err instanceof BillingError) return refuse(res, err.status, err.code, err.message, err.data);
-    logger.error({ err: bareError(err), school: req.user.school }, `Billing: could not ${what}`);
-    if (err instanceof StripeError) return refuse(res, 502, 'STRIPE_UNAVAILABLE', "We couldn't reach the payment service, and nothing was changed. Try again in a minute.");
+    const said = err instanceof StripeError ? ofStripe(err) : err;
+    // A refused card is the school's to know, not a fault.
+    if (!(err instanceof BillingError) && said.code !== 'CARD_DECLINED') logger.error({ err: bareError(err), school: req.user.school }, `Billing: could not ${what}`);
+    if (said instanceof BillingError) return refuse(res, said.status, said.code, said.message, said.data);
     return refuse(res, 500, 'SERVER_ERROR', `Could not ${what}. Try again.`);
   }
 };
@@ -42,8 +43,18 @@ const answer = (what, fn) => async (req, res) => {
 async function viewOf(school) {
   const row = await getSchoolBilling(school);
   if (!row) throw refusal('SCHOOL_NOT_FOUND');
-  const has = await manage.whatStripeHas(row, clientFromEnv({ timeoutMs: SHOW_TIMEOUT_MS }));
-  return { ...schoolView(row), publishableKey: publishableKey(), taxOn: billingTax(), ...has, can: manage.can(row, has), cancelEnds: manage.cancelEnds(row, has) };
+  const stripes = await manage.whatStripeHas(row, clientFromEnv({ timeoutMs: SHOW_TIMEOUT_MS }));
+  return { ...schoolView(row), publishableKey: publishableKey(), taxOn: billingTax(), ...stripes.has, can: manage.can(row, stripes.has), ...manage.cancelling(row, stripes) };
+}
+
+/** The same after something was done and logged. It was done: a page that can't be read now mustn't say otherwise. */
+async function viewAfter(req) {
+  try {
+    return await viewOf(req.user.school);
+  } catch (err) {
+    logger.error({ err: bareError(err), school: req.user.school }, 'Billing: something was changed, and the page could not be read after it');
+    throw refusal('DONE_RELOAD');
+  }
 }
 
 const who = (req) => ({ school: req.user.school, stripe: clientFromEnv() });
@@ -65,22 +76,20 @@ const refresh = answer('load your plan', async (req) => {
 const checkout = answer('open the payment form', (req) => startCheckout({ ...who(req), email: req.user.email, plan: req.body?.plan, interval: req.body?.interval }));
 
 // POST /api/billing/payment-method/session -> { clientSecret }
-const cardSession = answer('open the card form', (req) => {
-  if (!publishableKey()) throw refusal('BILLING_NOT_READY');
-  return manage.cardSession(who(req));
-});
+const cardSession = answer('open the card form', (req) => manage.cardSession(who(req)));
 
 // POST /api/billing/payment-method/confirm
 const confirmCard = answer('save the card', async (req) => {
   if (await manage.useNewCard(who(req))) await record(req, 'billing.card_change', 'Card changed on Plan and billing');
-  return viewOf(req.user.school);
+  return viewAfter(req);
 });
 
 // POST /api/billing/pay-now
 const payNow = answer('take the payment', async (req) => {
-  const cents = await manage.payNow(who(req));
-  if (cents) await record(req, 'billing.pay', 'Payment made on Plan and billing', [{ key: 'paidCents', label: 'Paid (cents)', before: null, after: cents }]);
-  return viewOf(req.user.school);
+  const { paidCents, failed } = await manage.payNow(who(req));
+  if (paidCents) await record(req, 'billing.pay', 'Payment made on Plan and billing', [{ key: 'paidCents', label: 'Paid (cents)', before: null, after: paidCents }]);
+  if (failed) throw failed;
+  return viewAfter(req);
 });
 
 // POST /api/billing/change-plan/preview { plan, interval }
@@ -91,20 +100,20 @@ const changePlan = answer('change your plan', async (req) => {
   const { plan, interval, prorationDate, dueTodayCents, nextChargeCents } = req.body ?? {};
   const { before, after } = await manage.changePlan({ ...who(req), plan, interval, prorationDate, dueTodayCents, nextChargeCents });
   await record(req, 'billing.plan_change', 'Plan changed on Plan and billing', [{ key: 'plan', label: 'Plan', before, after }]);
-  return viewOf(req.user.school);
+  return viewAfter(req);
 });
 
 // POST /api/billing/cancel
 const cancel = answer('cancel your plan', async (req) => {
   const ends = await manage.cancel(who(req));
   if (ends) await record(req, 'billing.cancel', ends === 'now' ? 'Plan cancelled at once on Plan and billing' : 'Plan cancelled on Plan and billing, from the end of what is paid for');
-  return viewOf(req.user.school);
+  return viewAfter(req);
 });
 
 // POST /api/billing/resume
 const resume = answer('keep your plan', async (req) => {
   if (await manage.resume(who(req))) await record(req, 'billing.resume', 'Cancelled plan kept after all on Plan and billing');
-  return viewOf(req.user.school);
+  return viewAfter(req);
 });
 
 // POST /api/billing/start-over: a plan cancelled before its first charge, which
@@ -112,7 +121,7 @@ const resume = answer('keep your plan', async (req) => {
 const startOver = answer('clear your cancelled plan', async (req) => {
   await manage.startOver(who(req));
   await record(req, 'billing.cancel', 'Plan cancelled before its first charge cleared on Plan and billing');
-  return viewOf(req.user.school);
+  return viewAfter(req);
 });
 
 // GET /api/billing/invoices
@@ -124,7 +133,7 @@ const saveDetails = answer('save the billing details', async (req) => {
   await manage.saveDetails({ ...who(req), name, email, address });
   // Not what they are: a log never carries an address.
   await record(req, 'billing.details', 'Billing details changed on Plan and billing');
-  return viewOf(req.user.school);
+  return viewAfter(req);
 });
 
 module.exports = {

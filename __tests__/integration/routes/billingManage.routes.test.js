@@ -140,6 +140,56 @@ describe('Integration: managing a plan', () => {
     });
   });
 
+  // What is said after something went wrong is what is known: money may have moved.
+  describe('when Stripe stops answering halfway', () => {
+    const FAILS = [['no answer', () => { throw new Error('socket hang up'); }], ['a fault of its own', () => { throw t.stripe.refusal(500, {}); }]];
+    const failOn = (method, path, fail) => t.stripe.intercept((m, p) => { if (m === method && p.startsWith(path)) fail(); });
+
+    it.each(FAILS)("%s to a change: nobody knows, and it doesn't say that nothing was changed", async (_name, fail) => {
+      const sub = await paying();
+      const seen = (await post('/change-plan/preview', { plan: 'medium', interval: 'month' })).body;
+      const card = await newCard();
+      expect(card.status).toBe('complete');
+      failOn('POST', '/v1/subscriptions/', fail);
+      for (const [path, body] of [['/cancel'], ['/change-plan', seen], ['/payment-method/confirm']]) {
+        const res = await post(path, body);
+        expect([path, refusal(res), res.body.message]).toEqual([path, [502, 'failed', 'OUTCOME_UNKNOWN'], "We're not sure that went through. Reload this page before trying again."]);
+      }
+      expect(await audits()).toEqual([]);
+      expect(sub.cancel_at_period_end).toBeFalsy();
+    });
+
+    it.each(FAILS)('%s to a payment', async (_name, fail) => {
+      await late();
+      failOn('POST', '/v1/invoices/', fail);
+      expect(refusal(await post('/pay-now'))).toEqual([502, 'failed', 'OUTCOME_UNKNOWN']);
+    });
+
+    it.each(FAILS)('%s to a question asked before anything was changed: that is known', async (_name, fail) => {
+      await paying();
+      failOn('GET', '/v1/subscriptions/', fail);
+      const res = await post('/cancel');
+      expect([refusal(res), res.body.message]).toEqual([[502, 'failed', 'STRIPE_UNAVAILABLE'], "We couldn't reach the payment service, and nothing was changed. Try again in a minute."]);
+      expect(refusal(await post('/checkout', { plan: 'small', interval: 'month' }, 'otherAdmin'))[2]).not.toBe('OUTCOME_UNKNOWN');
+    });
+
+    it('after the change was made: it was made, it is in the log, and what Stripe says is written down later', async () => {
+      const sub = await paying();
+      let changed = false;
+      t.stripe.intercept((method, path) => {
+        if (changed) throw new Error('socket hang up');
+        if (method === 'POST' && path === `/v1/subscriptions/${sub.id}`) changed = true;
+      });
+      const res = await post('/cancel');
+      expect([res.status, res.body.stripeAnswered]).toEqual([200, false]);
+      expect((await audits()).map((a) => a.action)).toEqual(['billing.cancel']);
+      expect(sub.cancel_at_period_end).toBe(true);
+      t.stripe.intercept(null);
+      await about(sub, 'customer.subscription.updated');
+      expect(await get()).toMatchObject({ ending: true });
+    });
+  });
+
   // Whatever the request says, it is the school's own row that counts; and what Stripe has must still be that school's.
   describe('never another school', () => {
     const NOSY = (theirs) => ({
@@ -216,6 +266,10 @@ describe('Integration: managing a plan', () => {
       expect(sub.default_payment_method).toBe(form.setup_intent.payment_method);
       expect((await t.billingEvents()).at(-1)).toMatchObject({ handled: true, error: null, school: SCHOOL });
       expect(await standing.standingOf(SCHOOL)).toMatchObject({ billing: 'active' }); // and says nothing about paying
+      // In the log once, though the page says it too after all.
+      expect((await post('/payment-method/confirm')).status).toBe(200);
+      expect(await audits()).toEqual([{ school: SCHOOL, action: 'billing.card_change', changes: [] }]);
+      expect((await t.pool().query("SELECT source, actor_user_id FROM audit_log WHERE action = 'billing.card_change'")).rows).toEqual([{ source: 'system', actor_user_id: null }]);
     });
 
     it('is the newest one of several, and only a finished form of this school\'s own', async () => {
@@ -245,6 +299,10 @@ describe('Integration: managing a plan', () => {
       await post('/payment-method/session');
       expect(refusal(await post('/payment-method/confirm'))).toEqual([409, 'failed', 'NO_NEW_CARD']);
       expect(refusal(await post('/payment-method/session', undefined, 'otherAdmin'))).toEqual([409, 'failed', 'NO_SUBSCRIPTION']);
+      // A school that pays nothing hears that, and not that the server isn't ready.
+      t.env('BILLING_STRIPE_PUBLISHABLE_KEY', undefined);
+      expect(refusal(await post('/payment-method/session', undefined, 'founderAdmin'))).toEqual([409, 'failed', 'BILLING_NOT_NEEDED']);
+      expect(refusal(await post('/payment-method/session'))).toEqual([503, 'failed', 'BILLING_NOT_READY']);
     });
   });
 
@@ -277,6 +335,27 @@ describe('Integration: managing a plan', () => {
       expect((await post('/pay-now')).body).toMatchObject({ code: 'CARD_DECLINED', message: expect.stringMatching(words) });
     });
 
+    it('is not a payment until Stripe says that it is paid', async () => {
+      const sub = await late();
+      t.stripe.cards.get(sub.default_payment_method).fails = false;
+      t.stripe.slowBank(true); // answers 200 with the invoice still open
+      const res = await post('/pay-now');
+      expect([refusal(res), res.body.message]).toEqual([[409, 'failed', 'PAYMENT_PROCESSING'], 'Your payment is still going through. Look again in a few minutes before you try again.']);
+      expect([await audits(), (await get()).state]).toEqual([[], 'past_due']);
+    });
+
+    it('that went through before another was refused is written down before the refusal is said', async () => {
+      const sub = await late();
+      const card = t.stripe.cards.get(sub.default_payment_method);
+      card.fails = false;
+      sub.older.unshift({ id: 'in_older', status: 'open', total: 7900, billing_reason: 'subscription_cycle', created: Math.floor(inDays(-31) / 1000) });
+      t.stripe.intercept((_method, path) => { if (path === `/v1/invoices/${sub.latest_invoice.id}/pay`) card.fails = true; });
+      const res = await post('/pay-now');
+      expect(refusal(res)).toEqual([402, 'failed', 'CARD_DECLINED']);
+      expect(await audits()).toEqual([{ school: SCHOOL, action: 'billing.pay', changes: [{ key: 'paidCents', label: 'Paid (cents)', before: null, after: 7900 }] }]);
+      expect((await get()).openInvoice.amountCents).toBe(7900);
+    });
+
     it("pays them the oldest first, and is not put out by Stripe's own try coming before", async () => {
       const sub = await late();
       t.stripe.cards.get(sub.default_payment_method).fails = false;
@@ -295,6 +374,14 @@ describe('Integration: managing a plan', () => {
       const limited = await post('/pay-now');
       expect([refusal(limited), limited.body.retryAfterSeconds > 0]).toEqual([[429, 'failed', 'TOO_MANY_TRIES'], true]);
     });
+
+    it.each(['/pay-now', '/change-plan'])('%s: and twenty times by a school, however many administrators it has', async (path) => {
+      const as = (n) => ({ userId: `550e8400-e29b-41d4-a716-4466554412${String(n).padStart(2, '0')}`, email: `admin${n}@example.test` });
+      const go = (n) => t.as('admin', 'post', `${URL}${path}`, as(n)).send({});
+      for (let i = 0; i < 20; i += 1) expect((await go(Math.floor(i / 7))).status).not.toBe(429);
+      expect(refusal(await go(9))).toEqual([429, 'failed', 'TOO_MANY_TRIES']);
+      expect((await t.as('otherAdmin', 'post', `${URL}${path}`).send({})).status).not.toBe(429);
+    });
   });
 
   describe('another plan', () => {
@@ -305,7 +392,7 @@ describe('Integration: managing a plan', () => {
       const sub = await paying();
       const seen = await look({ plan: 'medium', interval: 'month' });
       expect(seen).toEqual({
-        plan: 'medium', interval: 'month', dueTodayCents: expect.any(Number), taxTodayCents: 0, creditUsedCents: 0, creditCents: 0, nextChargeCents: 17900,
+        plan: 'medium', interval: 'month', dueTodayCents: expect.any(Number), taxTodayCents: 0, leavesCredit: false, creditUsedCents: 0, creditCents: 0, nextChargeCents: 17900,
         nextChargeOn: new Date(sub.items.data[0].current_period_end * 1000).toISOString(), prorationDate: expect.any(Number),
         lines: [{ description: 'Unused time', amountCents: expect.any(Number) }, { description: 'Remaining time', amountCents: expect.any(Number) }],
       });
@@ -326,7 +413,7 @@ describe('Integration: managing a plan', () => {
     it('a dearer plan left early is money kept for later charges, not given back', async () => {
       await paying({ plan: 'large', interval: 'month' });
       const seen = await look({ plan: 'small', interval: 'month' });
-      expect(seen).toMatchObject({ dueTodayCents: 0, creditCents: expect.any(Number), nextChargeCents: 0 });
+      expect(seen).toMatchObject({ dueTodayCents: 0, leavesCredit: true, creditCents: expect.any(Number), nextChargeCents: 0 });
       expect(seen.creditCents).toBeGreaterThan(7900);
       expect((await agree(seen)).body).toMatchObject({ plan: 'small', creditCents: seen.creditCents });
 
@@ -387,6 +474,23 @@ describe('Integration: managing a plan', () => {
       const seen = await look({ plan: 'medium', interval: 'month' });
       expect(refusal(await agree(seen, { prorationDate: seen.prorationDate + by() }))).toEqual([409, 'failed', 'PRICE_CHANGED']);
       expect(changes()).toEqual([]);
+    });
+
+    it('nor for a second before the period that is going on: it has renewed since', async () => {
+      const sub = await paying();
+      const seen = await look({ plan: 'medium', interval: 'month' });
+      Object.assign(sub.items.data[0], { current_period_start: seen.prorationDate + 1, current_period_end: seen.prorationDate + 30 * 86_400 });
+      await new Promise((resolve) => { setTimeout(resolve, 2100); });
+      expect(refusal(await agree(seen))).toEqual([409, 'failed', 'PRICE_CHANGED']);
+    });
+
+    it.each([
+      [{ param: 'proration_date' }, 409, 'CHANGED'], [{ code: 'resource_missing', param: 'subscription_details[items][0][price_data][product]' }, 503, 'BILLING_NOT_READY'],
+      [{ code: 'customer_tax_location_invalid' }, 409, 'ADDRESS_NEEDED'], [{ param: 'something_else' }, 500, 'SERVER_ERROR'],
+    ])("says what Stripe's refusal %j means, not that Stripe couldn't be reached", async (error, status, code) => {
+      await paying();
+      t.stripe.intercept((_method, path) => { if (path === '/v1/invoices/create_preview') throw t.stripe.refusal(400, error); });
+      expect(refusal(await post('/change-plan/preview', { plan: 'medium', interval: 'month' }))).toEqual([status, 'failed', code]);
     });
 
     it.each([[{ dueTodayCents: 0 }, 409], [{ nextChargeCents: 1 }, 409], [{ dueTodayCents: '5000' }, 400], [{ prorationDate: undefined }, 400], [{ dueTodayCents: null }, 400], [{ nextChargeCents: 1.5 }, 400]])('nor for amounts that were not shown: %j', async (wrong, status) => {
@@ -505,6 +609,39 @@ describe('Integration: managing a plan', () => {
       await about(sub, 'customer.subscription.updated');
       expect((await post('/cancel')).body).toMatchObject({ state: 'grace', plan: null });
       expect(sub.status).toBe('canceled');
+    });
+
+    // The first charge has just gone through, and its event is on its way.
+    it('goes by what Stripe says was paid, not by what we have heard: nobody loses a month they just paid for', async () => {
+      const sub = await chosen();
+      await t.setSchool(SCHOOL, { trial_ends_at: inDays(-1) });
+      endTrial(sub);
+      charge(sub);
+      expect((await t.school(SCHOOL)).subscription_first_paid_at).toBeNull();
+      const end = sub.items.data[0].current_period_end;
+      expect(await get()).toMatchObject({ cancelEnds: 'period_end', cancelWouldEndOn: expect.stringMatching(/^\d{4}-\d\d-\d\d$/) });
+      const { cancelWouldEndOn } = await get();
+      const res = await post('/cancel');
+      expect([res.status, sub.status, sub.cancel_at_period_end]).toEqual([200, 'active', true]);
+      expect(res.body).toMatchObject({ ending: true, lastDay: cancelWouldEndOn, currentPeriodEnd: new Date(end * 1000).toISOString(), cancelEnds: null, cancelWouldEndOn: null });
+    });
+
+    it('says that a charge is on its way, in the hour before Stripe tries the card', async () => {
+      const sub = await paying();
+      expect((await get()).chargePending).toBe(false);
+      sub.older = [sub.latest_invoice];
+      sub.latest_invoice = { id: 'in_new', status: 'draft', billing_reason: 'subscription_cycle' };
+      await about(sub, 'customer.subscription.updated');
+      expect(await get()).toMatchObject({ state: 'active', chargePending: true, can: { changePlan: false, cancel: true }, cancelEnds: 'period_end' });
+      sub.latest_invoice.status = 'paid';
+      await about(sub, 'invoice.paid');
+      expect((await get()).chargePending).toBe(false);
+    });
+
+    it("promises nothing about cancelling while Stripe can't be asked", async () => {
+      await paying();
+      t.stripe.intercept(() => { throw new Error('socket hang up'); });
+      expect(await get()).toMatchObject({ stripeAnswered: false, can: { cancel: false }, cancelEnds: null, cancelWouldEndOn: null, chargePending: false });
     });
 
     // At the end of the period would be a month on, with Stripe trying the card all the while.

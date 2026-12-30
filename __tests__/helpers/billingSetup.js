@@ -7,7 +7,7 @@ const { getTestPool } = require('../integration/setup/setupTestDB');
 const { ensureSchoolEnumValue } = require('../../services/schools/schools');
 const standing = require('../../services/schools/standing');
 const events = require('../../services/billing/events');
-const { perPersonLimiters, refreshLimiter } = require('../../routes/billing.routes');
+const { limiters } = require('../../routes/billing.routes');
 const shown = require('../../services/billing/shown');
 const { fakeBillingStripe, eventOf, signed, endTrial, charge, end } = require('./fakeBillingStripe');
 
@@ -21,7 +21,7 @@ const inDays = (n) => new Date(Date.now() + n * DAY);
 
 const ENV = {
   BILLING: 'on', BILLING_STRIPE_SECRET_KEY: 'sk_test_billing', BILLING_STRIPE_PUBLISHABLE_KEY: 'pk_test_billing', BILLING_STRIPE_WEBHOOK_SECRET: SECRET, BILLING_TAX: undefined, BILLING_WORKER: undefined,
-  BILLING_STRIPE_API_BASE: undefined, BILLING_ALLOW_TEST_KEY: undefined, NODE_ENV: process.env.NODE_ENV, PLATFORM_OWNER_EMAILS: OWNER, FRONTEND_URL: 'https://schoolmule.test', ALERT_EMAILS: undefined,
+  BILLING_STRIPE_API_BASE: undefined, BILLING_ALLOW_TEST_KEY: 'on', NODE_ENV: process.env.NODE_ENV, PLATFORM_OWNER_EMAILS: OWNER, FRONTEND_URL: 'https://schoolmule.test', ALERT_EMAILS: undefined,
 };
 const ids = { admin: 1, teacher: 2, parent: 3, otherAdmin: 4, founderAdmin: 5, owner: 6 };
 const userId = (who) => `550e8400-e29b-41d4-a716-44665544100${ids[who]}`;
@@ -47,7 +47,7 @@ function billingSetup() {
 
   beforeEach(async () => {
     for (const [key, value] of Object.entries(ENV)) set(key, value);
-    for (const p of Object.values(PEOPLE)) { perPersonLimiters.forEach((limiter) => limiter.resetKey(p.userId)); refreshLimiter.resetKey(p.school); }
+    for (const p of Object.values(PEOPLE)) limiters.forEach((limiter) => { limiter.resetKey(p.userId); limiter.resetKey(p.school); });
     shown.forget();
     t.stripe = fakeBillingStripe();
     t.stripe.addPrices();

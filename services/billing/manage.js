@@ -15,13 +15,14 @@ const { bareError } = require('../../utils/bareError');
 const { siteUrl } = require('../../utils/siteQr');
 const { getSchoolBilling } = require('./billing');
 const { billingOf, hasLiveSubscription } = require('./state');
-const { planOf, priceCents, billingTax, INTERVALS } = require('./rules');
-const { planOfPrice, BY_THE_SCHOOL } = require('./subscriptions');
-const { StripeError, WrongAccountError, isMissing } = require('./stripe');
+const { planOf, priceCents, billingTax, INTERVALS, BILLING_PAGE_PATH } = require('./rules');
+const { namedDay } = require('./namedDay');
+const { planOfPrice, hasBeenPaid, chargePending, BY_THE_SCHOOL } = require('./subscriptions');
+const { StripeError, WrongAccountError, isMissing, publishableKey } = require('./stripe');
 const { lookAt, reportWrongAccount } = require('./events');
 const { withSchoolLock } = require('./locks');
 const { lineItem } = require('./checkout');
-const { refuse, badInput, declined } = require('./refusals');
+const { refuse, badInput } = require('./refusals');
 const { ONE_ADDRESS_RE } = require('../../utils/emailUtils');
 const cards = require('./cards');
 const shown = require('./shown');
@@ -29,9 +30,6 @@ const shown = require('./shown');
 const busy = () => refuse('CHECKOUT_BUSY');
 const seconds = () => Math.floor(Date.now() / 1000);
 const iso = (at) => (at ? new Date(at * 1000).toISOString() : null);
-
-/** Is this Stripe saying that a card was refused? Nothing was charged then. */
-const isDecline = (err) => err instanceof StripeError && err.status === 402;
 
 /** The school's row, when there is a bill to manage. */
 async function schoolRow(code) {
@@ -64,6 +62,20 @@ async function asItIsNow(stripe, row) {
   return sub.customer?.id === row.stripe_customer_id && sub.metadata?.school === row.code ? sub : null;
 }
 
+/**
+ * The same after something was done. It was done, whether or not Stripe answers
+ * now, so nothing here may end in an error: its event, or the next daily look,
+ * writes it down.
+ */
+async function syncAfter(stripe, code, id) {
+  try {
+    await sync(stripe, code, id);
+  } catch (err) {
+    logger.warn({ err: bareError(err), school: code }, "Billing: a change was made in Stripe and couldn't be written down yet");
+  }
+  shown.forget(code);
+}
+
 const isOver = (sub) => !sub || sub.status === 'canceled';
 
 /**
@@ -76,6 +88,7 @@ const isOver = (sub) => !sub || sub.status === 'canceled';
  * @returns {Promise<T>}
  */
 async function onSubscription({ school: code, stripe }, work, { none = null, overIsFine = false } = {}) {
+  await schoolRow(code); // one that pays nothing hears that first, whatever this server lacks
   if (!stripe) throw refuse('BILLING_NOT_READY');
   const { id, gone, result } = await withSchoolLock(code, busy, async (stillMine) => {
     const row = await schoolRow(code);
@@ -87,8 +100,11 @@ async function onSubscription({ school: code, stripe }, work, { none = null, ove
     const over = isOver(sub);
     return { id: row.stripe_subscription_id, gone: over && !(sub && overIsFine), result: over ? null : await work({ row, sub, stillMine }) };
   });
-  if (id) await sync(stripe, code, id);
-  if (gone) throw refuse(none ?? 'CHANGED');
+  if (gone) {
+    await sync(stripe, code, id);
+    throw refuse(none ?? 'CHANGED');
+  }
+  if (id) await syncAfter(stripe, code, id);
   return result;
 }
 
@@ -96,12 +112,13 @@ async function onSubscription({ school: code, stripe }, work, { none = null, ove
 
 /** Stripe's form for a new card, to show in our page. -> { clientSecret } */
 const cardSession = (who) => onSubscription(who, async ({ row }) => {
+  if (!publishableKey()) throw refuse('BILLING_NOT_READY');
   const session = await who.stripe.createCheckoutSession({
     mode: 'setup',
     customer: row.stripe_customer_id,
     metadata: cards.labelFor(row.code),
     setup_intent_data: { metadata: { school: row.code } },
-    ...cards.inOurPage(`${siteUrl()}/admin-panel/billing?card=1`),
+    ...cards.inOurPage(`${siteUrl()}${BILLING_PAGE_PATH}?card=1`),
   });
   return { clientSecret: session.client_secret };
 });
@@ -122,23 +139,40 @@ async function openInvoices(stripe, sub) {
     .sort((a, b) => a.created - b.created);
 }
 
-/** Try the card on file for everything that is due. @returns {Promise<number>} the cents that were paid, 0 when nothing was due */
+/** Charge the card for one of them. -> the cents that were paid by this */
+async function payOne(stripe, sub, invoice) {
+  let after;
+  try {
+    after = await stripe.payInvoice(invoice.id);
+  } catch (err) {
+    // Stripe's own next try may have come first: then it isn't due any more.
+    if (!(err instanceof StripeError && err.status === 400) || (await openInvoices(stripe, sub)).some((i) => i.id === invoice.id)) throw err;
+    return 0;
+  }
+  // An answer isn't a payment: with some banks it takes a while.
+  if (after.status !== 'paid') throw refuse('PAYMENT_PROCESSING');
+  return invoice.amount_remaining;
+}
+
+/**
+ * Try the card on file for everything that is due.
+ * @returns {Promise<{ paidCents: number, failed: Error|null }>} 0 when nothing was due. `failed`: something was
+ *   paid, and then this went wrong: the first is to be written down before the second is said
+ */
 const payNow = (who) => onSubscription(who, async ({ sub, stillMine }) => {
   const due = await openInvoices(who.stripe, sub);
   if (due.length && !cards.inUse(sub)) throw refuse('NO_CARD');
-  let paid = 0;
-  for (const invoice of due) {
-    await stillMine();
-    try {
-      await who.stripe.payInvoice(invoice.id);
-      paid += invoice.amount_remaining;
-    } catch (err) {
-      if (isDecline(err)) throw declined(err);
-      // Stripe's own next try may have come first: then it isn't due any more.
-      if (!(err instanceof StripeError && err.status === 400) || (await openInvoices(who.stripe, sub)).some((i) => i.id === invoice.id)) throw err;
+  let paidCents = 0;
+  try {
+    for (const invoice of due) {
+      await stillMine();
+      paidCents += await payOne(who.stripe, sub, invoice);
     }
+  } catch (err) {
+    if (!paidCents) throw err;
+    return { paidCents, failed: err };
   }
-  return paid;
+  return { paidCents, failed: null };
 });
 
 // ── Another plan ────────────────────────────────────────────────────────────
@@ -171,6 +205,8 @@ const taxed = () => (billingTax() ? { automatic_tax: { enabled: true } } : {});
  * rest of the period (nothing in the free trial), and the next time. `date`: the
  * second it is worked out for; the change is made for the same one, so that it
  * comes to the same amount.
+ * To a cheaper plan, Stripe's invoice for today is below nothing (`leavesCredit`):
+ * its tax is too, as tax given back, and all of it is kept as credit.
  */
 async function priced(stripe, sub, choice, item, date) {
   const preview = (details) => stripe.previewInvoice({ customer: sub.customer.id, subscription: sub.id, ...taxed(), subscription_details: { items: [item], ...details } });
@@ -190,6 +226,7 @@ async function priced(stripe, sub, choice, item, date) {
     lines: trialing ? [] : today.lines.data.filter((line) => line.amount !== 0).map((line) => ({ description: line.description, amountCents: line.amount })),
     // The lines and the tax, less this, are what is due today (or go to the credit, when that is below nothing).
     creditUsedCents: Math.max(0, today.total - today.amount_due),
+    leavesCredit: today.total < 0,
     creditCents,
     nextChargeCents: Math.max(0, next.total - creditCents),
     nextChargeOn: iso(trialing ? sub.trial_end : next.period_end),
@@ -230,22 +267,16 @@ const changePlan = ({ prorationDate, dueTodayCents, nextChargeCents, plan, inter
     const choice = wanted({ plan, interval }, row, sub);
     const item = await movedItem(stripe, sub, choice);
     const now = seconds();
-    // An earlier or later second than the one that was shown would be a way to pay less.
-    const fresh = prorationDate <= now && prorationDate > now - PREVIEW_SECONDS;
+    // An earlier or later second than the one that was shown would be a way to pay less. One before this period is none of its.
+    const fresh = prorationDate <= now && prorationDate > now - PREVIEW_SECONDS && prorationDate >= sub.items.data[0].current_period_start;
     const cost = await priced(stripe, sub, choice, item, fresh ? prorationDate : now);
     if (!fresh || cost.dueTodayCents !== dueTodayCents || cost.nextChargeCents !== nextChargeCents) throw refuse('PRICE_CHANGED', 'PRICE_CHANGED', { preview: cost });
     if (cost.dueTodayCents > 0 && !cards.inUse(sub)) throw refuse('NO_CARD');
 
     await stillMine();
-    try {
-      await stripe.updateSubscription(sub.id, {
-        items: [item], proration_behavior: 'always_invoice', proration_date: prorationDate, payment_behavior: 'error_if_incomplete', ...taxed(),
-      });
-    } catch (err) {
-      if (isDecline(err)) throw declined(err);
-      if (err instanceof StripeError && err.code === 'customer_tax_location_invalid') throw refuse('ADDRESS_NEEDED');
-      throw err;
-    }
+    await stripe.updateSubscription(sub.id, {
+      items: [item], proration_behavior: 'always_invoice', proration_date: prorationDate, payment_behavior: 'error_if_incomplete', ...taxed(),
+    });
     const was = planOfPrice(sub.items.data[0].price);
     return { before: `${was.plan}, ${was.billing_interval ?? 'other'}`, after: `${plan}, ${interval}` };
   });
@@ -262,9 +293,12 @@ const endNow = async (stripe, sub, stillMine) => {
 
 /**
  * Is there a time that was paid for, at whose end a cancelled plan can end? Not
- * when nothing was ever paid, or the last payment didn't go through.
+ * when nothing was ever paid, or the last payment didn't go through. Stripe's
+ * word counts and not only the row's, which may not have heard of a payment made
+ * a minute ago.
  */
-const isPaidFor = (row, { status, owes }) => Boolean(row.subscription_first_paid_at) && ['active', 'trialing'].includes(status) && !owes;
+const isPaidFor = (row, sub) => (Boolean(row.subscription_first_paid_at) || hasBeenPaid(sub))
+  && ['active', 'trialing'].includes(sub.status) && sub.latest_invoice?.status !== 'open';
 
 /**
  * Cancel the plan: at the end of what was paid for. When there is no such end,
@@ -272,7 +306,7 @@ const isPaidFor = (row, { status, owes }) => Boolean(row.subscription_first_paid
  * @returns {Promise<'now'|'period_end'|null>} null: it was cancelled already
  */
 const cancel = (who) => onSubscription(who, async ({ row, sub, stillMine }) => {
-  if (!isPaidFor(row, { status: sub.status, owes: sub.latest_invoice?.status === 'open' })) {
+  if (!isPaidFor(row, sub)) {
     await endNow(who.stripe, sub, stillMine);
     return 'now';
   }
@@ -372,16 +406,16 @@ async function saveDetails({ school: code, stripe, ...typed }) {
 const shownAddress = (a) => (a?.line1
   ? { line1: a.line1, line2: a.line2 || null, city: a.city, province: a.state, postalCode: a.postal_code, country: a.country } : null);
 
-const NOTHING = Object.freeze({ paymentMethod: null, openInvoice: null, details: null, creditCents: 0, stripeAnswered: true });
+const NOTHING = Object.freeze({ paymentMethod: null, openInvoice: null, details: null, creditCents: 0, chargePending: false, stripeAnswered: true });
 
 async function askWhatToShow(row, stripe) {
   const mine = hasLiveSubscription(row) ? await asItIsNow(stripe, row) : null;
   const sub = isOver(mine) ? null : mine;
   const customer = mine?.customer ?? await stripe.findCustomer(row.stripe_customer_id);
-  if (!customer || customer.deleted) return { ...NOTHING, stripeAnswered: Boolean(customer) };
+  if (!customer || customer.deleted) return { has: { ...NOTHING, stripeAnswered: Boolean(customer) }, sub: null };
   const owes = sub && (['past_due', 'unpaid'].includes(sub.status) || sub.latest_invoice?.status === 'open');
   const due = owes ? await openInvoices(stripe, sub) : [];
-  return {
+  const has = {
     paymentMethod: sub ? cards.shown(cards.inUse(sub)) : null,
     openInvoice: due.length ? {
       amountCents: due.reduce((sum, i) => sum + i.amount_remaining, 0),
@@ -390,33 +424,42 @@ async function askWhatToShow(row, stripe) {
     } : null,
     details: { name: customer.name ?? null, email: customer.email ?? null, address: shownAddress(customer.address) },
     creditCents: Math.max(0, -(customer.balance ?? 0)),
+    chargePending: Boolean(sub) && chargePending(sub),
     stripeAnswered: true,
   };
+  return { has, sub };
 }
 
-/** What Stripe knows of a school's bill, for GET /api/billing. Never throws: `stripeAnswered` false is "it couldn't be read". */
+const UNANSWERED = Object.freeze({ has: { ...NOTHING, stripeAnswered: false }, sub: null });
+
+/**
+ * What Stripe knows of a school's bill, for GET /api/billing. Never throws.
+ * @returns {Promise<{ has: object, sub: object|null }>} `has`: for the page; `stripeAnswered` false is "it
+ *   couldn't be read". `sub`: the subscription it was read from, for this server alone
+ */
 async function whatStripeHas(row, stripe) {
-  if (!row.stripe_customer_id || billingOf(row).state === 'exempt') return NOTHING;
-  if (!stripe) return { ...NOTHING, stripeAnswered: false };
+  if (!row.stripe_customer_id || billingOf(row).state === 'exempt') return { has: NOTHING, sub: null };
+  if (!stripe) return UNANSWERED;
   const of = [row.stripe_customer_id, row.stripe_subscription_id, row.subscription_status, row.cancel_at_period_end, row.subscription_amount_cents].join();
   try {
     return shown.recall(row.code, of) ?? shown.keep(row.code, of, await askWhatToShow(row, stripe));
   } catch (err) {
     logger.warn({ err: bareError(err), school: row.code }, "Billing: Stripe couldn't be asked what to show");
-    return { ...NOTHING, stripeAnswered: false };
+    return UNANSWERED;
   }
 }
 
 /** Which of the page's buttons do something now. */
-function can(row, { openInvoice }) {
+function can(row, { openInvoice, chargePending: charging, stripeAnswered }) {
   const { state } = billingOf(row);
   const live = state !== 'exempt' && hasLiveSubscription(row);
   const going = live && ['active', 'trialing'].includes(row.subscription_status);
   const ending = Boolean(row.cancel_at_period_end);
   return {
     choosePlan: state !== 'exempt' && !live,
-    changePlan: going && !ending && !openInvoice,
-    cancel: live && !ending,
+    changePlan: going && !ending && !openInvoice && !charging,
+    // What it would do can't be said while Stripe doesn't answer, and it couldn't be done.
+    cancel: live && !ending && stripeAnswered,
     resume: live && ending,
     updateCard: live,
     payNow: live && Boolean(openInvoice),
@@ -424,10 +467,16 @@ function can(row, { openInvoice }) {
   };
 }
 
-/** Which way cancelling would go now, to say so before it is confirmed; null when there is nothing to cancel. */
-const cancelEnds = (row, { openInvoice }) => {
-  if (!can(row, { openInvoice }).cancel) return null;
-  return isPaidFor(row, { status: row.subscription_status, owes: Boolean(openInvoice) }) ? 'period_end' : 'now';
-};
+/**
+ * What cancelling now would do, to say so before it is confirmed: `cancelEnds`,
+ * null when there is nothing to cancel, and `cancelWouldEndOn`, the last day
+ * (Toronto) it would leave, null for one that ends at once. By the same rule as
+ * `cancel`, from the same subscription.
+ */
+function cancelling(row, { has, sub }) {
+  if (!sub || !can(row, has).cancel) return { cancelEnds: null, cancelWouldEndOn: null };
+  if (!isPaidFor(row, sub)) return { cancelEnds: 'now', cancelWouldEndOn: null };
+  return { cancelEnds: 'period_end', cancelWouldEndOn: namedDay(sub.items.data[0].current_period_end * 1000).day };
+}
 
-module.exports = { cardSession, useNewCard, payNow, previewChange, changePlan, cancel, resume, startOver, invoices, saveDetails, whatStripeHas, can, cancelEnds };
+module.exports = { cardSession, useNewCard, payNow, previewChange, changePlan, cancel, resume, startOver, invoices, saveDetails, whatStripeHas, can, cancelling };

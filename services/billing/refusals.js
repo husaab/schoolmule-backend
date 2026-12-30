@@ -3,6 +3,8 @@
 // Why a school's administrator can't do something about their plan, as the API
 // answers it: a status, a code for the page, and words for the person.
 
+const { isNotSetUp } = require('./stripe');
+
 class BillingError extends Error {
   /** @param {object} [data] more for the page, beside code and message */
   constructor(status, code, message, data = null) {
@@ -35,6 +37,12 @@ const REFUSALS = {
   NO_CUSTOMER: [409, 'There are no billing details yet. Choose a plan first.'],
   ADDRESS_NEEDED: [409, "Add your school's billing address first. It is needed to work out the tax."],
   ADDRESS_NOT_FOUND: [400, "That address isn't recognized. Check the province and the postal code."],
+  PAYMENT_PROCESSING: [409, 'Your payment is still going through. Look again in a few minutes before you try again.'],
+  // Said only when it is known.
+  STRIPE_UNAVAILABLE: [502, "We couldn't reach the payment service, and nothing was changed. Try again in a minute."],
+  SERVER_ERROR: [500, 'Something went wrong on our side, and nothing was changed. Try again, or contact SchoolMule.'],
+  OUTCOME_UNKNOWN: [502, "We're not sure that went through. Reload this page before trying again."],
+  DONE_RELOAD: [500, 'That went through. Reload this page to see it.'],
   BILLING_NOT_READY: [503, "Paying online isn't ready yet. Contact SchoolMule."],
 };
 
@@ -52,7 +60,17 @@ const DECLINES = {
   invoice_payment_intent_requires_action: APPROVE,
   subscription_payment_intent_requires_action: APPROVE,
 };
-/** The card was refused. Nothing was charged and nothing changed. `err`: a StripeError */
+/** The card was refused. Nothing was charged. */
 const declined = (err) => new BillingError(402, 'CARD_DECLINED', DECLINES[err.declineCode] ?? DECLINES[err.code] ?? 'The card was declined. Use another card, or ask your bank.');
 
-module.exports = { BillingError, refuse, badInput, declined };
+/** What a refusal of Stripe's, or no answer, means to the person who pressed the button. @param {StripeError} err */
+function ofStripe(err) {
+  if (err.status === 402) return declined(err);
+  if (err.unsure) return refuse('OUTCOME_UNKNOWN');
+  if (err.code === 'customer_tax_location_invalid') return refuse('ADDRESS_NEEDED');
+  if (err.param === 'proration_date') return refuse('CHANGED'); // the period moved on between two questions
+  if (isNotSetUp(err)) return refuse('BILLING_NOT_READY');
+  return refuse(err.status === null || err.status >= 500 || [409, 429].includes(err.status) ? 'STRIPE_UNAVAILABLE' : 'SERVER_ERROR');
+}
+
+module.exports = { BillingError, refuse, badInput, ofStripe };

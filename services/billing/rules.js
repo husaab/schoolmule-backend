@@ -15,6 +15,12 @@ const GRACE_DAYS = 7;            // after a trial ends
 const PAST_DUE_GRACE_DAYS = 7;   // after a payment fails
 const BANNER_FROM_DAYS_LEFT = 7; // of a trial
 
+// The billing page on the website: where Stripe's form comes back to when a bank
+// makes it leave, and where every billing email's button goes. Only here: on a
+// phone the app takes over the addresses of its own pages, so this may have to
+// be one it doesn't know.
+const BILLING_PAGE_PATH = '/admin-panel/billing';
+
 const CURRENCY = 'cad';
 const ANNUAL_MONTHS = 10; // a year costs ten months
 const INTERVALS = ['month', 'year'];
@@ -78,7 +84,7 @@ const readLookupKey = (key) => {
 };
 
 module.exports = {
-  GRACE_DAYS, PAST_DUE_GRACE_DAYS, STALE_EMAIL_DAYS, BANNER_FROM_DAYS_LEFT, CURRENCY, ANNUAL_MONTHS, INTERVALS,
+  GRACE_DAYS, PAST_DUE_GRACE_DAYS, STALE_EMAIL_DAYS, BANNER_FROM_DAYS_LEFT, BILLING_PAGE_PATH, CURRENCY, ANNUAL_MONTHS, INTERVALS,
   PLANS, planOf, CUSTOM_MIN_CENTS, CUSTOM_MAX_CENTS, STANDARD_PRICES,
   billingOn, billingTax, planForStudents, isOverPlan, priceCents, productId, lookupKey, readLookupKey,
 };

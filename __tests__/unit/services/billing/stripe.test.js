@@ -1,6 +1,6 @@
 // services/billing/stripe.js: what is sent to Stripe, and what comes of its
 // answers. fetch is always a stand-in: nothing here reaches Stripe.
-const { createClient, clientFromEnv, StripeError, StripeIdError, API_VERSION } = require('../../../../services/billing/stripe');
+const { createClient, clientFromEnv, isNotSetUp, StripeError, StripeIdError, API_VERSION } = require('../../../../services/billing/stripe');
 
 const KEY = 'sk_test_unit';
 const ok = (body) => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
@@ -123,9 +123,47 @@ describe('the billing Stripe client', () => {
     expect(createClient({ secretKey, fetchImpl }).livemode).toBe(livemode);
   });
 
+  // What is said to a person after a fault depends on it: money may have moved.
+  describe('knows when something may have been changed all the same', () => {
+    const answers = (...list) => createClient({ secretKey: KEY, fetchImpl: async () => { const next = list.shift(); if (next instanceof Error) throw next; return { ok: next.status < 400, status: next.status, text: async () => next.text ?? '{}' }; } });
+    const DOWN = new TypeError('fetch failed');
+    const unsure = async (call) => { try { await call; return 'no error'; } catch (err) { return err.unsure; } };
+    const CHANGES = [
+      ['paying', (c) => c.payInvoice('in_1')], ['changing a plan', (c) => c.updateSubscription('sub_1', {})], ['ending one', (c) => c.cancelSubscription('sub_1')], ['changing a customer', (c) => c.updateCustomer('cus_1', {})],
+    ];
+
+    it.each(CHANGES)('%s: no answer, a fault of its own, or one that makes no sense', async (_name, call) => {
+      for (const answer of [DOWN, { status: 500 }, { status: 503 }, { status: 200, text: '<html>' }]) expect(await unsure(call(answers(answer)))).toBe(true);
+      for (const status of [400, 402, 404, 409, 429]) expect([status, await unsure(call(answers({ status })))]).toEqual([status, false]);
+    });
+
+    it('not when it only asked, looked at an amount or made a form', async () => {
+      for (const call of [(c) => c.retrieveSubscription('sub_1'), (c) => c.previewInvoice({}), (c) => c.createCheckoutSession({}), (c) => c.listInvoices({})]) {
+        expect([await unsure(call(answers(DOWN))), await unsure(call(answers({ status: 500 })))]).toEqual([false, false]);
+      }
+    });
+
+    it('whatever fails after a change went through', async () => {
+      const client = answers({ status: 200 }, { status: 400 }, DOWN);
+      await client.updateCustomer('cus_1', {});
+      expect(await unsure(client.updateSubscription('sub_1', {}))).toBe(true);
+      expect(await unsure(client.findPrice('schoolmule_small_month'))).toBe(true);
+    });
+  });
+
+  it('tells an account that is not set up for tax by its own code, and keeps none of the words', async () => {
+    const text = JSON.stringify({ error: { type: 'invalid_request_error', message: 'You must have a valid head office address to enable automatic tax calculation in test mode.' } });
+    const client = createClient({ secretKey: KEY, fetchImpl: async () => ({ ok: false, status: 400, text: async () => text }) });
+    const err = await client.createCheckoutSession({}).catch((e) => e);
+    expect([err.code, isNotSetUp(err)]).toEqual(['account_tax_not_set_up', true]);
+    expect(JSON.stringify({ ...err, message: err.message, stack: err.stack })).not.toContain('head office');
+    expect(isNotSetUp(new StripeError('GET', '/', { status: 400, code: 'resource_missing', param: 'customer' }))).toBe(false);
+  });
+
   describe('from the environment', () => {
     const KEYS = ['BILLING_STRIPE_SECRET_KEY', 'BILLING_STRIPE_API_BASE', 'STRIPE_SECRET_KEY', 'BILLING_ALLOW_TEST_KEY', 'NODE_ENV'];
     const env = { ...process.env };
+    beforeEach(() => { process.env.BILLING_ALLOW_TEST_KEY = 'on'; });
     afterEach(() => KEYS.forEach((k) => { if (env[k] === undefined) delete process.env[k]; else process.env[k] = env[k]; }));
 
     it('is null without a key of its own: the one schools are paid through is never used', () => {
@@ -138,8 +176,8 @@ describe('the billing Stripe client', () => {
       expect(clientFromEnv()).toMatchObject({ livemode: false });
     });
 
-    it('is null with a test key on the production server, unless that is said on purpose; a live key always works', () => {
-      process.env.NODE_ENV = 'production';
+    it.each(['production', 'development', ''])('is null with a test key, unless that is said on purpose, NODE_ENV being "%s"; a live key always works', (nodeEnv) => {
+      process.env.NODE_ENV = nodeEnv;
       for (const key of ['sk_test_1', 'rk_test_1']) {
         process.env.BILLING_STRIPE_SECRET_KEY = key;
         for (const allowed of [undefined, '', 'true', 'ON']) {

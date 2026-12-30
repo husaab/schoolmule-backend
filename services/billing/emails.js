@@ -12,9 +12,8 @@ const { siteUrl } = require('../../utils/siteQr');
 const { platformSender } = require('../email/senderIdentity');
 const { tellOwner } = require('../email/ownerNotice');
 const { SCHOOLMULE_BRAND, renderEmail, paragraph, finePrint, button, facts, escapeHtml } = require('../../templates/emailLayout');
-const { GRACE_DAYS, PLANS, planOf } = require('./rules');
+const { GRACE_DAYS, PLANS, planOf, BILLING_PAGE_PATH } = require('./rules');
 
-const BILLING_PAGE = '/admin-panel/billing';
 /** "January 6, 2027", of an instant or of a day as state.js names it (2027-01-06). */
 const day = (value) => new Date(typeof value === 'string' && value.length === 10 ? `${value}T17:00:00Z` : value)
   .toLocaleDateString('en-CA', { timeZone: 'America/Toronto', year: 'numeric', month: 'long', day: 'numeric' });
@@ -35,7 +34,7 @@ const toSchool = (to, school, { subject, heading, preheader, content, action }) 
     preheader,
     content: [
       ...content.map((text) => paragraph(text)),
-      button(action, `${siteUrl()}${BILLING_PAGE}`),
+      button(action, `${siteUrl()}${BILLING_PAGE_PATH}`),
       finePrint(`You get this email because you are an administrator of ${escapeHtml(school.name)} on SchoolMule.`),
     ].join(''),
   }),
@@ -51,7 +50,7 @@ const chargedWords = ({ subscription_amount_cents: cents, subscription_discount_
 // While Stripe still has a plan that was cancelled before its first charge, no
 // other can be chosen: "choose a plan" would lead nowhere.
 const CANCELLED = 'Your plan was cancelled before it started.';
-const chooseAgain = (from) => `${CANCELLED} You can choose one again from ${day(from)}, or undo the cancellation under Manage billing.`;
+const chooseAgain = (from) => `${CANCELLED} You can choose one again from ${day(from)}, or choose Keep my plan on Plan and billing.`;
 
 // Each takes the addresses, the school's row (billing.js) and billingOf's answer.
 // A day is always `lastDay`: the school works all of it.
@@ -64,7 +63,7 @@ const SCHOOL_EMAILS = {
       `The free trial of ${nameOf(school)} ends on ${day(lastDay)}. ${cancelledBeforeStart ? chooseAgain(chooseAgainFrom) : `Choose a plan to carry on. ${FROM_PRICE}`}`,
       `Everything goes on working for ${GRACE_DAYS} days after that. Then SchoolMule becomes read-only until your school has a plan. ${NOTHING_IS_DELETED}`,
     ],
-    action: cancelledBeforeStart ? 'Manage billing' : 'Choose a plan',
+    action: cancelledBeforeStart ? 'Plan and billing' : 'Choose a plan',
   }),
 
   trial_ended: (to, school, { lastDay, cancelledBeforeStart, chooseAgainFrom }) => toSchool(to, school, {
@@ -77,7 +76,7 @@ const SCHOOL_EMAILS = {
         : `Choose a plan by ${day(lastDay)} to keep working. ${FROM_PRICE}`}`,
       `After that SchoolMule becomes read-only until your school has a plan. ${NOTHING_IS_DELETED}`,
     ],
-    action: cancelledBeforeStart ? 'Manage billing' : 'Choose a plan',
+    action: cancelledBeforeStart ? 'Plan and billing' : 'Choose a plan',
   }),
 
   read_only: (to, school) => {

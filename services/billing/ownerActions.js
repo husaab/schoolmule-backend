@@ -92,7 +92,7 @@ async function chargeable(stripe, customer) {
  * if it had never been at checkout: for one made with a test key, or in another
  * account, which the key in use doesn't know. Its trial, its price and whether it
  * is let off stay. What it paid under that customer is forgotten too.
- * @returns {Promise<{ before: string|null, after: null }>} the customer it had
+ * @returns {Promise<{ before: string|null, after: null }>} the customer it had, or without one its subscription
  */
 async function forgetStripeCustomer(code, stripe) {
   if (!stripe) throw new BillingError(503, 'BILLING_NOT_READY', "Stripe isn't set up on this server, so it can't be asked first.");
@@ -119,7 +119,7 @@ async function forgetStripeCustomer(code, stripe) {
     client.release();
   }
   standing.refresh(code);
-  return { before: customer, after: null };
+  return { before: customer ?? subscription, after: null };
 }
 
 module.exports = { extendTrial, setExempt, setCustomPrice, forgetStripeCustomer };

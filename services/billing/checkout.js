@@ -19,8 +19,8 @@ const { bareError } = require('../../utils/bareError');
 const { siteUrl } = require('../../utils/siteQr');
 const { getSchoolBilling } = require('./billing');
 const { billingOf, hasLiveSubscription } = require('./state');
-const { planOf, priceCents, lookupKey, productId, billingTax, INTERVALS, CURRENCY } = require('./rules');
-const { StripeError, isMissing, publishableKey } = require('./stripe');
+const { planOf, priceCents, lookupKey, productId, billingTax, INTERVALS, CURRENCY, BILLING_PAGE_PATH } = require('./rules');
+const { StripeError, isMissing, isNotSetUp, publishableKey } = require('./stripe');
 const { lookAt, reportWrongAccount } = require('./events');
 const { inOurPage } = require('./cards');
 const { withSchoolLock } = require('./locks');
@@ -32,7 +32,7 @@ const PAGE_MINUTES = 60;
 const MIN_TRIAL_MS = 48 * 3_600_000 + 5 * 60_000;
 // How long Stripe gives a first payment that is still going through.
 const PENDING_SECONDS = 23 * 3_600;
-const billingPage = () => `${siteUrl()}/admin-panel/billing`;
+const billingPage = () => `${siteUrl()}${BILLING_PAGE_PATH}`;
 
 const busy = () => refuse('CHECKOUT_BUSY');
 
@@ -119,11 +119,8 @@ async function paymentPage(stripe, school, customer, choice, { item, pages, page
   try {
     return (await stripe.createCheckoutSession(params)).client_secret;
   } catch (err) {
-    // Asked for something it can't do as it is set up: tax without the address of
-    // our own office, most likely. Nothing the school can do.
-    if (!(err instanceof StripeError && err.status === 400) || isMissing(err)) throw err;
-    logger.error({ err: bareError(err), tax: billingTax() }, "Billing: Stripe refused to make the payment page; check the account's settings (with BILLING_TAX=on, its tax settings)");
-    throw refuse('BILLING_NOT_READY');
+    if (isNotSetUp(err)) logger.error({ err: bareError(err), tax: billingTax() }, "Billing: Stripe can't make the payment page as the account is set up; check the prices, the key's rights and, with BILLING_TAX=on, the tax settings");
+    throw err;
   }
 }
 

@@ -30,11 +30,12 @@ function fakeBillingStripe() {
   const state = { customers: new Map(), cards: new Map(), subscriptions: new Map(), prices: new Map(), products: new Map(), sessions: new Map(), calls: [], idempotent: new Map() };
   let n = 0;
   const id = (prefix) => `${prefix}_test${(n += 1)}`;
-  /** Set to change or delay answers: (method, path, params) => undefined, a promise, or a function to run once the answer is made. May throw. */
+  /** Set to change or delay answers: (method, path, params) => undefined, a promise, or a function to run once the answer is made. May throw: `refusal`, or anything else for no answer. */
   let before = null;
   const usable = (key) => state.customers.has(key) && !state.customers.get(key).deleted;
   /** Has somebody filled in the account's own tax settings? */
   let taxReady = true;
+  let slowBank = false;
   const TAX = 0.13;
 
   const customerAs = (key) => {
@@ -163,6 +164,7 @@ function fakeBillingStripe() {
       if (invoice.status === 'paid') throw new Refusal(400, { type: 'invalid_request_error', message: 'Invoice is already paid' });
       const card = cardOf(s);
       if (!card || card.fails) throw refusedCard(card ?? { fails: true }, 'invoice');
+      if (slowBank) return { ...invoicesOf(s).find((i) => i.id === key), attempted: true };
       Object.assign(invoice, { status: 'paid', amount_paid: invoicesOf(s).find((i) => i.id === key).amount_due });
       if (['past_due', 'unpaid'].includes(s.status) && !invoicesOf(s).some((i) => i.status === 'open')) s.status = 'active';
       return invoicesOf(s).find((i) => i.id === key);
@@ -211,7 +213,13 @@ function fakeBillingStripe() {
     const key = init.headers['Idempotency-Key'];
     state.calls.push({ method: init.method, path: pathname, params, key });
     const answer = ({ status, body }) => ({ ok: status < 400, status, text: async () => JSON.stringify(body) });
-    const once = before ? await before(init.method, pathname, params) : null;
+    let once = null;
+    try {
+      once = before ? await before(init.method, pathname, params) : null;
+    } catch (err) {
+      if (err instanceof Refusal) return answer(err.answer); // anything else: nobody answers
+      throw err;
+    }
     if (key && state.idempotent.has(key)) return answer(state.idempotent.get(key));
     const route = routes.find(([method, re]) => method === init.method && re.test(pathname));
     if (!route) throw new Error(`The stand-in for Stripe has no ${init.method} ${pathname}`);
@@ -254,6 +262,10 @@ function fakeBillingStripe() {
     },
     /** From now on the key is another account's: it has never heard of anything here. */
     taxReady(is) { taxReady = is; },
+    /** Every payment is taken and not yet through. */
+    slowBank(is) { slowBank = is; },
+    /** An answer of Stripe's that is a refusal, for `intercept` to throw. */
+    refusal: (status, error) => new Refusal(status, { type: 'invalid_request_error', message: 'secret-words', ...error }),
     /** A card of a customer's. `fails`: every charge is refused; a word of Stripe's says why. */
     addCard(customer, { brand = 'visa', last4 = '4242', fails = false } = {}) {
       const card = { id: id('pm'), object: 'payment_method', type: 'card', customer, fails, card: { brand, last4, exp_month: 12, exp_year: 2030 } };

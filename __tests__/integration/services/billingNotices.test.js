@@ -317,7 +317,7 @@ describe('billing notices', () => {
 
   describe('a plan cancelled before its first charge', () => {
     const { addDays } = require('../../../services/staffCheckIn/clock');
-    const SAID = (from) => `Your plan was cancelled before it started. You can choose one again from ${longDay(new Date(`${from}T17:00:00Z`))}, or undo the cancellation under Manage billing.`;
+    const SAID = (from) => `Your plan was cancelled before it started. You can choose one again from ${longDay(new Date(`${from}T17:00:00Z`))}, or choose Keep my plan on Plan and billing.`;
     const chosenAndCancelled = async (ends) => {
       await t.setSchool(SCHOOL, { trial_ends_at: ends });
       const sub = await t.subscribe('admin', { plan: 'small', interval: 'month' });
@@ -330,7 +330,7 @@ describe('billing notices', () => {
       await chosenAndCancelled(endsIn(6));
       const mail = mockSend.mock.calls.map(([m]) => m).find((m) => m.subject === 'Your free trial ends in 6 days');
       expect(mail.html).toContain(SAID(addDays(torontoDay(new Date()), 7)));
-      expect(mail.html).toContain('Manage billing</a>');
+      expect(mail.html).toContain('Plan and billing</a>');
       expect(mail.html).not.toContain('Choose a plan');
       sent();
       // The trial is over, and Stripe has not told us that it closed the old one.

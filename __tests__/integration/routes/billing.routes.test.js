@@ -31,7 +31,7 @@ describe('Integration: a school and its plan', () => {
       expect(res.status).toBe(200);
       expect(res.body).toEqual({
         publishableKey: 'pk_test_billing', taxOn: false, paymentMethod: null, openInvoice: null, details: null, creditCents: 0, stripeAnswered: true,
-        cancelEnds: null,
+        cancelEnds: null, cancelWouldEndOn: null, chargePending: false,
         can: { choosePlan: true, changePlan: false, cancel: false, resume: false, updateCard: false, payNow: false, editDetails: false },
         enabled: true, state: 'trial', plan: null, interval: null, charged: null, ending: false, firstChargeOn: null, cancelledBeforeStart: false, chooseAgainFrom: null,
         until: '2100-01-29T04:59:59.999Z', lastDay: '2100-01-28', daysLeft: expect.any(Number),
@@ -160,10 +160,22 @@ describe('Integration: a school and its plan', () => {
       });
     });
 
-    it("isn't ready, and says so, while the account's tax settings are empty: nothing the school can do", async () => {
+    it("isn't ready, and says so, while the account isn't set up for it: nothing the school can do", async () => {
       t.env('BILLING_TAX', 'on');
       t.stripe.taxReady(false);
       expect(refusal(await choose('admin', 'small', 'month'))).toEqual([503, 'failed', 'BILLING_NOT_READY']);
+      t.env('BILLING_TAX', undefined);
+      await t.setSchool(SCHOOL, { custom_monthly_cents: 45150 });
+      t.stripe.intercept((method, path) => { if (method === 'POST' && path === '/v1/checkout/sessions') throw t.stripe.refusal(400, { code: 'resource_missing', param: 'line_items[0][price_data][product]' }); });
+      expect(refusal(await choose('admin', 'custom', 'month'))).toEqual([503, 'failed', 'BILLING_NOT_READY']);
+      t.stripe.intercept((_method, path) => { if (path === '/v1/customers') throw t.stripe.refusal(403, {}); }); // a key without the right to
+      expect(refusal(await choose('otherAdmin', 'small', 'month'))).toEqual([503, 'failed', 'BILLING_NOT_READY']);
+    });
+
+    it("doesn't call a mistake of ours an account that isn't set up, nor a Stripe that doesn't answer", async () => {
+      t.stripe.intercept((method, path) => { if (method === 'POST' && path === '/v1/checkout/sessions') throw t.stripe.refusal(400, { param: 'subscription_data[trial_end]' }); });
+      const res = await choose('admin', 'small', 'month');
+      expect([refusal(res), res.body.message]).toEqual([[500, 'failed', 'SERVER_ERROR'], 'Something went wrong on our side, and nothing was changed. Try again, or contact SchoolMule.']);
     });
 
     it.each([['missing', undefined], ['a secret key by mistake', 'sk_test_billing'], ["the live mode's", 'pk_live_billing'], ['nonsense', 'pk_test_']])('makes no form the page could not show, the publishable key being %s, and gives it to nobody', async (_name, key) => {
@@ -315,8 +327,10 @@ describe('Integration: a school and its plan', () => {
       });
     });
 
-    it('takes no test key on the production server, unless it is said on purpose', async () => {
-      t.env('NODE_ENV', 'production');
+    // Whatever NODE_ENV says: a server where it was forgotten must not take pretend cards.
+    it.each(['production', 'development', undefined])('takes no test key unless it is said on purpose, NODE_ENV being %s', async (env) => {
+      t.env('NODE_ENV', env);
+      t.env('BILLING_ALLOW_TEST_KEY', undefined);
       expect(refusal(await choose('admin', 'small', 'month'))).toEqual([503, 'failed', 'BILLING_NOT_READY']);
       expect(t.stripe.calls).toEqual([]);
       expect((await t.as('admin', 'get', URL)).body).toMatchObject({ enabled: true, state: 'trial' });
@@ -609,7 +623,7 @@ describe('Integration: a school and its plan', () => {
       t.stripe.intercept(() => { throw new Error('socket hang up'); });
       expect((await refresh()).body).toMatchObject({ enabled: true, state: 'trial' });
       t.env('BILLING_STRIPE_SECRET_KEY', undefined);
-      require('../../../routes/billing.routes').refreshLimiter.resetKey(SCHOOL);
+      require('../../../routes/billing.routes').limiters.forEach((limiter) => limiter.resetKey(SCHOOL));
       expect((await refresh()).body).toMatchObject({ enabled: true, state: 'trial' });
     });
   });

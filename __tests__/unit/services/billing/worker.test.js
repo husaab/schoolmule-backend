@@ -26,7 +26,7 @@ describe('starting the billing worker', () => {
     ['sk_test_unit', undefined, true], ['sk_test_unit', 'pk_live_unit', true], ['sk_test_unit', 'sk_test_unit', true], ['sk_live_unit', 'pk_test_unit', true], ['rk_live_unit', '', true],
     ['sk_test_unit', 'pk_test_unit', false], ['rk_live_unit', 'pk_live_unit', false], [undefined, undefined, false],
   ])('secret key %s, publishable key %s: says that nobody can pay: %s, and neither key', (secret, publishable, says) => {
-    set('BILLING', 'on'); set('BILLING_WORKER', 'off'); set('BILLING_STRIPE_SECRET_KEY', secret); set('BILLING_STRIPE_PUBLISHABLE_KEY', publishable);
+    set('BILLING', 'on'); set('BILLING_WORKER', 'off'); set('BILLING_ALLOW_TEST_KEY', 'on'); set('BILLING_STRIPE_SECRET_KEY', secret); set('BILLING_STRIPE_PUBLISHABLE_KEY', publishable);
     worker.startWorker();
     const lines = logger.error.mock.calls.map(([line]) => line);
     expect(lines.filter((line) => line.includes('BILLING_STRIPE_PUBLISHABLE_KEY'))).toHaveLength(says ? 1 : 0);
@@ -34,8 +34,8 @@ describe('starting the billing worker', () => {
   });
 
   it.each([
-    ['sk_test_unit', 'production', undefined, true], ['rk_test_unit', 'production', 'yes', true],
-    ['sk_test_unit', 'production', 'on', false], ['sk_live_unit', 'production', undefined, false], ['sk_test_unit', 'test', undefined, false], [undefined, 'production', undefined, false],
+    ['sk_test_unit', 'production', undefined, true], ['rk_test_unit', 'production', 'yes', true], ['sk_test_unit', 'test', undefined, true], ['sk_test_unit', undefined, 'off', true],
+    ['sk_test_unit', 'production', 'on', false], ['sk_live_unit', 'production', undefined, false], [undefined, 'production', undefined, false],
   ])('key %s, NODE_ENV %s, BILLING_ALLOW_TEST_KEY %s: says the test key is refused: %s', (key, env, allowed, says) => {
     set('BILLING', 'on'); set('BILLING_WORKER', 'off'); set('BILLING_STRIPE_SECRET_KEY', key); set('NODE_ENV', env); set('BILLING_ALLOW_TEST_KEY', allowed);
     worker.startWorker();
