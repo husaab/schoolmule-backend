@@ -128,6 +128,15 @@ describe('Integration: a read-only school', () => {
     for (const path of ['/api/staff-check-in/tap', '/api/school-setup/dismiss']) expect([path, (await t.as('admin', 'post', path).send({ action: 'in' })).status]).toEqual([path, 402]);
   });
 
+  it("doesn't ask the staff to check in, which would be refused", async () => {
+    const today = async (who) => (await t.as(who, 'get', '/api/staff-check-in/today')).body.data;
+    expect(await today('teacher')).toMatchObject({ unavailable: true, canTapHere: false, date: expect.any(String) });
+    expect(await today('otherAdmin')).toMatchObject({ unavailable: false, canTapHere: true });
+    expect(await today('founderAdmin')).toMatchObject({ unavailable: false, canTapHere: true });
+    t.env('BILLING', undefined);
+    expect(await today('teacher')).toMatchObject({ unavailable: false, canTapHere: true });
+  });
+
   it('takes in nobody new, though those routes stand ahead of the check', async () => {
     const { rows: [pending] } = await t.pool().query(
       `INSERT INTO users (email, username, password, first_name, last_name, school, role, is_verified, is_verified_school)
@@ -148,7 +157,7 @@ describe('Integration: a read-only school', () => {
     };
     const signIn = await post('/api/auth/login', { email: 'teacher@example.test', password: 'test-password-1' });
     expect([signIn.status, signIn.body.data.schoolBilling]).toEqual([200, {
-      state: 'read_only', daysLeft: null, until: null, ending: false, firstChargeOn: null, readOnlyFrom: expect.any(String),
+      state: 'read_only', daysLeft: null, until: null, lastDay: null, ending: false, firstChargeOn: null, readOnlyFrom: expect.any(String), cancelledBeforeStart: false, chooseAgainFrom: null,
     }]);
     const me = await request(getApp()).get('/api/auth/me').set('Authorization', `Bearer ${signIn.body.data.token}`);
     expect(JSON.stringify(me.body)).toContain('"schoolBilling":{"state":"read_only"');

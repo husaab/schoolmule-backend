@@ -83,6 +83,26 @@ describe('readOnlySchool', () => {
     expect(await run('POST', '/api/students')).toBe('next');
   });
 
+  it('lets everything through when the check itself fails, whatever it is that fails, and says so once', async () => {
+    const logger = require('../../../logger');
+    const said = () => logger.error.mock.calls.filter(([, line]) => /read-only/.test(line));
+    const spy = jest.spyOn(standing, 'standingOf');
+    logger.error.mockClear();
+    // Nothing the check asks may reject; should it, or a request be one nobody foresaw, the school goes on working.
+    for (let i = 0; i < 3; i += 1) {
+      const next = jest.fn();
+      await readOnlySchool({ method: 'POST', originalUrl: '/api/students', get user() { throw new TypeError('no such thing'); } }, {}, next);
+      expect(next.mock.calls).toEqual([[]]);
+    }
+    expect(said()).toHaveLength(1);
+    expect(said()[0][0].err).not.toBeInstanceOf(Error); // bare: without what a database adds to its errors
+    // Once it works again, the next failure is news.
+    expect(await run('POST', '/api/students')).toEqual(refused);
+    await readOnlySchool({ method: 'POST', originalUrl: '/api/students', get user() { throw new TypeError('again'); } }, {}, jest.fn());
+    expect(said()).toHaveLength(2);
+    spy.mockRestore();
+  });
+
   it("never stops the platform owner, but does stop another account holding the address, and a preview of the owner", async () => {
     process.env.PLATFORM_OWNER_EMAILS = 'owner@example.test';
     const owner = { userId: '550e8400-e29b-41d4-a716-4466554400aa', email: 'owner@example.test' };

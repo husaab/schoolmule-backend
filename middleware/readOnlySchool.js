@@ -8,11 +8,13 @@
 // after attachAccess; three routes of /api/auth, which stands ahead of it, ask it
 // themselves (routes/auth.routes.js). It asks the cached standing (services/schools/standing.js),
 // so a request costs no query of its own, and lets the request go ahead whenever
-// that can't say.
+// that can't say, or anything here goes wrong.
 //
 // Never stopped: a founder or exempt school (they are never read_only), the
 // platform owner, and every request while BILLING is off.
 
+const logger = require('../logger');
+const { bareError } = require('../utils/bareError');
 const { billingOn } = require('../services/billing/rules');
 const { isReadOnly, isExempt, SCHOOL_READ_ONLY } = require('../services/schools/standing');
 const { PAUSED } = require('../services/aiUsage');
@@ -32,15 +34,32 @@ const isOpen = (req, path) => (
   || OPEN.some(({ method, pattern }) => method === req.method && pattern.test(path))
 );
 
-const readOnlySchool = async (req, res, next) => {
-  if (!billingOn() || READ_METHODS.has(req.method)) return next();
+/** What to answer instead of doing it, or null to go ahead. */
+async function answerFor(req) {
+  if (!billingOn() || READ_METHODS.has(req.method)) return null;
   const path = pathOf(req);
-  if (isOpen(req, path)) return next();
-  if (!(await isReadOnly(req.user.school)) || (await isExempt(req.user))) return next();
-  if (isQuiet(req, path)) return res.status(200).json({ status: 'success', data: null });
+  if (isOpen(req, path)) return null;
+  if (!(await isReadOnly(req.user.school)) || (await isExempt(req.user))) return null;
+  if (isQuiet(req, path)) return { status: 200, body: { status: 'success', data: null } };
   // As services/aiUsage.js answers a limit, so every client shows it as one.
   const { status, code, message } = req.method === 'POST' && ASKS_AI.includes(path) ? { status: 429, ...PAUSED } : SCHOOL_READ_ONLY;
-  return res.status(status).json({ success: false, status: 'failed', code, message });
+  return { status, body: { success: false, status: 'failed', code, message } };
+}
+
+// Every write of every school comes through here: a fault is said once, not with
+// each of them, and again only after the check has worked in between.
+let failing = false;
+
+const readOnlySchool = async (req, res, next) => {
+  let answer = null;
+  try {
+    answer = await answerFor(req);
+    failing = false;
+  } catch (err) {
+    if (!failing) logger.error({ err: bareError(err) }, 'The read-only check failed; every school can write until it works again');
+    failing = true;
+  }
+  return answer ? res.status(answer.status).json(answer.body) : next();
 };
 
 module.exports = readOnlySchool;
