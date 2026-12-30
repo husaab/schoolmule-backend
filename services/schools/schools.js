@@ -26,6 +26,9 @@ const { defaultYear, defaultTerms } = require('./defaults');
 const { logoUrlsFor } = require('./brand');
 const nameCache = require('./nameCache');
 const standing = require('./standing');
+const { hasLiveSubscription } = require('../billing/state');
+const { billingOn } = require('../billing/rules');
+const { OWNER_COLUMNS, ownerView } = require('../billing/billing');
 const accessStore = require('../access/accessStore');
 
 class SchoolError extends Error {
@@ -41,7 +44,7 @@ const notFound = () => new SchoolError(404, 'SCHOOL_NOT_FOUND', "That school doe
 const selectSchools = `
   SELECT s.school_id, s.school_code::text AS code, s.name, s.signup_listed, s.signup_position,
          s.logo_path, s.logo_email_path, s.last_updated_at, s.created_at,
-         s.origin, s.status, s.suspended_at, s.suspended_reason, s.trial_ends_at, s.size_band, s.grades_offered,
+         s.status, s.suspended_at, s.suspended_reason, s.size_band, s.grades_offered, ${OWNER_COLUMNS},
          (SELECT u.email FROM users u WHERE u.user_id = s.created_by_user_id) AS founder_email,
          (SELECT count(*) FROM users u WHERE u.school = s.school_code AND NOT u.is_archived)::int AS users,
          (SELECT count(*) FROM users u WHERE u.school = s.school_code)::int AS all_users,
@@ -57,8 +60,10 @@ const selectSchools = `
 const ORDER = 'ORDER BY s.signup_listed DESC, s.signup_position NULLS LAST, s.name';
 
 // Why a school can't be deleted, or null when it can: only an empty school
-// goes, because its records (people, students, classes) belong to someone.
+// goes, because its records (people, students, classes) belong to someone. Nor
+// one Stripe goes on charging.
 const deleteBlockedReason = (r) => {
+  if (hasLiveSubscription(r)) return 'It has a subscription. Cancel it in Stripe first.';
   if (r.all_users > 0) return `It has ${r.all_users} account${r.all_users === 1 ? '' : 's'}.`;
   if (r.students > 0) return `It has ${r.students} student${r.students === 1 ? '' : 's'}.`;
   if (r.classes > 0) return `It has ${r.classes} class${r.classes === 1 ? '' : 'es'}.`;
@@ -86,6 +91,7 @@ const toSchool = (r) => ({
   sizeBand: r.size_band,
   gradesOffered: r.grades_offered,
   founderEmail: r.founder_email,
+  billing: billingOn() ? ownerView(r) : null,
   canDelete: deleteBlockedReason(r) === null,
   deleteBlockedReason: deleteBlockedReason(r),
 });

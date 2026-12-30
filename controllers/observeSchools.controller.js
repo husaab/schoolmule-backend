@@ -12,10 +12,14 @@ const { signupActivity } = require('../services/schools/signupActivity');
 const mediaSettings = require('../services/media/settings');
 const { MediaError } = require('../services/media/common');
 
+const { billingOn } = require('../services/billing/rules');
+const { BillingError } = require('../services/billing/checkout');
+const ownerActions = require('../services/billing/ownerActions');
+
 const { SchoolError } = schools;
 
 const fail = (res, err, what) => {
-  if (err instanceof SchoolError || err instanceof MediaError) {
+  if (err instanceof SchoolError || err instanceof MediaError || err instanceof BillingError) {
     return res.status(err.status).json({ status: 'failed', code: err.code, message: err.message });
   }
   logger.error({ err }, `Observe schools: ${what} failed`);
@@ -155,6 +159,31 @@ const suspendSchool = changeStatus('suspended', 'suspend the school');
 // POST /api/observe/schools/:code/resume
 const resumeSchool = changeStatus('active', 'resume the school');
 
+// The owner's say over a school's bill. A 404 while BILLING is off. Each
+// answers with the school, and is written to its log when it changed something.
+const changeBilling = (what, act, { action, summary, key, label }) => async (req, res) => {
+  if (!billingOn()) return res.status(404).json({ status: 'failed', code: 'NOT_FOUND', message: 'Not found' });
+  const { code } = req.params;
+  try {
+    const { before, after } = await act(code, req.body ?? {});
+    const [was, is] = [before, after].map((v) => (v instanceof Date ? v.toISOString() : v));
+    if (was !== is) await record(req, code, action, summary, { changes: [{ key, label, before: was, after: is }] });
+    return res.json({ status: 'success', data: await schools.getSchool(code) });
+  } catch (err) {
+    return fail(res, err, what);
+  }
+};
+
+// POST /api/observe/schools/:code/trial { days: 1 to 90 }
+const extendTrial = changeBilling('extend the trial', (code, { days }) => ownerActions.extendTrial(code, days),
+  { action: 'school.trial_extend', summary: 'Trial extended from Observe', key: 'trialEndsAt', label: 'Trial ends' });
+// POST /api/observe/schools/:code/billing-exempt { exempt: boolean }
+const setBillingExempt = changeBilling('change that', (code, { exempt }) => ownerActions.setExempt(code, exempt),
+  { action: 'school.billing_exempt', summary: 'Paying for SchoolMule changed from Observe', key: 'exempt', label: 'Pays nothing' });
+// POST /api/observe/schools/:code/custom-price { monthlyCents: integer | null }
+const setCustomPrice = changeBilling('set the price', (code, { monthlyCents }) => ownerActions.setCustomPrice(code, monthlyCents),
+  { action: 'school.custom_price', summary: 'Custom price changed from Observe', key: 'customMonthlyCents', label: 'Monthly price (cents)' });
+
 // GET /api/observe/schools/signups
 const listSignups = async (req, res) => {
   try {
@@ -264,6 +293,9 @@ module.exports = {
   moveSchool,
   suspendSchool,
   resumeSchool,
+  extendTrial,
+  setBillingExempt,
+  setCustomPrice,
   listSignups,
   deleteSchool,
   setLogo,

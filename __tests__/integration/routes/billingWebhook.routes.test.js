@@ -240,17 +240,23 @@ describe("Integration: Stripe's billing webhook", () => {
       expect(await t.school(OTHER)).toMatchObject({ subscription_status: 'canceled', stripe_subscription_id: other.id });
     });
 
-    it('two events at once about a subscription that changes in between leave the newest state', async () => {
+    it('an answer from Stripe that was slow to arrive is never written over a newer one', async () => {
       const sub = await paying();
-      // The first answer Stripe gives is slow, and by the time it lands the subscription is over.
       let asked = 0;
-      t.stripe.intercept(async () => {
+      let newer;
+      t.stripe.intercept(() => {
         asked += 1;
-        if (asked !== 2) return;
-        sub.status = 'canceled';
-        await new Promise((resolve) => setTimeout(resolve, 80));
+        if (asked !== 2) return undefined;
+        // Stripe has answered "active". Before it arrives the subscription ends, and that event is delivered.
+        return async () => {
+          sub.status = 'canceled';
+          newer = t.deliver(about('customer.subscription.deleted', sub), { wait: false });
+          newer.catch(() => {});
+          await new Promise((resolve) => setTimeout(resolve, 200));
+        };
       });
-      await Promise.all([t.deliver(about('customer.subscription.updated', sub)), t.deliver(about('customer.subscription.deleted', sub))]);
+      expect((await t.deliver(about('customer.subscription.updated', sub))).status).toBe(200);
+      expect((await newer).status).toBe(200);
       expect((await t.school(SCHOOL)).subscription_status).toBe('canceled');
     });
   });

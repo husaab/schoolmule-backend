@@ -28,7 +28,7 @@ function fakeBillingStripe() {
   const state = { customers: new Map(), subscriptions: new Map(), prices: new Map(), products: new Map(), sessions: new Map(), portals: [], calls: [], idempotent: new Map() };
   let n = 0;
   const id = (prefix) => `${prefix}_test${(n += 1)}`;
-  /** Set to change or delay one kind of answer: (method, path) => undefined | Promise | throws */
+  /** Set to change or delay answers: (method, path, params) => undefined, a promise, or a function to run once the answer is made. May throw. */
   let before = null;
 
   const routes = [
@@ -84,7 +84,7 @@ function fakeBillingStripe() {
     const key = init.headers['Idempotency-Key'];
     state.calls.push({ method: init.method, path: pathname, params, key });
     const answer = ({ status, body }) => ({ ok: status < 400, status, text: async () => JSON.stringify(body) });
-    if (before) await before(init.method, pathname, params);
+    const once = before ? await before(init.method, pathname, params) : null;
     if (key && state.idempotent.has(key)) return answer(state.idempotent.get(key));
     const route = routes.find(([method, re]) => method === init.method && re.test(pathname));
     if (!route) throw new Error(`The stand-in for Stripe has no ${init.method} ${pathname}`);
@@ -97,6 +97,7 @@ function fakeBillingStripe() {
     }
     result = structuredClone(result);
     if (key) state.idempotent.set(key, result);
+    if (typeof once === 'function') await once();
     return answer(result);
   }
 

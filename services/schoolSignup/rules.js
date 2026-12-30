@@ -35,8 +35,8 @@ const countFrom = (name, fallback) => {
   return /^\d+$/.test(raw) ? Number(raw) : fallback;
 };
 
-/** When a trial begun now ends: with the Toronto day TRIAL_DAYS from today, so "30 days left" is true all of today. */
-const trialEnd = (now = new Date()) => new Date(instantAt(addDays(torontoDay(now), TRIAL_DAYS + 1), 0).getTime() - 1);
+/** When a trial begun now ends: with the Toronto day `days` from today, so "30 days left" is true all of today. */
+const trialEnd = (now = new Date(), days = TRIAL_DAYS) => new Date(instantAt(addDays(torontoDay(now), days + 1), 0).getTime() - 1);
 
 /** Sign-up is closed unless SELF_SERVE_SIGNUP is exactly `on`. */
 const signupOpen = () => process.env.SELF_SERVE_SIGNUP === 'on';
