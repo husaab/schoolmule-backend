@@ -14,8 +14,8 @@
 // no week places more. Why it is left out (`outcome`): the solver's phase
 // ('off', 'busy', 'timeout', 'error', 'input', 'search', 'preSolve'...),
 // 'malformed', 'unmapped' (left-out items that aren't the setup's were
-// dropped, and what is left doesn't add up), 'oracle' (the validator refused
-// it; `codes`), or 'empty' (nothing placed, or nothing left out).
+// dropped, and what is left doesn't add up), 'oracle' (step 3, 4 or 5 below
+// refused it; `codes`), or 'empty' (nothing placed, or nothing left out).
 //
 // The checks, in order:
 //   1. Every placed lesson and left-out item can be read; else 'malformed'.
@@ -71,9 +71,9 @@ const itemOf = (u) => (isObj(u) && isStr(u.courseId) && isStr(u.classGroupId) &&
 
 // Step 4 -> the codes it refuses with, or [].
 function numberingProblems(courses, sessions) {
-  const own = new Map(courses.map((c) => [c.courseId, []]));
-  for (const s of sessions) if (own.has(s.courseId)) own.get(s.courseId).push(s);
-  const numbers = (c) => own.get(c.courseId).map((s) => s.sessionIndex);
+  const lessonsOf = new Map(courses.map((c) => [c.courseId, []]));
+  for (const s of sessions) if (lessonsOf.has(s.courseId)) lessonsOf.get(s.courseId).push(s);
+  const numbers = (c) => lessonsOf.get(c.courseId).map((s) => s.sessionIndex);
   const codes = new Set();
   for (const c of courses) {
     const ks = numbers(c);
@@ -87,7 +87,7 @@ function numberingProblems(courses, sessions) {
   for (const members of bundles.values()) {
     if (members.length < 2) continue;
     const [lead, ...rest] = members;
-    const at = (c) => new Map(own.get(c.courseId).map((s) => [s.sessionIndex, s]));
+    const at = (c) => new Map(lessonsOf.get(c.courseId).map((s) => [s.sessionIndex, s]));
     const leads = at(lead);
     for (const c of rest) {
       const theirs = at(c);
