@@ -19,8 +19,8 @@ const { applyPatch } = require('../../../services/timetable/patch');
 // teachers, rooms, class groups, courses, day templates, fixed blocks,
 // period rules and Must and Prefer rules (left unqueued here: none). One
 // teacher teaches Math twice on Monday 08:00-10:00.
-function queuePlannerConfig() {
-  mockQueryResponse([]);
+function queuePlannerConfig({ settings = [] } = {}) {
+  mockQueryResponse(settings);
   mockQueryResponse([
     {
       planner_teacher_id: 't-1',
@@ -84,8 +84,8 @@ function fakeRes() {
   return res;
 }
 
-async function generate() {
-  queuePlannerConfig();
+async function generate(config) {
+  queuePlannerConfig(config);
   const req = { body: {}, user: { school: 'MAPLEGROVE' }, schoolYear: { schoolYearId: 'year-1' } };
   const res = fakeRes();
   await generateSchedule(req, res);
@@ -204,6 +204,14 @@ describe('generateSchedule: why nothing fits', () => {
       activities: [{ id: 'c-1', name: 'Math', groupIds: ['g-1'], peopleIds: ['t-1'], perWeek: 2, minutes: 40 }],
     });
     expect(body.data).toMatchObject({ phase: 'search', diagnostics: [{ code: 'INFEASIBLE' }], partial: null, meta });
+  });
+
+  it("still says why, with no fixes and no base, when the planner isn't a setup that checks", async () => {
+    // A 2-minute default lesson: the planner holds it, a setup doesn't.
+    runSolverInWorker.mockResolvedValue(failed({ core: [{ type: 'teacher_days', teacherId: 't-1' }, { type: 'course_demand', courseId: 'c-1' }], minimal: true }));
+    const { status, body } = await generate({ settings: [{ default_duration_minutes: 2, snap_minutes: 5 }] });
+    expect(status).toBe(422);
+    expect(body.data.explanation).toEqual({ causes: [{ text: "Test Teacher isn't free when Math for Grade 1 can happen." }], fixes: [] });
   });
 
   it('offers the fixes the scheduler built, each checked on the planner as it is', async () => {

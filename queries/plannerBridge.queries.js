@@ -25,11 +25,21 @@ const deletes = {
   rooms: deleteByIds('planner_rooms', 'room_id'),
 };
 
-// A name out of the way while names swap (the lists' names are unique).
+// The lists' names are unique in a year. A name steps aside ("~<id>") before
+// the save gives names out, so a kept row can take the name of one that is
+// renamed or that goes.
 const renames = {
-  teachers: `UPDATE planner_teachers SET display_name = $2 WHERE planner_teacher_id = $1`,
-  rooms: `UPDATE planner_rooms SET name = $2 WHERE room_id = $1`,
-  groups: `UPDATE planner_class_groups SET name = $2 WHERE class_group_id = $1`,
+  teachers: `UPDATE planner_teachers SET display_name = $2 WHERE planner_teacher_id = $1 AND school = $3 AND school_year_id = $4`,
+  rooms: `UPDATE planner_rooms SET name = $2 WHERE room_id = $1 AND school = $3 AND school_year_id = $4`,
+  groups: `UPDATE planner_class_groups SET name = $2 WHERE class_group_id = $1 AND school = $3 AND school_year_id = $4`,
+};
+const asides = {
+  teachers: `UPDATE planner_teachers SET display_name = '~' || planner_teacher_id::text
+             WHERE planner_teacher_id = ANY($1::uuid[]) AND school = $2 AND school_year_id = $3`,
+  rooms: `UPDATE planner_rooms SET name = '~' || room_id::text
+          WHERE room_id = ANY($1::uuid[]) AND school = $2 AND school_year_id = $3`,
+  groups: `UPDATE planner_class_groups SET name = '~' || class_group_id::text
+           WHERE class_group_id = ANY($1::uuid[]) AND school = $2 AND school_year_id = $3`,
 };
 
 const insertGroup = `
@@ -130,17 +140,22 @@ const insertBackup = `
 
 const selectWorkspace = `SELECT id, setup FROM timetable_workspaces WHERE id = $1`;
 
-// The setups a workspace's builds were made from, newest first.
-const selectRunSetups = `
-  SELECT setup_snapshot FROM timetable_runs
-  WHERE workspace_id = $1 AND setup_snapshot IS NOT NULL
-  ORDER BY created_at DESC
+// A workspace's builds and the setups they were made from, newest first.
+const selectRuns = `
+  SELECT id, setup_snapshot FROM timetable_runs
+  WHERE workspace_id = $1
+  ORDER BY created_at DESC, id
 `;
 
 const selectWorkspaceTimetables = `
-  SELECT id, option_index, title, sessions FROM timetable_schedules
+  SELECT id, run_id, option_index, title, sessions FROM timetable_schedules
   WHERE workspace_id = $1
   ORDER BY created_at, option_index
+`;
+
+// The names a year's schedules already have, so an import's drafts don't repeat one.
+const selectScheduleNames = `
+  SELECT name FROM planner_schedules WHERE school = $1 AND school_year_id = $2
 `;
 
 const selectSchoolYearOf = `
@@ -161,6 +176,7 @@ module.exports = {
   lockSetup,
   deletes,
   renames,
+  asides,
   insertGroup,
   updateGroup,
   insertTeacher,
@@ -179,8 +195,9 @@ module.exports = {
   selectSchoolId,
   insertBackup,
   selectWorkspace,
-  selectRunSetups,
+  selectRuns,
   selectWorkspaceTimetables,
+  selectScheduleNames,
   selectSchoolYearOf,
   selectSchoolYears,
 };

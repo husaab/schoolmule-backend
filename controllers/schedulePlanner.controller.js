@@ -93,7 +93,18 @@ const mapDayTemplate = (row) => ({
   dayTemplateId: row.day_template_id,
   dayOfWeek: row.day_of_week,
   fillableRanges: row.fillable_ranges,
+  // The day's own name ("Day 1"); null is its weekday.
+  label: row.label ?? null,
 });
+
+const MAX_DAY_LABEL = 255;
+// A day's name as sent: undefined keeps the one it has, null or "" clears it.
+const readDayLabel = (raw) => {
+  if (raw === undefined) return { keep: true };
+  if (raw === null) return { label: null };
+  if (typeof raw !== 'string' || raw.trim().length > MAX_DAY_LABEL) return { problem: `A day's name is text, at most ${MAX_DAY_LABEL} characters.` };
+  return { label: raw.trim() || null };
+};
 
 const mapFixedBlock = (row) => ({
   fixedBlockId: row.fixed_block_id,
@@ -689,20 +700,26 @@ const replaceDayTemplates = async (req, res) => {
     if (!Array.isArray(day.fillableRanges) || !day.fillableRanges.every((r) => isValidWindow({ ...r, day: day.dayOfWeek }))) {
       return fail(res, 400, 'Each fillable range needs startMin and endMin (endMin > startMin)');
     }
+    const { problem } = readDayLabel(day.label);
+    if (problem) return fail(res, 400, problem);
   }
   const client = await db.connect();
   try {
     const schoolId = await resolveSchoolId(req.user.school);
     await client.query('BEGIN');
-    await client.query(q.deleteDayTemplatesBySchool, [req.user.school, req.schoolYear.schoolYearId]);
+    // A day keeps its name unless the request gives it one.
+    const { rows: removed } = await client.query(q.deleteDayTemplatesBySchool, [req.user.school, req.schoolYear.schoolYearId]);
+    const labels = new Map((removed || []).map((r) => [Number(r.day_of_week), r.label ?? null]));
     const rows = [];
     for (const day of days) {
+      const sent = readDayLabel(day.label);
       const { rows: inserted } = await client.query(q.insertDayTemplate, [
         req.user.school,
         schoolId,
         day.dayOfWeek,
         JSON.stringify(day.fillableRanges),
         req.schoolYear.schoolYearId,
+        sent.keep ? labels.get(day.dayOfWeek) ?? null : sent.label,
       ]);
       rows.push(inserted[0]);
     }
@@ -1232,8 +1249,10 @@ const getSetup = async (req, res) => {
   }
 };
 
-// POST /apply-setup { setup } -> { created, updated, removed }: the setup
-// replaces the year's planner setup, in one transaction (plannerBridge).
+// POST /apply-setup { setup } -> { created, updated, removed, keptByAccount }:
+// the setup replaces the year's planner setup, in one transaction
+// (plannerBridge). keptByAccount: [{ id, name, was }], the teachers kept only
+// because the new name is surely their linked account's.
 const applySetup = async (req, res) => {
   const yearId = req.schoolYear?.schoolYearId;
   if (!yearId) return fail(res, 400, 'No school year configured for your school');

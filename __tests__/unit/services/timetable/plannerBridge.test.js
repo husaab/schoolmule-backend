@@ -2,11 +2,13 @@
 // rowsToSetup reads planner rows as a setup, planApply works out what saving
 // a setup does to them. What comes back is the setup that went in, ids aside.
 
-const { rowsToSetup, planApply, BridgeError, PLANNER_SOURCE } = require('../../../../services/timetable/plannerBridge');
+const { rowsToSetup, planApply, plannerFixes, BridgeError, PLANNER_SOURCE } = require('../../../../services/timetable/plannerBridge');
+const { generateSchedules } = require('../../../../services/scheduleSolver');
+const logger = require('../../../../logger');
 const { inputFromRows } = require('../../../../services/schedulePlanner/solverInput');
 const { validateSetup } = require('../../../../services/timetable/setupSchema');
 const { compileSetup } = require('../../../../services/timetable/compile');
-const { applyPatch } = require('../../../../services/timetable/patch');
+const { applyPatch, PatchError } = require('../../../../services/timetable/patch');
 const { verifyFixes } = require('../../../../services/timetable/fixes');
 const { withoutIds } = require('../../../helpers/setupIds');
 const { k8Setup, mapleSetup, everythingSetup, MATH_IDS } = require('./setupFixtures');
@@ -80,6 +82,63 @@ describe('plannerBridge: a setup saved in the planner reads back the same', () =
     const t = plan.next.teachers.find((x) => x.display_name === 'Sr. Amina');
     expect(t).toMatchObject({ planner_teacher_id: linked.planner_teacher_id, user_id: 'user-1', staff_id: 'staff-1' });
     expect(plan.counts).toEqual({ created: 0, updated: 1, removed: 0 });
+    // Kept only through the account: said, so the person saving can check it.
+    expect(plan.keptByAccount).toEqual([{ id: linked.planner_teacher_id, name: 'Sr. Amina', was: 'Test Teacher' }]);
+  });
+
+  it('never gives a new person someone else\'s account because one name is the same', () => {
+    const first = saved(mapleSetup());
+    const rows = first.next;
+    const linked = rows.teachers.find((t) => t.display_name === 'Test Teacher');
+    Object.assign(linked, { display_name: 'Sr. Fatima Ahmed', user_id: 'user-1', staff_id: 'staff-1' });
+    rows.accounts = new Map([['user-1', 'Fatima Ahmed']]);
+    // Fatima Ahmed leaves; Fatima Khan is new.
+    const setup = mapleSetup();
+    setup.people[0] = { id: 'new-hire', name: 'Ms. Fatima Khan' };
+    setup.activities[0].peopleIds = ['new-hire'];
+    const plan = saved(setup, rows);
+    const hire = plan.next.teachers.find((t) => t.display_name === 'Ms. Fatima Khan');
+    expect(hire.planner_teacher_id).not.toBe(linked.planner_teacher_id);
+    expect(hire).toMatchObject({ user_id: null, staff_id: null });
+    expect(plan.next.teachers.map((t) => t.planner_teacher_id)).not.toContain(linked.planner_teacher_id);
+    // The new teacher, Math's teacher, and Fatima Ahmed gone.
+    expect(plan.counts).toEqual({ created: 1, updated: 1, removed: 1 });
+    expect(plan.keptByAccount).toEqual([]);
+
+    // Every word of the name is hers (titles and initials aside): still her.
+    for (const name of ['Fatima', 'Dr. Fatima A. Ahmed', 'ustadha fatima']) {
+      const again = mapleSetup();
+      again.people[0] = { id: 'same', name };
+      again.activities[0].peopleIds = ['same'];
+      const kept = saved(again, rows);
+      expect(kept.next.teachers.find((t) => t.display_name === name)).toMatchObject({ planner_teacher_id: linked.planner_teacher_id, user_id: 'user-1' });
+      expect(kept.keptByAccount).toEqual([{ id: linked.planner_teacher_id, name, was: 'Sr. Fatima Ahmed' }]);
+    }
+  });
+
+  it('keeps no account when the name could be either of two people', () => {
+    const first = saved(mapleSetup());
+    const rows = first.next;
+    Object.assign(rows.teachers[0], { user_id: 'user-1' });
+    Object.assign(rows.teachers[1], { user_id: 'user-2' });
+    rows.accounts = new Map([['user-1', 'Amina Test'], ['user-2', 'Amina Other']]);
+    const one = mapleSetup();
+    one.people = [{ id: 'p', name: 'Sr. Amina' }];
+    one.activities = one.activities.map((a) => ({ ...a, peopleIds: ['p'] }));
+    const plan = saved(one, rows);
+    expect(plan.next.teachers).toHaveLength(1);
+    expect(plan.next.teachers[0]).toMatchObject({ display_name: 'Sr. Amina', user_id: null });
+    expect(plan.counts).toMatchObject({ created: 1, removed: 2 });
+    expect(plan.keptByAccount).toEqual([]);
+
+    // Two new names that are both Amina Test: neither takes her account.
+    const solo = { ...rows, teachers: [rows.teachers[0]], accounts: new Map([['user-1', 'Amina Test']]) };
+    const two = mapleSetup();
+    two.people = [{ id: 'a', name: 'Sr. Amina' }, { id: 'b', name: 'Amina T.' }];
+    two.activities = two.activities.map((a) => ({ ...a, peopleIds: ['a'] }));
+    const both = saved(two, solo);
+    expect(both.next.teachers.map((t) => t.user_id)).toEqual([null, null]);
+    expect(both.keptByAccount).toEqual([]);
   });
 
   it('takes out what the setup leaves out, period rules with their teacher', () => {
@@ -220,6 +279,38 @@ describe('plannerBridge: what generate sends from the saved planner', () => {
   });
 });
 
+describe('plannerFixes: what a failed generate offers', () => {
+  // Test Teacher works Mondays only; a period rule of theirs is in the core.
+  function plannerWithPeriodRule() {
+    const setup = mapleSetup();
+    setup.activities[1].groupIds = ['g4']; // the in-process scheduler builds no combined lesson
+    const first = saved(setup);
+    const rows = first.next;
+    const t1 = first.ids.people.get('t1');
+    rows.teachers.find((t) => t.planner_teacher_id === t1).allowed_days = [1];
+    rows.periodRules = [{ rule_id: 'p-1', teacher_id: t1, class_group_id: null, kind: 'free', start_min: 510, end_min: 550, min_per_week: 1 }];
+    return { rows, t1, math: first.ids.activities.get('math') };
+  }
+  const solve = async (input) => generateSchedules(input);
+
+  it("reads a period rule in the core as its teacher's time, by its place in the input", async () => {
+    const { rows, t1 } = plannerWithPeriodRule();
+    const input = inputFromRows(rows, {});
+    const { fixes } = await plannerFixes(rows, input, [{ type: 'period_rule', index: 0 }], { solve });
+    expect(fixes.map((f) => f.id)).toEqual([`widen:${t1}:tuesday`, `share:${t1}`]);
+    // A period rule that isn't in the input names no one.
+    const stray = await plannerFixes(rows, input, [{ type: 'period_rule', index: 5 }], { solve });
+    expect(stray.fixes).toEqual([]);
+  });
+
+  it('offers nothing to fix, and no base, when the planner is not a setup that checks', async () => {
+    const { rows, math } = plannerWithPeriodRule();
+    rows.settings = { default_duration_minutes: 2, snap_minutes: 5 };
+    const input = inputFromRows(rows, {});
+    expect(await plannerFixes(rows, input, [{ type: 'course_demand', courseId: math }], { solve })).toBeNull();
+  });
+});
+
 describe('verifyFixes: building each fix the caller\'s way', () => {
   it('builds with the compile it is given', async () => {
     const setup = mapleSetup();
@@ -230,5 +321,27 @@ describe('verifyFixes: building each fix the caller\'s way', () => {
     expect(compile).toHaveBeenCalledWith(expect.objectContaining({ activities: expect.any(Array) }), { budgetMs: 5000, candidateCount: 1 });
     expect(compile.mock.calls[0][0].activities[0].perWeek).toBe(1);
     expect(solve).toHaveBeenCalledTimes(1);
+  });
+
+  it("says in the log when building a fix breaks, and doesn't offer it", async () => {
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      const fix = (id) => ({ id, title: id, detail: '', patch: [{ op: 'replace', path: '/activities/0/perWeek', value: 1 }] });
+      const compile = jest.fn(() => {
+        const call = compile.mock.calls.length;
+        if (call === 1) throw new TypeError("Cannot read properties of undefined (reading 'x')");
+        if (call === 2) throw new BridgeError('Two classes are called "Grade 4". Give each its own name.');
+        throw new PatchError('Bad path "/nowhere"');
+      });
+      const out = await verifyFixes(mapleSetup(), [fix('lower:math'), fix('share:t1'), fix('widen:t1:monday')], { solve: async () => ({ ok: false }), compile });
+      expect(out).toEqual([]);
+      expect(compile).toHaveBeenCalledTimes(3);
+      // A setup the planner can't hold, or a patch that doesn't fit, is a fix that doesn't work: no noise.
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toEqual({ fixId: 'lower:math', fixKind: 'lower', errName: 'TypeError', errMessage: "Cannot read properties of undefined (reading 'x')" });
+      expect(warn.mock.calls[0][1]).toEqual(expect.any(String));
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

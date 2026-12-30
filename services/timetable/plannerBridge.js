@@ -4,10 +4,11 @@
 // into a school's planner.
 //
 //   plannerToSetup(school, yearId, { client? })          -> setup
-//   applySetupToPlanner(school, yearId, setup, { client? }) -> { created, updated, removed }
+//   applySetupToPlanner(school, yearId, setup, { client? }) -> { created, updated, removed, keptByAccount }
 //       one transaction (the caller's, when it passes a client). Call
 //       validateSetup first; a setup the planner can't hold is a BridgeError.
-//   importWorkspace(workspaceId, school, yearId, { actorUserId }) -> { ok, scheduleIds } | { ok: false, message }
+//   importWorkspace(workspaceId, school, yearId, { actorUserId })
+//       -> { ok: true, scheduleIds, droppedLessons, keptByAccount } | { ok: false, message }
 //   plannerFixes(rows, input, core, { solve? })          -> { fixes, base } | null
 //   rowsToSetup(rows), planApply(rows, setup)            the pure halves
 //
@@ -16,11 +17,15 @@
 //
 // Saving replaces the year's setup and keeps ids where things match: by id,
 // then by name (nameKey: case, spacing, accents and punctuation aside); a
-// course by its name within its own class; a teacher still unmatched by the
-// account it is linked to (accountMatching, the web's suggestAccount), so a
-// renamed teacher keeps their staff account. Anything the setup leaves out
-// is removed; the database's cascades take period rules with their teacher
-// or class. Published schedules are never written.
+// course by its name within its own class. A teacher still unmatched keeps a
+// linked teacher's row (and so their staff account) only when the name is
+// surely theirs: every word of it is a word of the account's or the old
+// planner name, and no other name or teacher fits (accountMatching
+// surelySame). Those are listed in the result's keptByAccount. Anything the
+// setup leaves out is removed; the database's cascades take period rules
+// with their teacher or class. Published schedules are never written to,
+// but a removed teacher or class empties the published rows' links to it
+// (ON DELETE SET NULL); their names, times and teacher account stay.
 //
 // What maps to what (setup -> planner):
 //   defaultMinutes        planner_settings.default_duration_minutes
@@ -54,7 +59,7 @@ const pq = require('../../queries/schedulePlanner.queries');
 const audit = require('../audit/auditLog');
 const { loadPlannerRows, inputFromRows } = require('../schedulePlanner/solverInput');
 const { setupBreakIds } = require('../schedulePlanner/breaks');
-const { suggestAccount } = require('../schedulePlanner/accountMatching');
+const { surelySame } = require('../schedulePlanner/accountMatching');
 const plannerRules = require('../schedulePlanner/rules');
 const { validateSetup } = require('./setupSchema');
 const { nameKey } = require('./names');
@@ -438,6 +443,7 @@ function foldOf(rule, ctx) {
 }
 
 // Setup items onto rows: by id, then by key, then (teachers) by account.
+// extra(unmatched: [{ item, i }], freeRows) -> Map(i -> row).
 function matchItems(items, rows, { idOf, keyOfRow, keyOfItem, extra }) {
   const used = new Set();
   const out = items.map(() => null);
@@ -466,14 +472,12 @@ function matchItems(items, rows, { idOf, keyOfRow, keyOfItem, extra }) {
     }
   });
   if (extra) {
-    items.forEach((item, i) => {
-      if (out[i]) return;
-      const r = extra(item, rows.filter((x) => !used.has(x)));
-      if (r) {
-        out[i] = r;
-        used.add(r);
-      }
-    });
+    const unmatched = items.map((item, i) => ({ item, i })).filter(({ i }) => !out[i]);
+    for (const [i, r] of extra(unmatched, rows.filter((x) => !used.has(x)))) {
+      if (used.has(r)) continue;
+      out[i] = r;
+      used.add(r);
+    }
   }
   return { matched: out, removed: rows.filter((r) => !used.has(r)) };
 }
@@ -559,19 +563,26 @@ function planApply(rowsIn, setup) {
   });
   drop('groups', 'class_group_id', groups.removed);
 
-  // ── Teachers. A name the setup changed still finds the teacher through
-  // the account they are linked to.
+  // ── Teachers. A name the setup changed still finds a linked teacher when
+  // it is surely theirs (see the top of the file); never on a guess.
   const accountOf = (t) => (t.user_id ? rows.accounts.get(t.user_id) : null);
+  const byAccount = new Set();
   const teachers = matchItems(list(setup.people), rows.teachers, {
     idOf: (r) => r.planner_teacher_id,
     keyOfRow: (r) => nameKey(r.display_name),
     keyOfItem: (p) => nameKey(p.name),
-    extra: (p, free) => {
-      const linked = free.filter(accountOf).map((t) => ({ t, fullName: accountOf(t) }));
-      const best = suggestAccount(p.name, linked);
-      return best ? best.t : null;
+    extra: (unmatched, free) => {
+      const linked = free.filter((t) => t.user_id);
+      const found = surelySame(unmatched.map(({ item }) => item.name), linked.map((t) => ({ t, names: [accountOf(t), t.display_name] })));
+      const out = new Map();
+      for (const [k, c] of found) {
+        out.set(unmatched[k].i, c.t);
+        byAccount.add(unmatched[k].i);
+      }
+      return out;
     },
   });
+  const keptByAccount = [];
   list(setup.people).forEach((p, i) => {
     const old = teachers.matched[i];
     const row = old
@@ -595,6 +606,7 @@ function planApply(rowsIn, setup) {
       ...(folds.times.get(p.id) || []),
     ]);
     row.max_spares_per_day = folds.spares.has(p.id) ? folds.spares.get(p.id) : null;
+    if (byAccount.has(i)) keptByAccount.push({ id: row.planner_teacher_id, name: p.name, was: old.display_name });
     ids.people.set(p.id, row.planner_teacher_id);
     next.teachers.push(row);
     if (old && old.display_name !== row.display_name) changes.renames.teachers.push(row);
@@ -755,7 +767,7 @@ function planApply(rowsIn, setup) {
     counts.updated += 1;
   }
 
-  return { next, changes, counts, ids };
+  return { next, changes, counts, ids, keptByAccount };
 }
 
 // ─── Reading and writing the database ───────────────────────────────────
@@ -784,10 +796,13 @@ async function writePlan(conn, { school, schoolId, yearId }, plan) {
     if (changes[table].remove.length) await conn.query(bq.deletes[table], [changes[table].remove, ...scope]);
   };
   for (const table of ['rules', 'courses', 'blocks', 'days']) await remove(table);
-  // A name that is changing steps aside first, so two can swap.
+  // Names are unique in a year: before any is given out, the names of rows
+  // that go and of rows being renamed step aside, so a kept row can take
+  // either (two rows can swap names, or one take a removed row's name).
   const idOf = { groups: 'class_group_id', teachers: 'planner_teacher_id', rooms: 'room_id' };
   for (const table of ['groups', 'teachers', 'rooms']) {
-    for (const row of changes.renames[table]) await conn.query(bq.renames[table], [row[idOf[table]], `~${row[idOf[table]]}`]);
+    if (changes[table].remove.length) await conn.query(bq.asides[table], [changes[table].remove, ...scope]);
+    for (const row of changes.renames[table]) await conn.query(bq.renames[table], [row[idOf[table]], `~${row[idOf[table]]}`, ...scope]);
   }
 
   for (const row of changes.groups.update) {
@@ -832,8 +847,8 @@ async function writePlan(conn, { school, schoolId, yearId }, plan) {
     ]);
   }
 
-  // A setup's names never match a row that goes (that row would have been
-  // matched by name), so these come out after the new rows go in.
+  // Classes, teachers and rooms that go come out once no kept course points
+  // at them (deleting a class deletes its courses); their names are aside.
   for (const table of ['groups', 'teachers', 'rooms']) await remove(table);
 
   for (const row of changes.days.update) {
@@ -908,7 +923,10 @@ async function plannerToSetup(school, yearId, { client } = {}) {
 
 async function applySetupToPlanner(school, yearId, setup, { client } = {}) {
   if (!yearId) throw new BridgeError('No school year configured for your school');
-  return inTransaction(client, async (conn) => (await saveSetup(conn, school, yearId, setup)).plan.counts);
+  return inTransaction(client, async (conn) => {
+    const { plan } = await saveSetup(conn, school, yearId, setup);
+    return { ...plan.counts, keptByAccount: plan.keptByAccount };
+  });
 }
 
 // ─── A free workspace into a school's planner ───────────────────────────
@@ -922,11 +940,13 @@ function draftName(timetable) {
   return `From free generator: ${name}`.slice(0, MAX_SCHEDULE_NAME);
 }
 
-// A free timetable's lessons with the planner's ids. A lesson whose course or
-// class didn't come in is left out; a teacher or room that didn't is left empty.
+// A free timetable's lessons with the planner's ids: { sessions, dropped }.
+// A lesson whose course or class didn't come in is left out (and counted); a
+// teacher or room that didn't is left empty.
 function draftSessions(sessions, ids, setup) {
   const names = new Map(list(setup.activities).map((a) => [a.id, a.name]));
-  return list(sessions).flatMap((s) => {
+  const all = list(sessions);
+  const kept = all.flatMap((s) => {
     if (!isObj(s)) return [];
     const courseId = ids.activities.get(s.courseId);
     const classGroupId = ids.groups.get(s.classGroupId);
@@ -943,13 +963,35 @@ function draftSessions(sessions, ids, setup) {
     if (Array.isArray(s.classGroupIds)) out.classGroupIds = s.classGroupIds.map((id) => ids.groups.get(id)).filter(Boolean);
     return [out];
   });
+  return { sessions: kept, dropped: all.length - kept.length };
+}
+
+// The timetables to bring in: those of the latest build made from the setup
+// being brought in, else (the setup changed since) the latest build's.
+function timetablesFor(setup, runs, timetables) {
+  const built = runs.filter((r) => timetables.some((t) => t.run_id === r.id));
+  const run = built.find((r) => isObj(r.setup_snapshot) && same(r.setup_snapshot, setup)) || built[0] || null;
+  return run ? timetables.filter((t) => t.run_id === run.id) : [];
+}
+
+// "From free generator: Option 1", then "… (2)" when that name is taken.
+function freeName(base, taken) {
+  let name = base;
+  for (let k = 2; taken.has(name); k += 1) {
+    const suffix = ` (${k})`;
+    name = `${base.slice(0, MAX_SCHEDULE_NAME - suffix.length)}${suffix}`;
+  }
+  taken.add(name);
+  return name;
 }
 
 /**
  * Bring a free workspace into a school's planner, all in one transaction:
  * the year's setup as it was goes into planner_setup_backups, the
- * workspace's latest valid setup is saved over it, and each of its
- * timetables becomes a draft schedule. The workspace is left as it is.
+ * workspace's latest valid setup is saved over it, and the timetables of
+ * the build made from that setup (else of the latest build) become draft
+ * schedules, named so none repeats. droppedLessons counts the lessons whose
+ * course or class isn't in that setup. The workspace is left as it is.
  * An unknown workspace is a BridgeError(404); a school or year that doesn't
  * fit is { ok: false, message }.
  */
@@ -965,10 +1007,11 @@ async function importWorkspace(workspaceId, school, yearId, { actorUserId = null
     return { ok: false, message: schools.length ? "That school year isn't one of that school's." : "There's no school with that code." };
   }
 
-  const { rows: runs } = await db.query(bq.selectRunSetups, [workspaceId]);
+  const { rows: runs } = await db.query(bq.selectRuns, [workspaceId]);
   const setup = [found[0].setup, ...runs.map((r) => r.setup_snapshot)].find((s) => isObj(s) && validateSetup(s).ok);
   if (!setup) return { ok: false, message: NO_SETUP };
-  const { rows: timetables } = await db.query(bq.selectWorkspaceTimetables, [workspaceId]);
+  const { rows: allTimetables } = await db.query(bq.selectWorkspaceTimetables, [workspaceId]);
+  const timetables = timetablesFor(setup, runs, allTimetables);
 
   let result;
   try {
@@ -979,14 +1022,18 @@ async function importWorkspace(workspaceId, school, yearId, { actorUserId = null
         school, yearId, JSON.stringify(before), `Before importing free timetable workspace ${workspaceId}`, actorUserId,
       ]);
       const { plan, schoolId } = await saveSetup(conn, school, yearId, setup);
+      const { rows: named } = await conn.query(bq.selectScheduleNames, [school, yearId]);
+      const taken = new Set(named.map((r) => r.name));
       const scheduleIds = [];
+      let droppedLessons = 0;
       for (const t of timetables) {
-        const sessions = draftSessions(t.sessions, plan.ids, setup);
+        const { sessions, dropped } = draftSessions(t.sessions, plan.ids, setup);
+        droppedLessons += dropped;
         if (!sessions.length) continue;
-        const { rows: made } = await conn.query(pq.insertSchedule, [school, schoolId, draftName(t), JSON.stringify(sessions), null, null, yearId]);
+        const { rows: made } = await conn.query(pq.insertSchedule, [school, schoolId, freeName(draftName(t), taken), JSON.stringify(sessions), null, null, yearId]);
         scheduleIds.push(made[0].schedule_id);
       }
-      return { scheduleIds, backupId: backup[0].id, counts: plan.counts };
+      return { scheduleIds, droppedLessons, backupId: backup[0].id, keptByAccount: plan.keptByAccount };
     });
   } catch (err) {
     if (err instanceof BridgeError) return { ok: false, message: err.message };
@@ -1004,7 +1051,7 @@ async function importWorkspace(workspaceId, school, yearId, { actorUserId = null
     actorUserId,
     changes: [{ key: 'workspace', label: 'Workspace', before: null, after: workspaceId }],
   });
-  return { ok: true, scheduleIds: result.scheduleIds };
+  return { ok: true, scheduleIds: result.scheduleIds, droppedLessons: result.droppedLessons, keptByAccount: result.keptByAccount };
 }
 
 // ─── Fixes for a failed generate ────────────────────────────────────────

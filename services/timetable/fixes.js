@@ -34,6 +34,7 @@ const { clock, span } = require('./naming');
 const { validateAndNormalize, SolverInputError } = require('../scheduleSolver/normalize');
 const validator = require('../scheduleSolver/validator');
 const { FIX_CHECK_BUDGET_MS } = require('../../config/timetableLimits');
+const logger = require('../../logger');
 
 const MAX_CANDIDATES = 6;
 const MAX_FIXES = 3;
@@ -461,7 +462,16 @@ async function verifyFixes(setup, fixes, { solve = require('./solverClient').sol
       let ok = false;
       try {
         ok = await works(setup, fix, solve, pins, compile);
-      } catch {
+      } catch (err) {
+        // A patch that doesn't fit, or a setup the planner can't hold, is a
+        // fix that doesn't work. Anything else is a bug: said, not offered.
+        const expected = err instanceof PatchError || (err && err.name === 'BridgeError');
+        if (!expected) {
+          logger.warn(
+            { fixId: fix.id, fixKind: String(fix.id || '').split(':')[0], errName: err && err.name, errMessage: err && err.message },
+            'Building a fix to check it failed'
+          );
+        }
         ok = false;
       }
       if (ok) passed.push({ fix, i });

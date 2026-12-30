@@ -3,11 +3,13 @@
 //
 //   GET /api/observe/timetable-workspaces -> { workspaces: [lead] }, newest first
 //   POST /api/observe/timetable-workspaces/:id/import { school, schoolYearId }
-//     -> 200 { ok: true, scheduleIds } | 200 { ok: false, message } (a wrong
-//        school or year, or no setup to bring in) | 404 an unknown workspace
+//     -> 200 { ok: true, scheduleIds, droppedLessons, keptByAccount }
+//        | 200 { ok: false, message } (a wrong school or year, or no setup to
+//          bring in) | 404 an unknown workspace
 //     The school's planner setup is backed up first (planner_setup_backups),
-//     then replaced by the workspace's, and each of its timetables is saved
-//     as a draft. All in one transaction (services/timetable/plannerBridge.js).
+//     then replaced by the workspace's, and the timetables built from that
+//     setup are saved as drafts. All in one transaction
+//     (services/timetable/plannerBridge.js).
 //
 // A lead is { id, orgName, contactName, role, email, template, runsUsed,
 // scheduleCount, marketingConsent, moveRequestedAt, wantMoreAt, createdAt,

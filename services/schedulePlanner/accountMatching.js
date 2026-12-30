@@ -8,6 +8,15 @@
 //   suggestAccount(displayName, accounts) -> the one best account, or null
 //       accounts: [{ fullName, ... }]; null when nothing matches or two
 //       match equally well (an ambiguous guess is worse than no guess).
+//       A suggestion only: the web shows it for an admin to confirm.
+//
+//   surelySame(names, candidates) -> Map(name index -> candidate)
+//       For a save that carries a staff account over with no one to confirm
+//       it (plannerBridge): a name is surely a candidate's when every word
+//       of it (titles and initials aside) is a word of that candidate's
+//       names, and nothing is ambiguous: that candidate is the only one the
+//       name fits, and the name is the only one that fits that candidate.
+//       candidates: [{ names: [string] }] (the account's and the planner's).
 
 const TITLES = new Set([
   'sr', 'sis', 'sister', 'br', 'bro', 'brother', 'mr', 'mrs', 'ms', 'miss', 'mx', 'dr',
@@ -67,4 +76,36 @@ function suggestAccount(displayName, accounts) {
   return tied ? null : best;
 }
 
-module.exports = { suggestAccount, nameTokens };
+// Honorifics a name may carry or not. Words like "Sayed" or "Teacher" are not
+// here: a name that has them must find them in the candidate's names too.
+const HONORIFICS = new Set([
+  'mr', 'mrs', 'ms', 'miss', 'mx', 'dr', 'sr', 'sis', 'sister', 'br', 'bro', 'brother', 'sir', 'madam',
+  'ustadh', 'ustadha', 'ustaz', 'ustaza', 'sheikh', 'shaykh', 'imam', 'moulana', 'maulana',
+]);
+
+/** A name's words for surelySame: accent-free, lowercased, without honorifics or initials. */
+const fullTokens = (name) =>
+  String(name == null ? '' : name)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .split(/[^a-z]+/)
+    .filter((t) => t.length >= 2 && !HONORIFICS.has(t));
+
+function surelySame(names, candidates) {
+  const have = (candidates || []).map((c) => new Set((c.names || []).flatMap(fullTokens)));
+  const fits = (names || []).map((name) => {
+    const wanted = fullTokens(name);
+    if (wanted.length === 0) return [];
+    return have.flatMap((words, j) => (wanted.every((w) => words.has(w)) ? [j] : []));
+  });
+  const fitsCandidate = new Map();
+  fits.forEach((js) => js.forEach((j) => fitsCandidate.set(j, (fitsCandidate.get(j) || 0) + 1)));
+  const out = new Map();
+  fits.forEach((js, i) => {
+    if (js.length === 1 && fitsCandidate.get(js[0]) === 1) out.set(i, candidates[js[0]]);
+  });
+  return out;
+}
+
+module.exports = { suggestAccount, nameTokens, surelySame };

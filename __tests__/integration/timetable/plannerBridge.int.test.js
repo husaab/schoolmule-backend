@@ -63,7 +63,7 @@ describe('Integration: the planner as a setup, read and saved', () => {
 
   it('saves the K-8 example and reads it back the same, ids aside', async () => {
     const setup = k8Setup();
-    expect(await applied(setup)).toEqual({ created: 118, updated: 0, removed: 0 });
+    expect(await applied(setup)).toEqual({ created: 118, updated: 0, removed: 0, keptByAccount: [] });
     const back = await readSetup();
     expect(validateSetup(back)).toEqual({ ok: true, errors: [] });
     expect(withoutIds(back)).toEqual(withoutIds(setup));
@@ -71,7 +71,7 @@ describe('Integration: the planner as a setup, read and saved', () => {
     const { rows } = await getTestPool().query('SELECT planner_teacher_id FROM planner_teachers ORDER BY created_at');
     expect(back.people.map((p) => p.id)).toEqual(rows.map((r) => r.planner_teacher_id));
     // And saving what it read changes nothing.
-    expect(await applied(back)).toEqual({ created: 0, updated: 0, removed: 0 });
+    expect(await applied(back)).toEqual({ created: 0, updated: 0, removed: 0, keptByAccount: [] });
     expect(await readSetup()).toEqual(back);
   });
 
@@ -84,6 +84,12 @@ describe('Integration: the planner as a setup, read and saved', () => {
     expect(listed.map((r) => r.kind)).toContain('avoid_after');
     const refused = await asAdmin('post', `${BASE}/rules`).send({ kind: 'avoid_after', strength: 'prefer', target: {}, params: { breakId: 'lunch' } });
     expect(refused.status).toBe(400);
+    // Nor can the form change one into anything: it is changed in words, on the describe page.
+    const stored = listed.find((r) => r.kind === 'avoid_after');
+    const patched = await asAdmin('patch', `${BASE}/rules/${stored.ruleId}`).send({ strength: 'must' });
+    expect(patched.status).toBe(400);
+    expect(patched.body.message).toEqual(expect.any(String));
+    expect((await asAdmin('get', `${BASE}/rules`)).body.data.find((r) => r.ruleId === stored.ruleId)).toEqual(stored);
   });
 
   it("reads a teacher's days, hours and spares and a course's repeat days as rules, and saves them back", async () => {
@@ -98,7 +104,7 @@ describe('Integration: the planner as a setup, read and saved', () => {
     expect(setup.rules.map((r) => r.id)).toEqual([
       `teacher-days:${t.plannerTeacherId}`, `teacher-times:${t.plannerTeacherId}`, `teacher-spares:${t.plannerTeacherId}`, `course-repeats:${c.courseId}`,
     ]);
-    expect(await applied(setup)).toEqual({ created: 0, updated: 0, removed: 0 });
+    expect(await applied(setup)).toEqual({ created: 0, updated: 0, removed: 0, keptByAccount: [] });
     const teacher = (await asAdmin('get', `${BASE}/teachers`)).body.data[0];
     expect(teacher).toMatchObject({ allowedDays: [1], excludedWindows: [{ day: 2, startMin: 510, endMin: 540 }], maxSparesPerDay: 1 });
     expect((await asAdmin('get', `${BASE}/rules`)).body.data).toEqual([]);
@@ -118,16 +124,83 @@ describe('Integration: the planner as a setup, read and saved', () => {
     // A renamed teacher, by id.
     const read = await readSetup();
     read.people.find((p) => p.id === first.planner_teacher_id).name = 'Ms. Test Teacher';
-    expect(await applied(read)).toEqual({ created: 0, updated: 1, removed: 0 });
+    expect(await applied(read)).toEqual({ created: 0, updated: 1, removed: 0, keptByAccount: [] });
     // A fresh setup that calls them by their account's name: still the same teacher.
     const fresh = mapleSetup();
     fresh.people[0] = { id: 't1', name: 'Sr. Amina' };
-    expect(await applied(fresh)).toEqual({ created: 0, updated: 1, removed: 0 });
+    expect(await applied(fresh)).toEqual({
+      created: 0, updated: 1, removed: 0,
+      keptByAccount: [{ id: first.planner_teacher_id, name: 'Sr. Amina', was: 'Ms. Test Teacher' }],
+    });
     const { rows } = await pool.query(`SELECT planner_teacher_id, display_name, user_id FROM planner_teachers ORDER BY created_at`);
     expect(rows[0]).toEqual({ planner_teacher_id: first.planner_teacher_id, display_name: 'Sr. Amina', user_id: LINKED_USER });
     // The course still has its teacher.
     const { rows: courses } = await pool.query(`SELECT assigned_teacher_id FROM planner_courses WHERE name = 'Math'`);
     expect(courses).toEqual([{ assigned_teacher_id: first.planner_teacher_id }]);
+  });
+
+  it("never gives a new teacher someone else's staff account because one name is the same", async () => {
+    const pool = getTestPool();
+    await pool.query(
+      `INSERT INTO users (user_id, email, username, password, first_name, last_name, school, role, is_verified, is_verified_school)
+       VALUES ($1, 'fatima.ahmed@example.test', 'fatimaahmed', 'x', 'Fatima', 'Ahmed', $2, 'TEACHER', true, true)`,
+      [LINKED_USER, SCHOOL]
+    );
+    const setup = mapleSetup();
+    setup.people[0].name = 'Sr. Fatima Ahmed';
+    await applied(setup);
+    const [old] = (await pool.query(`SELECT planner_teacher_id FROM planner_teachers WHERE display_name = 'Sr. Fatima Ahmed'`)).rows;
+    expect((await asAdmin('patch', `${BASE}/teachers/${old.planner_teacher_id}`).send({ userId: LINKED_USER })).status).toBe(200);
+
+    // Fatima Ahmed leaves and Fatima Khan joins.
+    const next = mapleSetup();
+    next.people[0] = { id: 'new-hire', name: 'Ms. Fatima Khan' };
+    next.activities[0].peopleIds = ['new-hire'];
+    expect(await applied(next)).toEqual({ created: 1, updated: 1, removed: 1, keptByAccount: [] });
+    const { rows } = await pool.query(`SELECT planner_teacher_id, display_name, user_id, staff_id FROM planner_teachers ORDER BY display_name`);
+    expect(rows.map((r) => [r.display_name, r.user_id, r.staff_id])).toEqual([['Ms. Fatima Khan', null, null], ['Other Teacher', null, null]]);
+    expect(rows.map((r) => r.planner_teacher_id)).not.toContain(old.planner_teacher_id);
+  });
+
+  it("renames a kept class, teacher or room to the name of one that goes", async () => {
+    const start = mapleSetup();
+    start.places.push({ id: 'pool', name: 'Pool' });
+    await applied(start);
+    const read = await readSetup();
+    const id = (list, name) => read[list].find((x) => x.name === name).id;
+    const [g4, g5, t1, t2, gym, pool] = [
+      id('groups', 'Grade 4'), id('groups', 'Grade 5'), id('people', 'Test Teacher'), id('people', 'Other Teacher'), id('places', 'Gym'), id('places', 'Pool'),
+    ];
+    // Grade 4 is now called Grade 5, Test Teacher is Other Teacher, the Gym is the Pool; the old ones go.
+    read.groups = [{ id: g4, name: 'Grade 5' }];
+    read.people = [{ id: t1, name: 'Other Teacher' }];
+    read.places = [{ id: gym, name: 'Pool' }];
+    const pe = read.activities.find((a) => a.name === 'PE');
+    pe.groupIds = [g4];
+    pe.peopleIds = [t1];
+    const res = await apply(read);
+    expect(res.status).toBe(200);
+    expect(res.body.data).toEqual({ created: 0, updated: 4, removed: 3, keptByAccount: [] });
+    const back = await readSetup();
+    expect(back.groups).toEqual([{ id: g4, name: 'Grade 5' }]);
+    expect(back.people).toEqual([{ id: t1, name: 'Other Teacher' }]);
+    expect(back.places).toEqual([{ id: gym, name: 'Pool' }]);
+    for (const gone of [g5, t2, pool]) expect(JSON.stringify(back)).not.toContain(gone);
+  });
+
+  it("keeps each day's name when the planner's own form saves the days, unless it sends one", async () => {
+    await applied(everythingSetup());
+    const before = await readSetup();
+    const days = before.days.map((d) => ({ dayOfWeek: d.iso, fillableRanges: d.ranges }));
+    expect((await asAdmin('put', `${BASE}/day-templates`).send({ days })).status).toBe(200);
+    expect((await readSetup()).days.map((d) => d.label)).toEqual(before.days.map((d) => d.label));
+    expect(before.days[0].label).toBe('Mon');
+
+    const named = days.map((d, i) => (i === 0 ? { ...d, label: 'Day 1' } : d));
+    const res = await asAdmin('put', `${BASE}/day-templates`).send({ days: named });
+    expect(res.status).toBe(200);
+    expect(res.body.data[0]).toMatchObject({ dayOfWeek: before.days[0].iso, label: 'Day 1' });
+    expect((await readSetup()).days[0].label).toBe('Day 1');
   });
 
   it('takes out what the setup leaves out, period rules with their teacher', async () => {
@@ -136,13 +209,13 @@ describe('Integration: the planner as a setup, read and saved', () => {
     const other = setup.people.find((p) => p.name === 'Other Teacher');
     const g5 = setup.groups.find((g) => g.name === 'Grade 5');
     await post('/period-rules', { teacherId: other.id, classGroupId: g5.id, kind: 'teach', startMin: 510, endMin: 550, minPerWeek: 1 });
-    expect(await applied(setup)).toEqual({ created: 0, updated: 0, removed: 0 });
+    expect(await applied(setup)).toEqual({ created: 0, updated: 0, removed: 0, keptByAccount: [] });
     expect((await asAdmin('get', `${BASE}/period-rules`)).body.data).toHaveLength(1);
 
     setup.people = setup.people.filter((p) => p.id !== other.id);
     setup.activities = setup.activities.filter((a) => a.name !== 'PE');
     // Other Teacher, PE, and Other Teacher's period rule.
-    expect(await applied(setup)).toEqual({ created: 0, updated: 0, removed: 3 });
+    expect(await applied(setup)).toEqual({ created: 0, updated: 0, removed: 3, keptByAccount: [] });
     expect((await asAdmin('get', `${BASE}/period-rules`)).body.data).toEqual([]);
   });
 
@@ -169,6 +242,45 @@ describe('Integration: the planner as a setup, read and saved', () => {
     read.activities.find((a) => a.name === 'Math').perWeek = 3;
     await applied(read);
     expect(await snapshot()).toEqual(before);
+  });
+
+  it("keeps a published timetable's lessons, names and teacher's account when their teacher and class go", async () => {
+    const pool = getTestPool();
+    const gymUser = '6a5b4c3d-2e1f-4a0b-9c8d-7e6f5a4b3c2e';
+    await pool.query(
+      `INSERT INTO users (user_id, email, username, password, first_name, last_name, school, role, is_verified, is_verified_school)
+       VALUES ($1, 'other.teacher@example.test', 'otherteacher', 'x', 'Other', 'Teacher', $2, 'TEACHER', true, true)`,
+      [gymUser, SCHOOL]
+    );
+    const plain = mapleSetup();
+    plain.activities[1].groupIds = ['g5'];
+    await applied(plain);
+    const read = await readSetup();
+    const other = read.people.find((p) => p.name === 'Other Teacher');
+    const g5 = read.groups.find((g) => g.name === 'Grade 5');
+    const pe = read.activities.find((a) => a.name === 'PE');
+    expect((await asAdmin('patch', `${BASE}/teachers/${other.id}`).send({ userId: gymUser })).status).toBe(200);
+    const saved = await post('/schedules', {
+      name: 'Fall timetable',
+      sessions: [{ courseId: pe.id, sessionIndex: 0, classGroupId: g5.id, courseName: 'PE', day: 1, startMin: 550, endMin: 590, teacherId: other.id, roomId: pe.placeId, pinned: false }],
+    });
+    expect((await asAdmin('post', `${BASE}/schedules/${saved.scheduleId}/publish`)).status).toBe(200);
+    const columns = 'class_group_name, course_name, teacher_name, teacher_user_id, room_name, day_of_week, start_min, end_min';
+    const published = async () => (await pool.query(`SELECT ${columns} FROM planner_schedule_sessions WHERE schedule_id = $1`, [saved.scheduleId])).rows;
+    const before = await published();
+
+    read.people = read.people.filter((p) => p.id !== other.id);
+    read.groups = read.groups.filter((g) => g.id !== g5.id);
+    read.activities = read.activities.filter((a) => a.id !== pe.id);
+    expect(await applied(read)).toEqual({ created: 0, updated: 0, removed: 3, keptByAccount: [] });
+
+    // What the published rows said stays; only their links to the planner's rows are emptied.
+    expect(await published()).toEqual(before);
+    const { rows: [links] } = await pool.query('SELECT planner_teacher_id, class_group_id FROM planner_schedule_sessions WHERE schedule_id = $1', [saved.scheduleId]);
+    expect(links).toEqual({ planner_teacher_id: null, class_group_id: null });
+    const mine = await authenticatedRequest('get', `${BASE}/my-schedule`, { role: 'TEACHER', userId: gymUser, email: 'other.teacher@example.test' });
+    expect(mine.status).toBe(200);
+    expect(mine.body.data.sessions).toEqual([expect.objectContaining({ courseName: 'PE', classGroupName: 'Grade 5', teacherName: 'Other Teacher', dayOfWeek: 1, startMin: 550, endMin: 590 })]);
   });
 
   it('saves all of it or none of it: a failure halfway leaves the planner as it was', async () => {
@@ -313,7 +425,7 @@ describe('Integration: a failed generate offers fixes that were checked', () => 
     const moved = rebasePatch(widen.patch, explanation.base, current);
     expect(moved).not.toBeNull();
     const next = applyPatch(current, moved);
-    expect(await applied(next)).toEqual({ created: 0, updated: 1, removed: 0 });
+    expect(await applied(next)).toEqual({ created: 0, updated: 1, removed: 0, keptByAccount: [] });
 
     const teacher = (await asAdmin('get', `${BASE}/teachers`)).body.data[0];
     expect(teacher.allowedDays).toHaveLength(3);
@@ -367,7 +479,7 @@ describe('Integration: bringing a free timetable into a school', () => {
 
     const res = await importIt(ws.id, { school: SCHOOL, schoolYearId: yearId });
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ ok: true, scheduleIds: [expect.any(String), expect.any(String)] });
+    expect(res.body).toEqual({ ok: true, scheduleIds: [expect.any(String), expect.any(String)], droppedLessons: 0, keptByAccount: [] });
 
     const now = await readSetup();
     expect(withoutIds(now)).toEqual(withoutIds(mapleSetup()));
@@ -402,6 +514,50 @@ describe('Integration: bringing a free timetable into a school', () => {
     expect(after.move_requested_at).toEqual(ws.move_requested_at);
     const { rows: logged } = await pool.query(`SELECT action, entity_type, actor_user_id FROM audit_log WHERE school = $1`, [SCHOOL]);
     expect(logged).toEqual([{ action: 'timetable.workspace_import', entity_type: 'planner_setup_backup', actor_user_id: OWNER.userId }]);
+  });
+
+  it("brings in the timetables of the build made from that setup, under names that don't repeat", async () => {
+    const pool = getTestPool();
+    const yearId = await activeYear();
+    const ws = await workspace();
+    // A later build from a changed setup (Math three times a week), with one timetable.
+    const changed = mapleSetup();
+    changed.activities[0].perWeek = 3;
+    const { rows: [later] } = await pool.query(
+      `INSERT INTO timetable_runs (workspace_id, status, counted, setup_snapshot, created_at) VALUES ($1, 'ok', true, $2::jsonb, now() + interval '1 minute') RETURNING id`,
+      [ws.id, JSON.stringify(changed)]
+    );
+    await pool.query(
+      `INSERT INTO timetable_schedules (workspace_id, run_id, option_index, title, sessions, created_at) VALUES ($1, $2, 0, 'Option 1', $3::jsonb, now() + interval '1 minute')`,
+      [ws.id, later.id, JSON.stringify([session('math', 'g4', 't1', 1, 510), session('math', 'g4', 't1', 2, 510), session('math', 'g4', 't1', 1, 590)])]
+    );
+    // The workspace's setup is the first build's: its two timetables come in, not the later one.
+    const res = await importIt(ws.id, { school: SCHOOL, schoolYearId: yearId });
+    expect(res.body).toMatchObject({ ok: true, droppedLessons: 0 });
+    const names = async () => (await pool.query('SELECT name FROM planner_schedules ORDER BY created_at, name')).rows.map((r) => r.name).sort();
+    expect(await names()).toEqual(['From free generator: Fewest gaps', 'From free generator: Option 1']);
+
+    // Brought in again: the names don't repeat.
+    expect((await importIt(ws.id, { school: SCHOOL, schoolYearId: yearId })).body).toMatchObject({ ok: true, droppedLessons: 0 });
+    expect(await names()).toEqual([
+      'From free generator: Fewest gaps', 'From free generator: Fewest gaps (2)', 'From free generator: Option 1', 'From free generator: Option 1 (2)',
+    ]);
+  });
+
+  it('brings in the latest build when none was made from the setup, and counts the lessons left out', async () => {
+    const pool = getTestPool();
+    const yearId = await activeYear();
+    const ws = await workspace();
+    // The setup now has no PE: no build was made from it.
+    const noPe = mapleSetup();
+    noPe.activities = noPe.activities.filter((a) => a.id !== 'pe');
+    noPe.places = [];
+    await pool.query('UPDATE timetable_workspaces SET setup = $2::jsonb WHERE id = $1', [ws.id, JSON.stringify(noPe)]);
+    const res = await importIt(ws.id, { school: SCHOOL, schoolYearId: yearId });
+    // Both timetables of the latest build, each without its PE lesson.
+    expect(res.body).toEqual({ ok: true, scheduleIds: [expect.any(String), expect.any(String)], droppedLessons: 2, keptByAccount: [] });
+    const { rows } = await pool.query('SELECT sessions FROM planner_schedules');
+    for (const r of rows) expect(r.sessions.map((x) => x.courseName)).toEqual(['Math', 'Math']);
   });
 
   it('is for the platform owner only', async () => {

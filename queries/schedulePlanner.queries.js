@@ -303,13 +303,16 @@ const selectDayTemplatesBySchool = `
   ORDER BY day_of_week
 `;
 
+// Replacing the days: what is deleted says each day's name, which the new
+// row carries on unless a new one is given (timetable_bridge_migration.sql).
 const deleteDayTemplatesBySchool = `
   DELETE FROM planner_day_templates WHERE school = $1 AND school_year_id = $2
+  RETURNING day_of_week, label
 `;
 
 const insertDayTemplate = `
-  INSERT INTO planner_day_templates (school, school_id, day_of_week, fillable_ranges, school_year_id)
-  VALUES ($1, $2, $3, $4::jsonb, $5)
+  INSERT INTO planner_day_templates (school, school_id, day_of_week, fillable_ranges, school_year_id, label)
+  VALUES ($1, $2, $3, $4::jsonb, $5, $6)
   RETURNING *
 `;
 
