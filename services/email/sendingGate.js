@@ -3,8 +3,9 @@
 // Which schools' queued emails wait. The four email queues (email_outbox,
 // message_email_jobs, announcement_email_jobs, classroom_email_jobs) ask
 // heldSchools before each claim and leave those schools' jobs where they are:
-// not failed, not counted as a try, due as before. Two kinds of school wait:
+// not failed, not counted as a try, due as before. Three kinds of school wait:
 //   suspended        until SchoolMule's owner resumes it
+//   read-only        it stopped paying (services/billing), until it pays
 //   over its cap     a self-made school on a trial that sent its emails for the
 //                    day (SELF_SERVE_DAILY_EMAIL_CAP), until tomorrow in Toronto
 // Each email that goes out is counted with noteSent. Every other school is
@@ -22,26 +23,24 @@ const db = require('../../config/database');
 const logger = require('../../logger');
 const { dailyEmailCap } = require('../schoolSignup/rules');
 const { torontoDay } = require('../schools/defaults');
-const { ON_TRIAL, standingOf, SCHOOL_SUSPENDED } = require('../schools/standing');
+const { standingOf, standingOfRow, SCHOOL_SUSPENDED } = require('../schools/standing');
+const { COLUMNS } = require('../billing/state');
 const { noticeEmailCap } = require('./capNotice');
 const { ONE_ADDRESS_RE } = require('../../utils/emailUtils');
 
 const TODAY = "(NOW() AT TIME ZONE 'America/Toronto')::date";
 
-// $1 the cap
-const selectHeld = `/* email:held-schools */
-  SELECT h.school, h.capped FROM (
-    SELECT s.school_code::text AS school, s.status = 'suspended' AS suspended,
-           s.status = 'active' AND ${ON_TRIAL} AND COALESCE(d.sent, 0) >= $1::bigint AS capped
-    FROM schools s
-    LEFT JOIN school_email_daily d ON d.school = s.school_code::text AND d.day = ${TODAY}
-  ) h
-  WHERE h.suspended OR h.capped`;
+// The schools that may have to wait: the suspended ones, and those that made
+// themselves. Which of them do is standing's to say. $1 the cap
+const selectMayWait = `/* email:held-schools */
+  SELECT s.school_code::text AS school, s.status, COALESCE(d.sent, 0) >= $1::bigint AS full, ${COLUMNS}
+  FROM schools s
+  LEFT JOIN school_email_daily d ON d.school = s.school_code::text AND d.day = ${TODAY}
+  WHERE s.status = 'suspended' OR s.origin = 'self_serve'`;
 
 // $1 school, $2 emails
 const countSent = `/* email:count-sent */
-  INSERT INTO school_email_daily (school, day, sent)
-  SELECT s.school_code::text, ${TODAY}, $2::int FROM schools s WHERE s.school_code::text = $1 AND ${ON_TRIAL}
+  INSERT INTO school_email_daily (school, day, sent) VALUES ($1::text, ${TODAY}, $2::int)
   ON CONFLICT (school, day) DO UPDATE SET sent = school_email_daily.sent + EXCLUDED.sent`;
 
 // Counts these emails if there is room for all of them, in one statement, so
@@ -75,21 +74,26 @@ const forgetNotices = () => { noticed.day = null; };
 
 /** The schools whose jobs the next claim must skip. Tells the owner, once a day, about each one at its cap. */
 async function heldSchools(client) {
-  let rows;
   try {
-    ({ rows } = await client.query(selectHeld, [dailyEmailCap()]));
+    const { rows } = await client.query(selectMayWait, [dailyEmailCap()]);
+    const held = [];
+    for (const row of rows) {
+      const { status, onTrial, billing } = standingOfRow(row);
+      const capped = status === 'active' && onTrial && row.full;
+      if (capped) noticeOnce(row.school);
+      if (capped || status === 'suspended' || billing === 'read_only') held.push(row.school);
+    }
+    return held;
   } catch (err) {
     logger.warn({ err }, 'The email gate could not be read; every school sends');
     return [];
   }
-  for (const { school, capped } of rows) if (capped) noticeOnce(school);
-  return rows.map((r) => r.school);
 }
 
 /** An email of this school's went out. */
 async function noteSent(client, school, n = 1) {
   try {
-    await client.query(countSent, [school, n]);
+    if ((await standingOf(school)).onTrial) await client.query(countSent, [school, n]);
   } catch (err) {
     logger.warn({ err, school }, 'A sent email was not counted against the daily cap');
   }

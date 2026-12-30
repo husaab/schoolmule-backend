@@ -1,47 +1,59 @@
 // services/schools/standing.js
 //
 // What a school may do, for the checks that run often: whether SchoolMule
-// suspended it, who made it, and whether the trial limits (services/
-// schoolSignup/rules.js) apply. Read from the schools table and kept 30 seconds
-// per process; suspending or resuming drops the entry at once.
+// suspended it, who made it, whether the trial limits (services/schoolSignup/
+// rules.js) apply, and where it stands with its bill (services/billing). Read
+// from the schools table and kept 30 seconds per process; suspending or
+// resuming a school, and any change to its bill, drops the entry at once. The
+// row is what is kept: a trial that ends in those seconds has ended.
 //
 // A read that fails answers what the school was when it was last read, however
 // long ago, and "an ordinary active school" when it never was: the schools that
-// were here before sign-up opened must never be stopped by a check made for new ones.
+// were here before sign-up opened must never be stopped by a check made for new
+// ones. Its bill is then unknown (`billing` null), so nobody is read-only.
 
 const db = require('../../config/database');
 const logger = require('../../logger');
 const { isPlatformOwnerAccount } = require('../../middleware/requirePlatformOwner');
+const { COLUMNS, billingStateOf } = require('../billing/state');
+const { billingOn } = require('../billing/rules');
 
 const TTL_MS = 30_000;
-const ORDINARY = Object.freeze({ status: 'active', origin: 'founder', onTrial: false });
-const cache = new Map(); // code -> { standing, at }
-
-/**
- * A school (alias `s`) the trial limits apply to: it made itself and has a
- * trial. They still apply after the trial's last day, until someone clears it.
- */
-const ON_TRIAL = "(s.origin = 'self_serve' AND s.trial_ends_at IS NOT NULL)";
+const ORDINARY = Object.freeze({ status: 'active', origin: 'founder', onTrial: false, billing: null });
+const cache = new Map(); // code -> { row, at }
 
 const selectStanding = `/* school:standing */
-  SELECT s.status, s.origin, ${ON_TRIAL} AS on_trial FROM schools s WHERE s.school_code::text = $1`;
+  SELECT s.status, ${COLUMNS} FROM schools s WHERE s.school_code::text = $1`;
+
+/**
+ * Do the trial limits apply to a school with this billing state? To every one
+ * that made itself, also past its trial's last day, until it pays, is let off
+ * or somebody clears its trial.
+ */
+const isLimited = (state) => state !== 'exempt' && state !== 'active';
+
+/** @param {object} row a schools row with `status` and billing/state.js's COLUMNS */
+function standingOfRow(row, { billingKnown = true } = {}) {
+  const state = billingStateOf(row, new Date(Date.now()));
+  return { status: row.status, origin: row.origin, onTrial: isLimited(state), billing: billingKnown && billingOn() ? state : null };
+}
 
 /**
  * @param {string} code
- * @returns {Promise<{ status: 'active'|'suspended', origin: 'founder'|'self_serve', onTrial: boolean }>} never rejects
+ * @returns {Promise<{ status: 'active'|'suspended', origin: 'founder'|'self_serve', onTrial: boolean, billing: string|null }>}
+ *   never rejects. `billing` is billingStateOf's answer, null while BILLING is off or when it can't be read
  */
 async function standingOf(code) {
   const hit = cache.get(code);
-  if (hit && Date.now() - hit.at < TTL_MS) return hit.standing;
+  if (hit && Date.now() - hit.at < TTL_MS) return standingOfRow(hit.row);
   try {
     const { rows: [row] } = await db.query(selectStanding, [code]);
     if (!row) return ORDINARY;
-    const standing = { status: row.status, origin: row.origin, onTrial: row.on_trial };
-    cache.set(code, { standing, at: Date.now() });
-    return standing;
+    cache.set(code, { row, at: Date.now() });
+    return standingOfRow(row);
   } catch (err) {
     logger.warn({ err, school: code, known: Boolean(hit) }, "A school's standing could not be read; using the last known one, or an ordinary school's");
-    return hit ? hit.standing : ORDINARY;
+    return hit ? standingOfRow(hit.row, { billingKnown: false }) : ORDINARY;
   }
 }
 
@@ -57,8 +69,17 @@ const SCHOOL_SUSPENDED = Object.freeze({
   message: "This school's account is paused. Contact SchoolMule to restore it.",
 });
 
+const SCHOOL_READ_ONLY = Object.freeze({
+  status: 402,
+  code: 'SCHOOL_READ_ONLY',
+  message: "Your school's plan has ended, so SchoolMule is read-only. An administrator can choose a plan to carry on.",
+});
+
 /** @param {string} code */
 const isSuspended = async (code) => (await standingOf(code)).status === 'suspended';
+
+/** Has the school stopped paying, so that nothing may be changed? Never while BILLING is off. @param {string} code */
+const isReadOnly = async (code) => billingOn() && (await standingOf(code)).billing === 'read_only';
 
 /**
  * The platform owner is never kept out of a suspended school. Someone previewing
@@ -71,4 +92,4 @@ const isExempt = async ({ userId, user_id: rowId, email, impersonator }) =>
 /** Is this person (a session's token or a users row) kept out because their school is suspended? */
 const isShutOut = async (user) => (await isSuspended(user.school)) && !(await isExempt(user));
 
-module.exports = { standingOf, refresh, isSuspended, isExempt, isShutOut, SCHOOL_SUSPENDED, ON_TRIAL, TTL_MS };
+module.exports = { standingOf, standingOfRow, refresh, isSuspended, isReadOnly, isExempt, isShutOut, SCHOOL_SUSPENDED, SCHOOL_READ_ONLY, TTL_MS };

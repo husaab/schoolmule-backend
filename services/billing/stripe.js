@@ -1,0 +1,111 @@
+// services/billing/stripe.js
+//
+// The few calls to Stripe that schools paying SchoolMule need, over its REST
+// API. Its key is its own (BILLING_STRIPE_SECRET_KEY): services/payments, where
+// families pay schools, uses another account's key and its own client.
+//
+// Read before changing it (December 2026, version 2026-12-16.endive):
+//   https://docs.stripe.com/api/checkout/sessions/create
+//   https://docs.stripe.com/api/subscriptions/object
+//   https://docs.stripe.com/api/customer_portal/sessions/create
+//   https://docs.stripe.com/api/prices/list
+//   https://docs.stripe.com/api/idempotent_requests
+
+const { randomUUID } = require('crypto');
+
+const BASE = 'https://api.stripe.com';
+const API_VERSION = '2026-12-16.endive';
+const TIMEOUT_MS = 15_000;
+
+/** What Stripe refused or didn't answer: its status and codes. Never its words or body, which can quote what was sent. */
+class StripeError extends Error {
+  constructor(method, path, { status = null, code = null, type = null, param = null } = {}) {
+    super(`Stripe: ${method} ${path} failed (${[status, code ?? type].filter(Boolean).join(' ') || 'no answer'})`);
+    this.name = 'StripeError';
+    Object.assign(this, { status, code, type, param });
+  }
+}
+
+const isSecretKey = (key) => /^(sk|rk)_(test|live)_./.test(key ?? '');
+
+/** { a: [{ b: 1 }] } -> a[0][b]=1. Nothing is written for null or undefined. */
+function encode(value, name = '') {
+  if (value === null || value === undefined) return [];
+  if (typeof value === 'object') return Object.entries(value).flatMap(([k, v]) => encode(v, name ? `${name}[${k}]` : k));
+  return [`${encodeURIComponent(name)}=${encodeURIComponent(String(value))}`];
+}
+
+/** An id that goes in an address. Some come from an event's body. */
+function idOf(prefix, id) {
+  if (typeof id !== 'string' || !new RegExp(`^${prefix}_[A-Za-z0-9_]+$`).test(id)) throw new Error(`Not a Stripe ${prefix} id`);
+  return id;
+}
+
+/** @param {{ secretKey: string, fetchImpl?: typeof fetch, base?: string }} options */
+function createClient({ secretKey, fetchImpl = (...args) => globalThis.fetch(...args), base = BASE }) {
+  async function request(method, path, { params = {}, idempotencyKey } = {}) {
+    const encoded = encode(params).join('&');
+    const headers = { Authorization: `Bearer ${secretKey}`, 'Stripe-Version': API_VERSION };
+    const init = { method, headers, signal: AbortSignal.timeout(TIMEOUT_MS) };
+    let url = `${base}${path}`;
+    if (method === 'POST') {
+      headers['Content-Type'] = 'application/x-www-form-urlencoded';
+      headers['Idempotency-Key'] = idempotencyKey ?? randomUUID();
+      init.body = encoded;
+    } else if (encoded) url += `?${encoded}`;
+
+    let res;
+    let text;
+    try {
+      res = await fetchImpl(url, init);
+      text = await res.text();
+    } catch (err) {
+      throw new StripeError(method, path, { code: err.name });
+    }
+    let json = null;
+    try { json = JSON.parse(text); } catch { /* not JSON: refused below */ }
+    if (!res.ok) throw new StripeError(method, path, { status: res.status, code: json?.error?.code, type: json?.error?.type, param: json?.error?.param });
+    if (json === null) throw new StripeError(method, path, { status: res.status });
+    return json;
+  }
+  const get = (path, params) => request('GET', path, { params });
+  const post = (path, params, idempotencyKey) => request('POST', path, { params, idempotencyKey });
+
+  return {
+    livemode: secretKey.includes('_live_'),
+
+    createCustomer: ({ name, email, school }, key) => post('/v1/customers', { name, email, metadata: { school } }, key),
+
+    /** With its customer and last invoice: whose it is and whether it is paid are read from them. */
+    retrieveSubscription: async (id) => get(`/v1/subscriptions/${idOf('sub', id)}`, { expand: ['customer', 'latest_invoice'] }),
+    /** A customer's subscriptions, without the canceled ones. */
+    listSubscriptions: async (customer) => (await get('/v1/subscriptions', { customer, limit: 100 })).data,
+
+    /** The active price with this lookup key, or null. */
+    findPrice: async (lookupKey) => (await get('/v1/prices', { lookup_keys: [lookupKey], active: true, limit: 1 })).data[0] ?? null,
+    createPrice: (params, key) => post('/v1/prices', params, key),
+    retrieveProduct: async (id) => get(`/v1/products/${encodeURIComponent(id)}`),
+    createProduct: (params, key) => post('/v1/products', params, key),
+
+    createCheckoutSession: (params, key) => post('/v1/checkout/sessions', params, key),
+    listOpenCheckoutSessions: async (customer) => (await get('/v1/checkout/sessions', { customer, status: 'open', limit: 100 })).data,
+    /** Closes a payment page nobody has paid on. Refused once somebody did. */
+    expireCheckoutSession: async (id) => post(`/v1/checkout/sessions/${idOf('cs', id)}/expire`),
+
+    createPortalSession: ({ customer, returnUrl }) => post('/v1/billing_portal/sessions', { customer, return_url: returnUrl }),
+  };
+}
+
+/**
+ * The client this server is set up for; null without a secret key.
+ * BILLING_STRIPE_API_BASE points it at a stand-in for end-to-end runs, and is
+ * ignored with a live key.
+ */
+function clientFromEnv() {
+  const secretKey = process.env.BILLING_STRIPE_SECRET_KEY;
+  if (!isSecretKey(secretKey)) return null;
+  const standIn = secretKey.includes('_test_') && process.env.BILLING_STRIPE_API_BASE;
+  return createClient({ secretKey, ...(standIn ? { base: standIn.replace(/\/+$/, '') } : {}) });
+}
+
+module.exports = { createClient, clientFromEnv, StripeError, API_VERSION };
