@@ -199,6 +199,9 @@ async function createSchool({
     if (!isSchoolCode(code)) {
       throw new SchoolError(400, 'BAD_NAME', 'The name needs at least three letters or numbers, starting with a letter.');
     }
+    if (RESERVED_CODES.has(code)) {
+      throw new SchoolError(400, 'BAD_NAME', "SchoolMule's own pages use that name as a link. Make the name longer, for example with \"School\" at the end.");
+    }
   } else if (!isSchoolCode(code) || isReservedCode(code)) {
     throw new SchoolError(400, 'BAD_CODE', 'That school code is not valid.');
   }

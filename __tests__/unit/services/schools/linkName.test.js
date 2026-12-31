@@ -41,6 +41,29 @@ describe('reserved codes', () => {
     expect(RESERVED_CODES.has('SCHOOLMULE')).toBe(true);
   });
 
+  // The first part of every address the website has. As a school's link, "finance"
+  // would send people to our page instead of the school's forms and shop; a slug
+  // keeps its hyphens, so "Media Library School" would do the same.
+  it.each([
+    // schoolmule/src/lib/authRouting.ts, KNOWN_APP_ROUTES
+    'login', 'signup', 'about', 'product', 'pricing', 'contact', 'demo', 'forgot-password', 'reset-password', 'dashboard', 'students', 'classes', 'gradebook', 'attendance', 'reports', 'report-cards',
+    'admin-panel', 'billing', 'settings', 'support', 'contact-us', 'verify-email', 'verify-email-token', 'school-approval', 'staff-attendance', 'my-attendance', 'my-schedule', 'my-meetings',
+    'school-schedule', 'whats-new', 'parent', 'finance', 'messages', 'observe', 'student-views', 'analytics', 'student', 'qr', 'student-invite', 'email-login', 'bell', 'media-library', 'start',
+    'get-started', 'forbidden', 'api', '_next',
+    // its WEBSITE_PATHS and publicRoutes.ts, WEBSITE_SECTIONS
+    'for', 'privacy', 'terms', 'delete-account',
+    // pages and folders beside them: src/app/(public), next.config's redirects, public/
+    'pay', 'features', 'book-a-demo', 'islamic-schools', 'schools', 'avatars', 'badges', 'bells', 'certificate-fonts', 'class-banners', 'class-icons', 'email', 'images', 'logo', 'marketing', 'report-assets', 'report-fonts', 'videos',
+    // and words people would take for ours
+    'help', 'admin', 'staff', 'teachers', 'parents',
+  ])('holds the website\'s own "%s"', (segment) => {
+    expect(isReservedCode(segment.replace(/[^a-z0-9]/g, ''))).toBe(true);
+  });
+
+  it('holds none of the schools that are here', () => {
+    for (const code of ['ALHAADIACADEMY', 'ALZAHRAINSTITUTE', 'BLISSCARMANPS', 'GREENHILLISLAMICSCHOOL', 'JCC', 'PETERBOROUGHMONTESSORI', 'PLAYGROUND']) expect([code, isReservedCode(code)]).toEqual([code, false]);
+  });
+
   it('and anything that starts with SCHOOLMULE', () => {
     expect(isReservedCode('SCHOOLMULEACADEMY')).toBe(true);
   });
@@ -48,6 +71,7 @@ describe('reserved codes', () => {
   it('but not a school that only contains one of them', () => {
     expect(isReservedCode('MAPLEGROVE')).toBe(false);
     expect(isReservedCode('ADMINISTRATORSACADEMY')).toBe(false);
+    expect(isReservedCode('FINANCEACADEMY')).toBe(false);
     expect(isReservedCode('')).toBe(false);
   });
 });

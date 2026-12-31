@@ -135,11 +135,17 @@ describe('createSchool for a self-serve school', () => {
 
   describe('refusals', () => {
     it('a reserved or malformed code', async () => {
-      for (const code of ['ADMIN', 'SCHOOLMULETWO', 'maplegrove', 'AB', '1STAVENUE', "X'; DROP TABLE users; --", '']) {
+      for (const code of ['ADMIN', 'FINANCE', 'MEDIALIBRARY', 'SCHOOLMULETWO', 'maplegrove', 'AB', '1STAVENUE', "X'; DROP TABLE users; --", '']) {
         expect(await failure(selfServe({ code }))).toEqual({ status: 400, code: 'BAD_CODE' });
       }
       const { rows } = await pool.query("SELECT unnest(enum_range(NULL::school))::text AS label");
       expect(rows.map((r) => r.label)).not.toContain('ADMIN');
+    });
+
+    // The owner types a name in Observe, and the link name comes from it.
+    it("a name whose link would be one of the website's own pages, whoever makes the school", async () => {
+      for (const name of ['Finance', 'Media Library', 'Pay']) expect([name, await failure(createSchool({ name }))]).toEqual([name, { status: 400, code: 'BAD_NAME' }]);
+      expect((await createSchool({ name: 'Finance Academy' })).code).toBe('FINANCEACADEMY');
     });
 
     it('a taken code', async () => {

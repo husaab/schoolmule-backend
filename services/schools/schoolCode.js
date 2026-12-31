@@ -66,13 +66,31 @@ const isSchoolCode = (code) => typeof code === 'string' && CODE_RE.test(code);
 const LINK_NAME_RE = /^[a-z][a-z0-9]{2,39}$/;
 const LINK_NAME_MAX = 40;
 
-// Words the website and SchoolMule itself use: a founder can't take one.
-const RESERVED_CODES = new Set([
-  'SCHOOLMULE', 'SCHOOL', 'SCHOOLS', 'ADMIN', 'ADMINS', 'API', 'APP', 'WWW', 'MAIL', 'NEW', 'START', 'GETSTARTED',
-  'SIGNUP', 'SIGNIN', 'LOGIN', 'LOGOUT', 'STUDENT', 'STUDENTS', 'TEACHER', 'TEACHERS', 'PARENT', 'PARENTS', 'STAFF',
-  'DEMO', 'SUPPORT', 'HELP', 'CONTACT', 'ABOUT', 'PRODUCT', 'PRIVACY', 'TERMS', 'BILLING', 'PRICING', 'TEST', 'NULL',
-  'UNDEFINED', 'OBSERVE', 'SETTINGS', 'DASHBOARD', 'PUBLIC',
-]);
+// The first part of every address the website has, as it stands there. A school's
+// public pages are at /<its link>/<a form> and /<its link>/shop: one called
+// "finance" would send people to our page instead. Kept by hand, with the web's
+// own lists beside it when a page is added:
+//   schoolmule/src/lib/authRouting.ts    KNOWN_APP_ROUTES, WEBSITE_PATHS
+//   schoolmule/src/lib/publicRoutes.ts   WEBSITE_SECTIONS
+//   src/app/(public), the redirects of next.config, the folders of public/
+const WEBSITE_SEGMENTS = [
+  '_next', 'about', 'admin-panel', 'analytics', 'api', 'attendance', 'bell', 'billing', 'classes', 'contact', 'contact-us', 'dashboard', 'delete-account', 'demo', 'email-login', 'finance', 'for',
+  'forbidden', 'forgot-password', 'get-started', 'gradebook', 'login', 'media-library', 'messages', 'my-attendance', 'my-meetings', 'my-schedule', 'observe', 'parent', 'pay', 'pricing', 'privacy',
+  'product', 'qr', 'report-cards', 'reports', 'reset-password', 'school-approval', 'school-schedule', 'settings', 'signup', 'staff-attendance', 'start', 'student', 'student-invite', 'student-views',
+  'students', 'support', 'terms', 'verify-email', 'verify-email-token', 'whats-new',
+  'book-a-demo', 'features', 'islamic-schools',
+  'avatars', 'badges', 'bells', 'certificate-fonts', 'class-banners', 'class-icons', 'email', 'images', 'logo', 'marketing', 'report-assets', 'report-fonts', 'schools', 'videos',
+];
+// Words people would take for ours, though the website has no such page.
+const OUR_WORDS = [
+  'SCHOOLMULE', 'SCHOOL', 'ADMIN', 'ADMINS', 'APP', 'WWW', 'MAIL', 'NEW', 'SIGNIN', 'LOGOUT', 'TEACHER', 'TEACHERS', 'PARENTS', 'STAFF', 'HELP', 'TEST', 'NULL', 'UNDEFINED', 'PUBLIC',
+];
+/**
+ * What no new school can have as its code or link name. Without hyphens, which a
+ * link name can't have: the forms' address of a school (schools.js, uniqueSlug)
+ * can, and is compared without its own.
+ */
+const RESERVED_CODES = new Set([...OUR_WORDS, ...WEBSITE_SEGMENTS.map((segment) => segment.toUpperCase().replace(/[^A-Z0-9]/g, ''))]);
 
 /** A code or link name no founder can take: a word above, or anything starting with SCHOOLMULE. */
 function isReservedCode(code) {
