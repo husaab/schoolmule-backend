@@ -73,6 +73,14 @@ const studentQueries = {
   `,
 
   // GET    /students/:id
+  // The label of the school year a student record belongs to. Params: $1 student_id
+  selectStudentYearLabel: `
+    SELECT sy.label
+    FROM students s
+    JOIN school_years sy ON sy.school_year_id = s.school_year_id
+    WHERE s.student_id = $1
+  `,
+
   selectStudentById: `
     SELECT
       student_id,

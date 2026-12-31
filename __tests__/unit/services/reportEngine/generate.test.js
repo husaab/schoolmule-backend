@@ -40,10 +40,11 @@ const resolvedTemplate = (fields = []) => ({
 });
 const reportData = () => ({ dataVersion: 1, student: { name: 'Sam Example' }, assets: {}, extra: {} });
 
-/** Answer db.query by SQL: the student row, stored field values, report upserts. */
+/** Answer db.query by SQL: the student row, their school year, stored field values, report upserts. */
 function routeDb({ studentRow = student(), stored = [], recordRow = { student_id: SID } } = {}) {
   db.query.mockImplementation(async (sql) => {
     if (sql === studentQueries.selectStudentById) return { rows: studentRow ? [studentRow] : [] };
+    if (sql === studentQueries.selectStudentYearLabel) return { rows: [{ label: '2026-2027' }] };
     if (sql === q.selectFieldValues) return { rows: stored };
     if (sql === q.upsertEngineProgressReport) return { rows: [recordRow] };
     return { rows: [], rowCount: 0 };
@@ -61,20 +62,6 @@ beforeEach(() => {
   render.renderReportPdf.mockResolvedValue({ pdf: Buffer.from('%PDF-engine'), pageCount: 2, warnings: [{ code: 'text-shrunk', message: 'x' }], engineVersion: 1 });
   render.inlineAssets.mockImplementation(async (data) => ({ ...data, inlined: true }));
   assembleReportData.mockImplementation(async () => reportData());
-});
-
-describe('reportFilePath: the legacy generators’ storage paths', () => {
-  const path = (docType, grade) => gen.reportFilePath({ docType, school: 'Play Ground', studentName: 'Sam  Example', grade, term: 'Term 1' });
-  it.each([
-    ['report_card', '4', 'PLAYGROUND/Sam  Example_Term 1_report_card.pdf'],
-    ['report_card', 'JK', 'PLAYGROUND/Sam_Example_Term_1_jk_report_card.pdf'],
-    ['report_card', 'SK', 'PLAYGROUND/Sam_Example_Term_1_sk_report_card.pdf'],
-    ['progress_report', '4', 'PLAYGROUND/Sam_Example_Term_1_progress_report.pdf'],
-    ['progress_report', 'JK', 'PLAYGROUND/Sam_Example_Term_1_jk_progress_report.pdf'],
-    ['progress_report', 'sk', 'PLAYGROUND/Sam_Example_Term_1_sk_progress_report.pdf'],
-  ])('%s grade %s → %s', (docType, grade, expected) => {
-    expect(path(docType, grade)).toBe(expected);
-  });
 });
 
 describe('generateWithEngine', () => {
@@ -126,15 +113,15 @@ describe('generateWithEngine', () => {
 
     expect(supabase.storage.from).toHaveBeenCalledWith('progress-reports');
     expect(supabase._mockStorage.upload).toHaveBeenCalledWith(
-      'PLAYGROUND/Sam_Example_Term_1_progress_report.pdf',
+      `PLAYGROUND/2026-2027/${SID}/Sam_Example_Term_1_progress_report.pdf`,
       Buffer.from('%PDF-engine'),
       { contentType: 'application/pdf', upsert: true },
     );
     const [[, params]] = callsTo(q.upsertEngineProgressReport);
-    expect(params).toEqual([SID, 'Term 1', 'Sam Example', '4', 'PLAYGROUND/Sam_Example_Term_1_progress_report.pdf', 'PLAYGROUND',
+    expect(params).toEqual([SID, 'Term 1', 'Sam Example', '4', `PLAYGROUND/2026-2027/${SID}/Sam_Example_Term_1_progress_report.pdf`, 'PLAYGROUND',
       VERSION_ID, null, 1, JSON.stringify([{ code: 'text-shrunk', message: 'x' }])]);
     expect(out).toMatchObject({
-      studentId: SID, studentName: 'Sam Example', term: 'Term 1', filePath: 'PLAYGROUND/Sam_Example_Term_1_progress_report.pdf',
+      studentId: SID, studentName: 'Sam Example', term: 'Term 1', filePath: `PLAYGROUND/2026-2027/${SID}/Sam_Example_Term_1_progress_report.pdf`,
       grade: '4', record: { student_id: SID }, pageCount: 2, templateId: TEMPLATE_ID, versionId: VERSION_ID,
     });
   });
@@ -144,7 +131,7 @@ describe('generateWithEngine', () => {
     resolveTemplate.mockResolvedValue({ ...resolvedTemplate(), source: 'default', templateId: null, versionId: null, defaultKey: 'report-card-jk' });
     await gen.generateWithEngine({ studentId: SID, docType: 'report_card', term: 'Term 2' });
     expect(supabase.storage.from).toHaveBeenCalledWith('report-cards');
-    expect(supabase._mockStorage.upload.mock.calls[0][0]).toBe('PLAYGROUND/Sam_Example_Term_2_jk_report_card.pdf');
+    expect(supabase._mockStorage.upload.mock.calls[0][0]).toBe(`PLAYGROUND/2026-2027/${SID}/Sam_Example_Term_2_jk_report_card.pdf`);
     const [[, params]] = callsTo(q.upsertEngineReportCard);
     expect(params.slice(6, 8)).toEqual([null, 'report-card-jk']);
   });
@@ -192,7 +179,7 @@ describe('withReportEngine: REPORT_ENGINE modes', () => {
     expect(legacy).not.toHaveBeenCalled();
     expect(out).toEqual({
       studentId: SID, studentName: 'Sam Example', term: 'Term 1',
-      filePath: 'PLAYGROUND/Sam_Example_Term_1_progress_report.pdf', recordId: { student_id: SID },
+      filePath: `PLAYGROUND/2026-2027/${SID}/Sam_Example_Term_1_progress_report.pdf`, recordId: { student_id: SID },
     });
   });
 

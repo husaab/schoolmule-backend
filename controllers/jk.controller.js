@@ -14,6 +14,7 @@ const { loadProgressReportContext, loadReportCardStaff, parseReportDate } = requ
 // Report engine (REPORT_ENGINE): see services/reportEngine/generate.js.
 const { withReportEngine, reportEngineSession, kindergartenResult } = require('../services/reportEngine/generate');
 const { ReportSkip } = require('../services/reportEngine/data/errors');
+const { studentReportPath } = require('../services/reportStorage');
 const { getAlHaadiReportCardJKHTML } = require('../templates/alHaadiReportCardJKTemplate');
 
 // ============================================================
@@ -563,8 +564,7 @@ const legacyGenerateSingleJKProgressReport = async (studentId, term, opts = {}) 
   const pdfBuffer = await createPDFBuffer(htmlContent, { ...pdfOptions, browser: opts.browser });
 
   // 9. Upload to Supabase
-  const schoolFolder = student.school.replace(/\s+/g, '').toUpperCase();
-  const fileName = `${schoolFolder}/${student.name.replace(/\s+/g, '_')}_${term.replace(/\s+/g, '_')}_jk_progress_report.pdf`;
+  const fileName = await studentReportPath(db, { docType: 'progress_report', studentId, student, grade: 'JK', term });
 
   const { error } = await supabase.storage
     .from('progress-reports')
@@ -691,8 +691,7 @@ const legacyGenerateSingleJKReportCard = async (studentId, term, opts = {}) => {
   const pdfBuffer = await createPDFBuffer(htmlContent, { browser: opts.browser });
 
   // 12. Upload to Supabase
-  const schoolFolder = student.school.replace(/\s+/g, '').toUpperCase();
-  const fileName = `${schoolFolder}/${student.name.replace(/\s+/g, '_')}_${term.replace(/\s+/g, '_')}_jk_report_card.pdf`;
+  const fileName = await studentReportPath(db, { docType: 'report_card', studentId, student, grade: 'JK', term });
 
   const { error } = await supabase.storage
     .from('report-cards')

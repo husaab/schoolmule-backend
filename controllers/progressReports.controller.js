@@ -13,6 +13,7 @@ const { getProgressReportHTML } = require('../templates/progressReportTemplate')
 const { withReportEngine, reportEngineSession, progressReportResult } = require('../services/reportEngine/generate');
 const { applySubjectLayout, loadSubjectLayout } = require('../services/reportEngine/subjectLayout');
 const { visibleReports } = require('../middleware/requireReportAccess');
+const { studentReportPath } = require('../services/reportStorage');
 
 /**
  * Resolve a class's own term name (canonical, via the terms FK). Progress-report
@@ -578,8 +579,7 @@ const legacyGenerateSingleProgressReport = async (studentId, term, opts = {}) =>
   const pdfBuffer = await createPDFBuffer(htmlContent, { browser: opts.browser });
 
   // 10. Upload to Supabase storage
-  const schoolFolder = student.school.replace(/\s+/g, '').toUpperCase();
-  const fileName = `${schoolFolder}/${student.name.replace(/\s+/g, '_')}_${term.replace(/\s+/g, '_')}_progress_report.pdf`;
+  const fileName = await studentReportPath(db, { docType: 'progress_report', studentId, student, term });
 
   const { error } = await supabase
     .storage

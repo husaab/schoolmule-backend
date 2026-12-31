@@ -26,6 +26,7 @@ const { gradeText } = require('./data/format');
 const render = require('./render');
 const { resolveTemplate } = require('./templates/resolve');
 const { loadFieldValues, mergeExtras, missingRequired } = require('./fields');
+const { studentReportPath } = require('../reportStorage');
 
 const MODES = new Set(['legacy', 'new', 'shadow']);
 const BUCKETS = { report_card: 'report-cards', progress_report: 'progress-reports' };
@@ -40,30 +41,6 @@ const ENGINE_HANDLED = Symbol('reportEngineHandled');
 function engineMode() {
   const mode = String(process.env.REPORT_ENGINE || 'legacy').trim().toLowerCase();
   return MODES.has(mode) ? mode : 'legacy';
-}
-
-/**
- * The legacy generators' storage path for a student's report, exactly:
- *   report card 1-8   reportCard.controller.js generateSingleReportCard /
- *                     generateAlHaadiT2ReportCard (name and term as typed)
- *   report card JK/SK jk/sk.controller.js generateSingle{JK,SK}ReportCard
- *   progress 1-8      progressReports.controller.js generateSingleProgressReport
- *   progress JK/SK    jk/sk.controller.js generateSingle{JK,SK}ProgressReport
- */
-function reportFilePath({ docType, school, studentName, grade, term }) {
-  const folder = String(school).replace(/\s+/g, '').toUpperCase();
-  const name = String(studentName);
-  const t = String(term);
-  const u = (s) => s.replace(/\s+/g, '_');
-  const g = gradeText(grade);
-  if (docType === 'report_card') {
-    if (g === 'JK') return `${folder}/${u(name)}_${u(t)}_jk_report_card.pdf`;
-    if (g === 'SK') return `${folder}/${u(name)}_${u(t)}_sk_report_card.pdf`;
-    return `${folder}/${name}_${t}_report_card.pdf`;
-  }
-  if (g === 'JK') return `${folder}/${u(name)}_${u(t)}_jk_progress_report.pdf`;
-  if (g === 'SK') return `${folder}/${u(name)}_${u(t)}_sk_progress_report.pdf`;
-  return `${folder}/${u(name)}_${u(t)}_progress_report.pdf`;
 }
 
 const engineContext = (resolved) => (resolved
@@ -117,7 +94,7 @@ async function generateWithEngine({ studentId, docType, term, reportDate = null,
     const { pdf, pageCount, warnings, engineVersion } = await render.renderReportPdf({ template: resolved.doc, data: inlined, browser });
 
     const grade = gradeText(student.grade);
-    const filePath = reportFilePath({ docType, school: student.school, studentName: student.name, grade, term });
+    const filePath = await studentReportPath(db, { docType, studentId, student, term });
     const { error } = await supabase.storage
       .from(BUCKETS[docType])
       .upload(filePath, pdf, { contentType: 'application/pdf', upsert: true });
@@ -269,7 +246,6 @@ const progressReportResult = (r) => (KINDERGARTEN.has(r.grade) ? kindergartenRes
 
 module.exports = {
   engineMode,
-  reportFilePath,
   prepareEngineReport,
   generateWithEngine,
   shadowRender,

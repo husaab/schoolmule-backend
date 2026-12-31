@@ -430,7 +430,7 @@ describe('extra fields, previews and printing with the engine', () => {
       await admin('put', `${BASE}/field-values`).send({ docType: 'progress_report', term: 'Term 1', studentId: jkStudentId, values: { principal_note: 'Settling in well.' } });
       const res = await generate();
       expect(res.status).toBe(200);
-      const filePath = 'ALHAADIACADEMY/Jay_Testchild_Term_1_jk_progress_report.pdf';
+      const filePath = `ALHAADIACADEMY/2025-2026/${jkStudentId}/Jay_Testchild_Term_1_jk_progress_report.pdf`;
       expect(res.body.data).toEqual({ studentId: jkStudentId, studentName: 'Jay Testchild', term: 'Term 1', filePath });
 
       expect(supabase.storage.from).toHaveBeenCalledWith('progress-reports');
@@ -448,7 +448,7 @@ describe('extra fields, previews and printing with the engine', () => {
       // provenance). Same file name either way.
       const card = await admin('post', '/api/jk/report-card/generate').send({ studentId: jkStudentId, term: 'Term 1' });
       expect(card.status).toBe(200);
-      expect(card.body.data.filePath).toBe('ALHAADIACADEMY/Jay_Testchild_Term_1_jk_report_card.pdf');
+      expect(card.body.data.filePath).toBe(`ALHAADIACADEMY/2025-2026/${jkStudentId}/Jay_Testchild_Term_1_jk_report_card.pdf`);
       const { rows: [cardRow] } = await pool.query(
         'SELECT template_version_id, template_key, engine_version FROM report_cards WHERE student_id = $1', [jkStudentId],
       );
