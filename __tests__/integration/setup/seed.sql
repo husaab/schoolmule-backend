@@ -44,9 +44,67 @@ CREATE TABLE schools (
   grades_offered         TEXT[],
   setup_dismissed_at     TIMESTAMPTZ,
   signup_link_shared_at  TIMESTAMPTZ,
+  billing_exempt         BOOLEAN NOT NULL DEFAULT FALSE,  -- billing_migration.sql
+  plan                   TEXT CONSTRAINT schools_plan_check CHECK (plan IS NULL OR plan IN ('small', 'medium', 'large', 'custom')),
+  billing_interval       TEXT CONSTRAINT schools_billing_interval_check CHECK (billing_interval IS NULL OR billing_interval IN ('month', 'year')),
+  stripe_customer_id     TEXT,
+  stripe_customer_forgotten_at TIMESTAMPTZ,
+  stripe_subscription_id TEXT,
+  subscription_status    TEXT,
+  subscription_first_paid_at TIMESTAMPTZ,
+  subscription_ended_at  TIMESTAMPTZ,
+  billing_first_paid_at  TIMESTAMPTZ,
+  billing_paid_to        TIMESTAMPTZ,
+  current_period_end     TIMESTAMPTZ,
+  cancel_at_period_end   BOOLEAN NOT NULL DEFAULT FALSE,
+  past_due_since         TIMESTAMPTZ,
+  custom_monthly_cents   INTEGER CONSTRAINT schools_custom_monthly_cents_check CHECK (custom_monthly_cents IS NULL OR custom_monthly_cents BETWEEN 100 AND 8000000),
+  subscription_amount_cents  INTEGER,
+  subscription_interval      TEXT,
+  subscription_discount_note TEXT,
+  billing_started_at     TIMESTAMPTZ,
+  billing_enforced       BOOLEAN NOT NULL DEFAULT FALSE,
+  billing_enforced_at    TIMESTAMPTZ,
   created_at             TIMESTAMPTZ DEFAULT NOW(),
   last_updated_at        TIMESTAMPTZ DEFAULT NOW()
 );
+
+-- billing_migration.sql
+CREATE UNIQUE INDEX schools_stripe_customer_idx ON schools (stripe_customer_id) WHERE stripe_customer_id IS NOT NULL;
+CREATE UNIQUE INDEX schools_stripe_subscription_idx ON schools (stripe_subscription_id) WHERE stripe_subscription_id IS NOT NULL;
+
+CREATE TABLE billing_price_schedule (
+  school        TEXT NOT NULL,
+  starts_on     DATE NOT NULL CONSTRAINT billing_price_schedule_first_check CHECK (EXTRACT(DAY FROM starts_on) = 1),
+  monthly_cents INTEGER CONSTRAINT billing_price_schedule_cents_check CHECK (monthly_cents BETWEEN 100 AND 8000000),
+  PRIMARY KEY (school, starts_on)
+);
+ALTER TABLE billing_price_schedule ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE billing_events (
+  event_id    TEXT PRIMARY KEY,
+  type        TEXT,
+  school      TEXT,
+  received_at TIMESTAMPTZ DEFAULT NOW(),
+  handled_at  TIMESTAMPTZ,
+  error       TEXT
+);
+ALTER TABLE billing_events ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE billing_notices (
+  school  TEXT NOT NULL,
+  kind    TEXT NOT NULL,
+  sent_on DATE NOT NULL,
+  PRIMARY KEY (school, kind)
+);
+ALTER TABLE billing_notices ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE billing_locks (
+  school     TEXT PRIMARY KEY,
+  holder     UUID NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL
+);
+ALTER TABLE billing_locks ENABLE ROW LEVEL SECURITY;
 
 -- self_serve_signup_migration.sql
 CREATE TABLE school_signups (
@@ -4529,3 +4587,85 @@ CREATE TABLE IF NOT EXISTS tuition_statement_items (
 CREATE INDEX IF NOT EXISTS idx_tuition_statement_items_family
   ON tuition_statement_items (school, family_id);
 ALTER TABLE tuition_statement_items ENABLE ROW LEVEL SECURITY;
+
+-- ═══ list_import_migration.sql ═══
+
+CREATE TABLE IF NOT EXISTS import_batches (
+  batch_id       UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  school         public.school NOT NULL,
+  school_year_id UUID NOT NULL REFERENCES school_years(school_year_id) ON DELETE CASCADE,
+  created_by     UUID REFERENCES users(user_id) ON DELETE SET NULL,
+  -- 'reading': its files are being read, and there is nothing to show yet.
+  status         TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('reading', 'draft', 'applied', 'undone')),
+  -- { files, rows, created, leftOut: { rows, problems }, makeSure, withoutValue, problemCounts, undone: { removed, kept } }
+  summary        JSONB NOT NULL DEFAULT '{}',
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  -- What the last check showed (its checkToken). Only that may be brought in; a
+  -- change to a sheet clears it.
+  checked_as     TEXT,
+  -- { sheet_id: { column index: digest of where it went } } at the last check,
+  -- to say at the next one which columns have changed since.
+  checked_columns JSONB,
+  checked_at     TIMESTAMPTZ,
+  applied_at     TIMESTAMPTZ,
+  undone_at      TIMESTAMPTZ,
+  -- Until then its files are being read, or its invitations are going out and it can't be undone.
+  -- Past it, whoever was at it has stopped.
+  busy_until     TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS import_batches_school_idx ON import_batches (school, created_at DESC);
+CREATE INDEX IF NOT EXISTS import_batches_created_idx ON import_batches (created_at);
+-- A school has one drop at a time, whichever server reads it.
+CREATE UNIQUE INDEX IF NOT EXISTS import_batches_reading_idx ON import_batches (school) WHERE status = 'reading';
+
+CREATE TABLE IF NOT EXISTS import_sheets (
+  sheet_id    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  batch_id    UUID NOT NULL REFERENCES import_batches(batch_id) ON DELETE CASCADE,
+  position    INT NOT NULL,
+  file_name   TEXT NOT NULL,
+  -- NULL for a .csv, which has no sheets.
+  sheet_name  TEXT,
+  kind        TEXT NOT NULL CHECK (kind IN ('students', 'staff', 'classes', 'unknown', 'skip')),
+  kind_source TEXT NOT NULL CHECK (kind_source IN ('ai', 'rules', 'admin')),
+  -- The row of the headings, counted from 1; 0 when the list has none.
+  header_row  INT NOT NULL CHECK (header_row >= 0),
+  -- Rows with something in them above the headings: they aren't brought in.
+  skipped_above INT NOT NULL DEFAULT 0,
+  -- [{ index, heading, type, filled, distinct, confidence }], and where they say something: holds, what most
+  -- of the cells read as (a grade, a role), and long: true, ten digits or more (services/listImport/profile.js)
+  columns     JSONB NOT NULL,
+  -- { "0": "name", "3": "motherEmail" }: column index -> field
+  mapping     JSONB NOT NULL DEFAULT '{}',
+  -- { "grade": { "Gr. 4": "4", "Gr. 9": null } }: text -> value, null for one nobody could read
+  value_maps  JSONB NOT NULL DEFAULT '{}',
+  -- How a list with the whole name in one column writes those without a comma,
+  -- by its heading or the admin's word.
+  name_order  TEXT CHECK (name_order IN ('first_last', 'last_first')),
+  -- rows[i] is row i + 1 of the file, as text. Cleared 30 days on.
+  rows        JSONB,
+  -- The first five of them, for the screen: showing a draft reads no list. Emptied with the rows.
+  sample      JSONB NOT NULL DEFAULT '[]',
+  row_count   INT NOT NULL,
+  -- A .csv whose encoding nobody could tell: some names may be misread.
+  text_unsure BOOLEAN NOT NULL DEFAULT FALSE,
+  -- The model, its tokens and time, or why it wasn't used.
+  ai          JSONB NOT NULL DEFAULT '{}',
+  UNIQUE (batch_id, position)
+);
+
+CREATE TABLE IF NOT EXISTS import_records (
+  batch_id  UUID NOT NULL REFERENCES import_batches(batch_id) ON DELETE CASCADE,
+  entity    TEXT NOT NULL CHECK (entity IN ('student', 'user', 'class')),
+  entity_id UUID NOT NULL,
+  -- For a student the ids of the classes they were put in, for a class those of
+  -- its students: to tell whether a person has changed that since.
+  enrolled  JSONB,
+  -- For a staff account: when its invitation was sent from the import.
+  invited_at TIMESTAMPTZ,
+  PRIMARY KEY (batch_id, entity, entity_id)
+);
+CREATE INDEX IF NOT EXISTS import_records_entity_idx ON import_records (entity, entity_id);
+
+ALTER TABLE import_batches ENABLE ROW LEVEL SECURITY;
+ALTER TABLE import_sheets  ENABLE ROW LEVEL SECURITY;
+ALTER TABLE import_records ENABLE ROW LEVEL SECURITY;

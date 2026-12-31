@@ -256,6 +256,14 @@ const studentQueries = {
     RETURNING student_id
   `,
 
+  // The same for several at once. $1 student_id[], $2 school, $3 deleted_by
+  softDeleteStudents: `
+    UPDATE students
+    SET is_archived = TRUE, deleted_at = NOW(), deleted_by = $3, last_modified_at = NOW()
+    WHERE student_id = ANY($1::uuid[]) AND school = $2
+    RETURNING student_id
+  `,
+
   // Back to where they were before: archived if they had been archived.
   restoreStudent: `
     UPDATE students_all

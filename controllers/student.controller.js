@@ -3,6 +3,7 @@ const studentQueries = require("../queries/student.queries");
 const studentAccountQueries = require("../queries/studentAccount.queries");
 const { checkStudentEmails } = require("../services/classroom/emailProblems");
 const { getSettings } = require("../services/classroom/classroomSettings");
+const { insertStudent } = require("../services/students/insertStudent");
 const logger = require("../logger");
 const { can } = require("../services/access/access");
 const { isTeachingStaffOfSchool } = require("../services/access/teaching");
@@ -216,34 +217,15 @@ const createStudent = async (req, res) => {
       customFields.notes = custom.patch.notes || [];
     }
 
-    const vals = [
-      name,
-      homeroomTeacherId || null,
-      grade,
-      oen,
-      school,
-      mother.name || null,
-      mother.email || null,
-      mother.phone || null,
-      father.name || null,
-      father.email || null,
-      father.phone || null,
-      emergencyContact,
-      schoolYearId,
-      dateOfBirth || null,
-      address || null,
-      healthCardNumber || null,
-      medicalNotes || null,
-      email.value,
-      gender.value,
-      JSON.stringify(customFields),
-    ];
-    const { rows } = await db.query(studentQueries.createStudent, vals);
+    const student = await insertStudent(db, {
+      name, homeroomTeacherId, grade, oen, school, schoolYearId, mother, father, emergencyContact,
+      dateOfBirth, address, healthCardNumber, medicalNotes, studentEmail: email.value, gender: gender.value, customFields,
+    });
 
-    logger.info(`Student created with id ${rows[0].student_id}`);
+    logger.info(`Student created with id ${student.student_id}`);
     return res.status(201).json({
       status: "success",
-      data: toStaffView(req)(rows[0])
+      data: toStaffView(req)(student)
     });
   } catch (error) {
     logger.error(error);

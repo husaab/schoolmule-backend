@@ -110,7 +110,17 @@ const AUDIENCES = {
   staff: ENTRIES.filter((entry) => entry.needs !== PARENT),
   parent: ENTRIES.filter((entry) => entry.needs === PARENT),
 };
-const RARITY = { staff: rarityOf(AUDIENCES.staff), parent: rarityOf(AUDIENCES.parent) };
+// The pages one school has, and how rare each word is among them: a page it
+// doesn't have must not change what it finds. A few sets in all, each worked out once.
+const offeredSets = new Map();
+function offered(audience, without) {
+  const key = [audience, ...[...without].sort()].join(' ');
+  if (!offeredSets.has(key)) {
+    const entries = AUDIENCES[audience].filter((entry) => !without.includes(entry.id));
+    offeredSets.set(key, { entries, rarity: rarityOf(entries) });
+  }
+  return offeredSets.get(key);
+}
 
 /**
  * The entries that best answer `query`, best first. A parent is shown the
@@ -132,9 +142,9 @@ function find(query, { limit = 3, parent = false, canOpen: openable = null, with
   if (queryWords.length === 0) return [];
   const audience = parent ? 'parent' : 'staff';
   const possessive = POSSESSIVE.test(String(query || ''));
-  const matches = AUDIENCES[audience]
-    .filter((entry) => !without.includes(entry.id))
-    .map((entry) => ({ entry, ...score(entry, queryWords, RARITY[audience], verbs), of: queryWords.length }))
+  const { entries, rarity } = offered(audience, without);
+  const matches = entries
+    .map((entry) => ({ entry, ...score(entry, queryWords, rarity, verbs), of: queryWords.length }))
     .filter((hit) => hit.matched > 0);
   const closed = new Set(openable ? matches.filter((hit) => !openable(hit.entry)).map((hit) => hit.entry) : []);
   // The most of their words any page they can open matched.

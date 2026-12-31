@@ -6,7 +6,12 @@
 jest.mock('../../../../config/database', () => ({ query: jest.fn(), connect: jest.fn() }));
 jest.mock('../../../../logger', () => ({ error: jest.fn(), info: jest.fn(), warn: jest.fn() }));
 
-const { classify, idempotencyKey } = require('../../../../services/email/outbox');
+const mockBuild = jest.fn();
+jest.mock('../../../../services/bells/alertEmail', () => ({ bellAlertHandler: { build: (...args) => mockBuild(...args) } }));
+
+const db = require('../../../../config/database');
+const { classify, idempotencyKey, processJob } = require('../../../../services/email/outbox');
+const { RECEIPT_KINDS } = require('../../../../services/email/staleEmail');
 
 const resendError = (name) => Object.assign(new Error(name), { name: 'ResendError', resend: { name, message: name } });
 
@@ -34,6 +39,14 @@ describe('email outbox', () => {
       expect(classify(new Error('connection reset'))).toBe('unknown');
       expect(classify(undefined)).toBe('unknown');
     });
+  });
+
+  it('sent on its own, with nobody said to be held, a row takes the rest of its group from every school', async () => {
+    db.query.mockResolvedValue({ rows: [] });
+    mockBuild.mockResolvedValue({ skip: 'nothing to say' });
+    const job = { id: 'j1', kind: 'bell_device_alert', recipient_email: 'a@example.test', coalesce_key: 'k' };
+    expect(await processJob(job)).toBe('skipped');
+    expect(db.query.mock.calls[0][1]).toEqual(['bell_device_alert', 'a@example.test', 'k', 'j1', [], [], RECEIPT_KINDS]);
   });
 
   describe('idempotencyKey', () => {

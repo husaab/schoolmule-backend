@@ -25,6 +25,8 @@ const attachments = require('../services/assistant/attachments');
 const voice = require('../services/assistant/transcribe');
 const notice = require('../services/assistant/notice');
 const audit = require('../services/audit/auditLog');
+const { clientOf } = require('../services/observe/appUsage');
+const { forApp } = require('../services/assistant/forApp');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NOT_FOUND = { status: 'failed', message: 'Conversation not found' };
@@ -162,6 +164,7 @@ const startTurn = async (req, res) => {
         text, choice: choice || null, pageContext: pageContext && typeof pageContext === 'object' ? pageContext : null,
         attached: attached.map((f) => ({ id: f.id, name: f.name.replace(/[\r\n"]/g, ' ').trim().slice(0, 120) || 'image' })),
         allowWrites: Boolean(req.assistant && req.assistant.settings.allowWrites) && req.access.view !== 'PARENT',
+        fromApp: clientOf(req.headers) !== null,
         emit: stream.send, signal: stop.signal,
       });
     } finally {
@@ -196,7 +199,8 @@ const getConversation = async (req, res) => {
   try {
     const conversation = await store.find(conversationId, whoOf(req));
     if (!conversation) return res.status(404).json(NOT_FOUND);
-    const messages = (await store.transcript(conversation.id)).map(toShown).filter(Boolean);
+    const stored = await store.transcript(conversation.id);
+    const messages = (clientOf(req.headers) ? forApp(stored) : stored).map(toShown).filter(Boolean);
     const prepared = await actions.forConversation(conversation.id);
     return res.status(200).json({
       status: 'success',

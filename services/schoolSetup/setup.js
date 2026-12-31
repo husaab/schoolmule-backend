@@ -8,6 +8,7 @@
 const db = require('../../config/database');
 const { logoUrlsFor } = require('../schools/brand');
 const { siteUrl, siteQr } = require('../../utils/siteQr');
+const { listImportOn } = require('../listImport/rules');
 
 /**
  * Is the checklist open at a school (alias `s`)? Only a school that made itself
@@ -55,8 +56,7 @@ async function getSetup(school, userId) {
       logo: Boolean(row.logo_path),
     },
     open: row.open,
-    // Reading the lists a school drops on the page comes later.
-    features: { listImport: false },
+    features: { listImport: listImportOn() },
   };
 }
 

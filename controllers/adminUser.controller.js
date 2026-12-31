@@ -309,7 +309,7 @@ const resendInvite = async (req, res) => {
     const verdict = escalation.checkTouch(req.access, rows[0]);
     if (!verdict.ok) return refuse(res, verdict);
     if (!rows[0].invite_pending) {
-      return res.status(400).json({ status: "failed", message: "This user has already set a password" });
+      return res.status(400).json({ status: "failed", message: rows[0].has_password ? "This user has already set a password" : "This person has already signed in." });
     }
 
     if (!(await takeInvite(req.user.school))) return res.status(429).json(INVITES_FULL);

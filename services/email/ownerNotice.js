@@ -3,8 +3,9 @@
 // One piece of news for SchoolMule's owner, by email and push: a school joined,
 // one of the day's sign-up limits is reached, a trial school is at its email
 // cap. Once a Toronto day for each kind of news, and so many of any kind an
-// hour; what is refused is dropped. It opens Observe → Schools, where all of it
-// can be seen.
+// hour; what is refused is dropped, unless it is urgent (a school is being
+// charged twice), which the hour's limit doesn't hold back. It opens Observe →
+// Schools, where all of it can be seen.
 
 const db = require('../../config/database');
 const logger = require('../../logger');
@@ -29,23 +30,27 @@ const claim = `
   RETURNING kind
 `;
 
+const NO_LIMIT = 2_147_483_647;
+
 /** May this kind of news go out now? True for one caller a day. */
-async function claimNotice(kind) {
-  const { rows } = await db.query(claim, [kind, MAX_OWNER_NOTICES_PER_HOUR]);
+async function claimNotice(kind, urgent) {
+  const { rows } = await db.query(claim, [kind, urgent ? NO_LIMIT : MAX_OWNER_NOTICES_PER_HOUR]);
   return rows.length > 0;
 }
 
 /**
  * Never throws.
- * @param {{ kind: string, title: string, heading?: string, preheader: string, content: string, push: string, pushKind: string }} news
+ * @param {{ kind: string, title: string, heading?: string, preheader: string, content: string, push: string, pushKind: string, urgent?: boolean }} news
  *   `kind` is what is told once a day; `content` is trusted HTML; `push` the notification's text
+ * @returns {Promise<boolean>} whether it went out now
  */
-async function tellOwner({ kind, title, heading = title, preheader, content, push, pushKind }) {
+async function tellOwner({ kind, title, heading = title, preheader, content, push, pushKind, urgent = false }) {
   try {
-    if (!(await claimNotice(kind))) return;
+    if (!(await claimNotice(kind, urgent))) return false;
+    let emailed = true;
     const to = notifier.recipients();
     if (to.length) {
-      await sendSafely(getResend(), {
+      emailed = await sendSafely(getResend(), {
         ...platformSender('alerts'),
         to,
         subject: title,
@@ -54,8 +59,10 @@ async function tellOwner({ kind, title, heading = title, preheader, content, pus
     }
     await ownerPush.refresh(Date.now(), { force: true });
     await ownerPush.send({ title, body: push, path: PAGE, kind: pushKind });
+    return emailed;
   } catch (err) {
     logger.error({ err, kind }, 'A notice to the owner failed');
+    return false;
   }
 }
 

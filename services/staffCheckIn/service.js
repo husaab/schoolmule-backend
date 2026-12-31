@@ -14,6 +14,7 @@ const logger = require('../../logger');
 const q = require('../../queries/staffCheckIn.queries');
 const { loadSchoolDays, loadWorkDays, expectedDaysFor, DEFAULT_PROFILE } = require('../staffAttendance/assembly');
 const { queueStaffHoursSync } = require('../staffAttendance/sheetSync');
+const { isReadOnly } = require('../schools/standing');
 const { torontoNow, parseTime, instantAt, isDate } = require('./clock');
 const { keyOf, matchNetwork } = require('./network');
 const { describeExpected } = require('./expected');
@@ -87,6 +88,8 @@ async function today({ userId, school }, ip, now = new Date()) {
   ]);
   const expected = expectedFor(ctx, userId, date);
   const summary = summarizeDay(events, { expectedMinute: expected.minute, now, isToday: true });
+  // A read-only school (services/billing) takes no check-in: nobody is asked for one.
+  const unavailable = await isReadOnly(school);
   const onNetwork = ctx.enabled ? !!matchNetwork(ip, ctx.networks) : null;
   const free = ctx.enabled ? wifiFreeOn(ctx.wifiFree, date) : null;
   return {
@@ -96,8 +99,9 @@ async function today({ userId, school }, ip, now = new Date()) {
     networkCheck: ctx.enabled,
     onSchoolNetwork: onNetwork,
     wifiFree: wifiFreeOut(free),
+    unavailable,
     // Would a tap from this device be taken?
-    canTapHere: !ctx.enabled || onNetwork || !!free,
+    canTapHere: !unavailable && (!ctx.enabled || onNetwork || !!free),
     schoolDay: work.schoolDay,
     scheduled: work.scheduled,
     expected: describeExpected(expected),

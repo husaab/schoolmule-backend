@@ -17,6 +17,7 @@ const { withPhotoUrls } = require("../services/profile/photos");
 // given a class to lead or co-teach: the class guard proves the caller may
 // change the class, and this proves the person named teaches at its school.
 const { isTeachingStaffOfSchool } = require("../services/access/teaching");
+const { insertClass, enrollGrade } = require("../services/classes/insertClass");
 
 // RBAC. Class lists (names, grades, teachers) show the whole school to every
 // area that works across classes; anyone else sees the classes they teach.
@@ -273,21 +274,13 @@ const createClass = async (req, res) => {
   try {
     await client.query("BEGIN");
 
-    const vals = [school, grade, subject, teacherName, teacherId, termId, termName, schoolYearId];
-    const { rows } = await client.query(classQueries.createClass, vals);
-    const newClass = rows[0];
+    const newClass = await insertClass(client, { school, grade, subject, teacherName, teacherId, termId, termName, schoolYearId });
 
     // Enroll every active student of the class's grade/school/year. The class
     // is brand-new, so no conflicts are possible and rowCount is the exact count.
     let enrolledCount = 0;
     if (autoEnroll) {
-      const enrollResult = await client.query(bulkQueries.enrollAllInGrade, [
-        newClass.class_id,
-        newClass.grade,
-        newClass.school,
-        schoolYearId,
-      ]);
-      enrolledCount = enrollResult.rowCount;
+      enrolledCount = await enrollGrade(client, newClass, schoolYearId);
     }
 
     await client.query("COMMIT");

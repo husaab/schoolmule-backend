@@ -19,6 +19,10 @@
 // table can't be read or written (an older database, an outage) the AI
 // feature still runs and the failure is logged. The one exception is a trial
 // school: when its usage can't be read it is refused.
+//
+// A read-only school (services/billing) gets no AI at all. Its requests are
+// refused before they come here (middleware/readOnlySchool.js); this is for
+// what is made while something is only being read, the weekly summary.
 
 const db = require('../config/database');
 const logger = require('../logger');
@@ -43,6 +47,7 @@ const FEATURES = Object.freeze([
   'assistant',
   'assistant_voice',
   'certificate_design',
+  'list_import',
 ]);
 const isFeature = (feature) => FEATURES.includes(feature);
 
@@ -50,9 +55,11 @@ const USER_DAILY = 'AI_LIMIT_USER_DAILY';
 const SCHOOL_MONTHLY = 'AI_LIMIT_SCHOOL_MONTHLY';
 // The web server stops a request only for a code that starts with AI_LIMIT_.
 const UNREADABLE = 'AI_LIMIT_UNREADABLE';
+const SCHOOL_PAUSED = 'AI_LIMIT_SCHOOL_PAUSED';
 const MESSAGES = {
   [USER_DAILY]: "You've reached today's limit for AI features. It resets tomorrow.",
   [SCHOOL_MONTHLY]: "Your school has reached this month's limit for AI features. It resets next month.",
+  [SCHOOL_PAUSED]: "AI features aren't available at your school right now.",
   [UNREADABLE]: "AI features aren't available right now. Try again in a few minutes.",
 };
 
@@ -89,16 +96,20 @@ const upsertUsage = `
 const refusal = (code) => ({ ok: false, code, message: MESSAGES[code] });
 const OK = Object.freeze({ ok: true });
 
+/** What a read-only school is told, wherever it asks. */
+const PAUSED = Object.freeze(refusal(SCHOOL_PAUSED));
+
 /** A whole number of tokens between 0 and 5,000,000, whatever was sent. */
 const tokens = (value) => {
   const n = Math.floor(Number(value));
   return Number.isFinite(n) && n > 0 ? Math.min(n, 5_000_000) : 0;
 };
 
-/** Whether the school is still under its monthly token limit. */
+/** Whether the school is still under its monthly token limit. A read-only school, which pays for nothing, has none. */
 async function checkSchool(school) {
   if (!school) return OK;
-  const { onTrial } = await standingOf(school);
+  const { onTrial, billing } = await standingOf(school);
+  if (billing === 'read_only') return PAUSED;
   const { schoolMonthlyTokens } = limits();
   if (!onTrial && !(schoolMonthlyTokens > 0)) return OK;
   try {
@@ -152,4 +163,4 @@ async function start({ school, userId, feature }) {
   return OK;
 }
 
-module.exports = { FEATURES, isFeature, limits, check, checkSchool, record, start, USER_DAILY, SCHOOL_MONTHLY, UNREADABLE };
+module.exports = { FEATURES, isFeature, limits, check, checkSchool, record, start, USER_DAILY, SCHOOL_MONTHLY, UNREADABLE, SCHOOL_PAUSED, PAUSED };

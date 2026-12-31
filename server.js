@@ -30,6 +30,7 @@ const progressReportsRoutes = require("./routes/progressReports.routes")
 const commentBankRoutes = require("./routes/commentBank.routes")
 const excludedAssessmentRoutes = require("./routes/excludedAssessment.routes")
 const reportCommentsRoutes = require("./routes/reportComments.routes");
+const listImportRoutes = require("./routes/listImport.routes");
 const schoolAssetRoutes = require("./routes/schoolAssets.routes")
 const reportEmailRoutes = require("./routes/reportEmails.routes")
 const reportGenerationRoutes = require("./routes/reportGeneration.routes");
@@ -45,6 +46,8 @@ const financePublicRoutes = require("./routes/financePublic.routes")
 const financeRoutes = require("./routes/finance.routes")
 const paymentsRoutes = require("./routes/payments.routes")
 const paymentsWebhookRoutes = require("./routes/paymentsWebhook.routes")
+const billingRoutes = require("./routes/billing.routes");
+const billingWebhookRoutes = require("./routes/billingWebhook.routes");
 const shopRoutes = require("./routes/shop.routes")
 const shopLocalImagesRoutes = require("./routes/shopLocalImages.routes")
 const shopPublicRoutes = require("./routes/shopPublic.routes")
@@ -81,6 +84,7 @@ const observeClientEventsRoutes = require("./routes/observeClientEvents.routes")
 const healthRoutes = require("./routes/health.routes");
 const observeRequest = require("./middleware/observeRequest");
 const { attachAccess } = require("./middleware/access");
+const readOnlySchool = require("./middleware/readOnlySchool");
 const parentApiGate = require("./middleware/parentApiGate");
 const staffRoleRoutes = require("./routes/staffRole.routes");
 const reportTemplateRoutes = require("./routes/reportTemplates.routes");
@@ -141,6 +145,8 @@ app.use("/api/finance/families/import", express.json({ limit: "2mb" }));
 // unparsed. body-parser skips a body it has already read, so the global JSON
 // parser below leaves this one alone.
 app.use("/api/payments/stripe/webhook", express.raw({ type: "application/json", limit: "1mb" }));
+// The same for schools paying SchoolMule, a separate endpoint with its own secret.
+app.use("/api/billing/stripe/webhook", express.raw({ type: "application/json", limit: "1mb" }));
 // A form response may name hundreds of uploaded files and carry a drawn
 // signature. The files themselves go straight to Storage, never through here.
 app.use("/api/registration/public", express.json({ limit: "1mb" }));
@@ -180,6 +186,7 @@ app.use("/api/schedule/public", schedulePublicRoutes);
 app.use("/api/bells/device", bellsDeviceRoutes);
 // Stripe's webhook: no JWT, the request is proven by its signature.
 app.use("/api/payments/stripe/webhook", paymentsWebhookRoutes);
+app.use("/api/billing/stripe/webhook", billingWebhookRoutes);
 // Shop product photos kept on local disk (local development and tests only):
 // public, like the Supabase bucket they stand in for. Never mounted in
 // production, where SHOP_IMAGES_LOCAL_DIR is unset.
@@ -199,6 +206,8 @@ app.use(observeRequest);
 // database so a role change or an archived account applies at once. Then
 // parent views are held to the parent portal's API areas.
 app.use(attachAccess);
+// A school that stopped paying can read and not write. Only where BILLING=on.
+app.use(readOnlySchool);
 app.use(parentApiGate);
 // Owner-gated console. Cross-school by design: mounted before resolveSchoolYear.
 app.use("/api/observe/alerts", requirePlatformOwner, observeAlertsRoutes);
@@ -214,6 +223,8 @@ app.use("/api/schools", schoolRoutes);
 // Setting up a school (Get started, its logo, its sign-up page) is about the
 // school itself, not one of its years.
 app.use("/api/school-setup", schoolSetupRoutes);
+// The school's plan and what it pays SchoolMule. Open only where BILLING=on.
+app.use("/api/billing", billingRoutes);
 // AI usage is counted per person and school, not per school year, and the
 // web server reports it without a year header: no year context needed.
 app.use("/api/ai-usage", aiUsageRoutes);
@@ -228,6 +239,10 @@ app.use("/api/media-library", mediaLibraryRoutes);
 // itself and its tools still go through the year rules of the routes they call.
 app.use("/api/assistant", assistantRoutes);
 app.use(resolveSchoolYear);
+
+// Bring in your lists: a batch belongs to the school year it was dropped in.
+// Open only where LIST_IMPORT=on.
+app.use("/api/list-import", listImportRoutes);
 
 app.use("/api/users", userRoutes);
 app.use("/api/admin/roles", staffRoleRoutes);
@@ -308,12 +323,17 @@ if (require.main === module) {
   require("./services/finance/financeSyncWorker").startWorker();
   // Acts on what Stripe tells us. Only where STRIPE_SECRET_KEY is set.
   require("./services/payments/paymentsWorker").startWorker();
+  // Emails about trials, plans and payments, once a day. Only where BILLING=on
+  // and BILLING_WORKER=on (Railway): a local backend uses the prod database.
+  require("./services/billing/worker").startWorker();
   require("./services/schedulePlanner/goLiveWorker").startWorker();
   require("./services/messageNotifier").startWorker();
   require("./services/observe/eventBuffer").start();
   require("./services/observe/retentionWorker").startWorker();
   // Muley conversations past their school's retention period.
   require("./services/assistant/retentionWorker").startWorker();
+  // The rows of lists brought in more than 30 days ago.
+  require("./services/listImport/retentionWorker").startWorker();
   // Emails and pushes the owner when production misbehaves. Only where
   // ALERTS_ENABLED=true (Railway): a local backend uses the prod database.
   require("./services/observe/alerts/worker").startWorker();

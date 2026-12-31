@@ -51,6 +51,18 @@ describe('Integration: Admin Users Routes', () => {
       expect(res.body.data[0]).toHaveProperty('isVerifiedSchool');
     });
 
+    it('someone who signed in without ever choosing a password (a founder with a code) is not a pending invite', async () => {
+      await pool.query("UPDATE users SET password = '!' WHERE user_id IN ($1, $2)", [TEACHER_ID, PARENT_ID]);
+      await pool.query('UPDATE users SET last_login_at = NOW() WHERE user_id = $1', [TEACHER_ID]);
+
+      const res = await authenticatedRequest('get', '/api/admin/users');
+
+      const pending = Object.fromEntries(res.body.data.map((u) => [u.email, u.invitePending]));
+      expect(pending).toMatchObject({ 'admin@test.com': false, 'teacher@test.com': false, 'parent@test.com': true });
+      // Nor is there an invite to send them again: it would cancel the link they have.
+      expect((await authenticatedRequest('post', `/api/admin/users/${TEACHER_ID}/resend-invite`)).status).toBe(400);
+    });
+
     it('carries each person\'s avatar (null = neutral)', async () => {
       const spec = { style: 'beard', skin: 3, bg: 1 };
       await pool.query(`UPDATE users SET avatar = $2::jsonb WHERE user_id = $1`, [TEACHER_ID, JSON.stringify(spec)]);
@@ -196,9 +208,12 @@ describe('Integration: Admin Users Routes', () => {
       expect(rows).toEqual([{ valid: true }]);
     });
 
-    it('400s once the user has set a password', async () => {
-      const res = await authenticatedRequest('post', `/api/admin/users/${TEACHER_ID}/resend-invite`);
-      expect(res.status).toBe(400);
+    it('400s once the user has set a password, or has signed in without one', async () => {
+      const again = async () => { const { status, body } = await authenticatedRequest('post', `/api/admin/users/${TEACHER_ID}/resend-invite`); return [status, body.message]; };
+      expect(await again()).toEqual([400, 'This user has already set a password']);
+      // With Google or a code: there is no password to speak of.
+      await pool.query("UPDATE users SET password = '!', last_login_at = NOW() WHERE user_id = $1", [TEACHER_ID]);
+      expect(await again()).toEqual([400, 'This person has already signed in.']);
     });
   });
 

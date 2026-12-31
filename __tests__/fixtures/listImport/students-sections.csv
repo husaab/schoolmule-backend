@@ -1,0 +1,17 @@
+Student Name,Grade,Section,Date of Birth,Parent Name,Parent Phone,Parent Email
+"Testwell, Amina",Gr. 4,A,2017-01-03,Parent Testwell,416-555-0100,parent0@example.test
+"Samplero, Yusuf",Gr. 4,B,2017-02-04,Parent Samplero,416-555-0101,parent1@example.test
+"Fixton, Sara",Gr. 4,A,2017-03-05,Parent Fixton,416-555-0102,parent2@example.test
+"Mockett, Omar",Gr. 4,B,2017-04-06,Parent Mockett,416-555-0103,parent3@example.test
+"Dummerly, Hana",Gr. 4,b,2017-05-07,Parent Dummerly,416-555-0104,parent4@example.test
+"Placeholt, Zayd",Gr. 4,,2017-06-08,Parent Placeholt,416-555-0105,parent5@example.test
+"Exampler, Dina",Gr. 5,A,2016-07-09,Parent Exampler,416-555-0106,parent6@example.test
+"Trialson, Musa",Gr. 5,A,2016-08-10,Parent Trialson,416-555-0107,parent7@example.test
+"Testling, Noor",Gr. 5,B,2016-09-11,Parent Testling,416-555-0108,parent8@example.test
+"Sampleton, Layla",Gr. 5,B,2016-10-12,Parent Sampleton,416-555-0109,parent9@example.test
+"Fixwell, Adam",JK,A,2022-11-13,Parent Fixwell,416-555-0110,parent10@example.test
+"Mockley, Iman",JK,B,2022-12-14,Parent Mockley,416-555-0111,parent11@example.test
+"Dummond, Bilal",SK,A,2021-01-15,Parent Dummond,416-555-0112,parent12@example.test
+"Placer, Lina",SK,B,2021-02-16,Parent Placer,416-555-0113,parent13@example.test
+"Exton, Tariq",Gr. 1,A,2020-03-17,Parent Exton,416-555-0114,parent14@example.test
+"Tryal, Rania",Gr. 1,B,2020-04-18,Parent Tryal,416-555-0115,parent15@example.test
