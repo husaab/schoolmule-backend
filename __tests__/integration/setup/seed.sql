@@ -48,6 +48,7 @@ CREATE TABLE schools (
   plan                   TEXT CONSTRAINT schools_plan_check CHECK (plan IS NULL OR plan IN ('small', 'medium', 'large', 'custom')),
   billing_interval       TEXT CONSTRAINT schools_billing_interval_check CHECK (billing_interval IS NULL OR billing_interval IN ('month', 'year')),
   stripe_customer_id     TEXT,
+  stripe_customer_forgotten_at TIMESTAMPTZ,
   stripe_subscription_id TEXT,
   subscription_status    TEXT,
   subscription_first_paid_at TIMESTAMPTZ,

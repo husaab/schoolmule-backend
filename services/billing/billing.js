@@ -19,7 +19,7 @@ const STUDENTS = `(SELECT count(*) FROM students st JOIN school_years y ON y.sch
 const ownerColumns = (columns) => `${columns}, ${STUDENTS} AS billing_students`;
 
 const selectSchool = `
-  SELECT s.school_code::text AS code, s.name, s.status, s.stripe_customer_id, ${ownerColumns(WITH.owner)}
+  SELECT s.school_code::text AS code, s.name, s.status, s.stripe_customer_id, s.stripe_customer_forgotten_at, ${ownerColumns(WITH.owner)}
   FROM schools s WHERE s.school_code::text = $1`;
 
 /** One school's row, or null. */

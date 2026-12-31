@@ -104,6 +104,28 @@ describe('Integration: Observe and the bill', () => {
       expect((await audits())[1]).toMatchObject({ school: OTHER, changes: [{ before: 'sub_alone', after: null }] });
     });
 
+    // Stripe answers a repeated request with its first answer for a day, whatever became of what it made.
+    it('of one deleted in Stripe, however often: the school gets one that is there, and no deleted one is ever on its row', async () => {
+      const checkout = () => t.as('admin', 'post', '/api/billing/checkout').send({ plan: 'small', interval: 'month' });
+      const seen = [];
+      for (const forgets of [false, true, true, false, false, true]) {
+        const res = await checkout();
+        const customer = (await row()).stripe_customer_id;
+        expect([res.status, t.stripe.customers.get(customer).deleted ?? false]).toEqual([200, false]);
+        seen.push(customer);
+        t.stripe.deleteCustomer(customer);
+        if (forgets) expect((await forget()).status).toBe(200);
+      }
+      expect(new Set(seen).size).toBe(6);
+      // And the answer to making one that was lost is still asked for again, and makes no second one.
+      let lost = true;
+      t.stripe.intercept((method, path) => (lost && method === 'POST' && path === '/v1/customers' ? () => { lost = false; throw new Error('socket hang up'); } : undefined));
+      expect((await checkout()).status).toBe(502);
+      const { size } = t.stripe.customers;
+      expect((await checkout()).status).toBe(200);
+      expect(t.stripe.customers.size).toBe(size);
+    });
+
     it('is refused while Stripe, asked first, still has a subscription that can be charged', async () => {
       const sub = await paying();
       const before = await row();

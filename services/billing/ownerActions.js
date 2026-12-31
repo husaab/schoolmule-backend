@@ -75,7 +75,7 @@ const FORGOTTEN = Object.freeze({
   subscription_amount_cents: null, subscription_interval: null, subscription_discount_note: null,
 });
 const forget = `
-  UPDATE schools SET ${Object.entries(FORGOTTEN).map(([column, value]) => `${column} = ${value === null ? 'NULL' : value}`).join(', ')}
+  UPDATE schools SET ${Object.entries(FORGOTTEN).map(([column, value]) => `${column} = ${value === null ? 'NULL' : value}`).join(', ')}, stripe_customer_forgotten_at = NOW()
   WHERE school_code::text = $1 AND stripe_customer_id IS NOT DISTINCT FROM $2 AND stripe_subscription_id IS NOT DISTINCT FROM $3`;
 
 /** What Stripe, asked with this server's key, could still charge this school for by this customer. */

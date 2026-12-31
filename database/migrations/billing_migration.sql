@@ -32,6 +32,8 @@ ALTER TABLE schools
   ADD COLUMN IF NOT EXISTS plan                   TEXT,
   ADD COLUMN IF NOT EXISTS billing_interval       TEXT,
   ADD COLUMN IF NOT EXISTS stripe_customer_id     TEXT,
+  -- When the owner last made us forget the school's customer: the next one is made anew.
+  ADD COLUMN IF NOT EXISTS stripe_customer_forgotten_at TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS stripe_subscription_id TEXT,
   -- Stripe's own word: active, trialing, past_due, unpaid, canceled, paused.
   ADD COLUMN IF NOT EXISTS subscription_status    TEXT,

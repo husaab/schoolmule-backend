@@ -58,12 +58,19 @@ const setCustomer = `
   UPDATE schools SET stripe_customer_id = $2
   WHERE school_code::text = $1 AND stripe_customer_id IS NOT DISTINCT FROM $3::text RETURNING stripe_customer_id`;
 
-/** Make the school's customer. The key makes a retry after a lost answer find the same one, not make another. */
+/**
+ * Make the school's customer. The key makes a retry after a lost answer find the
+ * same one, not make another. For a day, though, Stripe gives that answer also when
+ * the customer was deleted since: so the key is another one after the owner made us
+ * forget the last, and what was made is looked at before it goes on the row.
+ */
 async function makeCustomer(stripe, school, email, stillMine) {
   const before = school.stripe_customer_id;
-  const who = createHash('sha256').update(JSON.stringify([school.name, email, before])).digest('hex').slice(0, 32);
-  await stillMine();
-  const { id } = await stripe.createCustomer({ name: school.name, email, school: school.code }, `billing-customer-${school.code}-${who}`);
+  const who = createHash('sha256').update(JSON.stringify([school.name, email, before, school.stripe_customer_forgotten_at])).digest('hex').slice(0, 32);
+  const make = async (key) => { await stillMine(); return (await stripe.createCustomer({ name: school.name, email, school: school.code }, key)).id; };
+  let id = await make(`billing-customer-${school.code}-${who}`);
+  const made = await stripe.findCustomer(id);
+  if (!made || made.deleted) id = await make(undefined); // with a key of its own, never used before
   const { rows } = await db.query(setCustomer, [school.code, id, before]);
   if (!rows.length) throw busy();
   return id;
