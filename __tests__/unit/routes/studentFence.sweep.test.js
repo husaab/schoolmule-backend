@@ -8,6 +8,14 @@
 // it is never fenced. Those routes are pinned below (UNFENCED_ROUTES), and the
 // sweep fails on anything it cannot classify, so a new unguarded route or an
 // unreadable mount breaks this test instead of slipping past it.
+// This sweep sends one request per route as one student, and the app now has more
+// routes than that student's request limit for a minute (1000), so the last few
+// were answered 429 before reaching the fence. The limiter has its own tests.
+jest.mock('../../../middleware/globalRateLimit', () => ({
+  ...jest.requireActual('../../../middleware/globalRateLimit'),
+  globalLimiter: (req, res, next) => next(),
+}));
+
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
