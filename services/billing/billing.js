@@ -8,6 +8,7 @@ const db = require('../../config/database');
 const { WITH } = require('./columns');
 const { billingOf, hasLiveSubscription, everPaid, isAgreed } = require('./state');
 const { nextCharge, anchorOf } = require('./agreed');
+const { UNKNOWN: TAX_UNKNOWN } = require('./tax');
 const { PLANS, planForStudents, isOverPlan, priceCents } = require('./rules');
 
 /** How many students a school (alias `s`) has now: this year's, not the archived ones. */
@@ -46,7 +47,8 @@ const TAX_NOTE = 'Prices are in Canadian dollars, plus applicable taxes.';
  * What an agreed plan (agreed.js) adds to a school's page, and what it takes
  * away: there is no plan to choose and no list price to see.
  * `terms`: the prices, each from its month, null for months that aren't billed.
- * `nextCharge`: the next 1st on which anything is charged, before tax; null when nothing is any more.
+ * `nextCharge`: the next 1st on which anything is charged; null when nothing is any more. `monthlyCents` is before
+ *   tax; what Stripe makes of it with tax is added where Stripe is asked (tax.js).
  */
 function agreedView(row, now) {
   const terms = row.billing_terms ?? [];
@@ -54,7 +56,7 @@ function agreedView(row, now) {
   // In a month that isn't billed; in one that is, the first charge is under way.
   const waiting = hasLiveSubscription(row) && !everPaid(row) && row.subscription_status === 'active' && row.subscription_amount_cents === 0;
   return {
-    ownerSet: true, terms, nextCharge: next, enforced: row.billing_enforced,
+    ownerSet: true, terms, nextCharge: next && { ...next, ...TAX_UNKNOWN }, enforced: row.billing_enforced,
     firstChargeOn: waiting && next ? new Date(anchorOf(next.on.slice(0, 7)) * 1000) : null,
     recommendedPlan: null, overPlan: false, customMonthlyCents: null, plans: [],
   };
@@ -135,6 +137,7 @@ function ownerView(row, now = new Date()) {
     customMonthlyCents: row.custom_monthly_cents,
     exempt: row.billing_exempt,
     students: row.billing_students,
+    taxLabel: null,
     ...(isAgreed(row) ? ownerTerms(row, now) : { ownerSet: false, startedAt: null, terms: null, nextCharge: null, enforced: null }),
   };
 }

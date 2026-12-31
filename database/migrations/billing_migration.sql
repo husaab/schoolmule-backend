@@ -38,6 +38,8 @@ ALTER TABLE schools
   -- When the first payment for this subscription went through: a plan chosen in
   -- the free trial isn't charged until that ends, and lifts no limit until then.
   ADD COLUMN IF NOT EXISTS subscription_first_paid_at TIMESTAMPTZ,
+  -- When this subscription ended in Stripe; NULL while it goes on.
+  ADD COLUMN IF NOT EXISTS subscription_ended_at  TIMESTAMPTZ,
   -- The school's first payment ever, whatever subscription it has now; never
   -- cleared: the trial limits don't come back to a school that has paid.
   ADD COLUMN IF NOT EXISTS billing_first_paid_at  TIMESTAMPTZ,

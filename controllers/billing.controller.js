@@ -44,7 +44,9 @@ async function viewOf(school) {
   const row = await getSchoolBilling(school);
   if (!row) throw refusal('SCHOOL_NOT_FOUND');
   const stripes = await manage.whatStripeHas(row, clientFromEnv({ timeoutMs: SHOW_TIMEOUT_MS }));
-  return { ...schoolView(row), publishableKey: publishableKey(), taxOn: billingTax(), ...stripes.has, can: manage.can(row, stripes.has), ...manage.cancelling(row, stripes) };
+  const view = schoolView(row);
+  const nextCharge = view.nextCharge && { ...view.nextCharge, ...stripes.next };
+  return { ...view, nextCharge, publishableKey: publishableKey(), taxOn: billingTax(), ...stripes.has, can: manage.can(row, stripes.has), ...manage.cancelling(row, stripes) };
 }
 
 /** The same after something was done and logged. It was done: a page that can't be read now mustn't say otherwise. */

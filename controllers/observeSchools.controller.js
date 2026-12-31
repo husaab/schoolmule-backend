@@ -18,6 +18,7 @@ const { clientFromEnv, StripeError, WrongAccountError } = require('../services/b
 const { bareError } = require('../utils/bareError');
 const ownerActions = require('../services/billing/ownerActions');
 const agreedActions = require('../services/billing/agreedActions');
+const { addTax } = require('../services/billing/tax');
 
 const { SchoolError } = schools;
 
@@ -40,6 +41,9 @@ const fail = (res, err, what) => {
   return res.status(500).json({ status: 'failed', message: `Could not ${what}. Try again.` });
 };
 
+// The page can do without Stripe's figures, and doesn't wait long for them.
+const withTax = (list) => addTax(list, clientFromEnv({ timeoutMs: 6_000 }));
+
 const record = (req, school, action, summary, extra = {}) => audit.record({
   school,
   action,
@@ -56,6 +60,7 @@ const record = (req, school, action, summary, extra = {}) => audit.record({
 const listSchools = async (req, res) => {
   try {
     const [list, media] = await Promise.all([schools.listSchools(), mediaSettings.forObserve()]);
+    await withTax(list);
     // null until media_library_migration.sql is applied: the page leaves the section out.
     return res.json({ status: 'success', data: list.map((s) => ({ ...s, mediaLibrary: media && (media.get(s.code) ?? mediaSettings.OBSERVE_OFF) })) });
   } catch (err) {
@@ -182,7 +187,8 @@ const changeBilling = (what, act, { action, summary, key, label }) => async (req
     const { before, after } = await act(code, req.body ?? {});
     const [was, is] = [before, after].map((v) => (v instanceof Date ? v.toISOString() : v));
     if (was !== is) await record(req, code, action, summary, { changes: [{ key, label, before: was, after: is }] });
-    return res.json({ status: 'success', data: await schools.getSchool(code) });
+    const [school] = await withTax([await schools.getSchool(code)]);
+    return res.json({ status: 'success', data: school });
   } catch (err) {
     return fail(res, err, what);
   }
@@ -204,7 +210,7 @@ const forgetStripeCustomer = changeBilling('forget its Stripe customer', (code) 
 // Billing a founder school at a price agreed with it. `terms`: [{ from: '2027-01', monthlyCents: 7500 | null }], in order.
 const TERMS = { key: 'terms', label: 'Monthly price from (cents)' };
 // POST /api/observe/schools/:code/billing/start { terms }
-const startBilling = changeBilling('start billing', (code, { terms }) => agreedActions.startBilling(code, terms),
+const startBilling = changeBilling('start billing', (code, { terms }) => agreedActions.startBilling(code, terms, clientFromEnv()),
   { action: 'school.billing_start', summary: 'Billing started from Observe', ...TERMS });
 // PUT /api/observe/schools/:code/billing/terms { terms }: all of them, the billed months as they were
 const editTerms = changeBilling('change the schedule', (code, { terms }) => agreedActions.editTerms(code, terms, clientFromEnv()),

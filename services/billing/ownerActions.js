@@ -70,7 +70,7 @@ async function setCustomPrice(code, monthlyCents) {
 }
 
 const FORGOTTEN = Object.freeze({
-  stripe_customer_id: null, stripe_subscription_id: null, subscription_status: null, subscription_first_paid_at: null, billing_first_paid_at: null, billing_paid_to: null,
+  stripe_customer_id: null, stripe_subscription_id: null, subscription_status: null, subscription_first_paid_at: null, subscription_ended_at: null, billing_first_paid_at: null, billing_paid_to: null,
   current_period_end: null, cancel_at_period_end: false, past_due_since: null, plan: null, billing_interval: null,
   subscription_amount_cents: null, subscription_interval: null, subscription_discount_note: null,
 });
@@ -78,10 +78,13 @@ const forget = `
   UPDATE schools SET ${Object.entries(FORGOTTEN).map(([column, value]) => `${column} = ${value === null ? 'NULL' : value}`).join(', ')}
   WHERE school_code::text = $1 AND stripe_customer_id IS NOT DISTINCT FROM $2 AND stripe_subscription_id IS NOT DISTINCT FROM $3`;
 
-/** What Stripe, asked with this server's key, could still charge this customer for. */
-async function chargeable(stripe, customer) {
+/** What Stripe, asked with this server's key, could still charge this school for by this customer. */
+async function chargeable(stripe, customer, code) {
   try {
-    return (await stripe.listSubscriptions(customer)).filter((s) => !['canceled', 'incomplete_expired'].includes(s.status));
+    const live = (await stripe.listSubscriptions(customer)).filter((s) => !['canceled', 'incomplete_expired'].includes(s.status));
+    // A customer that carries another name, or none, may have plans that are none of this school's.
+    const whose = live.length ? (await stripe.findCustomer(customer))?.metadata?.school : code;
+    return whose === code ? live : live.filter((s) => s.metadata?.school === code);
   } catch (err) {
     if (isMissing(err)) return []; // deleted, or made with another key
     throw err;
@@ -101,7 +104,7 @@ async function forgetStripeCustomer(code, stripe) {
   if (!row) throw new BillingError(404, 'SCHOOL_NOT_FOUND', "That school doesn't exist.");
   const { stripe_customer_id: customer, stripe_subscription_id: subscription } = row;
   if (!customer && !subscription) return { before: null, after: null };
-  if (customer && (await chargeable(stripe, customer)).length) {
+  if (customer && (await chargeable(stripe, customer, code)).length) {
     throw new BillingError(409, 'HAS_SUBSCRIPTION', 'Stripe still has a subscription for this school that can be charged. Cancel it in Stripe first.');
   }
   const client = await db.connect();

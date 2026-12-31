@@ -90,6 +90,7 @@ describe('Integration: a founder school at an agreed price', () => {
       expect([to.split(',').sort(), subject]).toEqual([[OWNER, 'founderadmin@example.test'].sort(), "Set up payment for your school's plan"]);
       const { html } = mockSend.mock.calls[0][0];
       expect(html).toContain('$75 a month from January 2027. Not billed in July and August 2027. $150 a month from September 2027. Applicable taxes are added.');
+      expect(html).toContain('A month that is already under way is charged in full as soon as the card is added. Months before that are not charged.');
       expect(html).not.toMatch(/trial|read-only|\$79/i);
       await sendDueNotices(FOUNDER);
       await sweep();
@@ -458,6 +459,38 @@ describe('Integration: a founder school at an agreed price', () => {
       expect(mails().slice(1)).toEqual([[OWNER, expect.stringMatching(/ hasn't set up payment$/)]]);
     });
 
+    it("and a form that was open then is closed, not shown again: Stripe dates a card by when its form was opened", async () => {
+      await begin();
+      const first = (await school('post', '/checkout')).body.clientSecret;
+      await owner('post', '/billing/stop');
+      setClock('2026-12-22T15:00:00Z');
+      await begin();
+      const second = (await school('post', '/checkout')).body.clientSecret;
+      expect(second).not.toBe(first);
+      expect([...t.stripe.sessions.values()].map((s) => s.status)).toEqual(['expired', 'open']);
+      t.stripe.saveCard(second);
+      expect((await school('post', '/payment-method/confirm')).body.state).toBe('active');
+    });
+
+    it('and hears nothing of a plan that ended: he ended it, whichever of the two is written down first', async () => {
+      const sub = await paying();
+      // Stripe's event is there before our own row is written.
+      t.stripe.intercept((method) => (method === 'DELETE' ? async () => { t.stripe.intercept(null); await about(sub, 'customer.subscription.deleted'); } : undefined));
+      expect((await owner('post', '/billing/stop')).status).toBe(200);
+      await settled();
+      expect(mails()).toEqual([]);
+    });
+
+    it('and the row is put right by the daily look when neither the answer nor the event was written down', async () => {
+      const sub = await paying();
+      await owner('post', '/billing/stop');
+      await t.setSchool(FOUNDER, { subscription_status: 'active', subscription_ended_at: null, cancel_at_period_end: false }); // as it was
+      expect(sub.status).toBe('canceled');
+      await sweep();
+      expect((await row()).subscription_status).toBe('canceled');
+      expect(mails()).toEqual([]);
+    });
+
     it("not when Stripe doesn't answer: the school would go on being charged", async () => {
       const sub = await paying();
       t.stripe.intercept((method) => { if (method === 'DELETE') throw new Error('socket hang up'); });
@@ -506,5 +539,228 @@ describe('Integration: a founder school at an agreed price', () => {
       expect(refusal(await hold('yes'))).toEqual([400, 'BAD_INPUT']);
       expect(refusal(await owner('post', '/billing/enforced', { enforced: true }, SCHOOL))).toEqual([409, 'NOT_STARTED']);
     });
+  });
+
+  // 3: what it comes to, in Stripe's own figures.
+  describe('with the tax', () => {
+    beforeEach(() => t.env('BILLING_TAX', 'on'));
+    const NONE = { totalCents: null, taxCents: null, taxLabel: null };
+    const observed = async (code = FOUNDER) => (await t.as('owner', 'get', '/api/observe/schools')).body.data.find((x) => x.code === code).billing;
+
+    it('is said as soon as Stripe can work it out: once there is an address', async () => {
+      await begin();
+      expect(await page()).toMatchObject({ nextCharge: { on: '2027-01-01', monthlyCents: 7500, ...NONE }, taxLabel: null, dueAtSetup: { amountCents: 0, ...NONE } });
+      expect(t.stripe.calls).toEqual([]);
+      await addCard();
+      expect(await page()).toMatchObject({ nextCharge: { on: '2027-01-01', monthlyCents: 7500, totalCents: 8475, taxCents: 975, taxLabel: 'HST' }, taxLabel: 'HST', dueAtSetup: null });
+      expect(await observed()).toMatchObject({ taxLabel: 'HST', nextCharge: { monthlyCents: 7500, totalCents: 8475, taxCents: 975, taxLabel: 'HST' } });
+      expect(await observed(SCHOOL)).toMatchObject({ nextCharge: null, taxLabel: null });
+    });
+
+    it('also of what a card is charged as soon as it is added', async () => {
+      const sub = await paying('2027-02-10T15:00:00Z');
+      t.stripe.giveUp(sub);
+      await about(sub, 'customer.subscription.deleted');
+      setClock('2027-03-10T15:00:00Z');
+      t.stripe.customers.get(sub.customer).address = { line1: '5 Sample Road', city: 'Ottawa', state: 'ON', postal_code: 'K1A 0B1', country: 'CA' };
+      expect(await page()).toMatchObject({ dueAtSetupCents: 7500, dueAtSetup: { amountCents: 7500, totalCents: 8475, taxCents: 975, taxLabel: 'HST' } });
+    });
+
+    it("is null when Stripe can't say, and never an error", async () => {
+      await begin();
+      await addCard();
+      require('../../../services/billing/shown').forget();
+      t.stripe.intercept((_method, path) => { if (path === '/v1/invoices/create_preview') throw t.stripe.refusal(500, {}); });
+      expect(await page()).toMatchObject({ stripeAnswered: true, paymentMethod: { last4: '4242' }, nextCharge: { monthlyCents: 7500, ...NONE }, taxLabel: null });
+      t.stripe.intercept(() => { throw new Error('socket hang up'); });
+      expect((await observed()).nextCharge).toEqual({ on: '2027-01-01', monthlyCents: 7500, ...NONE });
+      t.env('BILLING_STRIPE_SECRET_KEY', undefined);
+      expect((await page()).nextCharge).toMatchObject(NONE);
+    });
+
+    it('its name is there for a school that chose its plan, too', async () => {
+      const sub = await t.subscribe('admin', { plan: 'small', interval: 'month' });
+      await about(sub, 'customer.subscription.created');
+      expect((await school('get', '', undefined, 'admin')).body).toMatchObject({ ownerSet: false, taxLabel: 'HST', nextCharge: null, dueAtSetup: null });
+    });
+  });
+
+  // 1: a phase is entered with the card the schedule has.
+  describe('a card that was changed', () => {
+    const change = async (card) => { const { body } = await school('post', '/payment-method/session'); t.stripe.saveCard(body.clientSecret, card); return school('post', '/payment-method/confirm'); };
+
+    it('is the one that is charged after the price changes, too', async () => {
+      await begin();
+      const { sub } = await addCard({ last4: '1111' });
+      setClock('2026-12-28T15:00:00Z');
+      expect((await change({ last4: '2222' })).body.paymentMethod.last4).toBe('2222');
+      const schedule = t.stripe.schedules.get(sub.schedule);
+      expect(t.stripe.cards.get(schedule.default_settings.default_payment_method).card.last4).toBe('2222');
+      t.stripe.nextMonth(sub); // January: from $0 to $75
+      expect([sub.latest_invoice.total, sub.latest_invoice.card]).toEqual([7500, '2222']);
+    });
+
+    it('also where somebody gave one of the phases a card of its own in Stripe', async () => {
+      await begin();
+      const { sub } = await addCard({ last4: '1111' });
+      const schedule = t.stripe.schedules.get(sub.schedule);
+      schedule.phases[1].default_payment_method = sub.default_payment_method;
+      await change({ last4: '2222' });
+      t.stripe.nextMonth(sub);
+      expect(sub.latest_invoice.card).toBe('2222');
+      expect(ahead(sub, YEAR)).toEqual(AGREED);
+    });
+
+    it('is not "changed already" when Stripe stopped answering before the schedule had it', async () => {
+      await begin();
+      const { sub } = await addCard({ last4: '1111' });
+      t.stripe.intercept((method, path) => { if (method === 'POST' && path.startsWith('/v1/subscription_schedules/')) throw new Error('socket hang up'); });
+      expect(refusal(await change({ last4: '2222' }))).toEqual([502, 'OUTCOME_UNKNOWN']);
+      t.stripe.intercept(null);
+      expect((await school('post', '/payment-method/confirm')).body.paymentMethod.last4).toBe('2222');
+      t.stripe.nextMonth(sub);
+      expect(sub.latest_invoice.card).toBe('2222');
+    });
+  });
+
+  describe('what somebody did by hand', () => {
+    const news = () => mails().filter(([to]) => to === OWNER).map(([, s]) => s);
+    const daily = async (times = 1) => { for (let i = 0; i < times; i += 1) { await sweep(); await settled(); } };
+
+    it('the price list is gone from the table: the page answers, nothing is charged otherwise, and the owner hears it once', async () => {
+      await begin();
+      mockSend.mockClear();
+      await t.pool().query('DELETE FROM billing_price_schedule');
+      const res = await school('get');
+      expect([res.status, res.body]).toEqual([200, expect.objectContaining({ state: 'invited', ownerSet: true, terms: [], nextCharge: null, dueAtSetupCents: null, dueAtSetup: null, can: expect.objectContaining({ setUpPayment: false }) })]);
+      expect(refusal(await school('post', '/checkout'))).toEqual([503, 'BILLING_NOT_READY']);
+      await daily(3);
+      expect(news()).toEqual([expect.stringMatching(/ has no agreed price$/)]);
+      expect(mails()).toHaveLength(1);
+      // And with a plan: Stripe goes on with what it has, and the owner can write it down again.
+      await owner('put', '/billing/terms', { terms: TERMS });
+      const { sub } = await addCard();
+      await t.pool().query('DELETE FROM billing_price_schedule');
+      await daily();
+      expect([ahead(sub, YEAR), (await school('get')).status]).toEqual([AGREED, 200]);
+      expect((await owner('put', '/billing/terms', { terms: TERMS })).status).toBe(200);
+    });
+
+    it('a subscription made in Stripe that is not billed on the 1st: put aside, and said once', async () => {
+      await begin();
+      const customer = t.stripe.addCustomer(FOUNDER);
+      await t.setSchool(FOUNDER, { stripe_customer_id: customer });
+      const sub = t.stripe.addSubscription(customer, { school: FOUNDER, plan: 'small' });
+      mockSend.mockClear();
+      expect((await t.deliver(eventOf('customer.subscription.created', sub))).status).toBe(200);
+      const form = t.stripe.sessions.set('cs_h', { id: 'cs_h', mode: 'setup', status: 'complete', customer, metadata: { school: FOUNDER, purpose: 'card' }, setup_intent: { status: 'succeeded', customer, payment_method: t.stripe.addCard(customer), created: Math.floor(Date.now() / 1000) } }).get('cs_h');
+      expect((await t.deliver(eventOf('checkout.session.completed', form))).status).toBe(200);
+      await daily(3);
+      expect(news().filter((s) => /by hand/.test(s))).toEqual(["A school's subscription was made by hand"]);
+      expect([sub.items.data[0].price.unit_amount, t.stripe.schedules.size]).toEqual([7900, 0]);
+      expect(refusal(await owner('put', '/billing/terms', { terms: [...TERMS, { from: '2028-01', monthlyCents: 100 }] }))).toEqual([409, 'PLAN_BY_HAND']);
+    });
+
+    it.each([
+      ['a quantity', (sub) => { sub.items.data[0].quantity = 3; }], ['a second line', (sub) => { sub.items.data.push({ ...sub.items.data[0], id: 'si_more', quantity: 1 }); }],
+      ['a quantity in a month to come', (sub) => { t.stripe.schedules.get(sub.schedule).phases[1].items[0].quantity = 2; }],
+    ])('%s on an agreed plan is put back, and said', async (_name, change) => {
+      await begin();
+      const { sub } = await addCard();
+      mockSend.mockClear();
+      change(sub);
+      await daily(2);
+      expect([sub.items.data.length, sub.items.data[0].quantity, t.stripe.schedules.get(sub.schedule).phases.map((p) => p.items[0].quantity), ahead(sub, YEAR)]).toEqual([1, 1, [1, 1, 1, 1], AGREED]);
+      expect(news()).toEqual(['An agreed plan was changed by hand in Stripe']);
+    });
+
+    it('a discount is left, and said once: the owner may have meant it', async () => {
+      await begin();
+      const { sub } = await addCard();
+      mockSend.mockClear();
+      sub.discounts = ['di_1'];
+      await daily(3);
+      expect([sub.discounts, news()]).toEqual([['di_1'], ['An agreed plan has a discount in Stripe']]);
+    });
+
+    it('its customer is deleted in Stripe: no other is made by itself, and the owner hears it once', async () => {
+      const sub = await paying();
+      t.stripe.deleteCustomer(sub.customer);
+      await about(sub, 'customer.subscription.deleted');
+      mockSend.mockClear();
+      expect(refusal(await school('post', '/checkout'))).toEqual([503, 'BILLING_NOT_READY']);
+      expect(t.stripe.customers.size).toBe(1);
+      await daily(2);
+      expect(news()).toEqual(["A school's customer was deleted in Stripe"]);
+      expect((await owner('post', '/forget-stripe-customer')).status).toBe(200);
+      expect((await school('post', '/checkout')).status).toBe(200);
+    });
+  });
+
+  describe('starting', () => {
+    const start = () => owner('post', '/billing/start', { terms: TERMS });
+
+    it.each([['BILLING_STRIPE_SECRET_KEY'], ['BILLING_STRIPE_PUBLISHABLE_KEY'], ['BILLING_ALLOW_TEST_KEY']])('is refused, and nobody is written to, on a server without %s: the school could not add a card', async (name) => {
+      t.env(name, undefined);
+      expect(refusal(await start())).toEqual([503, 'BILLING_NOT_READY']);
+      expect([mails(), (await row()).billing_started_at]).toEqual([[], null]);
+    });
+
+    it("is refused with a customer in Stripe that isn't this school's, until that is forgotten", async () => {
+      const stray = t.stripe.addCustomer('SOMEBODYELSE');
+      await t.setSchool(FOUNDER, { stripe_customer_id: stray });
+      t.stripe.addSubscription(stray, { school: 'SOMEBODYELSE' }); // whose plan is none of this school's
+      const res = await start();
+      expect([...refusal(res), res.body.message]).toEqual([409, 'CUSTOMER_NOT_THIS_SCHOOL', expect.stringContaining('Forget Stripe customer')]);
+      t.stripe.customers.get(stray).metadata = {};
+      expect(refusal(await start())).toEqual([409, 'CUSTOMER_NOT_THIS_SCHOOL']);
+      expect((await owner('post', '/forget-stripe-customer')).status).toBe(200);
+      expect((await start()).status).toBe(200);
+    });
+
+    it('is refused with a customer that was deleted, or that this key does not know', async () => {
+      const gone = t.stripe.addCustomer(FOUNDER);
+      await t.setSchool(FOUNDER, { stripe_customer_id: gone });
+      t.stripe.deleteCustomer(gone);
+      expect(refusal(await start())).toEqual([409, 'CUSTOMER_DELETED']);
+      t.stripe.wrongAccount();
+      expect(refusal(await start())).toEqual([503, 'WRONG_ACCOUNT']);
+      expect(mails()).toEqual([]);
+    });
+  });
+
+  // 14: the hour of the 1st comes while Stripe is being asked.
+  describe('a card saved in the last seconds before a month is billed', () => {
+    const form = async () => { await begin(); setClock('2027-02-01T13:59:58Z'); const { body } = await school('post', '/checkout'); t.stripe.saveCard(body.clientSecret); };
+
+    it.each([
+      ['while Stripe is asked what there is', (method, path) => method === 'GET' && path === '/v1/invoices'], ['on the way to Stripe with the plan', (method, path) => method === 'POST' && path === '/v1/subscription_schedules'],
+    ])('%s: the month is charged, once', async (_name, when) => {
+      await form();
+      let passed = false;
+      t.stripe.intercept((method, path) => { if (!passed && when(method, path)) { passed = true; setClock('2027-02-01T14:00:01Z'); } });
+      expect((await school('post', '/payment-method/confirm')).body.state).toBe('active');
+      const sub = theSub();
+      expect([t.stripe.subscriptions.size, sub.latest_invoice.total, sub.items.data[0].current_period_start]).toEqual([1, 7500, anchorOf('2027-02')]);
+    });
+  });
+
+  // 8
+  it('the owner hears only of months that were really never charged, and of a first payment once', async () => {
+    const sub = await paying('2027-02-10T15:00:00Z'); // January had no card
+    t.stripe.nextMonth(sub);
+    t.stripe.nextMonth(sub, { paid: false });
+    await about(sub, 'invoice.payment_failed');
+    t.stripe.giveUp(sub);
+    await about(sub, 'customer.subscription.deleted');
+    setClock('2027-05-10T15:00:00Z');
+    mockSend.mockClear();
+    await t.pool().query('DELETE FROM owner_notices'); // one of a kind a day, by the database's clock
+    const { sub: next } = await addCard();
+    t.stripe.take(next);
+    await about(next, 'invoice.paid');
+    const all = mockSend.mock.calls.map(([m]) => m);
+    expect(all.find((m) => / set up payment$/.test(m.subject)).html).toContain('January 2027: there was no card yet');
+    expect(all.map((m) => m.subject).filter((s) => /first payment|paid$/.test(s))).toEqual([]);
   });
 });

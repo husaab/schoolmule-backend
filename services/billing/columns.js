@@ -19,7 +19,7 @@ const WORKED_OUT = { billing_first_month: FIRST_MONTH, billing_terms: TERMS };
 
 // name -> what stands in for it before the migration
 const STATE = {
-  billing_exempt: 'FALSE', stripe_subscription_id: 'NULL::text', subscription_status: 'NULL::text', subscription_first_paid_at: 'NULL::timestamptz',
+  billing_exempt: 'FALSE', stripe_subscription_id: 'NULL::text', subscription_status: 'NULL::text', subscription_first_paid_at: 'NULL::timestamptz', subscription_ended_at: 'NULL::timestamptz',
   billing_first_paid_at: 'NULL::timestamptz', billing_paid_to: 'NULL::timestamptz',
   current_period_end: 'NULL::timestamptz', cancel_at_period_end: 'FALSE', past_due_since: 'NULL::timestamptz',
   billing_started_at: 'NULL::timestamptz', billing_enforced: 'FALSE', billing_enforced_at: 'NULL::timestamptz', billing_first_month: 'NULL::text',

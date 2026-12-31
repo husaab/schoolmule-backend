@@ -51,6 +51,7 @@ CREATE TABLE schools (
   stripe_subscription_id TEXT,
   subscription_status    TEXT,
   subscription_first_paid_at TIMESTAMPTZ,
+  subscription_ended_at  TIMESTAMPTZ,
   billing_first_paid_at  TIMESTAMPTZ,
   billing_paid_to        TIMESTAMPTZ,
   current_period_end     TIMESTAMPTZ,

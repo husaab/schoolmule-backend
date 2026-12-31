@@ -168,6 +168,7 @@ function columnsOf(sub, row, now = new Date()) {
     stripe_customer_id: sub.customer.id,
     stripe_subscription_id: sub.id,
     subscription_status: statusOf(sub),
+    subscription_ended_at: sub.status === 'canceled' ? date(sub.ended_at) : null,
     current_period_end: paidTo(sub, item, row),
     cancel_at_period_end: endsAsPlanned(sub, item),
     ...chargedOf(sub, now),
@@ -194,11 +195,11 @@ const update = `
          subscription_first_paid_at = COALESCE(
            CASE WHEN stripe_subscription_id = $5 THEN subscription_first_paid_at END, CASE WHEN $12::boolean THEN NOW() END),
          stripe_subscription_id = $5, subscription_status = $6, current_period_end = $7, cancel_at_period_end = $8,
-         subscription_amount_cents = $9, subscription_interval = $10, subscription_discount_note = $11
+         subscription_amount_cents = $9, subscription_interval = $10, subscription_discount_note = $11, subscription_ended_at = $15
   WHERE school_code::text = $1`;
 // Whatever it was paid to, or was to be charged: over now.
 const updateGone = `
-  UPDATE schools SET subscription_status = 'canceled', current_period_end = NOW(), cancel_at_period_end = FALSE, past_due_since = NULL
+  UPDATE schools SET subscription_status = 'canceled', subscription_ended_at = NOW(), current_period_end = NOW(), cancel_at_period_end = FALSE, past_due_since = NULL
   WHERE school_code::text = $1`;
 
 /** Does this subscription belong to this school, by everything there is to tell by? */
@@ -280,7 +281,7 @@ async function write(client, id, { sub, row, kept }) {
   if (billingStateOf(row) === 'read_only' && billingStateOf(after) !== 'read_only') await skipStale(client, code);
   await client.query(update, [
     code, c.plan, c.billing_interval, c.stripe_customer_id, c.stripe_subscription_id, c.subscription_status, c.current_period_end, c.cancel_at_period_end,
-    c.subscription_amount_cents, c.subscription_interval, c.subscription_discount_note, c.paid, c.billing_paid_to, c.keepLate,
+    c.subscription_amount_cents, c.subscription_interval, c.subscription_discount_note, c.paid, c.billing_paid_to, c.keepLate, c.subscription_ended_at,
   ]);
   return { school: code, problem: isLetOff(row) && sub.status !== 'canceled' ? 'not_needed' : null };
 }

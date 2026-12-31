@@ -21,7 +21,8 @@ const { syncSubscription, CHANGED } = require('./subscriptions');
 const { isMissing, StripeError, StripeIdError, WrongAccountError } = require('./stripe');
 const { hasLiveSubscription, billingStateOf, isAgreed } = require('./state');
 const { getSchoolBilling } = require('./billing');
-const { sendDueNotices } = require('./notices');
+const { sendDueNotices, claimNotice, releaseNotice } = require('./notices');
+const { torontoDay } = require('../schools/defaults');
 const { noticeProblem, PROBLEMS } = require('./emails');
 const unknownCustomers = require('./unknownCustomers');
 const cards = require('./cards');
@@ -97,6 +98,26 @@ const settled = async () => { while (pending.size) await Promise.all(pending); }
 /** A key that isn't for a school's account: written nowhere at the school, and the owner hears of it. */
 const reportWrongAccount = (stripe, school) => follow(() => unknownCustomers.report(stripe, school));
 
+// Said once, though every daily look finds it: it stays so until the owner does
+// something about it. A plan changed by hand is put back, so the next time is another one.
+const ONCE = {
+  plan_by_hand: ({ subscriptionId }) => subscriptionId,
+  discount_by_hand: ({ subscriptionId }) => subscriptionId,
+  plan_changed_by_hand: ({ subscriptionId }) => `${subscriptionId}:${torontoDay(new Date())}`,
+  customer_deleted: ({ customer }) => customer,
+  not_needed: ({ subscriptionId }) => `${subscriptionId}:${torontoDay(new Date()).slice(0, 7)}`, // and again next month: it is being charged
+};
+/** @param {{ school: string, subscriptionId?: string|null, customer?: string|null }} about */
+async function tellProblem(problem, about) {
+  if (!ONCE[problem] || !about.school) return noticeProblem(problem, about);
+  const kind = `owner:${problem}:${ONCE[problem](about)}`;
+  if (!(await claimNotice(about.school, kind))) return false;
+  const sent = await noticeProblem(problem, about);
+  if (!sent) await releaseNotice(about.school, kind);
+  return sent;
+}
+const reportProblem = (problem, about) => { follow(() => tellProblem(problem, about)); };
+
 /** Send a school's due emails, without anybody waiting for them. */
 const tellSoon = (school) => { follow(() => sendDueNotices(school)); };
 
@@ -105,7 +126,7 @@ function afterSync({ school, problem }, subscriptionId) {
   if (school) { standing.refresh(school); shown.forget(school); }
   if (problem) logger[PROBLEMS[problem] ? 'error' : 'warn']({ problem, subscriptionId, school }, 'Billing: a subscription needs looking at');
   return follow(async () => {
-    if (PROBLEMS[problem]) await noticeProblem(problem, { subscriptionId, school });
+    if (PROBLEMS[problem]) await tellProblem(problem, { subscriptionId, school });
     if (school) await sendDueNotices(school);
   });
 }
@@ -120,11 +141,12 @@ const WAIT_MS = 5_000;
  * a price that somebody changed there. Written to the school's log.
  * @returns {Promise<string|null>} its subscription's id
  */
-async function settleAgreed(stripe, code, now) {
-  const { id, did } = await withSchoolLock(code, busy, async (stillMine) => {
+async function settleAgreed(stripe, code) {
+  const { id, did, problem, customer } = await withSchoolLock(code, busy, async (stillMine) => {
     const row = await getSchoolBilling(code);
-    return isAgreed(row) ? settle(stripe, row, stillMine, now) : { id: null, did: null };
+    return isAgreed(row) ? { ...await settle(stripe, row, stillMine), customer: row.stripe_customer_id } : { id: null, did: null };
   }, { waitMs: WAIT_MS });
+  if (problem) reportProblem(problem, { school: code, subscriptionId: id, customer });
   if (did === 'started') await audit.record({ school: code, action: 'billing.plan_start', entityType: 'school', summary: 'Card added, and the agreed plan started', source: 'system' });
   if (did === 'changed') logger.warn({ school: code }, "Billing: the prices Stripe had for a school's agreed plan were not the agreed ones, and were put right");
   return id;
@@ -243,11 +265,17 @@ async function checkSchool(code, stripe, { now = new Date() } = {}) {
   try {
     const row = await getSchoolBilling(code);
     const customer = row?.stripe_customer_id;
-    if (!customer || billingStateOf(row, now) === 'exempt') return 'nothing';
+    const live = Boolean(row) && hasLiveSubscription(row);
+    if (!customer || billingStateOf(row, now) === 'exempt') {
+      // It pays nothing, and its row says that Stripe charges it: a stop that couldn't be written down, or a mistake.
+      if (!live) return 'nothing';
+      await lookAt(stripe, row.stripe_subscription_id);
+      return 'asked';
+    }
     const ids = new Set((await subscriptionsOf(stripe, code, customer)).map((s) => s.id));
     // One that has ended is not in that list, and its row may not know.
-    if (hasLiveSubscription(row)) ids.add(row.stripe_subscription_id);
-    if (isAgreed(row)) ids.add(await settleAgreed(stripe, code, now));
+    if (live) ids.add(row.stripe_subscription_id);
+    if (isAgreed(row)) ids.add(await settleAgreed(stripe, code));
     ids.delete(null);
     for (const id of ids) await lookAt(stripe, id);
     return 'asked';
@@ -258,4 +286,4 @@ async function checkSchool(code, stripe, { now = new Date() } = {}) {
   }
 }
 
-module.exports = { handles, handleEvent, lookAt, checkSchool, reportWrongAccount, tellSoon, settled, failsEveryTime };
+module.exports = { handles, handleEvent, lookAt, checkSchool, reportWrongAccount, reportProblem, tellSoon, settled, failsEveryTime };

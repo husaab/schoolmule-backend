@@ -91,7 +91,7 @@ function fakeBillingStripe() {
       const item = p.items[0];
       const price = priceIn(item);
       state.prices.set(price.id, price);
-      const phase = { start_date: at, end_date: p.end_date ? Number(p.end_date) : monthAfter(at), items: [{ price: price.id, quantity: 1 }], proration_behavior: p.proration_behavior ?? 'create_prorations', metadata: p.metadata ?? {} };
+      const phase = { start_date: at, end_date: p.end_date ? Number(p.end_date) : monthAfter(at), items: [{ price: price.id, quantity: 1 }], proration_behavior: p.proration_behavior ?? 'create_prorations', metadata: p.metadata ?? {}, default_payment_method: p.default_payment_method ?? null, discounts: [] };
       if (phase.end_date <= at) throw badRequest('A phase ends before it starts');
       at = phase.end_date;
       return phase;
@@ -144,13 +144,14 @@ function fakeBillingStripe() {
       const start = Number(p.start_date);
       if (start > now()) throw new Error('The stand-in starts a schedule at once');
       const phases = readPhases(p.phases, start);
+      if (phases.some((x) => x.end_date <= now())) throw badRequest('You can not create a subscription schedule with `phases` that already ended.');
       const [first] = phases;
       const price = state.prices.get(first.items[0].price);
       const s = stripe.addSubscription(p.customer, { price, metadata: { ...first.metadata }, automatic_tax: { enabled: taxed }, default_payment_method: p.default_settings?.default_payment_method ?? null });
       Object.assign(s.items.data[0], { current_period_start: start, current_period_end: monthAfter(start) });
       // Begun in the past, the month is charged only when its phase asks for prorations.
       s.latest_invoice = first.proration_behavior === 'none' ? null : monthInvoice(s, start, { status: 'draft', billing_reason: 'subscription_create' });
-      const made = { id: id('sub_sched'), object: 'subscription_schedule', status: 'active', customer: p.customer, subscription: s.id, metadata: p.metadata, end_behavior: p.end_behavior, current_phase: { start_date: first.start_date, end_date: first.end_date }, phases };
+      const made = { id: id('sub_sched'), object: 'subscription_schedule', status: 'active', customer: p.customer, subscription: s.id, metadata: p.metadata, end_behavior: p.end_behavior, current_phase: { start_date: first.start_date, end_date: first.end_date }, phases, default_settings: { default_payment_method: s.default_payment_method, automatic_tax: { enabled: taxed } } };
       state.schedules.set(made.id, made);
       s.schedule = made.id;
       return made;
@@ -159,12 +160,20 @@ function fakeBillingStripe() {
     ['POST', /^\/v1\/subscription_schedules\/(\w+)$/, ([, key], p) => {
       const schedule = state.schedules.get(key);
       if (schedule?.status !== 'active') throw missing('id');
+      const s = state.subscriptions.get(schedule.subscription);
+      if (p.default_settings?.default_payment_method) {
+        schedule.default_settings.default_payment_method = p.default_settings.default_payment_method;
+        s.default_payment_method = p.default_settings.default_payment_method;
+      }
+      if (!p.phases) return schedule;
       const phases = readPhases(p.phases, Number(p.phases[0].start_date));
       if (phases[0].start_date !== schedule.current_phase.start_date) throw badRequest('The current phase has to be there, from its own start');
-      const s = state.subscriptions.get(schedule.subscription);
       if (state.prices.get(phases[0].items[0].price).id !== s.items.data[0].price.id) throw new Error('The month that is going on was given another price');
       schedule.phases = [...schedule.phases.filter((x) => x.end_date <= phases[0].start_date), ...phases];
       schedule.current_phase.end_date = phases[0].end_date;
+      // Its subscription is what the phase says, and nothing somebody added to it.
+      s.items.data = [{ ...s.items.data[0], quantity: 1 }];
+      s.discounts = [];
       return schedule;
     }],
     ['GET', /^\/v1\/subscriptions\/(\w+)$/, ([, key]) => {
@@ -205,6 +214,16 @@ function fakeBillingStripe() {
       return Object.assign(s, { status: 'canceled', ended_at: now(), cancellation_details: { reason: 'cancellation_requested', comment: p.cancellation_details?.comment ?? null } });
     }],
     ['POST', /^\/v1\/invoices\/create_preview$/, (_m, p) => {
+      if (!p.subscription) {
+        if (!usable(p.customer)) throw missing('customer');
+        const cents = Number(p.subscription_details.items[0].price_data.unit_amount);
+        const placed = Boolean(state.customers.get(p.customer).address);
+        const tax = placed ? Math.round(cents * TAX) : 0;
+        return {
+          id: `upcoming_${id('in')}`, object: 'invoice', subtotal: cents, total: cents + tax, automatic_tax: { enabled: true, status: placed ? 'complete' : 'requires_location_inputs' },
+          total_taxes: placed ? [{ amount: tax, taxability_reason: 'standard_rated', tax_rate_details: { tax_rate: { display_name: 'HST' } } }, { amount: 0, taxability_reason: 'not_collecting', tax_rate_details: { tax_rate: { display_name: 'QST' } } }] : [],
+        };
+      }
       const s = state.subscriptions.get(p.subscription);
       if (!s || s.customer !== p.customer) throw missing('subscription');
       const taxed = p.automatic_tax?.enabled === 'true' || Boolean(s.automatic_tax?.enabled);
@@ -262,7 +281,7 @@ function fakeBillingStripe() {
       if (p.success_url || p.cancel_url) throw refuse('`success_url` is not supported with `ui_mode: embedded_page`.');
       if (!p.return_url) throw refuse('return_url is required');
       if (p.automatic_tax?.enabled === 'true' && !taxReady) throw refuse('You must have a valid head office address to enable automatic tax calculation in test mode.');
-      const s = { id: id('cs'), object: 'checkout.session', status: 'open', subscription: null, setup_intent: null, url: null, ...p, expires_at: Number(p.expires_at ?? now() + DAY) };
+      const s = { id: id('cs'), object: 'checkout.session', status: 'open', subscription: null, setup_intent: null, url: null, created: now(), ...p, expires_at: Number(p.expires_at ?? now() + DAY) };
       s.client_secret = `${s.id}_secret_test`;
       state.sessions.set(s.id, s);
       return s;
@@ -391,10 +410,12 @@ function fakeBillingStripe() {
       const phase = schedule?.phases.find((p) => start >= p.start_date && start < p.end_date);
       if (phase) Object.assign(item, { price: state.prices.get(phase.items[0].price) });
       if (phase) schedule.current_phase = { start_date: phase.start_date, end_date: phase.end_date };
+      // What a phase is entered with: its own card, or the schedule's.
+      if (phase) sub.default_payment_method = phase.default_payment_method ?? schedule.default_settings.default_payment_method;
       if (schedule && !phase) { Object.assign(schedule, { status: 'released', subscription: null }); sub.schedule = null; }
       sub.older = [sub.latest_invoice, ...(sub.older ?? [])].filter(Boolean);
       Object.assign(item, { current_period_start: start, current_period_end: monthAfter(start) });
-      sub.latest_invoice = monthInvoice(sub, start, { status: paid ? 'paid' : 'open', billing_reason: 'subscription_cycle', created: start });
+      sub.latest_invoice = monthInvoice(sub, start, { status: paid ? 'paid' : 'open', billing_reason: 'subscription_cycle', created: start, card: cardOf(sub)?.card.last4 });
       if (!paid && sub.latest_invoice.total) sub.status = 'past_due';
       return sub;
     },
@@ -412,7 +433,7 @@ function fakeBillingStripe() {
       }
       return Object.assign(session, {
         status: 'complete', client_secret: null,
-        setup_intent: { id: id('seti'), status: 'succeeded', customer: session.customer, payment_method: stripe.addCard(session.customer, card), created: now() + (n += 1) },
+        setup_intent: { id: id('seti'), status: 'succeeded', customer: session.customer, payment_method: stripe.addCard(session.customer, card), created: session.created },
       });
     },
   };

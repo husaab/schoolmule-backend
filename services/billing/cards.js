@@ -49,6 +49,24 @@ async function newestCard(stripe, row, since = 0) {
 }
 
 /**
+ * The card of an agreed plan's schedule (agreedPlan.js). Whenever its price
+ * changes Stripe takes the subscription's card from there, so one that is only on
+ * the subscription would be charged until then and the old one after it. Setting
+ * it here sets the subscription's too.
+ */
+async function setOnSchedule(stripe, id, card) {
+  const schedule = await stripe.retrieveSchedule(id);
+  if (schedule.status !== 'active') return; // it has let go of the subscription
+  const ahead = schedule.phases.filter((p) => p.start_date >= schedule.current_phase.start_date);
+  // We never give a phase a card of its own. Somebody in Stripe may have: the phases are sent again as they are, with this one.
+  const phases = ahead.some((p) => p.default_payment_method) && ahead.map((p) => ({
+    items: p.items.map((i) => ({ price: idOf(i.price), quantity: i.quantity })), start_date: p.start_date, end_date: p.end_date,
+    proration_behavior: 'none', metadata: p.metadata, default_payment_method: card,
+  }));
+  await stripe.updateSchedule(id, { default_settings: { default_payment_method: card }, ...(phases ? { proration_behavior: 'none', phases } : {}) });
+}
+
+/**
  * Make the newest card this school's administrator typed in the one that is
  * charged: for the customer, and for the subscription it has.
  * @param {object} stripe services/billing/stripe.js
@@ -64,6 +82,8 @@ async function useNewestCard(stripe, row, sub) {
   // One typed in for an earlier plan is older news than the card this one was chosen with.
   if (card.created < sub.created) return 'none';
   await stripe.updateCustomer(row.stripe_customer_id, { invoice_settings: { default_payment_method: card.id } });
+  // The subscription last: with it, this card counts as changed.
+  if (sub.schedule) await setOnSchedule(stripe, idOf(sub.schedule), card.id);
   await stripe.updateSubscription(sub.id, { default_payment_method: card.id });
   return 'new';
 }

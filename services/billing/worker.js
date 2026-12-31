@@ -28,10 +28,13 @@ let running = false;
 
 const enabled = () => billingOn() && process.env.BILLING_WORKER === 'on';
 
-// A suspended school hears nothing, but its subscription goes on.
+// A suspended school hears nothing, but its subscription goes on. One that pays
+// nothing is looked at while its row says that Stripe still charges it.
 const selectSchools = `
   SELECT school_code::text AS code FROM schools
-  WHERE (origin = 'self_serve' OR billing_started_at IS NOT NULL) AND NOT billing_exempt AND (status = 'active' OR stripe_customer_id IS NOT NULL) ORDER BY 1`;
+  WHERE ((origin = 'self_serve' OR billing_started_at IS NOT NULL) AND NOT billing_exempt AND (status = 'active' OR stripe_customer_id IS NOT NULL))
+     OR (stripe_subscription_id IS NOT NULL AND subscription_status IS DISTINCT FROM 'canceled')
+  ORDER BY 1`;
 
 /**
  * One pass over every school there is a bill for.

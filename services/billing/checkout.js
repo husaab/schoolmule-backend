@@ -21,7 +21,7 @@ const { getSchoolBilling } = require('./billing');
 const { billingOf, hasLiveSubscription, isAgreed } = require('./state');
 const { planOf, priceCents, lookupKey, productId, billingTax, INTERVALS, CURRENCY, BILLING_PAGE_PATH } = require('./rules');
 const { StripeError, isMissing, isNotSetUp, publishableKey } = require('./stripe');
-const { lookAt, reportWrongAccount } = require('./events');
+const { lookAt, reportWrongAccount, reportProblem } = require('./events');
 const { inOurPage, labelFor } = require('./cards');
 const { withSchoolLock } = require('./locks');
 const { refuse } = require('./refusals');
@@ -131,8 +131,13 @@ async function paymentPage(stripe, school, customer, choice, { item, pages, page
  * on our page.
  */
 async function cardPage(stripe, school, customer) {
-  const [open] = (await stripe.listOpenCheckoutSessions(customer)).filter((s) => s.mode === 'setup' && s.client_secret && s.metadata?.first === 'yes' && s.expires_at * 1000 > Date.now() + 10 * 60_000);
-  if (open) return open.client_secret;
+  // Stripe dates a card by when its form was opened: one from before billing was
+  // started, or the last plan ended, starts nothing (agreedPlan.js), and is closed.
+  const since = Math.max(...[school.billing_started_at, school.subscription_ended_at].map((at) => Math.floor(new Date(at ?? 0).getTime() / 1000)));
+  const open = (await stripe.listOpenCheckoutSessions(customer)).filter((s) => s.mode === 'setup' && s.client_secret && s.metadata?.first === 'yes');
+  const good = open.find((s) => s.created >= since && s.expires_at * 1000 > Date.now() + 10 * 60_000);
+  if (good) return good.client_secret;
+  for (const old of open) await stripe.expireCheckoutSession(old.id).catch((err) => { if (!(err instanceof StripeError && err.status === 400)) throw err; });
   const session = await stripe.createCheckoutSession({
     mode: 'setup',
     customer,
@@ -162,6 +167,7 @@ async function startCheckout({ school: code, email, plan, interval, stripe }) {
     if (billingOf(school).state === 'exempt') throw refuse('BILLING_NOT_NEEDED');
     if (hasLiveSubscription(school)) throw refuse('ALREADY_SUBSCRIBED');
     if (chooses === isAgreed(school)) throw refuse('CHANGED');
+    if (!chooses && !school.billing_terms?.length) throw refuse('BILLING_NOT_READY');
     const cents = chooses ? priceCents(plan, interval, school.custom_monthly_cents) : 0;
     if (cents === null) throw refuse('CUSTOM_PRICE_NEEDED');
     const choice = { plan, interval, cents, trialEnd: firstCharge(school) };
@@ -182,7 +188,8 @@ async function startCheckout({ school: code, email, plan, interval, stripe }) {
     };
     // Stripe answers a repeated request with its first answer, for a day: what is
     // "made" here may be a customer that was deleted, and forgotten here, since.
-    if (!school.stripe_customer_id) school.stripe_customer_id = await makeCustomer(stripe, school, email, stillMine);
+    const had = school.stripe_customer_id;
+    if (!had) school.stripe_customer_id = await makeCustomer(stripe, school, email, stillMine);
     try {
       return await open(school.stripe_customer_id);
     } catch (err) {
@@ -196,6 +203,11 @@ async function startCheckout({ school: code, email, plan, interval, stripe }) {
       }
       if (!customer.deleted) throw err;
       // Somebody deleted the customer in Stripe, and its subscriptions with it.
+      // With an agreed plan the owner decides: a month that was paid could be charged again (agreedPlan.js).
+      if (!chooses && had) {
+        reportProblem('customer_deleted', { school: code, customer: school.stripe_customer_id });
+        throw refuse('BILLING_NOT_READY');
+      }
       return open(await makeCustomer(stripe, school, email, stillMine));
     }
   });

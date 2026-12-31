@@ -141,7 +141,7 @@ const SCHOOL_EMAILS = {
 // To a founder school whose price was agreed on (agreed.js). No trial, no plans
 // and no list price, and no word of read-only unless the owner holds it to paying.
 const AFTER_THAT = (lastDay) => `Do it by ${day(lastDay)}. After that SchoolMule becomes read-only until it is done. ${NOTHING_IS_DELETED}`;
-const agreedTerms = (school) => `${inWords(school.billing_terms)} Applicable taxes are added.`;
+const agreedTerms = (school) => (school.billing_terms?.length ? `${inWords(school.billing_terms)} Applicable taxes are added.` : 'No price is written down.');
 const nextWords = ({ nextCharge }) => (nextCharge ? `${dollars(nextCharge.monthlyCents)}, plus applicable taxes, on ${day(nextCharge.on)}` : null);
 
 const AGREED_EMAILS = {
@@ -151,7 +151,8 @@ const AGREED_EMAILS = {
     preheader: `Add a card for ${school.name}.`,
     content: [
       `This is what was agreed for ${nameOf(school)}: ${agreedTerms(school)}`,
-      `Add a card on Plan and billing. It is charged on the 1st of each month that is billed. ${lastDay ? AFTER_THAT(lastDay) : 'Everything goes on working as it does now.'}`,
+      `Add a card on Plan and billing. It is charged on the 1st of each month that is billed. A month that is already under way is charged in full as soon as the card is added. Months before that are not charged.`,
+      lastDay ? AFTER_THAT(lastDay) : 'Everything goes on working as it does now.',
     ],
     action: 'Set up payment',
   }),
@@ -254,6 +255,7 @@ const AGREED_NEWS = {
     missed.length ? [['Not charged', escapeHtml(`${missed.map(monthName).join(', ')}: there was no card yet`)]] : []),
   first_payment: (school) => agreedNews(school, 'paid', `${school.name} paid`, 'Its first payment went through.'),
   no_card: (school) => agreedNews(school, 'no-card', `${school.name} hasn't set up payment`, `Its first billed month has begun and there is no card on file. Its administrators are reminded in SchoolMule.${HELD(school)} ${NOT_CHARGED}`),
+  no_terms: (school) => agreedNews(school, 'no-terms', `${school.name} has no agreed price`, 'Billing is started for it, and its prices are gone from SchoolMule. Stripe goes on with the ones it has, and a school without a card can\'t add one. Write them down again under Billing.'),
   payment_failed: (school) => agreedNews(school, 'late', `${school.name}'s payment failed`, `Its administrators are asked to update the card.${HELD(school)}`),
   plan_ended: (school) => agreedNews(school, 'ended', `${school.name}'s plan ended in Stripe`, `Nothing more is charged until the school adds a card again.${HELD(school)} To end it for good, choose Stop billing.`),
   read_only: (school) => agreedNews(school, 'read-only', `${school.name} is now read-only`, 'You chose that for when it doesn\'t pay. You can turn that off.'),
@@ -271,6 +273,22 @@ const PROBLEMS = {
   subscription_gone: {
     title: "A school's subscription is gone from Stripe",
     text: 'Stripe no longer has it, so nothing is charged. SchoolMule has written it down as ended today, and the school can choose a plan again.',
+  },
+  plan_by_hand: {
+    title: "A school's subscription was made by hand",
+    text: "It isn't billed on the 1st, so the prices agreed with the school can't be put on it, and nothing was changed. Cancel it in Stripe: the school can then add its card in SchoolMule.",
+  },
+  plan_changed_by_hand: {
+    title: 'An agreed plan was changed by hand in Stripe',
+    text: 'It had more than one line, or a quantity. It is as agreed again, and a discount on it went with that. Look at its next invoice in Stripe: what was added there may still be on it.',
+  },
+  discount_by_hand: {
+    title: 'An agreed plan has a discount in Stripe',
+    text: "The school is charged less than what was agreed. If you meant that, leave it. It goes the next time you change the school's prices.",
+  },
+  customer_deleted: {
+    title: "A school's customer was deleted in Stripe",
+    text: "Its card and its plan went with it, and nothing is charged. SchoolMule doesn't make a new one by itself, because a month the school has paid for could be charged again. In Observe, choose Forget Stripe customer and check the first month of its prices. Then the school can add its card.",
   },
   invoice_stuck: {
     title: "A school's invoice can't be sent",
@@ -294,7 +312,7 @@ const PROBLEMS = {
 const noticeProblem = (problem, { subscriptionId = null, eventId = null, school = null }) => {
   const { title, text } = PROBLEMS[problem];
   return tellOwner({
-    kind: `billing-problem:${problem}:${subscriptionId ?? eventId}`,
+    kind: `billing-problem:${problem}:${subscriptionId ?? eventId ?? school}`,
     pushKind: 'school_billing',
     title,
     preheader: text,

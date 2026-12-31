@@ -19,7 +19,7 @@ describe('what is kept of a subscription', () => {
   it('its plan and interval from the price, its status, renewal date and customer', () => {
     expect(columnsOf(sub('active'), NO_ROW)).toEqual({
       plan: 'medium', billing_interval: 'year', stripe_customer_id: 'cus_1', stripe_subscription_id: 'sub_1',
-      subscription_status: 'active', current_period_end: new Date(END), cancel_at_period_end: false,
+      subscription_status: 'active', subscription_ended_at: null, current_period_end: new Date(END), cancel_at_period_end: false,
       subscription_amount_cents: 179000, subscription_interval: 'year', subscription_discount_note: null, paid: true,
       billing_paid_to: new Date(END), keepLate: false,
     });

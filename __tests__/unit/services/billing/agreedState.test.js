@@ -7,6 +7,7 @@ const DAY = 86_400_000;
 const NOW = new Date('2027-03-10T15:00:00Z');
 const days = (n) => new Date(NOW.getTime() + n * DAY);
 const school = (fields = {}) => ({
+  subscription_ended_at: null,
   origin: 'founder', trial_ends_at: null, billing_exempt: false, stripe_subscription_id: null, subscription_status: null, subscription_first_paid_at: null, billing_first_paid_at: null, billing_paid_to: null,
   current_period_end: null, cancel_at_period_end: false, past_due_since: null, billing_started_at: null, billing_enforced: false, billing_enforced_at: null, billing_first_month: null, ...fields,
 });
@@ -93,6 +94,19 @@ describe('a founder school', () => {
     it('works while it pays, and in a stretch that is not billed', () => {
       expect(billingOf(withPlan('active', { ...enforced(), billing_paid_to: days(-60) }), NOW)).toMatchObject({ state: 'active', readOnlyFrom: null });
     });
+  });
+
+  // A row put together by hand in the database.
+  it('has no deadline where no day was ever written down to count from', () => {
+    const row = withPlan('past_due', { billing_enforced: true, billing_enforced_at: null, past_due_since: null });
+    expect(billingOf(row, NOW)).toMatchObject({ state: 'past_due', lastDay: null, readOnlyFrom: null });
+    expect(billingOf(withPlan('unpaid', { billing_enforced: true }), NOW).state).toBe('past_due');
+  });
+
+  it('held to it, and its plan ended by hand in Stripe: seven days from then, not from the start', () => {
+    const ended = (when) => billingOf(withPlan('canceled', { ...enforced(), billing_first_month: '2026-09', billing_started_at: days(-180), current_period_end: days(-20), subscription_ended_at: when }), NOW);
+    expect(ended(days(-1))).toMatchObject({ state: 'invited', lastDay: '2027-03-16' });
+    expect(ended(days(-9))).toMatchObject({ state: 'read_only' });
   });
 
   it('a school that made itself is none of this, whatever is on its row', () => {
