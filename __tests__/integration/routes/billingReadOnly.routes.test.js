@@ -1,7 +1,8 @@
 // A school that stopped paying, on the real routes: nothing can be changed,
 // everything can still be read, and a school that was here before notices
 // nothing. And with BILLING off, nobody notices anything.
-jest.mock('resend', () => ({ Resend: jest.fn(() => ({ emails: { send: jest.fn().mockResolvedValue({ data: { id: 'sent' }, error: null }) } })) }));
+const mockSend = jest.fn();
+jest.mock('resend', () => ({ Resend: jest.fn(() => ({ emails: { send: mockSend } })) }));
 const bcrypt = require('bcrypt');
 const request = require('supertest');
 const { getApp } = require('../setup/integrationApp');
@@ -14,7 +15,7 @@ describe('Integration: a read-only school', () => {
     success: false, status: 'failed', code: 'SCHOOL_READ_ONLY',
     message: "SchoolMule is read-only for your school right now, so this wasn't saved.",
   };
-  beforeEach(() => t.setSchool(SCHOOL, { trial_ends_at: inDays(-30) }));
+  beforeEach(() => { mockSend.mockReset().mockResolvedValue({ data: { id: 'sent' }, error: null }); return t.setSchool(SCHOOL, { trial_ends_at: inDays(-30) }); });
 
   const addStudent = (who, name = 'Test Student') => t.as(who, 'post', '/api/students').send({ name, grade: '5' });
   const students = async (school) => (await t.pool().query('SELECT name FROM students_all WHERE school = $1', [school])).rows.length;
@@ -87,9 +88,41 @@ describe('Integration: a read-only school', () => {
     expect((await t.as('admin', 'put', mine).send({ email: PEOPLE.admin.email, username: 'New Name', school: SCHOOL, role: 'ADMIN' })).status).toBe(200);
     expect((await t.as('admin', 'put', '/api/profile/phone').send({ phone: '' })).status).not.toBe(402);
     expect((await t.as('teacher', 'post', '/api/ai-usage/record').send({ feature: 'generate_comment', inputTokens: 5 })).status).toBe(200);
-    expect((await t.as('teacher', 'post', '/api/email/ticket').send({ subject: 'Hi', description: 'Hello' })).status).not.toBe(402);
+    // Everybody there: the office may be away, and somebody else notices.
+    for (const who of ['admin', 'teacher', 'parent']) {
+      const res = await t.as(who, 'post', '/api/email/ticket').send({ issueType: 'account_issue', description: 'How do we pay?', contactEmail: 'office@example.test' });
+      expect([who, res.status, res.body.success]).toEqual([who, 200, true]);
+    }
+    expect(mockSend.mock.calls.map(([m]) => [m.to, m.subject])).toEqual([1, 2, 3].map(() => ['info@schoolmule.ca', expect.stringMatching(/^Account: /)]));
     // Not somebody else's account.
     expect((await t.as('admin', 'put', `/api/users/${PEOPLE.teacher.userId}`).send({ email: 'x@example.test', username: 'X Y', school: SCHOOL, role: 'TEACHER' })).status).toBe(402);
+  });
+
+  it('can look at its tuition statements and the email a family would get, and send none', async () => {
+    const REALM = '9130000000000001';
+    const one = async (sql, values) => (await t.pool().query(sql, values)).rows[0];
+    const { id: year } = await one('SELECT school_year_id AS id FROM school_years WHERE school = $1 AND is_active', [SCHOOL]);
+    await one("INSERT INTO finance_qbo_connections (school, realm_id, company_name, refresh_token, status, backfill_completed_at, last_success_at, cdc_cursor) VALUES ($1, $2, 'Test School', 'enc', 'active', now(), now(), now())", [SCHOOL, REALM]);
+    const { id: family } = await one("INSERT INTO families (school, school_year_id, name) VALUES ($1, $2, 'Test Family') RETURNING family_id AS id", [SCHOOL, year]);
+    await one("INSERT INTO family_contacts (family_id, name, email, relation, is_primary, source) VALUES ($1, 'Test Parent', 'family@example.test', 'mother', true, 'roster')", [family]);
+    await one("INSERT INTO qbo_customers (school, realm_id, qbo_id, display_name, emails, last_updated_time, raw) VALUES ($1, $2, '1', 'Test Family', '{}', now(), '{}'::jsonb)", [SCHOOL, REALM]);
+    await one("INSERT INTO family_customer_links (school, family_id, school_year_id, qbo_customer_id, effective_from) VALUES ($1, $2, $3, '1', '2025-08-01')", [SCHOOL, family, year]);
+    await one("INSERT INTO qbo_invoices (school, realm_id, qbo_id, doc_number, customer_qbo_id, txn_date, due_date, total_amt, balance, email_status, last_updated_time, kind_auto, raw) VALUES ($1, $2, '10', '100', '1', '2025-09-01', '2025-09-01', 450, 450, 'EmailSent', now(), 'parent', '{}'::jsonb)", [SCHOOL, REALM]);
+
+    const period = { from: '2025-09', to: '2025-12' };
+    const ask = (method, path, body = period) => t.as('admin', method, `/api/finance/statements${path}`).send(body);
+    const list = await ask('post', '/preview');
+    expect([list.status, list.body.data?.rows.map((r) => r.familyId)]).toEqual([200, [family]]);
+    const email = await ask('post', `/families/${family}/email`);
+    expect([email.status, email.body.data?.to]).toEqual([200, ['family@example.test']]);
+
+    const families = [{ familyId: family, hash: list.body.data.rows[0].hash }];
+    for (const [method, path, body] of [['post', '/send', { ...period, families }], ['post', `/families/${family}/test`], ['put', '/settings', { footerNote: 'x' }], ['post', '/settings/reset', {}]]) {
+      const res = await ask(method, path, body);
+      expect([path, res.status, res.body]).toEqual([path, 402, REFUSED]);
+    }
+    expect(mockSend).not.toHaveBeenCalled();
+    expect((await t.pool().query("SELECT 1 FROM email_outbox WHERE school::text = $1", [SCHOOL])).rowCount).toBe(0);
   });
 
   it('spends no AI: not a comment, not Muley, not a voice, not a summary made for a parent', async () => {

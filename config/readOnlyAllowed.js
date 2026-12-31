@@ -9,6 +9,7 @@
 // it carries a long list, or it is the person's own note about themselves.
 // Whatever queues work (new report runs), sends an email, saves a file or asks
 // an AI stays refused, however it is called. Read the handler before adding one.
+// The one email that goes out is the one to SchoolMule.
 //
 // __tests__/unit/middleware/readOnlySchool.test.js checks that each path is a
 // real route and lets through that one alone.
@@ -29,6 +30,9 @@ const ROUTES = Object.freeze([
   ['POST', '/api/meetings/events/:eventId/print-day', "prints the office's day of meetings"],
   ['POST', '/api/student-views/:viewId/certificates.pdf', 'prints certificates, kept nowhere'],
 
+  // Asking for help: a school that can't pay, or doesn't know why nothing is saved, has to be able to reach us.
+  ['POST', '/api/email/ticket', "Help and contact: a message to SchoolMule, kept nowhere here (its router stands ahead of the check today; open wherever it stands)"],
+
   // Reading
   ['POST', '/api/student-views/preview', 'lists the students who match'],
   ['POST', '/api/student-views/:viewId/evaluate', 'lists the students of a saved view'],
@@ -44,6 +48,8 @@ const ROUTES = Object.freeze([
   ['POST', '/api/assessment-publications/classes/:classId/preview', 'shows what publishing would say'],
   ['POST', '/api/announcements/preview', 'counts who an announcement would reach'],
   ['POST', '/api/shop/orders/quote', 'adds up a cart'],
+  ['POST', '/api/finance/statements/preview', "lists what each family's tuition statement would say; notes the months that were picked, to offer them the next time"],
+  ['POST', '/api/finance/statements/families/:familyId/email', 'shows the email a family would get with its statement; sends nothing'],
   ['POST', '/api/registration/forms/:formId/import/preview', 'shows what an import would do'],
   ['POST', '/api/admin/student-accounts/emails/parse', 'reads a file and answers what is in it, kept nowhere'],
   ['POST', '/api/admin/student-accounts/emails/preview', 'shows what an import would do'],

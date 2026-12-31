@@ -126,8 +126,9 @@ describe('readOnlySchool', () => {
     const writes = routes.filter((r) => r.guarded && r.method !== 'GET');
     const shape = (method, route) => `${method} ${route.replace(/:\w+/g, ':x')}`;
     const inArea = (route) => AREAS.some(([area]) => route === area || route.startsWith(`${area}/`));
-    // The routes ahead of the global guard, and so of the check: the support ticket, a browser's own error reports.
-    const AHEAD = ['POST /api/email/ticket', 'POST /api/observe/client-events'];
+    // Ahead of the global guard, and so of the check: a browser's own error reports. (So is the message to
+    // SchoolMule; it is on the list all the same, so that no change of order closes it.)
+    const AHEAD = ['POST /api/observe/client-events'];
 
     it('gives each line a reason, once', () => {
       for (const line of [...AREAS, ...ROUTES]) expect(line.at(-1).length).toBeGreaterThan(5);
@@ -228,6 +229,11 @@ describe('readOnlySchool', () => {
       ['POST', `/api/agendas/${OTHER}/generate`], ['POST', '/api/announcements/preview-email'], ['POST', `/api/assessment-publications/classes/${OTHER}/preview-email`],
       ['POST', '/api/messaging/conversations'], ['POST', `/api/messaging/conversations/${OTHER}/messages`], ['POST', `/api/announcements/${OTHER}/ack`],
       ['POST', `/api/admin/users/${OTHER}/impersonate`],
+      // Tuition statements: what writes to families or to the person, and the school's own words and records.
+      ['POST', '/api/finance/statements/send'], ['POST', `/api/finance/statements/families/${OTHER}/test`], ['POST', `/api/finance/statements/runs/${OTHER}/retry`],
+      ['POST', `/api/finance/statements/runs/${OTHER}/items/${OTHER}/resend`], ['POST', `/api/finance/statements/runs/${OTHER}/cancel`], ['DELETE', `/api/finance/statements/runs/${OTHER}`],
+      ['PUT', '/api/finance/statements/settings'], ['POST', '/api/finance/statements/settings/reset'],
+      ['PUT', '/api/students/homeroom'], ['POST', '/api/email/contact'],
     ]) expect([method, url, await run(method, url)]).toEqual([method, url, refused]);
   });
 });
