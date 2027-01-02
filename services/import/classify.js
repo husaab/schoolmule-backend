@@ -69,6 +69,7 @@ function mapAnswers(submission, mappings, target) {
  * @param overrideMatchIds { [submissionId]: entityId } explicit match choice for
  *                     ambiguous rows, so an admin can say *which* existing record
  *                     to update when several were proposed.
+ * @param checkValues  (values) => why this school can't take the row, or null
  *
  * Decision table:
  *   already linked  → skip, and the override is ignored (undo the import first)
@@ -87,6 +88,7 @@ function classifyBatch({
   target,
   overrides = {},
   overrideMatchIds = {},
+  checkValues = () => null,
 }) {
   const index = buildCandidateIndex(candidates, target.getCandidateName);
   const candidateById = new Map(candidates.map(c => [target.getCandidateId(c), c]));
@@ -98,6 +100,8 @@ function classifyBatch({
 
   for (const sub of submissions) {
     const { values, errors } = mapAnswers(sub, mappings, target);
+    const refused = checkValues(values);
+    if (refused) errors.push({ message: refused });
     const override = overrides[sub.submission_id];
 
     const base = {

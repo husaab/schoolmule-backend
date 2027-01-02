@@ -23,7 +23,7 @@ const PASSWORD = 'test-password-1';
 const MAPLE = 'MAPLEGROVE';
 const OLD = 'ALHAADIACADEMY'; // a school the owner made: nothing about it may change
 const DAY = 24 * 60 * 60 * 1000;
-const NEW_FIELDS = ['schoolBilling', 'schoolSetupOpen', 'schoolSlug', 'schoolTrialEndsAt'];
+const NEW_FIELDS = ['highSchool', 'schoolBilling', 'schoolSetupOpen', 'schoolSlug', 'schoolTrialEndsAt'];
 const ROUTES = [
   ['get', ''], ['post', '/shared'], ['post', '/dismiss'], ['post', '/reopen'], ['put', '/logo'], ['delete', '/logo'], ['get', '/signup-qr'],
 ];

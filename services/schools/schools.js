@@ -28,6 +28,7 @@ const nameCache = require('./nameCache');
 const standing = require('./standing');
 const { hasLiveSubscription } = require('../billing/state');
 const { billingOn } = require('../billing/rules');
+const { settingsOf } = require('../secondary/settings');
 const { withBillingColumns } = require('../billing/columns');
 const { ownerColumns, ownerView } = require('../billing/billing');
 const { skipStale } = require('../email/staleEmail');
@@ -467,7 +468,10 @@ async function findSchoolBySlug(slug) {
   const code = String(slug ?? '').toUpperCase();
   if (!isSchoolCode(code)) return null;
   const { rows: [row] } = await withBillingColumns(({ state }) => db.query(`${selectFindable(state)} AND s.school_code::text = $1`, [code]));
-  return row && takesPeople(row) ? toFound(row) : null;
+  if (!row || !takesPeople(row)) return null;
+  // The student request form offers the grades the school has.
+  const settings = await settingsOf(row.code);
+  return { ...toFound(row), ...(settings.enabled && { topGrade: settings.topGrade }) };
 }
 
 /** Schools whose name contains `q`, at most 8, the ones that begin with it first. */

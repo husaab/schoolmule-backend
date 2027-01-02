@@ -31,6 +31,8 @@ const {
 const { getResend, sendSafely } = require('../../utils/emailUtils');
 const { platformSender } = require('../email/senderIdentity');
 const { closedToPublic } = require('../schools/standing');
+const { settingsOf: secondarySettingsOf, gradesOf } = require('../secondary/settings');
+const { isSecondary } = require('../../utils/gradeRank');
 const { getStudentRequestNotifyEmailHTML } = require('../../templates/emailTemplate');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -58,6 +60,9 @@ async function submitRequest(body) {
   if (!found) throw refuse(404, "We couldn't find that school.", 'UNKNOWN_SCHOOL');
   const closed = await closedToPublic(school);
   if (closed) throw refuse(closed.status, closed.message, closed.code);
+  if (isSecondary(grade) && !gradesOf(await secondarySettingsOf(school)).includes(grade)) {
+    throw refuse(400, "Your school doesn't use SchoolMule for that grade yet.", 'GRADE_NOT_OFFERED');
+  }
 
   const settings = await getSettings(school);
   const domains = settings.studentEmailDomains;

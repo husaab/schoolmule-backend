@@ -127,7 +127,7 @@ describe('PUT /api/admin/classroom-settings', () => {
     ['a missing field', { studentPhotos: undefined }],
     ['a non-boolean enabled', { enabled: 'true' }],
     ['an empty notice version', { consentNoticeVersion: '  ' }],
-    ['an unknown qrUntilGrade', { qrUntilGrade: '9' }],
+    ['an unknown qrUntilGrade', { qrUntilGrade: '13' }],
   ])('rejects %s (400)', async (_label, patch) => {
     const res = await authenticatedRequest('put', '/api/admin/classroom-settings')
       .send({ ...VALID_SETTINGS, ...patch });

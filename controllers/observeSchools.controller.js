@@ -11,6 +11,8 @@ const { signupActivity } = require('../services/schools/signupActivity');
 
 const mediaSettings = require('../services/media/settings');
 const { MediaError } = require('../services/media/common');
+const creditAuthority = require('../services/secondary/creditAuthority');
+const { SecondaryError } = require('../services/secondary/settings');
 
 const { billingOn } = require('../services/billing/rules');
 const { BillingError, ofStripe } = require('../services/billing/refusals');
@@ -23,7 +25,7 @@ const { addTax } = require('../services/billing/tax');
 const { SchoolError } = schools;
 
 const fail = (res, err, what) => {
-  if (err instanceof SchoolError || err instanceof MediaError || err instanceof BillingError) {
+  if (err instanceof SchoolError || err instanceof MediaError || err instanceof BillingError || err instanceof SecondaryError) {
     return res.status(err.status).json({ status: 'failed', code: err.code, message: err.message });
   }
   if (err instanceof WrongAccountError) {
@@ -59,10 +61,10 @@ const record = (req, school, action, summary, extra = {}) => audit.record({
 // GET /api/observe/schools
 const listSchools = async (req, res) => {
   try {
-    const [list, media] = await Promise.all([schools.listSchools(), mediaSettings.forObserve()]);
+    const [list, media, highSchool] = await Promise.all([schools.listSchools(), mediaSettings.forObserve(), creditAuthority.forObserve()]);
     await withTax(list);
     // null until media_library_migration.sql is applied: the page leaves the section out.
-    return res.json({ status: 'success', data: list.map((s) => ({ ...s, mediaLibrary: media && (media.get(s.code) ?? mediaSettings.OBSERVE_OFF) })) });
+    return res.json({ status: 'success', data: list.map((s) => ({ ...s, mediaLibrary: media && (media.get(s.code) ?? mediaSettings.OBSERVE_OFF), highSchool: highSchool?.get(s.code) ?? null })) });
   } catch (err) {
     return fail(res, err, 'load the schools');
   }
@@ -84,6 +86,34 @@ const setMediaLibrary = async (req, res) => {
     return res.json({ status: 'success', data: all.get(school.code) });
   } catch (err) {
     return fail(res, err, 'change the Media Library');
+  }
+};
+
+// POST /api/observe/schools/:code/credit-authority { grantedOn, endedOn?, note? }
+const addCreditAuthority = async (req, res) => {
+  try {
+    const school = await schools.getSchool(req.params.code);
+    const period = await creditAuthority.addPeriod(school.code, req.body ?? {}, req.user.userId);
+    await record(req, school.code, 'high_school.credit_authority', `SchoolMule confirmed the school can grant credits from ${period.grantedOn}`, {
+      changes: [{ key: 'grantedOn', label: 'Can grant credits from', before: null, after: period.grantedOn }, { key: 'endedOn', label: 'Until', before: null, after: period.endedOn }],
+    });
+    return res.status(201).json({ status: 'success', data: (await creditAuthority.forObserve()).get(school.code) });
+  } catch (err) {
+    return fail(res, err, 'save the credit authority');
+  }
+};
+
+// PATCH /api/observe/schools/:code/credit-authority/:authorityId { grantedOn?, endedOn?, note? }
+const changeCreditAuthority = async (req, res) => {
+  try {
+    const school = await schools.getSchool(req.params.code);
+    const { before, after } = await creditAuthority.changePeriod(school.code, req.params.authorityId, req.body ?? {}, req.user.userId);
+    const changes = [['grantedOn', 'Can grant credits from'], ['endedOn', 'Until']]
+      .filter(([k]) => before[k] !== after[k]).map(([key, label]) => ({ key, label, before: before[key], after: after[key] }));
+    if (changes.length) await record(req, school.code, 'high_school.credit_authority', 'SchoolMule changed when the school could grant credits', { changes });
+    return res.json({ status: 'success', data: (await creditAuthority.forObserve()).get(school.code) });
+  } catch (err) {
+    return fail(res, err, 'save the credit authority');
   }
 };
 
@@ -325,7 +355,7 @@ const listDirectory = async (req, res) => {
 
 module.exports = {
   listSchools,
-  setMediaLibrary,
+  setMediaLibrary, addCreditAuthority, changeCreditAuthority,
   createSchool,
   updateSchool,
   moveSchool,

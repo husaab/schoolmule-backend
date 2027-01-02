@@ -18,6 +18,9 @@ const { withPhotoUrls } = require("../services/profile/photos");
 // change the class, and this proves the person named teaches at its school.
 const { isTeachingStaffOfSchool } = require("../services/access/teaching");
 const { insertClass, enrollGrade } = require("../services/classes/insertClass");
+const { assertGrade, SecondaryError } = require("../services/secondary/settings");
+const { courseForClass, readSpan, linkCourse, changeCourse } = require("../services/secondary/classCourse");
+const { applyRecipe, answeredRule } = require("../services/secondary/recipe");
 
 // RBAC. Class lists (names, grades, teachers) show the whole school to every
 // area that works across classes; anyone else sees the classes they teach.
@@ -94,6 +97,7 @@ const mapClassRow = (c, additionalTeachers = []) => ({
   identity:       identityOf(c),
   options:        optionsOf(c),
   archivedAt:     c.archived_at ?? null,
+  course:         c.course ?? null,
 });
 
 //
@@ -239,17 +243,43 @@ const getClassesByTeacher = async (req, res) => {
   }
 };
 
+/** A grade the school doesn't have: says which setting turns it on. */
+const refusedGrade = async (school, grade, res) => {
+  try {
+    await assertGrade(school, grade);
+    return false;
+  } catch (error) {
+    if (!(error instanceof SecondaryError)) throw error;
+    res.status(error.status).json({ status: "failed", code: error.code, message: error.message });
+    return true;
+  }
+};
+
 //
 // 5) POST /classes
 //    → Create a new class
 //
 const createClass = async (req, res) => {
-  const { grade, subject, teacherName, teacherId, termId, termName } = req.body;
+  const { subject, teacherName, teacherId, termId, termName, courseId = null } = req.body;
   const school = req.user.school;
   const schoolYearId = req.schoolYear?.schoolYearId || null;
   // Default true: enrollment is additive and idempotent, so callers that omit
-  // the flag get the class ready-to-use
-  const autoEnroll = req.body.autoEnroll !== false;
+  // the flag get the class ready-to-use. A high school course is chosen by
+  // each student, so its class starts empty unless asked otherwise.
+  const autoEnroll = courseId ? req.body.autoEnroll === true : req.body.autoEnroll !== false;
+  let { grade } = req.body;
+  let course = null;
+  let courseSpan = null;
+  if (courseId) {
+    try {
+      course = await courseForClass(db, school, courseId);
+      courseSpan = readSpan(req.body.courseSpan);
+    } catch (error) {
+      if (answeredRule(res, error)) return undefined;
+      throw error;
+    }
+    grade = course.grade;
+  }
 
   // Validate required fields
   if (!school || grade == null || !subject || !teacherName || !teacherId || !termId || !termName) {
@@ -269,12 +299,15 @@ const createClass = async (req, res) => {
     return res.status(404).json(TEACHER_NOT_FOUND);
   }
 
+  if (await refusedGrade(school, grade, res)) return undefined;
+
   const client = await db.connect();
 
   try {
     await client.query("BEGIN");
 
     const newClass = await insertClass(client, { school, grade, subject, teacherName, teacherId, termId, termName, schoolYearId });
+    if (course) await linkCourse(client, newClass.class_id, course, courseSpan);
 
     // Enroll every active student of the class's grade/school/year. The class
     // is brand-new, so no conflicts are possible and rowCount is the exact count.
@@ -308,6 +341,7 @@ const createClass = async (req, res) => {
     });
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
+    if (answeredRule(res, error)) return undefined;
     logger.error(error);
     return res
       .status(500)
@@ -331,8 +365,11 @@ const updateClass = async (req, res) => {
     teacherName     = null,
     teacherId       = null,
     termId          = null,
-    termName        = null
+    termName        = null,
+    courseId,
+    courseSpan
   } = req.body;
+  const movesCourse = courseId !== undefined || courseSpan !== undefined;
 
   // requireClassOwnership set req.class; handing the class to someone else
   // is classes.manage.
@@ -343,6 +380,8 @@ const updateClass = async (req, res) => {
   if (teacherId && req.class && teacherId !== req.class.teacherId && !(await isTeachingStaffOfSchool(teacherId, req.class.school))) {
     return res.status(404).json(TEACHER_NOT_FOUND);
   }
+
+  if (await refusedGrade(req.class?.school ?? req.user.school, grade, res)) return undefined;
 
   // Build the parameter array in the same order as `updateClassById`
   // (i.e. $1=school, $2=grade, $3=subject, $4=teacher_name, $5=teacher_id, $6=term_id, $7=term_name, $8=class_id)
@@ -357,11 +396,20 @@ const updateClass = async (req, res) => {
     id
   ];
 
+  // Giving the class another course touches its gradebook too: all or nothing.
+  const client = movesCourse ? await db.connect() : db;
   try {
-    const { rows, rowCount } = await db.query(
+    if (movesCourse) {
+      await client.query("BEGIN");
+      // The course decides the grade, so it goes first and the grade sent with it is left out.
+      await changeCourse(client, id, { courseId, courseSpan });
+      if (courseId) vals[1] = null;
+    }
+    const { rows, rowCount } = await client.query(
       classQueries.updateClassById,
       vals
     );
+    if (movesCourse) await client.query("COMMIT");
     if (rowCount === 0) {
       return res
         .status(404)
@@ -386,10 +434,14 @@ const updateClass = async (req, res) => {
       }
     });
   } catch (error) {
+    if (movesCourse) await client.query("ROLLBACK").catch(() => {});
+    if (answeredRule(res, error)) return undefined;
     logger.error(error);
     return res
       .status(500)
       .json({ status: "failed", message: "Error updating class" });
+  } finally {
+    if (movesCourse) client.release();
   }
 };
 
@@ -411,6 +463,7 @@ const deleteClass = async (req, res) => {
     logger.info(`Class ${id} deleted`);
     return res.status(200).json({ status: "success", message: "Class deleted successfully" });
   } catch (error) {
+    if (answeredRule(res, error)) return undefined;
     logger.error(error);
     return res.status(500).json({ status: "failed", message: "Error deleting class" });
   }
@@ -797,6 +850,7 @@ const duplicateClass = async (req, res) => {
   if (teacherId !== req.user.userId && !(await isTeachingStaffOfSchool(teacherId, req.user.school))) {
     return res.status(404).json(TEACHER_NOT_FOUND);
   }
+  if (await refusedGrade(req.user.school, grade, res)) return undefined;
 
   const client = await db.connect();
   // Storage objects copied for classwork attachments; removed if the copy rolls back.
@@ -833,6 +887,13 @@ const duplicateClass = async (req, res) => {
     ]);
     const newClass = newClassRows[0];
 
+    // A copy in the same grade teaches the same high school course. In another
+    // grade it can't, and the course's categories become ordinary ones.
+    const course = sourceClass.course && String(grade) === String(sourceClass.grade) ? sourceClass.course : null;
+    if (course) {
+      await client.query("UPDATE classes SET course_id = $2, course_span = $3 WHERE class_id = $1", [newClass.class_id, course.courseId, course.span]);
+    }
+
     // 2b) Carry over the source's banner, icon, color and class options
     await client.query(classQueries.duplicateCopyIdentity, [newClass.class_id, sourceClassId]);
     // ...and its standard progress comments
@@ -863,6 +924,7 @@ const duplicateClass = async (req, res) => {
         a.sort_order,
         a.max_score,
         a.weight_points,
+        course ? a.course_part : null,
       ]);
       assessmentsCopied++;
     }
@@ -883,8 +945,15 @@ const duplicateClass = async (req, res) => {
         a.sort_order,
         a.max_score,
         a.weight_points,
+        course ? a.course_part : null,
       ]);
       assessmentsCopied++;
+    }
+
+    // The course's recipe may have changed since the source class was made.
+    if (course) {
+      const { rows: [k] } = await client.query("SELECT code, recipe FROM courses WHERE course_id = $1", [course.courseId]);
+      await applyRecipe(client, newClass.class_id, k.recipe, { code: k.code });
     }
 
     // 4b) Classwork: topics first (ids mapped), then each live item.
@@ -938,8 +1007,9 @@ const duplicateClass = async (req, res) => {
       }
     }
 
-    // 5) Copy student enrollments
-    const { rows: sourceStudents } = await client.query(
+    // 5) Copy student enrollments. Another class of the same course has other
+    //    students: nobody takes a course twice at once.
+    const { rows: sourceStudents } = course ? { rows: [] } : await client.query(
       classQueries.duplicateSelectStudents,
       [sourceClassId]
     );
@@ -996,6 +1066,7 @@ const duplicateClass = async (req, res) => {
   } catch (error) {
     await client.query("ROLLBACK");
     await removeObjects(copiedFiles);
+    if (answeredRule(res, error)) return undefined;
     logger.error(error);
     return res
       .status(500)

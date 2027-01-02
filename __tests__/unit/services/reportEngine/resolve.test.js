@@ -21,7 +21,7 @@ jest.mock('../../../../services/reportEngine/render', () => ({
 
 const q = require('../../../../queries/reportTemplates.queries');
 const {
-  resolveTemplate, coverage, pickTarget, compareAssignments, defaultFor, GRADES,
+  resolveTemplate, coverage, pickTarget, compareAssignments, defaultFor,
 } = require('../../../../services/reportEngine/templates/resolve');
 
 const T1 = 'aaaaaaaa-0000-4000-8000-000000000001';
@@ -159,7 +159,7 @@ describe('coverage', () => {
   it('names what prints in every grade × term', async () => {
     const client = fakeClient({ assignments: [toTemplate(T1, V1, 'Upper T2', { grades: ['7', '8'], terms: ['Term 2'] })] });
     const cells = await coverage({ school: 'PLAYGROUND', docType: 'progress_report', terms: ['Term 1', 'Term 2'], client });
-    expect(cells).toHaveLength(GRADES.length * 2);
+    expect(cells).toHaveLength(20);
     const at = (grade, term) => cells.find((c) => c.grade === grade && c.term === term);
     expect(at('8', 'Term 2')).toMatchObject({ source: 'assignment', name: 'Upper T2', templateId: T1 });
     expect(at('8', 'Term 1')).toMatchObject({ source: 'legacy', name: 'Legacy layout', templateId: null, defaultKey: null });

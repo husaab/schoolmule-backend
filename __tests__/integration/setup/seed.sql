@@ -8,7 +8,7 @@ CREATE TYPE school AS ENUM ('ALHAADIACADEMY', 'PLAYGROUND');
 CREATE TYPE attendance_status AS ENUM ('PRESENT', 'ABSENT', 'LATE', 'EXCUSED');
 -- Production types students/classes/report_cards/progress_reports.grade as this
 -- enum; announcements.grade is TEXT, so cross-table comparisons must cast.
-CREATE TYPE "GRADE" AS ENUM ('1', '2', '3', '4', '5', '6', '7', '8', 'JK', 'SK');
+CREATE TYPE "GRADE" AS ENUM ('1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', 'JK', 'SK');
 CREATE TYPE role AS ENUM ('ADMIN', 'TEACHER', 'PARENT', 'STUDENT');  -- prod: enum "role" (2026-10-15)
 
 -- ─── Tier 0: Foundation Tables (no FKs) ──────────────────────
@@ -4669,3 +4669,57 @@ CREATE INDEX IF NOT EXISTS import_records_entity_idx ON import_records (entity, 
 ALTER TABLE import_batches ENABLE ROW LEVEL SECURITY;
 ALTER TABLE import_sheets  ENABLE ROW LEVEL SECURITY;
 ALTER TABLE import_records ENABLE ROW LEVEL SECURITY;
+
+-- high_school_02_settings.sql
+CREATE TABLE IF NOT EXISTS school_secondary_settings (
+  school                  school PRIMARY KEY,
+  enabled                 BOOLEAN NOT NULL DEFAULT FALSE,
+  top_grade               TEXT NOT NULL DEFAULT '12' CHECK (top_grade IN ('9','10','11','12')),
+  ministry_school_number  TEXT,
+  board_name              TEXT,
+  board_number            TEXT,
+  -- The school asked SchoolMule to confirm it can grant credits.
+  credit_requested_at     TIMESTAMPTZ,
+  credit_requested_by     UUID REFERENCES users(user_id) ON DELETE SET NULL,
+  enabled_at              TIMESTAMPTZ,
+  enabled_by              UUID REFERENCES users(user_id) ON DELETE SET NULL,
+  updated_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_by              UUID REFERENCES users(user_id) ON DELETE SET NULL
+);
+ALTER TABLE school_secondary_settings ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS school_credit_authority (
+  authority_id  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  school        school NOT NULL,
+  granted_on    DATE NOT NULL,
+  ended_on      DATE CHECK (ended_on >= granted_on),
+  note          TEXT,
+  confirmed_by  UUID REFERENCES users(user_id) ON DELETE SET NULL,
+  confirmed_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  ended_by      UUID REFERENCES users(user_id) ON DELETE SET NULL
+);
+ALTER TABLE school_credit_authority ENABLE ROW LEVEL SECURITY;
+CREATE INDEX IF NOT EXISTS idx_school_credit_authority_school ON school_credit_authority (school, granted_on DESC);
+-- At most one open period per school.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_school_credit_authority_open ON school_credit_authority (school) WHERE ended_on IS NULL;
+
+ALTER TABLE school_classroom_settings
+  DROP CONSTRAINT IF EXISTS school_classroom_settings_login_from_grade_check,
+  DROP CONSTRAINT IF EXISTS school_classroom_settings_qr_until_grade_check,
+  DROP CONSTRAINT IF EXISTS school_classroom_settings_student_email_from_grade_check,
+  ADD CONSTRAINT school_classroom_settings_login_from_grade_check
+    CHECK (login_from_grade IN ('JK','SK','1','2','3','4','5','6','7','8','9','10','11','12')),
+  ADD CONSTRAINT school_classroom_settings_qr_until_grade_check
+    CHECK (qr_until_grade IN ('JK','SK','1','2','3','4','5','6','7','8','9','10','11','12')),
+  ADD CONSTRAINT school_classroom_settings_student_email_from_grade_check
+    CHECK (student_email_from_grade IS NULL OR student_email_from_grade IN ('JK','SK','1','2','3','4','5','6','7','8','9','10','11','12'));
+
+ALTER TABLE student_account_requests
+  DROP CONSTRAINT IF EXISTS student_account_requests_grade_check,
+  ADD CONSTRAINT student_account_requests_grade_check
+    CHECK (grade IN ('JK','SK','1','2','3','4','5','6','7','8','9','10','11','12'));
+
+ALTER TABLE report_template_assignments
+  DROP CONSTRAINT IF EXISTS report_template_assignments_grades_check,
+  ADD CONSTRAINT report_template_assignments_grades_check
+    CHECK (grades IS NULL OR grades <@ ARRAY['JK','SK','1','2','3','4','5','6','7','8','9','10','11','12']::TEXT[]);

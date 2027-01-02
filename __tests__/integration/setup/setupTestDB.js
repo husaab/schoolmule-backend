@@ -7,6 +7,18 @@ process.env.EMAIL_DELIVER_RESERVED_DOMAINS = 'true';
 
 // All tables in the test schema — order doesn't matter with CASCADE
 const ALL_TABLES = [
+  'secondary_revisions',
+  'transcript_issues',
+  'secondary_requirements',
+  'community_hours',
+  'course_results',
+  'course_mark_sheets',
+  'reporting_periods',
+  'course_attempts',
+  'secondary_record_students',
+  'secondary_records',
+  'school_credit_authority',
+  'school_secondary_settings',
   'billing_events',
   'billing_notices',
   'billing_locks',
@@ -198,6 +210,7 @@ const ALL_TABLES = [
   'class_students',
   'assessments',
   'classes',
+  'courses',
   'students_all', // `students` is a view of it (student soft delete)
   'registration_field_mappings',
   'student_custom_fields',

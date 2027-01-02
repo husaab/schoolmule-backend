@@ -22,8 +22,9 @@ const db = require('../../../config/database');
 const q = require('../../../queries/reportTemplates.queries');
 const { reportKit } = require('../render');
 const { gradeText } = require('../data/format');
+const { GRADE_CODES, ELEMENTARY_GRADES } = require('../../../utils/gradeRank');
 
-const GRADES = Object.freeze(['JK', 'SK', '1', '2', '3', '4', '5', '6', '7', '8']);
+const GRADES = GRADE_CODES;
 const LEGACY_NAME = 'Legacy layout';
 
 const termKey = (term) => String(term ?? '').trim().toLowerCase();
@@ -132,13 +133,13 @@ async function resolveTemplate({ school, docType, grade, term, client = db }) {
 }
 
 /**
- * The print plan of one document type: for every grade × term, what prints.
+ * The print plan of one document type: for every grade (the school's own) × term, what prints.
  * @returns {Promise<Array<{ grade, term, source: 'assignment'|'default'|'legacy', name, templateId, versionId, defaultKey, assignmentId }>>}
  */
-async function coverage({ school, docType, terms, client = db }) {
+async function coverage({ school, docType, terms, grades = ELEMENTARY_GRADES, client = db }) {
   const { rows } = await client.query(q.listAssignments, [school, docType]);
   const cells = [];
-  for (const grade of GRADES) {
+  for (const grade of grades) {
     for (const term of terms || []) {
       const target = pickTarget(rows, { docType, grade, term });
       cells.push(target

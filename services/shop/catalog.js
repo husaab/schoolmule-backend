@@ -44,6 +44,7 @@ const { MIN_ITEM_CENTS, MAX_ITEM_CENTS } = require('../payments/paymentField');
 const categories = require('./categories');
 const imageStore = require('./imageStore');
 const options = require('./options');
+const secondary = require('../secondary/settings');
 const bundles = require('./bundles');
 const {
   payContext, link, lowMarkOf, DEFAULTS,
@@ -435,6 +436,10 @@ async function updateProduct({ school, productId, body = {} }) {
       changes.tax_rate_id = rate ? rate.taxRateId : null;
     }
     if (Object.keys(changes).length === 0) return;
+    if (changes.grades?.length) {
+      const offered = [...secondary.gradesOf(await secondary.settingsOf(school, tx)), ...(row.grades || [])];
+      if (!changes.grades.every((g) => offered.includes(g))) throw new ShopError(400, "Choose from your school's grades.");
+    }
     const next = { ...row, ...changes };
     if (has(changes, 'limit_qty') || has(changes, 'limit_per')) {
       const limit = options.cleanLimit(next.limit_qty ?? null, next.limit_per ?? null);

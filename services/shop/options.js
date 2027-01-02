@@ -16,8 +16,8 @@
 //     the others).
 //   - A combination's label is its values joined with " / " ("Youth M / Navy");
 //     with one option it is the value itself, so a sized product reads as before.
-//   - The school's grades are JK, SK and 1 to 8, in that order (the "GRADE"
-//     enum every school shares).
+//   - A school's grades are JK, SK and 1 to 8, and on to its highest with high
+//     school on. cleanGrades knows the order; catalog.js asks what a school has.
 
 const { GRADE_CODES } = require('../../utils/gradeRank');
 const { ShopError, requiredText } = require('./common');

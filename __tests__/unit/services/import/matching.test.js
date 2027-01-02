@@ -156,7 +156,7 @@ describe('studentImportTarget.coerceValue', () => {
   });
 
   it('rejects a grade outside the enum', () => {
-    expect(target.coerceValue('grade', '12', null).ok).toBe(false);
+    expect(target.coerceValue('grade', '13', null).ok).toBe(false);
   });
 
   it('lowercases emails for consistent matching', () => {

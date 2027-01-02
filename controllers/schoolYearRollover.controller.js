@@ -5,11 +5,9 @@ const schoolYearQueries = require('../queries/schoolYear.queries');
 const commentBankQueries = require('../queries/commentBank.queries');
 const { readCustomFields } = require('../services/customFields/values');
 
-const GRADE_PROGRESSION = {
-  JK: 'SK', SK: '1',
-  1: '2', 2: '3', 3: '4', 4: '5', 5: '6', 6: '7', 7: '8',
-  8: null, // graduates
-};
+const { GRADE_CODES, nextGrade } = require('../utils/gradeRank');
+const secondary = require('../services/secondary/settings');
+const { applyRecipe } = require('../services/secondary/recipe');
 
 const previewRollover = async (req, res, next) => {
   try {
@@ -31,6 +29,11 @@ const previewRollover = async (req, res, next) => {
     const terms = await db.query(
       'SELECT name, start_date, end_date FROM terms WHERE school_year_id = $1 ORDER BY start_date', [sourceYearId]);
 
+    // A student in the school's top grade graduates: Grade 8, unless it has
+    // high school grades.
+    const settings = await secondary.settingsOf(req.user.school);
+    const topGrade = secondary.topGradeOf(settings);
+
     const plusYear = (d) => {
       const dt = new Date(d);
       dt.setFullYear(dt.getFullYear() + 1);
@@ -45,9 +48,10 @@ const previewRollover = async (req, res, next) => {
           studentId: s.student_id,
           name: s.name,
           grade: s.grade,
-          proposedGrade: GRADE_PROGRESSION[s.grade] ?? null,
-          isGraduating: GRADE_PROGRESSION[s.grade] === null,
+          proposedGrade: nextGrade(s.grade, topGrade),
+          isGraduating: GRADE_CODES.includes(s.grade) && nextGrade(s.grade, topGrade) === null,
         })),
+        grades: secondary.gradesOf(settings),
         classes: classes.rows.map((c) => ({
           classId: c.class_id, grade: c.grade, subject: c.subject,
           teacherName: c.teacher_name, termName: c.term_name,
@@ -99,6 +103,16 @@ const executeRollover = async (req, res, next) => {
     if (students.mode === 'rollover') {
       const exclude = new Set(students.excludeStudentIds || []);
       const overrides = students.gradeOverrides || {};
+      const settings = await secondary.settingsOf(req.user.school, client);
+      const topGrade = secondary.topGradeOf(settings);
+      const grades = secondary.gradesOf(settings);
+      const unknown = Object.values(overrides).find((g) => g && !grades.includes(String(g)));
+      if (unknown) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({
+          status: 'failed', message: secondary.gradeProblem(settings, unknown) || `"${unknown}" isn't one of your school's grades.`,
+        });
+      }
       const already = await client.query(rolloverQueries.selectAlreadyRolled, [targetYearId]);
       const alreadyRolled = new Set(already.rows.map((r) => r.previous_student_id));
       const source = await client.query(rolloverQueries.selectSourceStudents, [req.user.school, sourceYearId]);
@@ -108,7 +122,7 @@ const executeRollover = async (req, res, next) => {
       for (const s of source.rows) {
         if (exclude.has(s.student_id) || alreadyRolled.has(s.student_id)) continue;
         const override = overrides[s.student_id];
-        const newGrade = (override || GRADE_PROGRESSION[s.grade]) ?? null;
+        const newGrade = override || nextGrade(s.grade, topGrade);
         if (newGrade === null) { summary.studentsGraduated += 1; continue; }
         const inserted = await client.query(rolloverQueries.insertRolledStudent, [
           s.name, homeroomByGrade[newGrade] ?? null, newGrade, s.oen, req.user.school,
@@ -133,11 +147,14 @@ const executeRollover = async (req, res, next) => {
     // 3. Classes — duplicated with empty rosters and no assessments.
     if (classes.mode === 'duplicate') {
       const exclude = new Set(classes.excludeClassIds || []);
+      const firstTermName = [...terms].sort((a, b) => String(a.startDate).localeCompare(String(b.startDate)))[0]?.name ?? null;
       const source = await client.query(rolloverQueries.selectSourceClasses, [req.user.school, sourceYearId]);
       for (const c of source.rows) {
         if (exclude.has(c.class_id)) continue;
-        const termId = c.term_name && termIdByName[c.term_name] ? termIdByName[c.term_name] : null;
-        const termName = termId ? c.term_name : null;
+        // A course that runs all year starts the new one in its first term.
+        const wanted = c.course_span === 'full_year' ? firstTermName : c.term_name;
+        const termId = wanted && termIdByName[wanted] ? termIdByName[wanted] : null;
+        const termName = termId ? wanted : null;
         const { rows } = await client.query(rolloverQueries.insertRolledClass, [
           req.user.school, c.grade, c.subject, c.teacher_name, c.teacher_id,
           termId, termName, targetYearId,
@@ -145,7 +162,12 @@ const executeRollover = async (req, res, next) => {
           c.accept_late, c.email_new_posts, c.show_class_average,
           c.on_report_card ?? true, c.report_teacher_name ?? null,
           c.progress_comments_only ?? false, c.progress_goals ?? null,
+          c.course_id ?? null, c.course_span ?? null,
         ]);
+        if (c.course_id) {
+          const { rows: [k] } = await client.query('SELECT code, recipe FROM courses WHERE course_id = $1', [c.course_id]);
+          await applyRecipe(client, rows[0].class_id, k.recipe, { code: k.code });
+        }
         await client.query(rolloverQueries.copyClassTeachers, [rows[0].class_id, c.class_id]);
         await client.query(commentBankQueries.copyCommentBank, [rows[0].class_id, c.class_id, req.user.userId]);
         summary.classesCreated += 1;

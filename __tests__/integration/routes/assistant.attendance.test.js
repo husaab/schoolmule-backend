@@ -105,7 +105,7 @@ describe('attendance over a period', () => {
       { name: 'Sara Malik', absent: 0, late: 1, excused: 0, absentOn: [], lateOn: ['2026-11-03'] },
     ]);
     const card = of('card').find((c) => c.id === 'week').card;
-    expect(card).toMatchObject({ type: 'table', subtitle: 'Nov 2 – Nov 6 · 3 days taken' });
+    expect(card).toMatchObject({ type: 'table', subtitle: expect.stringMatching(/^Nov 2(, 2026)? – Nov 6(, 2026)? · 3 days taken$/) });
     expect(card.rows).toEqual([{ name: 'Yusuf Rahman', absent: 2, late: 0 }, { name: 'Sara Malik', absent: 0, late: 1 }]);
     for (const id of Object.values(ids)) expect(fake.seen()).not.toContain(id);
   });

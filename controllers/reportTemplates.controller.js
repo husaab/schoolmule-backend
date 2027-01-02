@@ -21,6 +21,7 @@ const render = require('../services/reportEngine/render');
 const { ReportSkip } = require('../services/reportEngine/data/errors');
 const { GRADES, resolveTemplate, coverage, defaultByKey } = require('../services/reportEngine/templates/resolve');
 const { engineMode } = require('../services/reportEngine/generate');
+const { settingsOf, gradesOf } = require('../services/secondary/settings');
 const { loadFieldValues, mergeExtras, isBlank } = require('../services/reportEngine/fields');
 const { sampleKeys, sampleWithSchool, studentPreviewData } = require('../services/reportEngine/preview');
 
@@ -614,8 +615,9 @@ const getCoverage = async (req, res) => {
   if (!DOC_TYPES.includes(docType)) return fail(res, 400, 'Pick a document type: report_card or progress_report');
   try {
     const terms = await schoolTermNames(req);
-    const cells = await coverage({ school: req.user.school, docType, terms });
-    return res.status(200).json({ terms, grades: [...GRADES], cells, engineMode: engineMode() });
+    const grades = gradesOf(await settingsOf(req.user.school));
+    const cells = await coverage({ school: req.user.school, docType, terms, grades });
+    return res.status(200).json({ terms, grades, cells, engineMode: engineMode() });
   } catch (err) {
     logger.error({ err }, 'Failed to compute report template coverage');
     return fail(res, 500, 'Error loading coverage');

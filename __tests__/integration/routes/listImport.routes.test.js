@@ -354,7 +354,7 @@ describe('Integration: bring in your lists', () => {
       const CASES = [
         [{}, 'NOTHING_TO_CHANGE'], [{ kind: 'parents' }, 'BAD_KIND'], [{ headerRow: 99 }, 'BAD_HEADING_ROW'], [{ headerRow: '1' }, 'BAD_HEADING_ROW'], [{ headerRow: -1 }, 'BAD_HEADING_ROW'],
         [{ mapping: { 77: 'name' } }, 'BAD_MAPPING'], [{ mapping: { 0: 'password' } }, 'BAD_MAPPING'], [{ mapping: { 0: 7 } }, 'BAD_MAPPING'], [{ mapping: ['name'] }, 'BAD_MAPPING'], [{ mapping: 'name' }, 'BAD_MAPPING'],
-        [{ mapping: { 6: 'motherEmail' } }, 'FIELD_TWICE'], [{ valueMaps: { grade: { JK: '9' } } }, 'BAD_VALUES'], [{ valueMaps: { grade: { Owls: '4' } } }, 'BAD_VALUES'],
+        [{ mapping: { 6: 'motherEmail' } }, 'FIELD_TWICE'], [{ valueMaps: { grade: { JK: '13' } } }, 'BAD_VALUES'], [{ valueMaps: { grade: { Owls: '4' } } }, 'BAD_VALUES'],
         [{ valueMaps: { role: { JK: 'ADMIN' } } }, 'BAD_VALUES'], [{ valueMaps: { constructor: {} } }, 'BAD_VALUES'], [{ valueMaps: null }, 'BAD_VALUES'], [{ kind: 'skip', mapping: { 0: 'name' } }, 'BAD_MAPPING'],
         [{ nameOrder: 'sideways' }, 'BAD_NAME_ORDER'], [{ nameOrder: 'last_first' }, 'BAD_NAME_ORDER'],
       ];

@@ -11,7 +11,7 @@ const ROW = {
 };
 
 describe('sessionExtras', () => {
-  it('says where the sign-up page is, when the trial ends and that the checklist is open, in one read', async () => {
+  it('says where the sign-up page is, when the trial ends and that the checklist is open', async () => {
     db.query.mockResolvedValueOnce({ rows: [ROW] });
     expect(await sessionExtras(FOUNDER)).toEqual({
       schoolName: 'Maple Grove Academy',
@@ -21,8 +21,9 @@ describe('sessionExtras', () => {
       schoolTrialEndsAt: '2027-01-29T04:59:59.999Z',
       schoolSetupOpen: true,
       schoolBilling: null,
+      highSchool: null,
     });
-    expect(db.query).toHaveBeenCalledTimes(1);
+    expect(db.query).toHaveBeenCalledTimes(2); // the account, and the high school switch
   });
 
   it('a school without a trial or a checklist', async () => {
@@ -38,7 +39,7 @@ describe('sessionExtras', () => {
   ])('when %s, it still answers, and offers no trial and no checklist', async (_name, arrange) => {
     arrange();
     expect(await sessionExtras(FOUNDER)).toEqual({
-      schoolName: null, schoolLogoUrl: null, hasPassword: true, schoolSlug: 'maplegrove', schoolTrialEndsAt: null, schoolSetupOpen: false, schoolBilling: null,
+      schoolName: null, schoolLogoUrl: null, hasPassword: true, schoolSlug: 'maplegrove', schoolTrialEndsAt: null, schoolSetupOpen: false, schoolBilling: null, highSchool: null,
     });
   });
 
@@ -61,14 +62,14 @@ describe('sessionExtras', () => {
       expect(await extras(PAYS)).toMatchObject({ schoolBilling: null, schoolTrialEndsAt: '2027-01-29T04:59:59.999Z' });
     });
 
-    it('says the state, the days left and until when, in the same read', async () => {
+    it('says the state, the days left and until when, in the same read as the account', async () => {
       process.env.BILLING = 'on';
       // The end of a Toronto day, so many days from today.
       const ends = trialEnd(new Date(), 3);
       expect(await extras({ trial_ends_at: ends })).toMatchObject({
         schoolBilling: { ...NONE, state: 'trial', daysLeft: 3, until: ends.toISOString(), lastDay: dayIn(3), readOnlyFrom: midnightAfter(10) }, schoolTrialEndsAt: ends.toISOString(),
       });
-      expect(db.query).toHaveBeenCalledTimes(1);
+      expect(db.query).toHaveBeenCalledTimes(2); // and the high school switch
       const ended = trialEnd(new Date(), -4);
       expect((await extras({ trial_ends_at: ended })).schoolBilling).toEqual({ ...NONE, state: 'grace', daysLeft: 3, until: trialEnd(new Date(), 3).toISOString(), lastDay: dayIn(3), readOnlyFrom: midnightAfter(3) });
       expect((await extras(OVER)).schoolBilling).toEqual({ ...NONE, state: 'read_only', daysLeft: null, until: null, readOnlyFrom: '2020-01-08T05:00:00.000Z' });

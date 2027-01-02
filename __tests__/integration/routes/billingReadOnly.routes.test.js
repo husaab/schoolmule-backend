@@ -259,16 +259,16 @@ describe('Integration: a read-only school', () => {
       const { rows: [row] } = await t.pool().query('SELECT trial_ends_at FROM schools WHERE school_code = $1', [SCHOOL]);
       expect(await extras('admin')).toEqual({
         schoolName: 'Playground School', schoolLogoUrl: null, hasPassword: false, schoolSlug: 'playground',
-        schoolTrialEndsAt: row.trial_ends_at.toISOString(), schoolSetupOpen: true, schoolBilling: null,
+        schoolTrialEndsAt: row.trial_ends_at.toISOString(), schoolSetupOpen: true, schoolBilling: null, highSchool: null,
       });
       expect(await extras('founderAdmin')).toEqual({
         schoolName: expect.any(String), schoolLogoUrl: null, hasPassword: false, schoolSlug: 'alhaadiacademy',
-        schoolTrialEndsAt: null, schoolSetupOpen: false, schoolBilling: null,
+        schoolTrialEndsAt: null, schoolSetupOpen: false, schoolBilling: null, highSchool: null,
       });
       t.env('BILLING', 'on');
       expect(await extras('founderAdmin')).toEqual({
         schoolName: expect.any(String), schoolLogoUrl: null, hasPassword: false, schoolSlug: 'alhaadiacademy',
-        schoolTrialEndsAt: null, schoolSetupOpen: false, schoolBilling: null,
+        schoolTrialEndsAt: null, schoolSetupOpen: false, schoolBilling: null, highSchool: null,
       });
     });
   });

@@ -75,21 +75,21 @@ describe('a good answer', () => {
     });
     expect(sheet.columns.map((c) => c.confidence)).toEqual([0.95, 0.8, 0.7, 1]);
     // "Senior" is the model's reading; "Gr. 9" is no grade here.
-    expect(sheet.valueMaps).toEqual({ grade: { 'Gr. 4': '4', 'Gr. 5': '5', 'Gr. 9': null, Senior: 'SK' }, gender: { Girl: 'female', Boy: 'male', 'n/a': null } });
+    expect(sheet.valueMaps).toEqual({ grade: { 'Gr. 4': '4', 'Gr. 5': '5', 'Gr. 9': '9', Senior: 'SK' }, gender: { Girl: 'female', Boy: 'male', 'n/a': null } });
     expect(sheet.nameOrder).toBe('first_last');
   });
 
   it('fills in a value we could not read ourselves, and only with what it may become', async () => {
     const rows = rowsOf('Student|Grade\nAmina Test|Kindergarten\nYusuf Test|K\nSara Test|4\nOmar Test|4\nZayd Test|Owls');
-    const answer = changed({ columns: good.columns.slice(0, 2), valueMaps: { grade: [{ from: 'Kindergarten', to: 'SK' }, { from: 'K', to: '12' }, { from: 'Owls', to: '4' }, { from: 'Bears', to: '4' }], gender: [], role: [] } });
+    const answer = changed({ columns: good.columns.slice(0, 2), valueMaps: { grade: [{ from: 'Kindergarten', to: 'SK' }, { from: 'K', to: '13' }, { from: 'Owls', to: '4' }, { from: 'Bears', to: '4' }], gender: [], role: [] } });
     expect((await mapSheet({ fileName: 'a.csv', sheetName: null, rows }, { ask: says(answer) })).valueMaps).toEqual({ grade: { 4: '4', K: null, Kindergarten: 'SK', Owls: '4' } });
   });
 
-  it('a grade we read as outside JK to 8 stays out, whatever the model says; the admin may say otherwise', async () => {
+  it('a grade we read as before JK stays out, and one we can read ourselves is ours, whatever the model says; the admin may say otherwise', async () => {
     const rows = rowsOf('Student|Grade\nAmina Test|Grade 9\nYusuf Test|Nursery\nSara Test|12B\nOmar Test|Owls');
     const grade = [{ from: 'Grade 9', to: '8' }, { from: 'Nursery', to: 'JK' }, { from: '12B', to: '2' }, { from: 'Owls', to: '3' }];
     const sheet = await mapSheet({ fileName: 'a.csv', sheetName: null, rows }, { ask: says(changed({ columns: good.columns.slice(0, 2), valueMaps: { grade, gender: [], role: [] } })) });
-    expect(sheet.valueMaps).toEqual({ grade: { 'Grade 9': null, Nursery: null, '12B': null, Owls: '3' } });
+    expect(sheet.valueMaps).toEqual({ grade: { 'Grade 9': '9', Nursery: null, '12B': '12', Owls: '3' } });
     expect(remapSheet({ kind: 'students', rows, headerRow: 1, mapping: sheet.mapping, previous: { grade: { Nursery: 'JK' } } }, sheet.columns).valueMaps.grade.Nursery).toBe('JK');
   });
 
@@ -135,7 +135,7 @@ describe('an answer that is only partly right', () => {
   });
 
   it('rubbish among the values is dropped', () => {
-    const valueMaps = { grade: [null, 7, { from: 4, to: '4' }, { from: 'Gr. 9', to: '9' }, { from: ' Owls  A ', to: '5' }], gender: 'x', role: [{ from: 'Head', to: 'ADMIN' }, { from: 'Helper', to: 'TEACHER' }] };
+    const valueMaps = { grade: [null, 7, { from: 4, to: '4' }, { from: 'Gr. 13', to: '13' }, { from: ' Owls  A ', to: '5' }], gender: 'x', role: [{ from: 'Head', to: 'ADMIN' }, { from: 'Helper', to: 'TEACHER' }] };
     expect(read({ valueMaps }).suggested).toEqual({ grade: { 'Owls A': '5' }, gender: {}, role: { Helper: 'TEACHER' } });
   });
 

@@ -17,6 +17,7 @@ const registrationQueries = require('../../queries/registration.queries');
 const { classifyBatch } = require('./classify');
 const { buildSubmissionsQuery, SUBMISSION_SELECT } = require('../submissionFilters');
 const googleSheetsQueries = require('../../queries/googleSheets.queries');
+const { settingsOf, gradeProblem } = require('../secondary/settings');
 
 // Hard ceiling on one import. Well above the largest real form (Al Haadi's
 // biggest is 133) but low enough that a single transaction stays quick.
@@ -77,7 +78,8 @@ async function loadContext(client, { formId, school, schoolYearId, scope, target
   const { rows: mappings } = await client.query(importQueries.selectMappingsByForm, [formId, school]);
   const submissions = await resolveScope(client, { formId, school, scope, fields });
   const candidates = await target.loadCandidates(client, { school, schoolYearId });
-  return { fields, mappings, submissions, candidates };
+  const settings = await settingsOf(school, client);
+  return { fields, mappings, submissions, candidates, checkValues: (values) => gradeProblem(settings, values.grade) };
 }
 
 /**
@@ -98,6 +100,7 @@ async function runPreview(db, { formId, school, schoolYearId, scope, overrides, 
       submissions,
       mappings: ctx.mappings,
       candidates: ctx.candidates,
+      checkValues: ctx.checkValues,
       target,
       overrides,
       overrideMatchIds,
@@ -142,6 +145,7 @@ async function runExecute(db, {
       submissions: ctx.submissions,
       mappings: ctx.mappings,
       candidates: ctx.candidates,
+      checkValues: ctx.checkValues,
       target,
       overrides,
       overrideMatchIds,

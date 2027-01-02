@@ -65,7 +65,7 @@ const COMING = (i) => `(NOT ${READY(i)} AND NOT EXISTS (SELECT 1 FROM media_libr
 const CLASS_LABEL = (c) => `CASE WHEN ${c}.grade::text IN ('JK', 'SK') THEN ${c}.grade::text ELSE 'Grade ' || ${c}.grade::text END || ' ' || ${c}.subject`;
 const gradeLabel = (g) => (g === 'JK' || g === 'SK' ? g : `Grade ${g}`);
 /** The names of an album's classes, as an array column. */
-const CLASS_NAMES = `COALESCE((SELECT array_agg(${CLASS_LABEL('c')} ORDER BY c.grade::text, c.subject) FROM classes c WHERE c.class_id = ANY(a.class_ids)), '{}')`;
+const CLASS_NAMES = `COALESCE((SELECT array_agg(${CLASS_LABEL('c')} ORDER BY c.grade, c.subject) FROM classes c WHERE c.class_id = ANY(a.class_ids)), '{}')`;
 /** "Whole school", "Grade 4 and Grade 5", "Grade 4 Math and 2 more". `row` has scope, grades and class_names. */
 function whoLabel({ scope, grades = [], class_names: classes = [] }) {
   if (scope === 'school') return 'Whole school';

@@ -12,12 +12,13 @@
 const importQueries = require('../../queries/registrationImport.queries');
 const bulkQueries = require('../../queries/bulk.queries');
 const { readCalendarDate } = require('../../utils/calendarDate');
+const { GRADE_CODES } = require('../../utils/gradeRank');
 const { toField } = require('../customFields/fields');
 const { normalizeValue, displayValue, readCustomFields, emptyCustomFields } = require('../customFields/values');
 
-// The DB enum is GRADE = ('1'..'8', 'JK', 'SK'); values are compared and stored
-// as these literal tokens.
-const GRADE_VALUES = ['JK', 'SK', '1', '2', '3', '4', '5', '6', '7', '8'];
+// The DB enum "GRADE" holds these literal tokens. Whether the school has Grade
+// 9 and up is asked where the row is checked (checkValues in classify.js).
+const GRADE_VALUES = [...GRADE_CODES];
 // students.gender is 'male' | 'female' | NULL (honorific_gender_migration.sql).
 const GENDER_VALUES = ['female', 'male'];
 

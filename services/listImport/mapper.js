@@ -153,10 +153,10 @@ function valuesUnder(name, mapping, rows, headerRow) {
 }
 
 /**
- * How each grade, gender and role on the sheet is read: { grade: { 'Gr. 4': '4', 'Gr. 9': null } }.
+ * How each grade, gender and role on the sheet is read: { grade: { 'Gr. 4': '4', 'Toddler': null } }.
  * null is one nobody could read, for the admin to say. In order: what the
- * admin chose before, our own readers, the model. A grade we read as outside
- * JK to 8 stays out, whatever the model says; only the admin may say otherwise.
+ * admin chose before, our own readers, the model. A grade we read as before
+ * JK stays out, whatever the model says; only the admin may say otherwise.
  */
 function valueMapsFor({ mapping, rows, headerRow, suggested = {}, previous = {} }) {
   const maps = {};

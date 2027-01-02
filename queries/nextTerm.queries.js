@@ -26,6 +26,8 @@ const nextTermQueries = {
       FROM classes c
       LEFT JOIN users u ON u.user_id = c.teacher_id AND u.is_archived = FALSE AND ${TEACHING_STAFF('u')}
      WHERE c.school = $1 AND c.school_year_id = $2::uuid
+       -- A high school course starts over with other students, or runs on by itself.
+       AND c.course_id IS NULL
        AND (c.term_id IN ($3::uuid, $5::uuid) OR (c.term_id IS NULL AND c.term_name IN ($4, $6)))
      ORDER BY c.created_at, c.class_id
   `,

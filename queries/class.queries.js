@@ -2,6 +2,10 @@
 
 const { studentAvatarSql, studentPhotoSql } = require('../utils/avatar');
 
+// The high school course a class teaches; null for every other class.
+const COURSE = (t) => `(SELECT jsonb_build_object('courseId', k.course_id, 'code', k.code, 'title', k.title, 'creditValue', k.credit_value, 'span', ${t}.course_span)
+         FROM courses k WHERE k.course_id = ${t}.course_id) AS course`;
+
 const classQueries = {
   //
   // 1) GET /classes?school={school}
@@ -30,6 +34,7 @@ const classQueries = {
       progress_comments_only,
       progress_goals,
       archived_at,
+      ${COURSE('classes')},
       created_at,
       last_modified_at
     FROM public.classes
@@ -76,6 +81,7 @@ const classQueries = {
       progress_comments_only,
       progress_goals,
       archived_at,
+      ${COURSE('classes')},
       created_at,
       last_modified_at
     FROM public.classes
@@ -110,6 +116,7 @@ const classQueries = {
       progress_comments_only,
       progress_goals,
       archived_at,
+      ${COURSE('classes')},
       created_at,
       last_modified_at
     FROM public.classes
@@ -147,6 +154,7 @@ const classQueries = {
       progress_comments_only,
       progress_goals,
       archived_at,
+      ${COURSE('classes')},
       created_at,
       last_modified_at
     FROM public.classes
@@ -312,6 +320,7 @@ const classQueries = {
         c.progress_comments_only,
         c.progress_goals,
         c.archived_at,
+        ${COURSE('c')},
         c.created_at,
         c.last_modified_at
       FROM classes c
@@ -342,6 +351,7 @@ const classQueries = {
         c.progress_comments_only,
         c.progress_goals,
         c.archived_at,
+        ${COURSE('c')},
         c.created_at,
         c.last_modified_at
       FROM classes c
@@ -451,7 +461,8 @@ const classQueries = {
         is_parent,
         sort_order,
         max_score,
-        weight_points
+        weight_points,
+        course_part
       FROM assessments
       WHERE class_id = $1
       ORDER BY is_parent DESC, sort_order ASC, created_at ASC
@@ -459,8 +470,8 @@ const classQueries = {
 
     duplicateInsertAssessment: `
       INSERT INTO assessments
-        (assessment_id, class_id, name, weight_percent, parent_assessment_id, is_parent, sort_order, max_score, weight_points, date)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL)
+        (assessment_id, class_id, name, weight_percent, parent_assessment_id, is_parent, sort_order, max_score, weight_points, course_part, date)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL)
       RETURNING *
     `,
 

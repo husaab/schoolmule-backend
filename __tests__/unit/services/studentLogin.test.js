@@ -143,7 +143,7 @@ describe('assertStudentCanSignIn', () => {
   });
 
   it('is GRADE_NOT_ENABLED for an unknown grade', async () => {
-    expect(await verdictOf(context({ grade: '9' }))).toMatchObject({ code: 'GRADE_NOT_ENABLED' });
+    expect(await verdictOf(context({ grade: '13' }))).toMatchObject({ code: 'GRADE_NOT_ENABLED' });
   });
 
   it("is QR_NOT_ENABLED for Grade 5 by QR when cards stop at Grade 3", async () => {

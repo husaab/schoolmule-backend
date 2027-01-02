@@ -25,6 +25,8 @@ router.post('/:code/billing/enforced', c.setEnforced);
 router.put('/:code/logo', singleImage({ field: 'logo', maxBytes: LOGO_MAX_BYTES }), c.setLogo);
 router.delete('/:code/logo', c.removeLogo);
 router.patch('/:code/media-library', c.setMediaLibrary);
+router.post('/:code/credit-authority', c.addCreditAuthority);
+router.patch('/:code/credit-authority/:authorityId', c.changeCreditAuthority);
 router.get('/:code/admins', c.listAdmins);
 router.post('/:code/admins', c.inviteAdmin);
 router.post('/:code/admins/:userId/resend', c.resendAdminInvite);

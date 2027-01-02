@@ -305,7 +305,7 @@ describe('Report templates API', () => {
     it.each([
       [{ docType: 'report_card', defaultKey: 'x', templateId: TEMPLATE_ID, grades: null, terms: null }, 'either'],
       [{ docType: 'report_card', grades: null, terms: null }, 'either'],
-      [{ docType: DEFAULT.docType, defaultKey: DEFAULT.key, grades: ['9'], terms: null }, 'Unknown grade: 9'],
+      [{ docType: DEFAULT.docType, defaultKey: DEFAULT.key, grades: ['13'], terms: null }, 'Unknown grade: 13'],
       [{ docType: DEFAULT.docType, defaultKey: DEFAULT.key, grades: [], terms: null }, 'at least one grade'],
       [{ docType: DEFAULT.docType, defaultKey: DEFAULT.key, grades: null, terms: [''] }, 'Pick a term'],
       [{ docType: DEFAULT.docType, defaultKey: DEFAULT.key, grades: null, terms: null, priority: 1.5 }, 'Priority'],

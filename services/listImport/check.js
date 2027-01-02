@@ -14,6 +14,7 @@ const { invitesLeft } = require('../invites/inviteCap');
 const { loadBatch, notADraft, expired } = require('./batches');
 const { planImport, staffEmails, LOOK_AT } = require('./plan');
 const { FIELDS } = require('./fields');
+const { settingsOf, gradesOf } = require('../secondary/settings');
 const { nameColumn } = require('./mapper');
 
 const MAX_LISTED = 200; // of anything the check lists
@@ -54,7 +55,7 @@ async function planBatch(batch, client) {
 
   const staffRoom = emails.length ? await invitesLeft(school, client) : null;
 
-  return { ...planImport({ sheets, students: students.map((s) => ({ ...s, date_of_birth: isoDay(s.date_of_birth) })), people, classes, holders, term, staffRoom }), term };
+  return { ...planImport({ sheets, students: students.map((s) => ({ ...s, date_of_birth: isoDay(s.date_of_birth) })), people, classes, holders, term, offered: gradesOf(await settingsOf(school, client)), staffRoom }), term };
 }
 
 const sorted = (map) => Object.entries(map || {}).sort(([a], [b]) => (a < b ? -1 : 1));

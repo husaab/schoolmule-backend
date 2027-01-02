@@ -9,7 +9,11 @@ describe('readGrade', () => {
     ['SK', 'SK', null], ['Senior K', 'SK', null], ['SK B', 'SK', 'B'], ['KG 2', 'SK', null], ['1re année', '1', null], ['2e', '2', null],
   ])('%s is grade %s, section %s', (raw, grade, section) => expect(readGrade(raw)).toEqual({ grade, section, outside: false }));
 
-  it.each(['9', 'Grade 10', 'Gr. 12', '11B', 'Grade Nine', 'Pre-K', 'Preschool', 'Toddler', 'nursery'])('%s is a grade SchoolMule does not cover', (raw) => {
+  it.each([['9', '9', null], ['Grade 10', '10', null], ['Gr. 12', '12', null], ['11B', '11', 'B'], ['Grade Nine', '9', null]])('%s is a high school grade', (raw, grade, section) => {
+    expect(readGrade(raw)).toEqual({ grade, section, outside: false });
+  });
+
+  it.each(['Pre-K', 'Preschool', 'Toddler', 'nursery'])('%s is a grade SchoolMule does not cover', (raw) => {
     expect(readGrade(raw)).toMatchObject({ grade: null, outside: true });
   });
 

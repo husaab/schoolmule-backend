@@ -27,15 +27,15 @@ const { MIN_ITEM_CENTS, MAX_ITEM_CENTS } = require('./paymentField');
 const { balanceCents } = require('./chargeStatus');
 const tax = require('./tax');
 const taxSettings = require('./taxSettings');
+const { GRADE_CODES } = require('../../utils/gradeRank');
 
 const { ChargeError } = charges;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_STUDENTS = 2000;
-const GRADE_ORDER = ['JK', 'SK', '1', '2', '3', '4', '5', '6', '7', '8'];
 const gradeRank = (grade) => {
-  const i = GRADE_ORDER.indexOf(String(grade));
-  return i === -1 ? GRADE_ORDER.length : i;
+  const i = GRADE_CODES.indexOf(String(grade));
+  return i === -1 ? GRADE_CODES.length : i;
 };
 
 const text = (value, max) => {
@@ -96,7 +96,7 @@ function normalizeTarget(body = {}) {
   const target = {
     studentIds: ids(body.studentIds),
     classIds: ids(body.classIds),
-    grades: Array.isArray(body.grades) ? body.grades.map(String).filter((g) => GRADE_ORDER.includes(g)) : [],
+    grades: Array.isArray(body.grades) ? body.grades.map(String).filter((g) => GRADE_CODES.includes(g)) : [],
   };
   if (target.studentIds.length + target.classIds.length + target.grades.length === 0) {
     throw new ChargeError('Choose who to send it to: a grade, a class or students.', 400);

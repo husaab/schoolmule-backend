@@ -17,7 +17,7 @@ describe('cleanSubmission', () => {
     ['no last name', { ...BODY, lastName: '  ' }, 'Enter your first and last name.'],
     ['a long name', { ...BODY, firstName: 'a'.repeat(61) }, 'Names can be up to 60 characters.'],
     ['no grade', { ...BODY, grade: '' }, 'Choose your grade.'],
-    ['Grade 9', { ...BODY, grade: '9' }, 'Choose your grade.'],
+    ['Grade 13', { ...BODY, grade: '13' }, 'Choose your grade.'],
     ['a bad address', { ...BODY, email: 'amal@' }, 'Enter your school email address.'],
     ['a non-string address', { ...BODY, email: 42 }, 'Enter your school email address.'],
   ])('refuses %s', (_label, body, error) => {

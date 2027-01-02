@@ -36,9 +36,9 @@ function sectionOf(rest, spelledOut) {
 }
 
 /**
- * One grade cell. -> { grade: 'JK'|'SK'|'1'..'8'|null, section: string|null, outside: boolean }
- * outside: it clearly means a grade SchoolMule doesn't cover (9 to 12, or
- * before JK). A split class ("4/5") or a bare "Kindergarten" is neither: null.
+ * One grade cell. -> { grade: 'JK'|'SK'|'1'..'12'|null, section: string|null, outside: boolean }
+ * outside: it clearly means a grade SchoolMule doesn't cover (before JK).
+ * Whether the school has Grade 9 and up is the plan's to say (plan.js). A split class ("4/5") or a bare "Kindergarten" is neither: null.
  */
 function readGrade(raw) {
   const typed = String(raw ?? '').normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/\s+/g, ' ').trim();
@@ -65,7 +65,7 @@ function readGrade(raw) {
   const after = tail(rest.length - (number || inWords)[0].length);
   const section = sectionOf(after, spelledOut || !number || / (?:grade|annee)$/.test(number[0]));
   if (section === undefined) return NOTHING;
-  return n > 8 ? { grade: null, section, outside: true } : { grade: String(n), section, outside: false };
+  return { grade: String(n), section, outside: false };
 }
 
 /**

@@ -13,6 +13,7 @@ const adminUserQueries = require('../../queries/adminUser.queries');
 const bulkQueries = require('../../queries/bulk.queries');
 const { insertStudent } = require('../students/insertStudent');
 const { insertClass } = require('../classes/insertClass');
+const { courseNamed, linkCourse } = require('../secondary/classCourse');
 const { addressTaken } = require('../account/addressTaken');
 const { takeInvite } = require('../invites/inviteCap');
 const { ImportError } = require('./readFiles');
@@ -65,6 +66,8 @@ async function makeClasses(client, plan, newStudents, { school, schoolYearId }) 
     const row = await insertClass(client, {
       school, schoolYearId, grade: cls.grade, subject: cls.subject, teacherId: idOf(cls.teacher), teacherName: nameOf(cls.teacher), termId: plan.term.term_id, termName: plan.term.name,
     });
+    const course = await courseNamed(client, { school, grade: cls.grade, subject: cls.subject });
+    if (course) await linkCourse(client, row.class_id, course, 'semester');
     ids.push(row.class_id);
     await enrol(row.class_id, [...made(cls.newStudents), ...cls.studentIds]);
   }

@@ -4,6 +4,7 @@ const db = require('../config/database')
 const assessmentQueries = require('../queries/assessment.queries')
 const logger = require('../logger')
 const { checkMaxChange, recordMaxChanges } = require('../services/assessmentMax')
+const { answeredRule } = require('../services/secondary/recipe')
 
 //
 // 1) GET /assessments/:id
@@ -152,6 +153,7 @@ const createAssessment = async (req, res) => {
       },
     })
   } catch (error) {
+    if (answeredRule(res, error)) return undefined
     logger.error(error)
     return res
       .status(500)
@@ -308,6 +310,7 @@ const createParentWithChildren = async (req, res) => {
     })
   } catch (error) {
     if (client.query !== db.query) await client.query('ROLLBACK')
+    if (answeredRule(res, error)) return undefined
     logger.error(error)
     return res.status(500).json({
       status: 'failed',
@@ -387,6 +390,7 @@ const updateAssessment = async (req, res) => {
       },
     })
   } catch (error) {
+    if (answeredRule(res, error)) return undefined
     logger.error(error)
     return res
       .status(500)
@@ -418,6 +422,7 @@ const deleteAssessment = async (req, res) => {
       .status(200)
       .json({ status: 'success', message: 'Assessment deleted successfully' })
   } catch (error) {
+    if (answeredRule(res, error)) return undefined
     logger.error(error)
     return res
       .status(500)
@@ -595,6 +600,7 @@ const batchUpdateAssessments = async (req, res) => {
     })
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {})
+    if (answeredRule(res, error)) return undefined
     logger.error(error)
     return res
       .status(500)

@@ -127,7 +127,7 @@ describe('who can buy it', () => {
   it('takes the school’s grades only, once each, in order; a limit both or neither', () => {
     expect(opts.cleanGrades(['3', 'jk', '1', '3', 2])).toEqual(['JK', '1', '2', '3']);
     expect(opts.cleanGrades(null)).toEqual([]);
-    for (const bad of [['9'], ['Grade 1'], 'JK']) expect(refused(() => opts.cleanGrades(bad))).toEqual([400, "Choose from your school's grades."]);
+    for (const bad of [['13'], ['Grade 1'], 'JK']) expect(refused(() => opts.cleanGrades(bad))).toEqual([400, "Choose from your school's grades."]);
     expect(opts.cleanLimit(2, 'family')).toEqual({ limitQty: 2, limitPer: 'family' });
     expect(opts.cleanLimit(null, null)).toEqual({ limitQty: null, limitPer: null });
     expect(refused(() => opts.cleanLimit(1, null))).toEqual([400, 'Choose how many, and whether it is per student or per family.']);

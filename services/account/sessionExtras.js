@@ -19,6 +19,8 @@
 //                  null while BILLING is off and for a school billing never touches.
 //                  For a founder school that billing was started for: only to its
 //                  full admins, or to everybody once it is read-only
+//   highSchool     { topGrade: '9'..'12', credits } where the school has high school
+//                  grades (services/secondary); null for a JK to Grade 8 school
 // Never fails a sign-in: on an error it answers the safe defaults.
 
 const db = require('../../config/database');
@@ -28,6 +30,7 @@ const { SETUP_OPEN } = require('../schoolSetup/setup');
 const { withBillingColumns } = require('../billing/columns');
 const { billingOn } = require('../billing/rules');
 const { sessionView } = require('../billing/billing');
+const { sessionView: highSchoolView } = require('../secondary/creditAuthority');
 
 const selectExtras = (columns) => `
   SELECT u.password_set_at IS NOT NULL AS has_password,
@@ -45,7 +48,7 @@ const PAST_TRIAL = new Set(['active', 'past_due']);
 async function sessionExtras(user) {
   const schoolSlug = user.school ? String(user.school).toLowerCase() : null;
   const unknown = {
-    schoolName: null, schoolLogoUrl: null, hasPassword: true, schoolSlug, schoolTrialEndsAt: null, schoolSetupOpen: false, schoolBilling: null,
+    schoolName: null, schoolLogoUrl: null, hasPassword: true, schoolSlug, schoolTrialEndsAt: null, schoolSetupOpen: false, schoolBilling: null, highSchool: null,
   };
   try {
     const { rows: [row] } = await withBillingColumns(({ state }) => db.query(selectExtras(state), [user.user_id]));
@@ -60,6 +63,7 @@ async function sessionExtras(user) {
       schoolTrialEndsAt: (showTrial && row.trial_ends_at?.toISOString()) || null,
       schoolSetupOpen: Boolean(row.setup_open),
       schoolBilling,
+      highSchool: user.school ? await highSchoolView(user.school) : null,
     };
   } catch (err) {
     logger.warn({ err, userId: user.user_id }, 'Session extras could not be read');

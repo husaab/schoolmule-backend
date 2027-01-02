@@ -55,6 +55,7 @@ const FEATURES = [
   ['/api/schools', 'School setup'],
   ['/api/school-assets', 'School setup'],
   ['/api/school-setup', 'School setup'],
+  ['/api/high-school', 'High school'],
   ['/api/billing', 'Plan and billing'],
   ['/api/list-import', 'List import'],
   ['/api/calendar-events', 'School setup'],

@@ -3,6 +3,8 @@ const path = require('path');
 const { Pool } = require('pg');
 const fs = require('fs');
 
+const MIGRATIONS = ['high_school_03_courses.sql', 'high_school_04_record.sql'];
+
 module.exports = async function globalSetup() {
   // In CI (GitHub Actions), PostgreSQL is provided as a service — skip Docker
   if (!process.env.CI) {
@@ -95,6 +97,11 @@ module.exports = async function globalSetup() {
           'utf-8'
         );
         await pool.query(seedSql);
+        // Newer schema comes from the migrations themselves, so the tests
+        // prove the files that production runs.
+        for (const file of MIGRATIONS) {
+          await pool.query(fs.readFileSync(path.resolve(__dirname, '../../../database/migrations', file), 'utf-8'));
+        }
         console.log('[Integration] Schema created successfully');
         break;
       } catch (e) {

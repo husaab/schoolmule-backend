@@ -15,6 +15,7 @@ const { missingFields, fieldOf } = require('./fields');
 const { flat, clip } = require('./profile');
 const { valueOf } = require('./mapper');
 const { plain, readGrade, readRole, readPersonName } = require('./values');
+const { ELEMENTARY_GRADES, isSecondary } = require('../../utils/gradeRank');
 const { dateReader } = require('./dates');
 const { MAX_PLACES } = require('./rules');
 const { staffDirectory, splitHonorific, readStaffName, isSamePerson } = require('./people');
@@ -38,7 +39,8 @@ const SENTENCES = Object.freeze({
   MISSING_NAME: () => 'There is no full name in this row.',
   MISSING_GRADE: () => 'There is no grade in this row.',
   GRADE_NOT_READ: (_f, v) => `We couldn't read ${quoted(v) || 'what is there'} as a grade.`,
-  GRADE_OUTSIDE_RANGE: (_f, v) => `${v ? `${quoted(v)}: ` : ''}SchoolMule covers JK to Grade 8 today.`,
+  GRADE_OUTSIDE_RANGE: (_f, v) => `${v ? `${quoted(v)}: ` : ''}SchoolMule starts at JK.`,
+  GRADE_NOT_OFFERED: (_f, v) => `${v ? `${quoted(v)}: ` : ''}your school doesn't have this grade on SchoolMule. Turn on high school, or raise your highest grade, in School Settings.`,
   MISSING_EMAIL: () => 'There is no email in this row. Staff sign in with theirs.',
   BAD_EMAIL: (_f, v) => `${quoted(v) || 'This'} isn't a whole email address.`,
   POSSIBLE_DUPLICATE_STAFF: (_f, v) => `${quoted(v) || 'Someone of this name'} has a staff account at your school with another email. This row makes a second one. If it is the same person, use the email of that account in your list.`,
@@ -131,11 +133,12 @@ const unreadRows = (sheet) => sheet.rows.slice(sheet.headerRow).filter((cells) =
 const said = (text) => (NOTHING_SAID.test(text) ? '' : text);
 const emailOf = (text) => flat(text).replace(/^mailto:/i, '').toLowerCase();
 
-/** { grade, section } or { code }: how a grade cell reads, the admin's own word first. The section is the cell's, whatever grade they chose. */
-function gradeOf(raw, sheet) {
+/** { grade, section } or { code }: how a grade cell reads, the admin's own word first. The section is the cell's, whatever grade they chose. `grades`: the school's own. */
+function gradeOf(raw, sheet, grades) {
   if (!raw) return { code: 'MISSING_GRADE' };
   const { section, outside } = readGrade(raw);
   const grade = valueOf('grade', raw, sheet.valueMaps);
+  if (grade && !grades.includes(grade)) return { code: 'GRADE_NOT_OFFERED' };
   if (grade) return { grade, section };
   return { code: outside ? 'GRADE_OUTSIDE_RANGE' : 'GRADE_NOT_READ' };
 }
@@ -168,10 +171,10 @@ const staffEmails = (sheets) => [...new Set(sheets.filter((s) => s.kind === 'sta
  * One row of a student list -> { values, wrong, reasons, section, room, child }.
  * `reasons`: why no student can be made of it. `wrong`: what of it is left out of a new student.
  */
-function studentFrom(get, sheet, birthDate) {
+function studentFrom(get, sheet, birthDate, grades) {
   const written = flat(get('name') || `${get('firstName')} ${get('lastName')}`);
   const name = clip(get('name') ? readPersonName(written, sheet.nameOrder).name : written, MAX_NAME);
-  const read = gradeOf(get('grade'), sheet);
+  const read = gradeOf(get('grade'), sheet, grades);
   const reasons = [];
   if (!name) reasons.push(['name', 'MISSING_NAME']);
   if (read.code) reasons.push(['grade', read.code, get('grade')]);
@@ -269,7 +272,8 @@ function planEnrolment({ created, already, students, existing, made }) {
     ...existing.map((c) => ({ id: c.class_id, grade: c.grade, section: sectionOf(c) })),
     ...made.map((c) => ({ made: c, grade: c.grade, section: own(c).section ?? sectionOf(c) })),
   ];
-  const fits = (cls, s) => cls.grade === s.grade && (!cls.section || cls.section === s.section);
+  // In high school a student takes their own courses, so the grade alone puts nobody in a class.
+  const fits = (cls, s) => cls.grade === s.grade && (cls.section ? cls.section === s.section : !isSecondary(cls.grade));
   const joins = created.map(() => 0);
   const joined = [];
   let places = 0;
@@ -302,6 +306,8 @@ function summaryOf({ joins, unplaced }, made, term) {
   }
   if (unplaced.fresh) lines.push(`${plural(unplaced.fresh, 'student has', 'students have')} no section in your list, so they were not put in sectioned classes.`);
   if (unplaced.here) lines.push(`${plural(unplaced.here, 'student who is here already has', 'students who are here already have')} no section in your lists, so they were not put in the new sectioned classes.`);
+  const empty = made.filter((c) => isSecondary(c.grade) && !c.newStudents?.length && !c.studentIds?.length).length;
+  if (empty) lines.push(`${plural(empty, 'high school class starts', 'high school classes start')} empty: add each student to the courses they take.`);
   const taking = made.filter((c) => c.studentIds?.length);
   if (taking.length > 3) lines.push(`${taking.length} of the new classes will also take students who are here already, ${plural(new Set(taking.flatMap((c) => c.studentIds)).size, 'student', 'students')} in all.`);
   else for (const c of taking) lines.push(`The new class ${quoted(c.subject)} will also take ${plural(c.studentIds.length, `${gradeName(c.grade)} student who is`, `${gradeName(c.grade)} students who are`)} here already.`);
@@ -325,12 +331,13 @@ const placeOf = ({ tier, code }) => (tier < 2 ? tier : MAKE_SURE.has(code) ? 2 :
  *                            account of this school, { otherRole: true } another account of it (a parent, one waiting for
  *                            approval, an archived one), {} another school's. Not in it: free.
  * @param {object|null} p.term  the year's current term
+ * @param {string[]} [p.offered]  the grades this school has (JK to 8, more with high school on)
  * @param {number|null} [p.staffRoom]  how many staff accounts a school on trial may still make today; null: no limit
  * @returns {{ counts, problems, problemCounts, leftOut, ready, newStudents, newStaff, admins, classPlan, enrolSummary, staff: { create }, students: { create, already }, classes: { create }, enrol: { existing } }}
  *   `problems` is all of them, in the order to show; `admins` who would get an administrator account; new students are
  *   named by their place in students.create; `already` has a studentId only where the match is certain
  */
-function planImport({ sheets, students, people, classes, holders, term, staffRoom = null, now = new Date() }) {
+function planImport({ sheets, students, people, classes, holders, term, offered = ELEMENTARY_GRADES, staffRoom = null, now = new Date() }) {
   const counts = Object.fromEntries(KINDS.map((kind) => [kind, { create: 0, already: 0, problems: 0 }]));
   const problems = [];
   const order = new Map(sheets.map((s, i) => [s.sheetId, i]));
@@ -426,7 +433,7 @@ function planImport({ sheets, students, people, classes, holders, term, staffRoo
     const rows = readRows(sheet);
     const birthDate = dateReader(rows.map((r) => r.get('dateOfBirth')), now);
     for (const { row, get } of rows) {
-      const read = studentFrom(get, sheet, birthDate);
+      const read = studentFrom(get, sheet, birthDate, offered);
       isAbout(sheet, row, read.values.name);
       if (read.reasons.length) leaveOut(sheet, row, read.reasons);
       else studentRows.push({ sheet, row, ...read });
@@ -502,7 +509,7 @@ function planImport({ sheets, students, people, classes, holders, term, staffRoo
   const seenClasses = new Set();
   for (const sheet of of('classes')) {
     for (const { row, get } of readRows(sheet)) {
-      const read = gradeOf(get('grade'), sheet);
+      const read = gradeOf(get('grade'), sheet, offered);
       const [subject, taughtBy] = [clip(flat(get('subject')), MAX_NAME), flat(get('teacher'))];
       isAbout(sheet, row, subject);
       const reasons = [];

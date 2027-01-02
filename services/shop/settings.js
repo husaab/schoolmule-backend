@@ -26,7 +26,7 @@ const officeQ = require('../../queries/shopOffice.queries');
 const charges = require('../payments/charges');
 const taxSettings = require('../payments/taxSettings');
 const { EMAIL_RE } = require('../payments/guardians');
-const { GRADES } = require('./options');
+const secondary = require('../secondary/settings');
 const { ShopError, inTransaction, optionalText, has } = require('./common');
 
 const MAX_NAME = 80;
@@ -99,7 +99,7 @@ async function payContext(school, conn = db) {
   return { canTakeCards: online, allowOffline: (row || DEFAULTS).allow_offline };
 }
 
-function toSettings(row, { schoolName, slug, canTakeCards, taxRates, productsOnSale }) {
+function toSettings(row, { schoolName, slug, canTakeCards, taxRates, productsOnSale, grades }) {
   return {
     isOpen: row.is_open,
     name: row.name,
@@ -125,21 +125,22 @@ function toSettings(row, { schoolName, slug, canTakeCards, taxRates, productsOnS
     shopPath: shopPathOf(slug),
     productsOnSale,
     // The school's grades in order, for "Only for certain grades" (slice 6).
-    grades: [...GRADES],
+    grades,
   };
 }
 
 /** GET /api/shop/settings */
 async function load(school) {
-  const [{ rows: [row] }, { rows: [schoolRow] }, { online }, taxRates, { rows: [onSale] }] = await Promise.all([
+  const [{ rows: [row] }, { rows: [schoolRow] }, { online }, taxRates, { rows: [onSale] }, highSchool] = await Promise.all([
     db.query(q.selectSettings, [school]),
     db.query(q.selectSchoolName, [school]),
     charges.availability(school),
     taxSettings.listRates(db, school),
     db.query(orderQueries.countProductsOnSale, [school]),
+    secondary.settingsOf(school),
   ]);
   return toSettings(row || DEFAULTS, {
-    schoolName: schoolRow?.name, slug: schoolRow?.slug, canTakeCards: online, taxRates, productsOnSale: onSale.n,
+    schoolName: schoolRow?.name, slug: schoolRow?.slug, canTakeCards: online, taxRates, productsOnSale: onSale.n, grades: secondary.gradesOf(highSchool),
   });
 }
 

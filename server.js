@@ -47,6 +47,8 @@ const financeRoutes = require("./routes/finance.routes")
 const paymentsRoutes = require("./routes/payments.routes")
 const paymentsWebhookRoutes = require("./routes/paymentsWebhook.routes")
 const billingRoutes = require("./routes/billing.routes");
+const highSchoolRoutes = require("./routes/highSchool.routes");
+const secondaryRoutes = require("./routes/secondary.routes");
 const billingWebhookRoutes = require("./routes/billingWebhook.routes");
 const shopRoutes = require("./routes/shop.routes")
 const shopLocalImagesRoutes = require("./routes/shopLocalImages.routes")
@@ -223,6 +225,8 @@ app.use("/api/schools", schoolRoutes);
 // Setting up a school (Get started, its logo, its sign-up page) is about the
 // school itself, not one of its years.
 app.use("/api/school-setup", schoolSetupRoutes);
+// Grades 9 to 12: the school's own switch and its right to grant credits.
+app.use("/api/high-school", highSchoolRoutes);
 // The school's plan and what it pays SchoolMule. Open only where BILLING=on.
 app.use("/api/billing", billingRoutes);
 // AI usage is counted per person and school, not per school year, and the
@@ -239,6 +243,7 @@ app.use("/api/media-library", mediaLibraryRoutes);
 // itself and its tools still go through the year rules of the routes they call.
 app.use("/api/assistant", assistantRoutes);
 app.use(resolveSchoolYear);
+app.use("/api/high-school", secondaryRoutes);
 
 // Bring in your lists: a batch belongs to the school year it was dropped in.
 // Open only where LIST_IMPORT=on.

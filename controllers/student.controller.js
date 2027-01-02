@@ -4,6 +4,7 @@ const studentAccountQueries = require("../queries/studentAccount.queries");
 const { checkStudentEmails } = require("../services/classroom/emailProblems");
 const { getSettings } = require("../services/classroom/classroomSettings");
 const { insertStudent } = require("../services/students/insertStudent");
+const { assertGrade, SecondaryError } = require("../services/secondary/settings");
 const logger = require("../logger");
 const { can } = require("../services/access/access");
 const { isTeachingStaffOfSchool } = require("../services/access/teaching");
@@ -163,6 +164,9 @@ const getStudentById = async (req, res) => {
 // or an admin with "Also teaches" on): the people the homeroom picker lists.
 const BAD_HOMEROOM = { status: "failed", message: "Choose a homeroom teacher from your school's teachers" };
 
+/** A grade the school doesn't have: says which setting turns it on. */
+const gradeRefused = (res, error) => res.status(error.status).json({ status: "failed", code: error.code, message: error.message });
+
 const createStudent = async (req, res) => {
   const {
     name,
@@ -201,6 +205,7 @@ const createStudent = async (req, res) => {
   }
 
   try {
+    await assertGrade(school, grade);
     if (homeroomTeacherId && !(await isTeachingStaffOfSchool(homeroomTeacherId, school))) {
       return res.status(400).json(BAD_HOMEROOM);
     }
@@ -228,6 +233,7 @@ const createStudent = async (req, res) => {
       data: toStaffView(req)(student)
     });
   } catch (error) {
+    if (error instanceof SecondaryError) return gradeRefused(res, error);
     logger.error(error);
     return res.status(500).json({ status: "failed", message: "Error creating student" });
   }
@@ -267,8 +273,10 @@ const updateStudent = async (req, res) => {
 
   let custom;
   try {
+    await assertGrade(req.user.school, grade);
     custom = await readCustomFieldsBody(req);
   } catch (error) {
+    if (error instanceof SecondaryError) return gradeRefused(res, error);
     logger.error(error);
     return res.status(500).json({ status: "failed", message: "Error updating student" });
   }

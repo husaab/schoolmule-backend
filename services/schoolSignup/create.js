@@ -20,8 +20,10 @@ const { cleanSchoolName, selfServeNameProblem } = require('../schools/schoolCode
 const { SignupError, accountExists, schoolReady, hasAccount, schoolsToday, UNUSED, isUnused } = require('./signups');
 const { queue } = require('./queue');
 const rules = require('./rules');
+const secondary = require('../secondary/settings');
+const { GRADE_CODES } = require('../../utils/gradeRank');
 
-const GRADES = ['JK', 'SK', '1', '2', '3', '4', '5', '6', '7', '8'];
+const GRADES = GRADE_CODES;
 
 const inTurn = queue();
 
@@ -55,7 +57,7 @@ async function readSchool(signup, { schoolName, linkName, grades, sizeBand }) {
   const link = await checkLinkName(db, linkName);
   if (link.reason === 'taken') throw await linkGone(signup, linkName);
   if (link.reason) throw badInput(LINK_PROBLEMS[link.reason]);
-  if (!Array.isArray(grades) || !grades.length || !grades.every((g) => GRADES.includes(g))) throw badInput('Pick at least one grade, JK to 8.');
+  if (!Array.isArray(grades) || !grades.length || !grades.every((g) => GRADES.includes(g))) throw badInput('Pick at least one grade, JK to 12.');
   if (typeof sizeBand !== 'string' || !Object.hasOwn(rules.SIZE_LABELS, sizeBand)) throw badInput('Pick about how many students you have.');
   return { name, code: linkName.toUpperCase(), gradesOffered: GRADES.filter((g) => grades.includes(g)), sizeBand };
 }
@@ -119,7 +121,10 @@ async function create({ signup, linkName, school, networks }) {
       showOnSignup: false,
       origin: 'self_serve',
       extras: { trialEndsAt: rules.trialEnd(), sizeBand: school.sizeBand, gradesOffered: school.gradesOffered },
-      inTransaction: async (client, ids) => { user = await addFounder(client, ids, { signup, name: school.name, networks }); },
+      inTransaction: async (client, ids) => {
+        user = await addFounder(client, ids, { signup, name: school.name, networks });
+        await secondary.startWith(client, school.code, school.gradesOffered, user.user_id);
+      },
     });
     return { user, school: made };
   } catch (error) {

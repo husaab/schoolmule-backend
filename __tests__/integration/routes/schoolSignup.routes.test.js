@@ -893,7 +893,7 @@ describe('Integration: starting a school from the website', () => {
         'Sch\u043e\u043elMule Academy', 'M\u0430ple Grove']) {
         expect(await refused({ schoolName })).toEqual(badName);
       }
-      for (const grades of [undefined, [], '1', ['9'], ['JK', 'jk'], [1], [null], { 0: '1' }]) expect(await refused({ grades })).toEqual(badInput);
+      for (const grades of [undefined, [], '1', ['13'], ['JK', 'jk'], [1], [null], { 0: '1' }]) expect(await refused({ grades })).toEqual(badInput);
       for (const sizeBand of [undefined, null, 'huge', '', ['50_150'], 'toString']) expect(await refused({ sizeBand })).toEqual(badInput);
       expect(await labels()).toEqual(before);
       expect(await accountsOf(FOUNDER)).toBe(0);
@@ -902,6 +902,13 @@ describe('Integration: starting a school from the website', () => {
     it('a repeated grade counts once', async () => {
       await post('/school', { ...SCHOOL, grades: ['8', '8', 'SK'], ticket: await prove() });
       expect((await rowsOf("SELECT grades_offered FROM schools WHERE school_code::text = 'MAPLEGROVE'"))[0].grades_offered).toEqual(['SK', '8']);
+    });
+
+    it('a school that picks Grade 9 or above starts with high school grades on; any other has no row at all', async () => {
+      await post('/school', { ...SCHOOL, grades: ['8', '9', '10'], ticket: await prove() });
+      expect(await rowsOf('SELECT school::text, enabled, top_grade FROM school_secondary_settings')).toEqual([{ school: 'MAPLEGROVE', enabled: true, top_grade: '10' }]);
+      await post('/school', { ...SCHOOL, schoolName: 'Cedar Test School', linkName: 'cedartest', grades: ['JK', '8'], ticket: await prove('second@example.test') }, '192.0.2.77');
+      expect(await rowsOf('SELECT school::text FROM school_secondary_settings')).toHaveLength(1);
     });
 
     it('a one-word name has no last name', async () => {
