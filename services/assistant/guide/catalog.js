@@ -41,9 +41,9 @@ const ENTRIES = [
     steps: ['In the sidebar, open Attendance and choose Class Attendance.', 'Pick the class and the day, mark each student, then Save.', 'For a student who is absent or late you can choose Add reason to pick a reason and type a note for staff.'], muley: ['propose_class_attendance', 'get_class_attendance'] },
   { id: 'general-attendance', title: 'General Attendance', words: ['daily attendance', 'whole school attendance', 'homeroom attendance', 'morning attendance', 'take attendance', 'mark present', 'mark absent', 'absent today', 'late today', 'roll call'], path: '/attendance/general', needs: ['attendance.daily'],
     steps: ['In the sidebar, open Attendance and choose General Attendance.', 'Pick the day, mark each student, then Save. Each mark is also copied into the student\'s classes for that day.', 'For a student who is absent or late you can choose Add reason to pick a reason and type a note for staff.'], muley: ['propose_general_attendance', 'get_daily_attendance'] },
-  { id: 'students', title: 'Students', words: ['student list', 'directory', 'student profile', 'add student', 'archive student', 'deleted students', 'custom fields'], path: '/students', needs: ['students'],
-    steps: ['In the sidebar, choose Students.', 'Open a student to see their profile.'] },
-  { id: 'messages', title: 'Messages', words: ['inbox', 'message a parent', 'send a message', 'message parents', 'email a parent', 'contact a parent', 'write to a parent', 'talk to a parent', 'reach a family', 'conversations', 'chat with parents'], path: '/messages', needs: STAFF,
+  { id: 'students', title: 'Students', words: ['student list', 'directory', 'student profile', 'add student', 'archive student', 'deleted students', 'custom fields', 'homeroom', 'assign homeroom', 'homeroom teacher', 'no homeroom'], path: '/students', needs: ['students'],
+    steps: ['In the sidebar, choose Students.', 'Open a student to see their profile.', 'To give many students a homeroom teacher, pick a grade, press Assign homeroom (shown while someone in the list has none), tick the students and press Choose teacher.'] },
+  { id: 'messages', title: 'Messages', words: ['inbox', 'message a parent', 'send a message', 'message parents', 'email a parent', 'contact a parent', 'write to a parent', 'talk to a parent', 'reach a family', 'text a parent', 'whatsapp a parent', 'conversations', 'chat with parents'], path: '/messages', needs: STAFF,
     steps: ['In the sidebar, choose Messages.', 'Choose New message, pick the student, and write to their family.'] },
   { id: 'media-library', title: 'Media Library', words: ['photos', 'pictures', 'photo library', 'shared drive', 'school files', 'upload photos', 'school photos', 'albums', 'event photos', 'shared folder', 'shared with me', 'share a folder', 'share photos with staff', 'videos', 'upload a video', 'share photos with parents', 'share photos with families', 'photo album for parents', 'approve photos', 'hide a photo from families', 'stop sharing photos'], path: '/media-library', needs: STAFF,
     steps: ['In the sidebar, choose Media Library. Teachers and admins have it; with another role it shows when the role includes it or once something is shared with you. If it isn’t there, ask a school admin.', 'You see what you added and what is shared with you. Shared with me lists what others have shared.', 'Choose New to make a folder, upload files or upload a whole folder. On a computer you can also drag files and folders onto the page. A video can be played a few minutes after it is added.', 'Click a file to select it and double-click to open it; on a phone, press and hold to select. Select all takes everything in the folder.', 'To share, right-click a file or folder and choose Share, then pick staff or All staff and what they can do. Copy link gives a link for staff at your school.', 'Move, download, pin or delete what is selected, or drag it onto a folder. Undo is at the bottom left, and deleted files stay in Trash for 30 days.', 'Someone who manages the library can share a folder with families: right-click it, choose Share with families, pick classes, grades or the whole school, look at the preview, then Share. Photos and videos added later wait: open the folder and choose Review to approve or hide them. Stop sharing is in the same window. If the choice isn’t there, sharing with families is off for the school.'] },
@@ -69,6 +69,8 @@ const ENTRIES = [
     steps: ['In the sidebar, choose Staff Attendance.', 'Today shows who has checked in and out, and Fix changes a tap with a reason.', 'Check-in settings holds the school Wi-Fi, days the Wi-Fi isn\'t needed, start times and reminders; Export check-in times gives an Excel file.'] },
   { id: 'tuition', title: 'Tuition', words: ['finance', 'invoices', 'fees', 'payments', 'quickbooks', 'families'], path: '/finance/tuition', needs: ['finance'],
     steps: ['In the sidebar, open Finance and choose Tuition.'] },
+  { id: 'tuition-statements', title: 'Tuition statements', words: ['tuition statement', 'statement of account', 'balance statement', 'tuition report', 'term report', 'how much a family owes', 'email balances', 'send balances to parents', 'paid in full', 'outstanding balance letter', 'fees owing'], path: '/finance/tuition/statements', needs: ['finance'],
+    steps: ['In the sidebar, open Finance, choose Tuition, then Statements.', 'Pick the period (a month, a run of months, a term or the whole year) and which families; each family\'s PDF says what it owes or that it is paid in full.', 'Preview each family, send a test to yourself, then Send. History shows each send with Retry, Resend and the PDF as sent.'] },
   { id: 'payments', title: 'Payments', words: ['stripe', 'connect stripe', 'online payments', 'take payments online', 'collect payments', 'trip fees', 'book money', 'payouts', 'card payments'], path: '/finance/payments', needs: ['finance'],
     steps: ['In the sidebar, open Finance and choose Payments.', 'Choose Connect Stripe and fill in Stripe\'s sign-up; Stripe sends you back here when you are done.', 'Money goes straight to the school\'s bank account. Turn off payments stops online payments and leaves the Stripe account as it is.'] },
   { id: 'settings', title: 'Settings', words: ['my account', 'account settings', 'password', 'change password', 'reset password', 'forgot password', 'username', 'change username', 'phone number', 'notifications', 'profile photo', 'avatar', 'delete my account'], path: '/settings', needs: STAFF, own: true,
@@ -77,14 +79,19 @@ const ENTRIES = [
     steps: ['At the bottom of the sidebar, choose Settings.', 'Under My signature, choose Draw signature, or Upload image for a photo or scan of it.', 'It prints on every JK and SK progress report and report card where you are the teacher or the teacher assistant. Generate a report again to pick up a change.'] },
   { id: 'whats-new', title: "What's New", words: ['release notes', 'updates', 'patch notes'], path: '/whats-new', needs: STAFF,
     steps: ["In the sidebar, choose What's New."] },
-  { id: 'support', title: 'Help & Support', words: ['help', 'contact support', 'guides'], path: '/support', needs: STAFF,
-    steps: ['In the sidebar, choose Help & Support.'] },
+  // Titled "Help", not the page's "Help and contact": a title word counts most, and "contact" is what people ask about parents and teachers.
+  { id: 'support', title: 'Help', button: 'Open Help and contact', words: ['help', 'contact support', 'contact schoolmule', 'report a problem', 'text schoolmule', 'whatsapp', 'guides'], path: '/support', needs: STAFF,
+    steps: ['In the sidebar, choose Help, then Help and contact.', 'Text, WhatsApp or email SchoolMule, or send a message from the page.'] },
 
   // ── Forms ───────────────────────────────────────────────────
   { id: 'forms', title: 'Form Builder', words: ['forms', 'registration form', 'create a form', 'sign-up form'], path: '/admin-panel/forms', needs: ['forms'],
     steps: ['In the sidebar, open Forms and choose Form Builder.'] },
   { id: 'form-submissions', title: 'Form Submissions', words: ['registrations', 'applications', 'responses', 'import students from a form'], path: '/admin-panel/forms/submissions', needs: ['forms'],
     steps: ['In the sidebar, open Forms and choose Submissions.'] },
+
+  // ── A school that made itself ───────────────────────────────
+  { id: 'get-started', title: 'Get started', words: ['setup checklist'], path: '/get-started', needs: FULL_ADMIN,
+    steps: ['In the sidebar, choose Get started: the checklist for setting up a new school.', 'Hide this page takes it out of the sidebar. To bring it back, open Admin Panel, choose School Settings, then Show the setup checklist again.'] },
 
   // ── Admin Panel: People ─────────────────────────────────────
   { id: 'users', title: 'Users', words: ['staff accounts', 'parent accounts', 'invite a teacher', 'add a user', 'archive a user'], path: '/admin-panel/users', needs: ['users'],
@@ -95,7 +102,9 @@ const ENTRIES = [
     steps: ['In the sidebar, open Admin Panel.', 'Under People, choose Roles.'] },
   { id: 'student-accounts', title: 'Student accounts', words: ['student logins', 'student portal accounts', 'qr cards', 'student passwords', 'reset a student password'], path: '/admin-panel/student-accounts', needs: ['users'],
     steps: ['In the sidebar, open Admin Panel.', 'Under People, choose Student accounts.'] },
-  { id: 'approvals', title: 'User Approvals', words: ['pending sign-ups', 'approve a parent', 'approve a teacher', 'new accounts'], path: '/admin-panel/approvals', needs: ['users'],
+  { id: 'sign-up-page', title: 'Sign-up page', words: ['signup page', 'sign-up link', 'signup link', 'where parents sign up', 'sign-up poster', 'sign-up code'], path: '/admin-panel/sign-up-page', needs: ['users'],
+    steps: ['In the sidebar, open Admin Panel.', 'Under People, choose Sign-up page.', 'Copy the link, download the QR code, or print the poster. Whoever signs up there waits under User Approvals until you approve them.'] },
+  { id: 'approvals', title: 'User Approvals', words: ['pending sign-ups', 'pending signups', 'approve a parent', 'approve a teacher', 'new accounts'], path: '/admin-panel/approvals', needs: ['users'],
     steps: ['In the sidebar, open Admin Panel.', 'Under People, choose User Approvals.'] },
   { id: 'relations', title: 'Parent Relations', words: ['link a parent to a student', 'guardians', 'siblings', 'parent links'], path: '/admin-panel/relations', needs: ['users'],
     steps: ['In the sidebar, open Admin Panel.', 'Under People, choose Parent Relations.'] },
@@ -105,6 +114,10 @@ const ENTRIES = [
   // ── Admin Panel: School setup ───────────────────────────────
   { id: 'school-settings', title: 'School Settings', words: ['school name', 'principal', 'school board', 'address', 'grading scale', 'student custom fields', 'weekly summary for parents', 'classroom and parent emails', 'class emails'], path: '/admin-panel/school-settings', needs: ['school_setup'],
     steps: ['In the sidebar, open Admin Panel.', 'Under School setup, choose School Settings.', 'Classroom & parent emails there covers student sign-in, class emails and the weekly summary for parents.'] },
+  { id: 'list-import', title: 'Bring in your lists', words: ['import a list', 'import a spreadsheet', 'import students', 'import staff', 'import classes', 'upload a student list', 'upload a class list', 'excel file', 'csv file', 'add many students at once', 'undo an import'], path: '/admin-panel/import', needs: FULL_ADMIN,
+    steps: ['In the sidebar, open Admin Panel.', 'Under School setup, choose Bring in your lists.', 'Drop in your spreadsheets of students, staff or classes (.xlsx or .csv) and check what each column goes to.', 'Choose Check to see what would come in, then Bring them in. An import can be undone for 30 days.'] },
+  { id: 'plan-and-billing', title: 'Plan and billing', words: ['choose a plan', 'upgrade', 'subscription', 'subscribe', 'pricing', 'what schoolmule costs', 'free trial', 'credit', 'cancel schoolmule', 'read-only'], path: '/admin-panel/billing', needs: FULL_ADMIN,
+    steps: ['In the sidebar, open Admin Panel.', 'Under School setup, choose Plan and billing.', 'Pick monthly or yearly, then Choose this plan, and pay by card on the same page. In the free trial, the card is charged when the trial ends.', 'With a plan, the same page has Update card, Pay now when a payment is due, your invoices, Change plan and Cancel plan. A plan you cancelled can be kept with Keep my plan.', 'If your price was agreed with SchoolMule, there is no plan to choose: the page shows what was agreed, and you add your card there.'] },
   { id: 'new-school-year', title: 'New school year', words: ['rollover', 'roll over', 'next year', 'next school year', 'start the new year', 'end of year', 'year end', 'promote students', 'school years'], path: '/admin-panel/school-settings/new-year', needs: ['school_setup'],
     steps: ['In the sidebar, open Admin Panel.', 'Under School setup, choose School Settings.', 'Under School Years, choose New school year.', 'The wizard goes through Year, Students, Classes, and Terms & extras, then a Review, before it creates the year.'] },
   { id: 'prepare-next-term', title: 'Prepare next term', words: ['next term', 'prepare term 2', 'start term 2', 'second term', 'copy classes to term 2', 'new term classes', 'move classes to the next term', 'term 2 classes'], path: '/admin-panel/school-settings/next-term', needs: ['school_setup'],
@@ -181,6 +194,8 @@ const ENTRIES = [
     steps: ['On the web, press your name at the bottom of the menu and choose Notifications.', 'In the phone app, open More and choose Email preferences.'] },
   { id: 'parent-settings', title: 'Settings', words: ['my account', 'account settings', 'password', 'change password', 'reset password', 'forgot password', 'username', 'change username', 'phone number', 'profile photo', 'avatar', 'delete my account'], path: '/settings', needs: PARENT, own: true,
     steps: ['In the menu, choose Settings.', 'Your photo and avatar are at the top; Change Username, Phone number and Change Password each have their own card.'] },
+  { id: 'parent-support', title: 'Help', button: 'Open Help and contact', words: ['help', 'contact support', 'contact schoolmule', 'report a problem'], path: '/support', needs: PARENT,
+    steps: ['In the menu, choose Help, then Help and contact.', 'Email SchoolMule, or send a message from the page. For marks, absences or report cards, write to the school from Messages.'] },
 ];
 
 module.exports = { ENTRIES, STAFF, FULL_ADMIN, PARENT };

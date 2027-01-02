@@ -30,6 +30,7 @@ const {
 } = require('./studentRequestRules');
 const { getResend, sendSafely } = require('../../utils/emailUtils');
 const { platformSender } = require('../email/senderIdentity');
+const { closedToPublic } = require('../schools/standing');
 const { getStudentRequestNotifyEmailHTML } = require('../../templates/emailTemplate');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -55,6 +56,8 @@ async function submitRequest(body) {
 
   const { rows: [found] } = await db.query(q.selectSchool, [school]);
   if (!found) throw refuse(404, "We couldn't find that school.", 'UNKNOWN_SCHOOL');
+  const closed = await closedToPublic(school);
+  if (closed) throw refuse(closed.status, closed.message, closed.code);
 
   const settings = await getSettings(school);
   const domains = settings.studentEmailDomains;

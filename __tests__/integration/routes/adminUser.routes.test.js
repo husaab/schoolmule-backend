@@ -4,6 +4,7 @@ jest.mock('resend', () => ({
 
 const { getApp, authenticatedRequest } = require('../setup/integrationApp');
 const { getTestPool } = require('../setup/setupTestDB');
+const standing = require('../../../services/schools/standing');
 
 const ADMIN_ID = '550e8400-e29b-41d4-a716-446655440000';
 const TEACHER_ID = '550e8400-e29b-41d4-a716-446655440001';
@@ -48,6 +49,18 @@ describe('Integration: Admin Users Routes', () => {
       expect(emails).not.toContain('other@test.com');
       expect(res.body.data[0]).not.toHaveProperty('emailToken');
       expect(res.body.data[0]).toHaveProperty('isVerifiedSchool');
+    });
+
+    it('someone who signed in without ever choosing a password (a founder with a code) is not a pending invite', async () => {
+      await pool.query("UPDATE users SET password = '!' WHERE user_id IN ($1, $2)", [TEACHER_ID, PARENT_ID]);
+      await pool.query('UPDATE users SET last_login_at = NOW() WHERE user_id = $1', [TEACHER_ID]);
+
+      const res = await authenticatedRequest('get', '/api/admin/users');
+
+      const pending = Object.fromEntries(res.body.data.map((u) => [u.email, u.invitePending]));
+      expect(pending).toMatchObject({ 'admin@test.com': false, 'teacher@test.com': false, 'parent@test.com': true });
+      // Nor is there an invite to send them again: it would cancel the link they have.
+      expect((await authenticatedRequest('post', `/api/admin/users/${TEACHER_ID}/resend-invite`)).status).toBe(400);
     });
 
     it('carries each person\'s avatar (null = neutral)', async () => {
@@ -195,9 +208,75 @@ describe('Integration: Admin Users Routes', () => {
       expect(rows).toEqual([{ valid: true }]);
     });
 
-    it('400s once the user has set a password', async () => {
-      const res = await authenticatedRequest('post', `/api/admin/users/${TEACHER_ID}/resend-invite`);
-      expect(res.status).toBe(400);
+    it('400s once the user has set a password, or has signed in without one', async () => {
+      const again = async () => { const { status, body } = await authenticatedRequest('post', `/api/admin/users/${TEACHER_ID}/resend-invite`); return [status, body.message]; };
+      expect(await again()).toEqual([400, 'This user has already set a password']);
+      // With Google or a code: there is no password to speak of.
+      await pool.query("UPDATE users SET password = '!', last_login_at = NOW() WHERE user_id = $1", [TEACHER_ID]);
+      expect(await again()).toEqual([400, 'This person has already signed in.']);
+    });
+  });
+
+  describe('the daily limit on invites, for a self-made school on a trial', () => {
+    const TRIAL_ADMIN = { userId: '550e8400-e29b-41d4-a716-446655440020', email: 'admin@maple.example.test', school: 'PLAYGROUND', role: 'ADMIN' };
+    const FULL = { status: 429, body: { status: 'failed', code: 'INVITES_FULL', message: "You've reached today's limit for invites. You can invite more people tomorrow." } };
+    const cap = process.env.SELF_SERVE_DAILY_INVITES;
+
+    beforeEach(async () => {
+      process.env.SELF_SERVE_DAILY_INVITES = '1';
+      await pool.query("UPDATE schools SET origin = 'self_serve', trial_ends_at = NOW() + interval '20 days' WHERE school_code = 'PLAYGROUND'");
+    });
+    afterEach(() => { if (cap === undefined) delete process.env.SELF_SERVE_DAILY_INVITES; else process.env.SELF_SERVE_DAILY_INVITES = cap; });
+
+    const invite = (n, admin) => authenticatedRequest('post', '/api/admin/users', admin)
+      .send({ firstName: 'Test', lastName: 'Teacher', email: `teacher${n}@maple.example.test`, role: 'TEACHER' });
+    const answerOf = ({ status, body }) => ({ status, body });
+    const accounts = async () => (await pool.query("SELECT count(*)::int AS n FROM users WHERE email LIKE 'teacher%@maple.example.test'")).rows[0].n;
+
+    it('refuses the next one, new or sent again, without making or changing anything, until tomorrow', async () => {
+      const first = await invite(1, TRIAL_ADMIN);
+      expect(first.status).toBe(201);
+      const link = async () => (await pool.query('SELECT token FROM password_reset_tokens WHERE user_id = $1', [first.body.data.userId])).rows;
+      const before = await link();
+
+      expect(answerOf(await invite(2, TRIAL_ADMIN))).toEqual(FULL);
+      expect(answerOf(await authenticatedRequest('post', `/api/admin/users/${first.body.data.userId}/resend-invite`, TRIAL_ADMIN))).toEqual(FULL);
+      expect(await accounts()).toBe(1);
+      expect(await link()).toEqual(before); // the link they have still works
+
+      await pool.query('UPDATE school_email_daily SET day = day - 1');
+      expect((await authenticatedRequest('post', `/api/admin/users/${first.body.data.userId}/resend-invite`, TRIAL_ADMIN)).status).toBe(200);
+      expect(answerOf(await invite(2, TRIAL_ADMIN))).toEqual(FULL); // sending again counted too
+    });
+
+    it('holds for several at once', async () => {
+      await authenticatedRequest('get', '/api/admin/users', TRIAL_ADMIN); // makes the admin's account
+      const all = await Promise.all([1, 2, 3, 4].map((n) => invite(n, TRIAL_ADMIN)));
+      expect(all.map((r) => r.status).sort()).toEqual([201, 429, 429, 429]);
+      expect(await accounts()).toBe(1);
+    });
+
+    it('a request that is refused for another reason uses none up', async () => {
+      const bad = await authenticatedRequest('post', '/api/admin/users', TRIAL_ADMIN).send({ firstName: 'Test', lastName: 'Teacher', email: 'nope', role: 'TEACHER' });
+      expect(bad.status).toBe(400);
+      // An address another account has, in other capitals.
+      await pool.query("UPDATE users SET email = 'Parent@Test.com' WHERE user_id = $1", [PARENT_ID]);
+      const taken = await authenticatedRequest('post', '/api/admin/users', TRIAL_ADMIN).send({ firstName: 'Test', lastName: 'Teacher', email: 'parent@test.com', role: 'TEACHER' });
+      expect(taken.status).toBe(409);
+      expect((await invite(1, TRIAL_ADMIN)).status).toBe(201);
+    });
+
+    it('allows none at zero, and is not there for a school whose trial was cleared', async () => {
+      process.env.SELF_SERVE_DAILY_INVITES = '0';
+      expect(answerOf(await invite(1, TRIAL_ADMIN))).toEqual(FULL);
+      await pool.query("UPDATE schools SET trial_ends_at = NULL WHERE school_code = 'PLAYGROUND'");
+      standing.refresh('PLAYGROUND');
+      expect((await invite(1, TRIAL_ADMIN)).status).toBe(201);
+    });
+
+    it('never limits or counts a founder school', async () => {
+      for (const n of [1, 2, 3]) expect((await invite(n)).status).toBe(201);
+      expect((await pool.query('SELECT 1 FROM school_email_daily')).rows).toHaveLength(0);
     });
   });
 

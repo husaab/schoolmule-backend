@@ -48,11 +48,28 @@ describe('parseSpreadsheet', () => {
     ]);
   });
 
+  it('an empty merged range is just empty', async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('S');
+    ws.addRows([['Name', 'Email', '', ''], ['Amal Haddad', 'amal.haddad@example.com']]);
+    ws.mergeCells('C1:D2');
+    expect((await parseSpreadsheet(Buffer.from(await wb.xlsx.writeBuffer()), 's.xlsx')).rows).toEqual([['Name', 'Email'], ['Amal Haddad', 'amal.haddad@example.com']]);
+  });
+
   it(`refuses more than ${MAX_IMPORT_ROWS} rows after a header`, async () => {
     const rows = [['Name', 'Email']];
     for (let i = 0; i <= MAX_IMPORT_ROWS; i += 1) rows.push([`Student ${i}`, `s${i}@example.com`]);
     await expect(parseSpreadsheet(Buffer.from(rows.map((r) => r.join(',')).join('\n')), 'big.csv'))
       .rejects.toEqual({ status: 400, message: 'This file has more than 1,000 rows. Split it and import each part.' });
+  });
+
+  it('never says the name of the file: request history keeps what a refusal says', async () => {
+    const long = Array.from({ length: MAX_IMPORT_ROWS + 5 }, (_, i) => `Test Person${i},t${i}@example.test`).join('\n');
+    for (const [extension, content] of [['pdf', '%PDF-1.7'], ['xlsx', 'nothing'], ['csv', ''], ['csv', '\n'], ['csv', long]]) {
+      const err = await parseSpreadsheet(Buffer.from(content), `Zelda Quill medical.${extension}`).catch((e) => e);
+      expect(err).toMatchObject({ status: 400, message: expect.stringMatching(/this file/i) });
+      expect(JSON.stringify(err)).not.toMatch(/zelda|quill|medical/i);
+    }
   });
 
   it('refuses a file it cannot read, or of another kind', async () => {

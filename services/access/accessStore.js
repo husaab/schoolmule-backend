@@ -1,9 +1,10 @@
 // services/access/accessStore.js
 //
 // The only part of RBAC that reads the database: one indexed lookup of the
-// account and its staff role, cached in-process for a few seconds. Role and
-// user edits call invalidateAll / invalidateUser, so a change applies on this
-// instance at once; another instance catches up within TTL_MS.
+// account, its staff role and whether its school is suspended, cached
+// in-process for a few seconds. Role and user edits, and suspending a school,
+// call invalidateAll / invalidateUser, so a change applies on this instance at
+// once; another instance catches up within TTL_MS.
 
 const db = require('../../config/database');
 
@@ -16,9 +17,10 @@ const SQL = `/* access:resolve */
   SELECT u.user_id, u.school::text AS school, u.role::text AS base_role,
          u.is_archived, u.is_verified_school, u.staff_role_id, u.also_teaches,
          (r.role_id IS NOT NULL) AS role_found,
-         r.name AS role_name, r.permissions
+         r.name AS role_name, r.permissions, s.status AS school_status
     FROM users u
     LEFT JOIN staff_roles r ON r.role_id = u.staff_role_id AND r.school = u.school
+    LEFT JOIN schools s ON s.school_code = u.school
    WHERE u.user_id = $1`;
 
 /**

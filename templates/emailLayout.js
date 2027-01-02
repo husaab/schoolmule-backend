@@ -156,6 +156,11 @@ function note(title, html) {
   </table>`;
 }
 
+// A short code to type or paste somewhere else. The spacing is styling only, so
+// copying it gives the bare code.
+const bigCode = (code) => `
+  <div style="margin:4px 0 20px;padding:16px;background:${COLORS.noteBg};border-radius:8px;text-align:center;font-family:${FONT_BODY};font-size:32px;font-weight:700;letter-spacing:8px;line-height:1.2;color:${COLORS.heading};">${escapeHtml(code)}</div>`;
+
 // Label/value rows (Student, Term, …). Values are trusted markup.
 function facts(rows) {
   const body = rows
@@ -305,6 +310,7 @@ module.exports = {
   buttonRow,
   askLine,
   note,
+  bigCode,
   facts,
   signOff,
   schoolContact,

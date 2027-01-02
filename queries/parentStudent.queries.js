@@ -187,10 +187,13 @@ const parentStudentQueries = {
     LIMIT 1
   `,
 
-  // The role of the account a link would point at (a student login is never
-  // a parent or guardian, final review M1). $1 user_id
-  selectLinkTargetRole: `
-    SELECT role::text AS role FROM users WHERE user_id = $1
+  // The account a link would point at: its role (a student login is never a
+  // parent or guardian, final review M1), its school, and whether its invite
+  // is still open. The founder of a school that made itself has '!' too, but
+  // signed in without an invite. $1 user_id
+  selectLinkTarget: `
+    SELECT role::text AS role, school::text AS school, (password = '!' AND last_login_at IS NULL) AS invite_pending
+    FROM users WHERE user_id = $1
   `,
 
   // Check if parent-student relation already exists

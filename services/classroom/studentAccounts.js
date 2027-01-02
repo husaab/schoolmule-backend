@@ -26,6 +26,7 @@ const { renderStudentCardsHTML } = require('../../templates/studentCardsTemplate
 const { getSettings } = require('./classroomSettings');
 const { issueQrSecret, qrPayload } = require('./studentLogin');
 const { conflictMessage, addressWarnings } = require('./emailProblems');
+const { isPlatformOwner } = require('../../middleware/requirePlatformOwner');
 const {
   inviteState, createInvite, sendInvite, endOpenInvites, linkSuccessorRows, invitesSentToday, MAX_INVITE_EMAILS_PER_DAY,
 } = require('./studentInvites');
@@ -427,6 +428,8 @@ async function inviteStudent({ student, settings, admin, noticeVersion, schoolIn
   if (student.conflict_kind) {
     return skipped(studentId, student.conflict_kind, conflictMessage(student.conflict_kind, rowConflict(student)));
   }
+  // A platform owner's address, even while no account holds it.
+  if (isPlatformOwner(email)) return skipped(studentId, 'email_in_use', conflictMessage('email_in_use'));
 
   const { firstName, lastName, fullName } = splitName(student.name);
   const schoolYearId = student.school_year_id || admin.schoolYearId || null;

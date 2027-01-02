@@ -136,6 +136,21 @@ describe('POST /api/auth/register', () => {
     expect(res.body.code).toBe('EMAIL_TAKEN');
   });
 
+  it("refuses a platform owner's address no account holds yet, in any spelling (nothing has proved the mailbox)", async () => {
+    const ownerBefore = process.env.PLATFORM_OWNER_EMAILS;
+    process.env.PLATFORM_OWNER_EMAILS = 'owner@example.test';
+    try {
+      mockTransactionSequence([{ rows: [] }]);
+      const res = await request(app).post(url).send(buildRegisterBody({ email: 'Owner@Example.test' }));
+      expect(res.status).toBe(400);
+      expect(res.body).toMatchObject({ success: false, code: 'EMAIL_TAKEN' });
+      expect(db._mockClient.query.mock.calls.some(([sql]) => /INSERT INTO users/.test(sql))).toBe(false);
+    } finally {
+      if (ownerBefore === undefined) delete process.env.PLATFORM_OWNER_EMAILS;
+      else process.env.PLATFORM_OWNER_EMAILS = ownerBefore;
+    }
+  });
+
   it('refuses an address that already has an account in another spelling, before inserting', async () => {
     const body = buildRegisterBody({ email: 'Pat.Kareem@Example.com' });
     const client = db._mockClient;
@@ -621,6 +636,19 @@ describe('POST /api/auth/request-password-reset', () => {
     expect(mockSend).toHaveBeenCalledTimes(1);
     expect(mockSend.mock.calls[0][0]).toMatchObject({ to: user.email });
     expect(mockSend.mock.calls[0][0].html).toContain('Hi Rania,');
+  });
+
+  it.each([
+    [false, 'Reset your password', 'choose a new one'],
+    [true, 'Choose your SchoolMule password', 'it has no password yet'],
+  ])('says the right thing whether or not they ever had a password (never: %s)', async (invite_pending, subject, words) => {
+    const user = buildUserRow({ invite_pending });
+    mockQueryResponse([user], 1);
+    mockQueryResponse([buildPasswordResetTokenRow({ user_id: user.user_id })]);
+    mockSend.mockClear();
+    const res = await request(app).post(url).set('X-Forwarded-For', `10.20.0.${invite_pending ? 3 : 4}`).send({ email: user.email });
+    expect(res.status).toBe(200);
+    expect(mockSend.mock.calls[0][0]).toMatchObject({ subject, html: expect.stringContaining(words) });
   });
 
   it('refuses an archived account like sign-in does, without making a link', async () => {

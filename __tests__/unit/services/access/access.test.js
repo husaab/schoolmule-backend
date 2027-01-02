@@ -2,7 +2,7 @@ const perms = require('../../../../config/permissions');
 const store = require('../../../../services/access/accessStore');
 const {
   buildAccess, ensureAccess, accessForSession, can, canAny, isFullAdmin, isTeachingStaff, effectiveRole, accessPayload,
-  AccessRevokedError,
+  AccessRevokedError, accessErrorResponse,
 } = require('../../../../services/access/access');
 const { giveRole, giveDanglingRole, archive, setRow, ROLE_ID } = require('../../../helpers/mockAccess');
 
@@ -103,6 +103,53 @@ describe('ensureAccess', () => {
   it('revokes a token whose account moved school', async () => {
     setRow('u1', { school: 'PLAYGROUND' });
     await expect(ensureAccess(reqFor({}))).rejects.toBeInstanceOf(AccessRevokedError);
+  });
+
+  describe('at a suspended school', () => {
+    const owners = process.env.PLATFORM_OWNER_EMAILS;
+    beforeEach(() => { process.env.PLATFORM_OWNER_EMAILS = 'owner@example.test'; });
+    afterEach(() => { if (owners === undefined) delete process.env.PLATFORM_OWNER_EMAILS; else process.env.PLATFORM_OWNER_EMAILS = owners; });
+
+    it.each(['ADMIN', 'TEACHER', 'PARENT', 'STUDENT'])('stops the %s view', async (role) => {
+      setRow('u1', { school_status: 'suspended' });
+      await expect(ensureAccess(reqFor({ role, email: 'person@example.test' }))).rejects.toMatchObject({ code: 'SCHOOL_SUSPENDED', status: 403 });
+    });
+
+    it("never stops the platform owner's own account", async () => {
+      setRow('u1', { school_status: 'suspended' });
+      expect((await ensureAccess(reqFor({ email: 'Owner@Example.test' }))).isFullAdmin).toBe(true);
+    });
+
+    it("stops a second account holding the owner's address in other capitals", async () => {
+      setRow('u9', { school_status: 'suspended' });
+      require('../../../__mocks__/config/database').query.mockOwnerAccountResponseOnce({ rows: [{ holds: false }] });
+      await expect(ensureAccess(reqFor({ userId: 'u9', email: 'OWNER@example.test' }))).rejects.toMatchObject({ code: 'SCHOOL_SUSPENDED' });
+    });
+
+    it("stops someone previewing the site as the owner", async () => {
+      setRow('u1', { school_status: 'suspended' });
+      await expect(ensureAccess(reqFor({ email: 'owner@example.test', impersonator: { userId: 'u2' } }))).rejects.toMatchObject({ code: 'SCHOOL_SUSPENDED' });
+    });
+
+    it('still ends an archived account with a sign-out, not the pause', async () => {
+      setRow('u1', { school_status: 'suspended', is_archived: true });
+      await expect(ensureAccess(reqFor({}))).rejects.toMatchObject({ code: 'SESSION_REVOKED' });
+    });
+
+    it('answers in the words the person will read', () => {
+      const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+      accessErrorResponse(res, new AccessRevokedError('SCHOOL_SUSPENDED'));
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.json).toHaveBeenCalledWith({
+        success: false, status: 'failed', code: 'SCHOOL_SUSPENDED', message: "This school's account is paused. Contact SchoolMule to restore it.",
+      });
+    });
+  });
+
+  it.each([{ school_status: 'active' }, { school_status: null }, {}])('changes nothing for any other school (%j)', async (fields) => {
+    setRow('u1', fields);
+    expect((await ensureAccess(reqFor({}))).isFullAdmin).toBe(true);
+    expect((await ensureAccess(reqFor({ role: 'PARENT' }))).isStaffView).toBe(false);
   });
 
   it('refuses a teacher whose school approval was withdrawn', async () => {

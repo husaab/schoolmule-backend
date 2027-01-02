@@ -1,38 +1,81 @@
 const puppeteer = require('puppeteer');
 const { PDFDocument } = require('pdf-lib');
+const logger = require('../logger');
+
+// What gets printed holds text people typed, and some templates print it as it
+// is. This browser runs on the API server, without Chrome's sandbox, so a page
+// here is held to what the templates themselves need: it runs no scripts, and
+// loads only inlined data and the images a school keeps in our storage
+// (Supabase's signed addresses: logo, signatures, stamp). Every other address is
+// refused twice: by the page (openPage), and by the browser, which can't find
+// any other host (a <link rel="prefetch"> goes out behind the page's back).
+
+const parse = (address, base) => {
+  try {
+    return new URL(address, base);
+  } catch {
+    return null;
+  }
+};
+
+/** Where our storage is, or null when it isn't set. */
+const storageUrl = () => parse('/storage/v1/', process.env.SUPABASE_URL);
+
+const INLINE = /^(data|about):/i;
+
+// strict: a page built from names someone outside the school typed (a
+// timetable's classes, teachers and rooms) needs no image from our storage
+// either, so it loads inlined data alone.
+const mayLoad = (url, { strict = false } = {}) => {
+  if (INLINE.test(url)) return true;
+  if (strict) return false;
+  const storage = storageUrl();
+  return storage !== null && url.startsWith(storage.href);
+};
 
 // Shared launch config — helps when deploying to Vercel or Docker.
-const LAUNCH_OPTIONS = {
-  headless: 'new',
-  args: ['--no-sandbox', '--disable-setuid-sandbox'],
-};
+function launch() {
+  const storage = storageUrl();
+  const hosts = ['MAP * ~NOTFOUND', ...(storage ? [`EXCLUDE ${storage.hostname}`] : [])].join(' , ');
+  return puppeteer.launch({
+    headless: 'new',
+    args: ['--no-sandbox', '--disable-setuid-sandbox', `--host-resolver-rules=${hosts}`],
+  });
+}
+
+/**
+ * A page of `browser` that runs no scripts and loads only what mayLoad allows
+ * (with `strict`, inlined data alone). Nothing opens a page to print any other way.
+ */
+async function openPage(browser, { strict = false } = {}) {
+  const page = await browser.newPage();
+  await page.setJavaScriptEnabled(false);
+  await page.setRequestInterception(true);
+  page.on('request', (req) => {
+    const allowed = mayLoad(req.url(), { strict });
+    // The host only: the rest of an address can hold a token.
+    if (!allowed) logger.warn({ host: parse(req.url())?.host }, 'A page being printed asked for something outside our storage; refused');
+    (allowed ? req.continue() : req.abort()).catch(() => {}); // the page may be gone by now
+  });
+  return page;
+}
+
+/** Fill the page and wait until its images and fonts are in. */
+async function fill(page, html) {
+  await page.setContent(html, { waitUntil: 'networkidle0' });
+  // A document with its own fonts: wait for them to be decoded too, so the
+  // first print never lays out with a fallback font. (Puppeteer's own evaluate
+  // works in a page that runs no scripts.)
+  if (html.includes('@font-face')) await page.evaluate(() => document.fonts.ready);
+}
 
 // Launch a browser for callers that render many PDFs in one flow
 // (e.g. bulk report cards). Pass it to createPDFBuffer via
 // options.browser and close it yourself when done.
-async function launchPDFBrowser() {
-  return puppeteer.launch(LAUNCH_OPTIONS);
-}
+const launchPDFBrowser = launch;
 
 // Chrome needs some element in a header/footer template, even an empty one.
 const EMPTY_TEMPLATE = '<span></span>';
-
-// For HTML built from names someone else typed (a schedule's classes,
-// teachers and rooms): the page runs no JavaScript, and every request that
-// isn't data: or about: is refused, so nothing in it can make the server's
-// browser fetch anything, inside our network or out. Call before setContent.
-// The names are HTML-escaped as well; this is the second wall.
-const ALLOWED_REQUEST = /^(data|about):/i;
-
-async function lockDown(page) {
-  await page.setJavaScriptEnabled(false);
-  await page.setRequestInterception(true);
-  page.on('request', (req) => {
-    const done = ALLOWED_REQUEST.test(req.url()) ? req.continue() : req.abort('blockedbyclient');
-    // A request the page dropped meanwhile can't be answered; that's fine.
-    Promise.resolve(done).catch(() => {});
-  });
-}
 
 // Page furniture (repeating headers/footers). Chrome prints `headerTemplate`
 // and `footerTemplate` inside the top/bottom margins of every page; inside
@@ -92,23 +135,20 @@ async function createPDFBuffer(html, options = {}) {
     headerTemplate = null,
     footerTemplate = null,
     firstPage = null,
-    // true: no JavaScript and no requests but data: and about: (see lockDown).
-    lockDown: locked = false,
+    // true: no requests but data: and about:, not even our storage (openPage's strict).
+    lockDown: strict = false,
   } = options;
 
   // Without a shared browser this launches (and closes) its own —
   // the original per-call behavior. With one, only a page is created,
   // so bulk flows pay a single Chromium launch.
   const ownBrowser = !sharedBrowser;
-  const browser = sharedBrowser || await puppeteer.launch(LAUNCH_OPTIONS);
+  const browser = sharedBrowser || await launch();
 
-  const page = await browser.newPage();
+  let page;
   try {
-    if (locked) await lockDown(page);
-    await page.setContent(html, { waitUntil: 'networkidle0' });
-    // A document with its own (data URI) fonts: wait for them to be decoded
-    // too, so the first print never lays out with a fallback font.
-    if (html.includes('@font-face')) await page.evaluate(() => document.fonts.ready);
+    page = await openPage(browser, { strict });
+    await fill(page, html);
 
     const base = { format, landscape, printBackground: true, margin, preferCSSPageSize };
     if (firstPage) {
@@ -116,8 +156,12 @@ async function createPDFBuffer(html, options = {}) {
     }
     return await page.pdf({ ...base, ...chromeFor(headerTemplate, footerTemplate) });
   } finally {
-    await page.close();
-    if (ownBrowser) await browser.close();
+    // Whatever failed above, a browser started here never stays behind.
+    try {
+      await page?.close();
+    } finally {
+      if (ownBrowser) await browser.close();
+    }
   }
 }
 
@@ -134,16 +178,14 @@ async function createPDFBuffers(htmls, options = {}) {
 
   if (!Array.isArray(htmls) || htmls.length === 0) return [];
 
-  const browser = await puppeteer.launch(LAUNCH_OPTIONS);
+  const browser = await launch();
 
   try {
     const buffers = [];
     for (const html of htmls) {
-      const page = await browser.newPage();
+      const page = await openPage(browser);
       try {
-        await page.setContent(html, { waitUntil: 'networkidle0' });
-        // Same wait as createPDFBuffer: inline fonts must be decoded before the print.
-        if (html.includes('@font-face')) await page.evaluate(() => document.fonts.ready);
+        await fill(page, html);
         buffers.push(
           await page.pdf({
             format: 'A4',
@@ -165,17 +207,19 @@ async function createPDFBuffers(htmls, options = {}) {
 
 // A picture of the page's first screen (a certificate preview for the app,
 // which can't show the HTML). `width` and `height` are CSS pixels.
-async function createPNGBuffer(html, { width, height, scale = 1 } = {}) {
-  const browser = await puppeteer.launch(LAUNCH_OPTIONS);
+// `fullPage` takes the whole document instead, however tall (a statement
+// that runs past one page).
+async function createPNGBuffer(html, { width, height, scale = 1, fullPage = false } = {}) {
+  const browser = await launch();
   try {
-    const page = await browser.newPage();
+    const page = await openPage(browser);
     await page.setViewport({ width, height, deviceScaleFactor: scale });
-    await page.setContent(html, { waitUntil: 'networkidle0' });
-    if (html.includes('@font-face')) await page.evaluate(() => document.fonts.ready);
-    return Buffer.from(await page.screenshot({ type: 'png', clip: { x: 0, y: 0, width, height } }));
+    await fill(page, html);
+    const shot = fullPage ? { type: 'png', fullPage: true } : { type: 'png', clip: { x: 0, y: 0, width, height } };
+    return Buffer.from(await page.screenshot(shot));
   } finally {
     await browser.close();
   }
 }
 
-module.exports = { createPDFBuffer, createPDFBuffers, createPNGBuffer, launchPDFBrowser, lockDown };
+module.exports = { createPDFBuffer, createPDFBuffers, createPNGBuffer, launchPDFBrowser, openPage };

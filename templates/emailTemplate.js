@@ -124,16 +124,27 @@ const getDeclineEmailHTML = ({ name, school }) =>
     ].join(''),
   });
 
-const getResetEmailHTML = ({ name, url }) =>
+/** Subject of the "Forgot password" email. `first`: the account has never had a password. */
+const resetSubject = ({ first = false } = {}) => (first ? 'Choose your SchoolMule password' : 'Reset your password');
+
+/**
+ * Sent from "Forgot password". `first` is someone who never chose a password
+ * (they were invited, or started their school with a code): nothing to reset.
+ */
+const getResetEmailHTML = ({ name, url, first = false }) =>
   renderEmail({
     brand: SCHOOLMULE_BRAND,
-    heading: 'Reset your password',
-    preheader: 'Use this link within 15 minutes to choose a new password.',
+    heading: first ? 'Choose your password' : 'Reset your password',
+    preheader: `Use this link within 15 minutes to choose a ${first ? '' : 'new '}password.`,
     content: [
       paragraph(`Hi ${escapeHtml(name)},`),
-      paragraph('We received a request to reset your SchoolMule password. Use the button below to choose a new one.'),
-      button('Reset password', url),
-      finePrint("This link expires in 15 minutes. If you didn't ask to reset your password, you can ignore this email and your password won't change."),
+      paragraph(first
+        ? 'Your SchoolMule account is ready, but it has no password yet. Use the button below to choose one.'
+        : 'We received a request to reset your SchoolMule password. Use the button below to choose a new one.'),
+      button(first ? 'Choose a password' : 'Reset password', url),
+      finePrint(first
+        ? "This link expires in 15 minutes. If you didn't ask for it, you can ignore this email and nothing will change."
+        : "This link expires in 15 minutes. If you didn't ask to reset your password, you can ignore this email and your password won't change."),
     ].join(''),
   });
 
@@ -253,19 +264,19 @@ function getContactEmailHTML({ name, email, message }) {
   });
 }
 
-function getTicketEmailHTML({ username, school, issueType, description, contactEmail }) {
+function getTicketEmailHTML({ username, role, school, topic, description, contactEmail, accountEmail }) {
   return renderEmail({
     brand: SCHOOLMULE_BRAND,
-    heading: 'New support ticket',
-    preheader: `${issueType} from ${username} (${school})`,
+    heading: topic,
+    preheader: `${username}, ${school}`,
     content: [
       facts([
-        ['From', escapeHtml(username)],
+        ['From', escapeHtml(ROLE_WORDS[role] ? `${username} (${ROLE_WORDS[role]})` : username)],
         ['School', escapeHtml(school)],
-        ['Contact email', escapeHtml(contactEmail)],
-        ['Issue type', escapeHtml(issueType)],
+        ['Reply to', escapeHtml(contactEmail)],
+        ['Account', escapeHtml(accountEmail)],
       ]),
-      note('Description', multiline(description)),
+      note('Message', multiline(description)),
     ].join(''),
   });
 }
@@ -761,6 +772,7 @@ module.exports = {
   getStudentRequestNotifyEmailHTML,
   getDeclineEmailHTML,
   getResetEmailHTML,
+  resetSubject,
   getInviteEmailHTML,
   inviteSubject,
   inviteRoleWords,

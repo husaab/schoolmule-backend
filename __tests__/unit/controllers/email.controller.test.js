@@ -11,7 +11,7 @@ jest.mock('resend', () => ({
 
 const request = require('supertest');
 const { getApp } = require('../../helpers/testApp');
-const { mockAdminUser } = require('../../helpers/mockAuth');
+const { mockAdminUser, mockTeacherUser } = require('../../helpers/mockAuth');
 
 const app = getApp();
 
@@ -119,143 +119,86 @@ describe('Email Controller', () => {
   });
 
   // ─── POST /api/email/ticket (AUTHENTICATED route) ─────────────
+  // Help and contact (/support) on the web and in the app.
   describe('POST /api/email/ticket', () => {
     const url = '/api/email/ticket';
+    const message = { issueType: 'bug_report', description: 'The gradebook is not loading.', contactEmail: 'me@home.test' };
+    const send = (body, token = mockAdminUser()) => request(app).post(url).set('Authorization', `Bearer ${token}`).send(body);
 
-    it('should send a support ticket email', async () => {
-      const token = mockAdminUser();
+    beforeEach(() => mockSend.mockClear());
 
-      const res = await request(app)
-        .post(url)
-        .set('Authorization', `Bearer ${token}`)
-        .send({
-          username: 'Admin User',
-          school: 'ALHAADIACADEMY',
-          issueType: 'Bug Report',
-          description: 'The gradebook is not loading properly.',
-          contactEmail: 'admin@test.com',
-        });
+    it('sends to the SchoolMule inbox with a blind copy to SUPPORT_EMAIL, and replies go to the address typed', async () => {
+      const res = await send(message);
 
       expect(res.status).toBe(200);
-      expect(res.body.success).toBe(true);
-      expect(res.body.message).toBe('Support ticket submitted');
+      expect(res.body).toEqual({ success: true, message: 'Support ticket submitted' });
+      const [payload] = mockSend.mock.calls[0];
+      expect(payload.to).toBe('info@schoolmule.ca');
+      expect(payload.bcc).toBe(process.env.SUPPORT_EMAIL);
+      expect(payload.replyTo).toEqual(['me@home.test']);
+    });
+
+    it('names the signed-in person from their session, whatever the form says', async () => {
+      const res = await send(
+        { ...message, username: 'Somebody Else', school: 'ANOTHERSCHOOL' },
+        mockTeacherUser({ username: 'Test Teacher', email: 'teacher@test.com' }),
+      );
+
+      expect(res.status).toBe(200);
+      const [payload] = mockSend.mock.calls[0];
+      expect(payload.subject).toBe("Something isn't working: Test Teacher, Al Haadi Academy");
+      expect(payload.html).toContain('Test Teacher (teacher)');
+      expect(payload.html).toContain('teacher@test.com');
+      expect(payload.html).toContain('me@home.test');
+      expect(payload.html).not.toContain('Somebody Else');
+      expect(payload.html).not.toContain('ANOTHERSCHOOL');
+    });
+
+    it.each([
+      ['question', 'Question'],
+      ['account_issue', 'Account'],
+      ['feature_request', 'Idea'],
+      ['other', 'Other'],
+      ['Something new', 'Something new'],
+    ])('writes the topic %s as "%s"', async (issueType, label) => {
+      expect((await send({ ...message, issueType })).status).toBe(200);
+      expect(mockSend.mock.calls[0][0].subject).toBe(`${label}: Admin User, Al Haadi Academy`);
     });
 
     // The contact route is rate-limited to 5 requests per test run, so the
     // Resend-rejection path is exercised here; both handlers share it.
     it('returns 500 when Resend rejects the email instead of throwing', async () => {
       mockSend.mockResolvedValueOnce({ data: null, error: { message: 'from not verified', statusCode: 403 } });
-      const token = mockAdminUser();
-
-      const res = await request(app)
-        .post(url)
-        .set('Authorization', `Bearer ${token}`)
-        .send({
-          username: 'Admin User',
-          school: 'ALHAADIACADEMY',
-          issueType: 'Bug Report',
-          description: 'Still broken.',
-          contactEmail: 'admin@test.com',
-        });
+      const res = await send(message);
 
       expect(res.status).toBe(500);
       expect(res.body.success).toBe(false);
       expect(res.body.message).toMatch(/could not be sent/i);
     });
 
-    it('should return 400 when username is missing', async () => {
-      const token = mockAdminUser();
-
-      const res = await request(app)
-        .post(url)
-        .set('Authorization', `Bearer ${token}`)
-        .send({
-          school: 'ALHAADIACADEMY',
-          issueType: 'Bug',
-          description: 'Problem',
-          contactEmail: 'admin@test.com',
-        });
+    it.each(['issueType', 'description', 'contactEmail'])('returns 400 when %s is missing', async (field) => {
+      const res = await send({ ...message, [field]: undefined });
 
       expect(res.status).toBe(400);
       expect(res.body.success).toBe(false);
+      expect(mockSend).not.toHaveBeenCalled();
     });
 
-    it('should return 400 when school is missing', async () => {
-      const token = mockAdminUser();
+    it('returns 400 for a message of only spaces', async () => {
+      expect((await send({ ...message, description: '   ' })).status).toBe(400);
+      expect(mockSend).not.toHaveBeenCalled();
+    });
 
-      const res = await request(app)
-        .post(url)
-        .set('Authorization', `Bearer ${token}`)
-        .send({
-          username: 'Admin',
-          issueType: 'Bug',
-          description: 'Problem',
-          contactEmail: 'admin@test.com',
-        });
+    it('returns 400 for an address nobody could reply to', async () => {
+      const res = await send({ ...message, contactEmail: 'me@home' });
 
       expect(res.status).toBe(400);
+      expect(res.body.message).toBe('Enter an email address we can reply to.');
+      expect(mockSend).not.toHaveBeenCalled();
     });
 
-    it('should return 400 when issueType is missing', async () => {
-      const token = mockAdminUser();
-
-      const res = await request(app)
-        .post(url)
-        .set('Authorization', `Bearer ${token}`)
-        .send({
-          username: 'Admin',
-          school: 'SCHOOL',
-          description: 'Problem',
-          contactEmail: 'admin@test.com',
-        });
-
-      expect(res.status).toBe(400);
-    });
-
-    it('should return 400 when description is missing', async () => {
-      const token = mockAdminUser();
-
-      const res = await request(app)
-        .post(url)
-        .set('Authorization', `Bearer ${token}`)
-        .send({
-          username: 'Admin',
-          school: 'SCHOOL',
-          issueType: 'Bug',
-          contactEmail: 'admin@test.com',
-        });
-
-      expect(res.status).toBe(400);
-    });
-
-    it('should return 400 when contactEmail is missing', async () => {
-      const token = mockAdminUser();
-
-      const res = await request(app)
-        .post(url)
-        .set('Authorization', `Bearer ${token}`)
-        .send({
-          username: 'Admin',
-          school: 'SCHOOL',
-          issueType: 'Bug',
-          description: 'Problem',
-        });
-
-      expect(res.status).toBe(400);
-    });
-
-    it('should return 401 without auth token', async () => {
-      const res = await request(app)
-        .post(url)
-        .send({
-          username: 'Admin',
-          school: 'SCHOOL',
-          issueType: 'Bug',
-          description: 'Problem',
-          contactEmail: 'admin@test.com',
-        });
-
-      expect(res.status).toBe(401);
+    it('returns 401 without auth token', async () => {
+      expect((await request(app).post(url).send(message)).status).toBe(401);
     });
   });
 });

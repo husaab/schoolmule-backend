@@ -23,6 +23,9 @@ jest.mock('resend', () => ({
 jest.mock('puppeteer', () => ({
   launch: jest.fn().mockResolvedValue({
     newPage: jest.fn().mockResolvedValue({
+      setJavaScriptEnabled: jest.fn(),
+      setRequestInterception: jest.fn(),
+      on: jest.fn(),
       setContent: jest.fn().mockResolvedValue(undefined),
       pdf: jest.fn().mockResolvedValue(Buffer.from('fake-pdf')),
       close: jest.fn().mockResolvedValue(undefined),
@@ -918,20 +921,29 @@ describe('Integration: ReportData assembler matches the legacy generators', () =
     await seedClass({ studentId: thisYear, subject: 'Mathematics', grade: '5', term: T2, termId: newT2, score: 90 });
 
     // Progress report, both paths, both records.
-    for (const [studentId, subjects] of [[thisYear, ['Mathematics', 'Science']], [lastYear, ['French']]]) {
+    for (const [studentId, subjects, year] of [[thisYear, ['Mathematics', 'Science'], '2026-2027'], [lastYear, ['French'], '2025-2026']]) {
       progressTemplate.getProgressReportHTML.mockClear();
       const res = fakeRes();
       await progressReportsController.generateProgressReport({ body: { studentId, term: T1 } }, res);
       expect(res.body).toMatchObject({ status: 'success' });
       expect(lastCall(progressTemplate.getProgressReportHTML).args.progressData.map((p) => p.subject)).toEqual(subjects);
+      // Same child, same term name: each year keeps its own PDF.
+      expect(supabase._mockStorage.upload.mock.calls.at(-1)[0])
+        .toBe(`ALHAADIACADEMY/${year}/${studentId}/Test_Student_R_Term_1_progress_report.pdf`);
       const R = await assembleReportData({ studentId, docType: 'progress_report', term: T1 });
       expect(R.subjects.map((s) => s.name)).toEqual(subjects);
     }
+    const { rows: files } = await pool.query(
+      'SELECT DISTINCT file_path FROM progress_reports WHERE student_id = ANY($1::uuid[])', [[thisYear, lastYear]],
+    );
+    expect(files).toHaveLength(2);
 
     // Al Haadi Term 2 card: this year's Term 1 and Term 2 rows.
     const res = fakeRes();
     await reportCardController.generateReportCard({ body: { studentId: thisYear, term: T2 } }, res);
     expect(res.statusCode).toBe(200);
+    expect(supabase._mockStorage.upload.mock.calls.at(-1)[0])
+      .toBe(`ALHAADIACADEMY/2026-2027/${thisYear}/Test Student R_Term 2_report_card.pdf`);
     const { args: L } = lastCall(alHaadiT2Template.getAlHaadiT2ReportCardHTML);
     expect(L.subjects).toEqual([
       expect.objectContaining({ subject: 'Mathematics', t1: 80, t2: 90 }),

@@ -71,7 +71,11 @@ const message = (job, schoolInfo, email, extra = {}) => ({
   ...extra,
 });
 
-/** The recipient as a guardian: their account and their children with meetings this year. */
+/**
+ * The recipient as a guardian: their account and their children with meetings
+ * this year. Null once the account has left the address this was queued to:
+ * the button signs the reader in, or sets the account's password.
+ */
 function guardianOf(people, job) {
   let guardian = null;
   const childIds = new Set();
@@ -81,7 +85,8 @@ function guardianOf(people, job) {
     guardian = guardian || g;
     childIds.add(s.id);
   }
-  return guardian ? { guardian, childIds } : null;
+  const queuedTo = String(job.recipient_email || '').trim().toLowerCase();
+  return guardian && guardian.email === queuedTo ? { guardian, childIds } : null;
 }
 
 async function parentLink(guardian, studentId, next) {

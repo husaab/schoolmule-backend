@@ -116,6 +116,27 @@ describe('Integration: User Routes', () => {
       expect(dbResult.rows[0].username).toBe('Updated User');
     });
 
+    it('a new address ends the links sent to the old one; a new name does not', async () => {
+      const { rows: [{ user_id: other }] } = await pool.query(
+        `INSERT INTO users (email, username, password, first_name, last_name, school, role, is_verified, is_verified_school)
+         VALUES ('invited@example.test', 'Test Teacher', '!', 'Test', 'Teacher', 'ALHAADIACADEMY', 'TEACHER', true, true) RETURNING user_id`);
+      for (const id of [other, TEST_USER_ID]) await pool.query("INSERT INTO password_reset_tokens (user_id, expires_at) VALUES ($1, NOW() + interval '7 days'), ($1, NOW() + interval '15 minutes')", [id]);
+      const links = async (id) => (await pool.query('SELECT count(*)::int AS n FROM password_reset_tokens WHERE user_id = $1', [id])).rows[0].n;
+      const save = (fields) => authenticatedRequest('put', `/api/users/${other}`)
+        .send({ email: 'invited@example.test', username: 'Test Teacher', school: 'ALHAADIACADEMY', role: 'TEACHER', ...fields });
+
+      expect((await save({ username: 'New Name' })).status).toBe(200);
+      expect(await links(other)).toBe(2);
+      // An address that is refused changes nothing.
+      const { rows: [{ email: taken }] } = await pool.query('SELECT email FROM users WHERE user_id = $1', [TEST_USER_ID]);
+      expect((await save({ email: taken })).status).toBe(409);
+      expect(await links(other)).toBe(2);
+
+      expect((await save({ email: 'moved@example.test' })).status).toBe(200);
+      expect((await pool.query('SELECT email FROM users WHERE user_id = $1', [other])).rows).toEqual([{ email: 'moved@example.test' }]);
+      expect([await links(other), await links(TEST_USER_ID)]).toEqual([0, 2]);
+    });
+
     it('returns 400 when required fields are missing', async () => {
       const res = await authenticatedRequest('put', `/api/users/${TEST_USER_ID}`)
         .send({ email: 'updated@test.com' });

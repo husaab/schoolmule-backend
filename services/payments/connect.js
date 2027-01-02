@@ -10,7 +10,8 @@
 const db = require('../../config/database');
 const queries = require('../../queries/payments.queries');
 const stripeClient = require('./stripeClient');
-const { StripeConfigError } = require('./errors');
+const { StripeConfigError, PaymentsRefusal } = require('./errors');
+const { standingOf } = require('../schools/standing');
 
 // Every school today is Canadian (see finance/format.ts on the web). When a
 // school elsewhere signs up this becomes a column on `schools`.
@@ -94,8 +95,13 @@ async function ensureAccount({ school, user, client }) {
 /**
  * A fresh link to Stripe's hosted sign-up for this school, creating its
  * account the first time. Links are single-use, so one is minted per click.
+ * Not for a school that made itself and is on a trial: its account would be
+ * under our platform, and anyone can make such a school.
  */
 async function startOnboarding({ school, user, client = stripeClient.clientFromEnv() }) {
+  if ((await standingOf(school)).onTrial) {
+    throw new PaymentsRefusal(409, 'PAYMENTS_BY_REQUEST', 'Card payments are switched on by SchoolMule. Contact us to set them up.');
+  }
   // Checked before Stripe is touched: a relative return URL would be refused
   // only after the school's account had already been opened.
   const appUrl = process.env.FRONTEND_URL;

@@ -19,6 +19,7 @@ const { ReportSkip } = require('../services/reportEngine/data/errors');
 const reportSubjects = require('../services/reportEngine/data/subjects');
 const { modifiedSummary, uniqueLabels } = require('../utils/modifiedMark');
 const { visibleReports } = require('../middleware/requireReportAccess');
+const { studentReportPath } = require('../services/reportStorage');
 
 /**
  * Resolve a class's own term name (canonical, via the terms FK). Report-card
@@ -811,8 +812,7 @@ const legacyGenerateSingleReportCard = async (studentId, term, opts = {}) => {
   });
 
   const pdfBuffer = await createPDFBuffer(html, { browser: opts.browser });
-  const schoolFolder = student.school.replace(/\s+/g, '').toUpperCase();
-  const fileName = `${schoolFolder}/${student.name}_${term}_report_card.pdf`;
+  const fileName = await studentReportPath(db, { docType: 'report_card', studentId, student, term });
 
   const { error } = await supabase
     .storage
@@ -983,8 +983,7 @@ const generateAlHaadiT2ReportCard = async (studentId, term, student, opts = {}) 
   });
 
   const pdfBuffer = await createPDFBuffer(html, { browser: opts.browser });
-  const schoolFolder = student.school.replace(/\s+/g, '').toUpperCase();
-  const fileName = `${schoolFolder}/${student.name}_${term}_report_card.pdf`;
+  const fileName = await studentReportPath(db, { docType: 'report_card', studentId, student, term });
 
   const { error } = await supabase
     .storage

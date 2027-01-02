@@ -513,7 +513,8 @@ const messagingQueries = {
     WHERE u.password = '!' AND u.is_archived = FALSE AND u.email IS NOT NULL
     ORDER BY name
   `,
-  // The corrected email, as things stand when it is sent. $1 message_id, $2 recipient user_id
+  // The corrected email, as things stand when it is sent. $1 message_id, $2 recipient user_id,
+  // $3 the address it was queued to
   selectCorrectionContext: `
     SELECT m.message_id, m.conversation_id, m.body, m.created_at, m.deleted_at,
            ${PERSON_NAME('su')} AS sender_name,
@@ -521,6 +522,7 @@ const messagingQueries = {
            s.name AS student_name, COALESCE(cl.subject, NULLIF(lt.staff_title, ''), 'Homeroom') AS class_subject,
            u.first_name AS recipient_first_name, u.role AS recipient_role, u.is_archived AS recipient_archived,
            (u.password = '!') AS recipient_invite_pending, COALESCE(cp.muted, FALSE) AS muted,
+           LOWER(TRIM(u.email)) IS DISTINCT FROM LOWER(TRIM($3::text)) AS address_changed,
            ${GUARDIANS_HIDDEN} AS guardians_hidden,
            EXISTS (SELECT 1 FROM parent_students ps JOIN users gu ON gu.user_id = ps.parent_id AND gu.is_archived = FALSE
              WHERE ps.student_id = c.student_id) AS has_guardians
@@ -560,12 +562,13 @@ const messagingQueries = {
   `,
   // Claim by pushing send_after forward so another instance leaves it alone
   // while this one works; a crash mid-send simply retries in 5 minutes.
+  // $1 schools whose email waits (services/email/sendingGate.js)
   claimDueJob: `
     UPDATE message_email_jobs
     SET attempts = attempts + 1, send_after = NOW() + interval '5 minutes'
     WHERE job_id = (
       SELECT job_id FROM message_email_jobs
-      WHERE status = 'pending' AND send_after <= NOW()
+      WHERE status = 'pending' AND send_after <= NOW() AND school::text <> ALL($1::text[])
       ORDER BY send_after
       FOR UPDATE SKIP LOCKED
       LIMIT 1
@@ -909,7 +912,7 @@ const messagingQueries = {
   selectLinkForInvite: `
     SELECT ps.parent_student_link_id, ps.parent_id, ps.parent_name, ps.parent_email, ps.relation, ps.invited_at,
            ps.invite_conversation_id, ps.school, s.name AS student_name,
-           u.password = '!' AS invite_pending, u.first_name
+           u.password = '!' AS invite_pending, u.first_name, u.email AS account_email
     FROM parent_students ps
     JOIN students s ON s.student_id = ps.student_id
     LEFT JOIN users u ON u.user_id = ps.parent_id
@@ -920,6 +923,7 @@ const messagingQueries = {
     UPDATE parent_students SET invited_at = NOW() WHERE parent_student_link_id = $1
   `,
   // One reminder, three days after the invite, while still pending.
+  // $1 schools whose email waits (services/email/sendingGate.js)
   selectInviteReminderCandidates: `
     SELECT ps.parent_student_link_id, ps.parent_id, ps.parent_name, ps.school, ps.invite_conversation_id,
            s.name AS student_name, u.email, u.first_name, c.title AS conversation_title,
@@ -932,6 +936,7 @@ const messagingQueries = {
     LEFT JOIN users t ON t.user_id = ps.invited_by
     LEFT JOIN conversations c ON c.conversation_id = ps.invite_conversation_id
     WHERE ps.invited_at IS NOT NULL AND ps.invited_at < NOW() - interval '3 days' AND ps.invite_reminded_at IS NULL
+      AND ps.school::text <> ALL($1::text[])
     LIMIT 50
   `,
   // $1 link_id

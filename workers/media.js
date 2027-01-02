@@ -8,6 +8,7 @@ require('dotenv').config();
 const logger = require('../logger');
 const { work } = require('../services/media/worker');
 const { run } = require('../services/media/convert');
+const nameCache = require('../services/schools/nameCache');
 
 const stop = new AbortController();
 for (const name of ['SIGTERM', 'SIGINT']) process.on(name, () => stop.abort());
@@ -15,6 +16,8 @@ for (const name of ['SIGTERM', 'SIGINT']) process.on(name, () => stop.abort());
 (async () => {
   await run('ffmpeg', ['-version']);
   await run('ffprobe', ['-version']);
+  // School names for the notifications about new albums.
+  nameCache.start();
   logger.info('Media worker started');
   await work(stop.signal);
   logger.info('Media worker stopped');

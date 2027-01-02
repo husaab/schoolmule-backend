@@ -41,6 +41,9 @@ const stem = (word) => {
   return word.length > 3 && word.endsWith('s') && !word.endsWith('ss') ? word.slice(0, -1) : word;
 };
 
+// "SchoolMule" is a name, not a longer way to say "school": "contact the school" is not "contact SchoolMule".
+const PRODUCT = stem('schoolmule');
+
 const termsOf = (entry) => ({ title: new Set(wordsOf(entry.title).map(stem)), others: new Set(entry.words.flatMap(wordsOf).map(stem)) });
 
 /**
@@ -73,7 +76,7 @@ function score(entry, queryWords, rarity, verbs = []) {
     else if (others.has(word)) total += 2 * rarity(word);
     else {
       // A word cut short ("gradeb", "timetab"); "fee" is too short to be "feedback".
-      const near = word.length > 3 && [...title, ...others].find((known) => known.length > 3 && (known.startsWith(word) || word.startsWith(known)));
+      const near = word.length > 3 && word !== PRODUCT && [...title, ...others].find((known) => known.length > 3 && known !== PRODUCT && (known.startsWith(word) || word.startsWith(known)));
       if (!near) continue;
       total += rarity(near);
     }
@@ -107,7 +110,17 @@ const AUDIENCES = {
   staff: ENTRIES.filter((entry) => entry.needs !== PARENT),
   parent: ENTRIES.filter((entry) => entry.needs === PARENT),
 };
-const RARITY = { staff: rarityOf(AUDIENCES.staff), parent: rarityOf(AUDIENCES.parent) };
+// The pages one school has, and how rare each word is among them: a page it
+// doesn't have must not change what it finds. A few sets in all, each worked out once.
+const offeredSets = new Map();
+function offered(audience, without) {
+  const key = [audience, ...[...without].sort()].join(' ');
+  if (!offeredSets.has(key)) {
+    const entries = AUDIENCES[audience].filter((entry) => !without.includes(entry.id));
+    offeredSets.set(key, { entries, rarity: rarityOf(entries) });
+  }
+  return offeredSets.get(key);
+}
 
 /**
  * The entries that best answer `query`, best first. A parent is shown the
@@ -118,17 +131,20 @@ const RARITY = { staff: rarityOf(AUDIENCES.staff), parent: rarityOf(AUDIENCES.pa
  * can that matches as many of their words: a teacher's "upload my signature
  * for report cards" is their own signature, not the principal's in School
  * Assets; "the principal signature" still finds School Assets.
+ *
+ * `without`: the ids of pages this school doesn't have.
  * @returns {Array<{entry: object, score: number, matched: number, of: number}>}
  */
-function find(query, { limit = 3, parent = false, canOpen: openable = null } = {}) {
+function find(query, { limit = 3, parent = false, canOpen: openable = null, without = [] } = {}) {
   const stems = [...new Set(wordsOf(query).map(stem))];
   const queryWords = stems.filter((word) => !VERBS.has(word));
   const verbs = stems.filter((word) => VERBS.has(word));
   if (queryWords.length === 0) return [];
   const audience = parent ? 'parent' : 'staff';
   const possessive = POSSESSIVE.test(String(query || ''));
-  const matches = AUDIENCES[audience]
-    .map((entry) => ({ entry, ...score(entry, queryWords, RARITY[audience], verbs), of: queryWords.length }))
+  const { entries, rarity } = offered(audience, without);
+  const matches = entries
+    .map((entry) => ({ entry, ...score(entry, queryWords, rarity, verbs), of: queryWords.length }))
     .filter((hit) => hit.matched > 0);
   const closed = new Set(openable ? matches.filter((hit) => !openable(hit.entry)).map((hit) => hit.entry) : []);
   // The most of their words any page they can open matched.

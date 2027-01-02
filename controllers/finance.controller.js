@@ -16,8 +16,9 @@ const queries = require('../queries/finance.queries');
 const schoolYearQueries = require('../queries/schoolYear.queries');
 const qboAuth = require('../services/finance/qboAuth');
 const { createClient } = require('../services/finance/qboClient');
-const { assembleGrid, buildLinkIndex, monthWindow, toLedgerInvoice, toLedgerApplication, toLedgerPayment, toLedgerManualCredit } = require('../services/finance/gridAssembly');
-const { loadFamilyYear, toStudent, toContact, toManualCredit } = require('../services/finance/familyShape');
+const { buildLinkIndex, toLedgerInvoice, toLedgerApplication, toLedgerPayment, toLedgerManualCredit } = require('../services/finance/gridAssembly');
+const { toStudent, toContact, toManualCredit } = require('../services/finance/familyShape');
+const gridData = require('../services/finance/gridData');
 const { buildFamilyLedger, monthKeys } = require('../services/finance/ledger');
 const { resolveSettings } = require('../services/finance/classify');
 const { num, dateStr, groupBy } = require('../services/finance/util');
@@ -76,29 +77,8 @@ async function loadYear(req) {
   return rows[0] || null;
 }
 
-// Successful jobs are deleted, failed ones linger. A failed job older than the
-// last success is history, not the current state.
-const currentJob = (job, conn) => {
-  if (!job) return null;
-  if (job.state === 'failed' && conn?.last_success_at && new Date(job.created_at) < new Date(conn.last_success_at)) return null;
-  return job;
-};
-
 async function loadSyncState(school) {
-  const [{ rows: conn }, { rows: jobs }] = await Promise.all([
-    db.query(queries.selectConnection, [school]),
-    db.query(queries.selectLatestJob, [school]),
-  ]);
-  const row = conn[0] || null;
-  const job = currentJob(jobs[0] || null, row);
-  return {
-    row,
-    job,
-    shaped: row ? {
-      connected: row.status !== 'disconnected', status: row.status, last_success_at: row.last_success_at,
-      last_error: row.last_error, cdc_cursor: row.cdc_cursor, pending: Boolean(job && job.state !== 'failed'),
-    } : null,
-  };
+  return gridData.loadSyncState(school, db);
 }
 
 // ─── Connection ───────────────────────────────────────────────────────
@@ -236,7 +216,7 @@ const getSyncStatus = async (req, res) => {
     const { rows: conn } = await db.query(queries.selectConnection, [school]);
     const { rows: jobs } = await db.query(queries.selectLatestJob, [school]);
     const { rows: runs } = await db.query(queries.selectLastRun, [school]);
-    const job = currentJob(jobs[0] || null, conn[0]);
+    const job = gridData.currentJob(jobs[0] || null, conn[0]);
     return ok(res, {
       connection: toConnection(conn[0]),
       job: toJob(job),
@@ -266,38 +246,9 @@ const listRuns = async (req, res) => {
 
 /** Everything the grid, the CSV and the anomalies view are computed from. */
 async function loadGridData(req) {
-  const school = req.user.school;
   const year = await loadYear(req);
   if (!year) return null;
-  const yearId = year.school_year_id;
-  const { from, to } = monthWindow(year);
-
-  const { row: connRow, shaped: sync } = await loadSyncState(school);
-  const settings = resolveSettings(connRow?.settings || {});
-
-  const [{ families, students, contacts, links }, customers, invoices, missing, manualCredits] = await Promise.all([
-    loadFamilyYear(db, school, yearId),
-    db.query(queries.selectCustomerSummaries, [school]).then((r) => r.rows),
-    db.query(queries.selectInvoicesInWindow, [school, from, to]).then((r) => r.rows),
-    db.query(queries.countStudentsWithoutFamily, [school, yearId]).then((r) => r.rows),
-    db.query(queries.selectManualCreditsByYear, [school, yearId]).then((r) => r.rows),
-  ]);
-
-  const invoiceIds = invoices.map((i) => i.qbo_id);
-  const customerIds = [...new Set(links.map((l) => l.qbo_customer_id))];
-  const [lines, applications, payments] = await Promise.all([
-    invoiceIds.length ? db.query(queries.selectInvoiceLinesForInvoices, [school, invoiceIds]) : { rows: [] },
-    invoiceIds.length ? db.query(queries.selectApplicationsForInvoices, [school, invoiceIds]) : { rows: [] },
-    customerIds.length ? db.query(queries.selectPaymentsForCustomers, [school, customerIds]) : { rows: [] },
-  ].map((p) => Promise.resolve(p).then((r) => r.rows)));
-
-  const grid = assembleGrid({
-    year, today: torontoToday(), settings,
-    families, students, contacts, links, customers, invoices, lines, applications, payments, manualCredits,
-    studentsWithoutFamily: missing[0]?.count ?? 0,
-    sync,
-  });
-  return { grid, year, yearId, school, rows: { families, students, contacts, links, customers, invoices } };
+  return gridData.loadGridData({ school: req.user.school, year, today: torontoToday(), db });
 }
 
 const getGrid = async (req, res) => {

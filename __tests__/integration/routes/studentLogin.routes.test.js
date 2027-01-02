@@ -12,6 +12,9 @@ const mockPdf = { html: [], options: [] };
 jest.mock('puppeteer', () => ({
   launch: jest.fn(async () => ({
     newPage: async () => ({
+      setJavaScriptEnabled: jest.fn(),
+      setRequestInterception: jest.fn(),
+      on: jest.fn(),
       setContent: async (html) => { mockPdf.html.push(html); },
       pdf: async (options) => { mockPdf.options.push(options); return Buffer.from('%PDF-1.4 student cards'); },
       close: async () => {},

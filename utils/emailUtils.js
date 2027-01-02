@@ -64,6 +64,9 @@ const getResend = () => {
   return client;
 };
 
+// Exactly one address, as people type it: no spaces, one "@", a dot after it.
+const ONE_ADDRESS_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 // Clean and validate an array of email addresses: trims, drops blanks,
 // and keeps only strings that contain an "@".
 const cleanEmailArray = (emails) => {
@@ -106,6 +109,7 @@ const sendSafely = async (resend, payload, message, context = {}) => {
 };
 
 module.exports = {
+  ONE_ADDRESS_RE,
   cleanEmailArray,
   getResend,
   isReservedAddress,

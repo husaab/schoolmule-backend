@@ -14,13 +14,12 @@
 //     office sees it, it isn't cancelled, at least $0.50 is owed on its
 //     charge, and the school takes card payments in this Stripe mode.
 
-const QRCode = require('qrcode');
 const db = require('../../config/database');
+const { siteQr } = require('../../utils/siteQr');
 const officeQ = require('../../queries/shopOffice.queries');
 const charges = require('../payments/charges');
 const { balanceCents, canPayOnline } = require('../payments/chargeStatus');
 const { EMAIL_RE } = require('../payments/guardians');
-const { siteUrl } = require('./settings');
 const { livemodeOf, NOT_FOUND } = require('./officeOrders');
 const { ShopError, isUuid } = require('./common');
 
@@ -84,9 +83,7 @@ async function payLink({ school, orderId }) {
   if (!canPayOnline(facts)) throw new ShopError(409, MESSAGES.tooLittle, 'TOO_LITTLE');
   const { online } = await charges.availability(school);
   if (!online) throw new ShopError(409, MESSAGES.noCards, 'PAYMENTS_UNAVAILABLE');
-  const url = `${siteUrl()}/pay/${row.public_token}`;
-  const svg = await QRCode.toString(url, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' });
-  return { url, svg };
+  return siteQr(`/pay/${row.public_token}`);
 }
 
 module.exports = { people, payLink, guardiansOf, MESSAGES, MAX_PEOPLE };

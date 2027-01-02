@@ -20,6 +20,8 @@ const ADMIN_ID = '550e8400-e29b-41d4-a716-446655440000'; // authenticatedRequest
 const TEACHER_A = { userId: '550e8400-e29b-41d4-a716-446655440061', role: 'TEACHER', email: 'muley-a@test.com', username: 'Teacher A' };
 const TEACHER_B = { userId: '550e8400-e29b-41d4-a716-446655440062', role: 'TEACHER', email: 'muley-b@test.com', username: 'Teacher B' };
 const PARENT = { userId: '550e8400-e29b-41d4-a716-446655440063', role: 'PARENT', email: 'muley-p@test.com' };
+// An account of its own: ownership goes by the account that holds the address.
+const OWNER = { userId: '550e8400-e29b-41d4-a716-446655440065', role: 'ADMIN', email: 'owner@schoolmule.test', username: 'Test Owner' };
 const OEN = '123456789';
 
 // Muley end to end: a real turn through the real routes and database, with a
@@ -99,8 +101,8 @@ describe('Muley: turns, tools and who it answers', () => {
     provider.__setAdapterForTests(fake);
     return fake;
   };
-  const turn = async (body, token = TEACHER_A) => {
-    const res = await authenticatedRequest('post', '/api/assistant/turns', token).set(MULEY_CLIENT).send(body);
+  const turn = async (body, token = TEACHER_A, headers = {}) => {
+    const res = await authenticatedRequest('post', '/api/assistant/turns', token).set({ ...MULEY_CLIENT, ...headers }).send(body);
     const events = res.status === 200 && res.text ? res.text.split('\n').filter(Boolean).map((line) => JSON.parse(line)) : [];
     return { res, events, of: (t) => events.filter((e) => e.t === t), done: events.find((e) => e.t === 'done') };
   };
@@ -158,23 +160,23 @@ describe('Muley: turns, tools and who it answers', () => {
     });
 
     it('lets only the platform owner switch a school on', async () => {
-      process.env.PLATFORM_OWNER_EMAILS = 'owner@schoolmule.test';
+      process.env.PLATFORM_OWNER_EMAILS = OWNER.email;
       const put = (token) => authenticatedRequest('put', '/api/assistant/platform/settings/ALHAADIACADEMY', token).send({ enabled: true, roleTeacher: true });
 
       expect((await put()).status).toBe(403); // a school's full admin is not the owner
-      const saved = await put({ email: 'owner@schoolmule.test' });
+      const saved = await put(OWNER);
       expect(saved.status).toBe(200);
       expect(saved.body.data).toMatchObject({ enabled: true, roleTeacher: true, roleAdmin: false });
       expect((await authenticatedRequest('get', '/api/assistant/settings', TEACHER_A).set(MULEY_CLIENT)).body.data.enabled).toBe(true);
-      expect((await authenticatedRequest('put', '/api/assistant/platform/settings/NOSUCHSCHOOL', { email: 'owner@schoolmule.test' }).send({ enabled: true })).status).toBe(404);
+      expect((await authenticatedRequest('put', '/api/assistant/platform/settings/NOSUCHSCHOOL', OWNER).send({ enabled: true })).status).toBe(404);
     });
 
     it('lists every school with its switches and its last 30 days for the platform owner only', async () => {
-      process.env.PLATFORM_OWNER_EMAILS = 'owner@schoolmule.test';
+      process.env.PLATFORM_OWNER_EMAILS = OWNER.email;
       await switchOn({ allowWrites: true });
       expect((await authenticatedRequest('get', '/api/assistant/platform/settings')).status).toBe(403);
 
-      const res = await authenticatedRequest('get', '/api/assistant/platform/settings', { email: 'owner@schoolmule.test' });
+      const res = await authenticatedRequest('get', '/api/assistant/platform/settings', OWNER);
       expect(res.status).toBe(200);
       expect(res.body.killSwitch).toBe(false);
       const bySchool = Object.fromEntries(res.body.data.map((s) => [s.school, s]));
@@ -188,8 +190,7 @@ describe('Muley: turns, tools and who it answers', () => {
     });
 
     it('shows the platform owner every conversation, newest first, with filters and pages, and no one else', async () => {
-      process.env.PLATFORM_OWNER_EMAILS = 'owner@schoolmule.test';
-      const OWNER = { email: 'owner@schoolmule.test' };
+      process.env.PLATFORM_OWNER_EMAILS = OWNER.email;
       await switchOn();
       script([[text('Math has three students.'), usage(500, 0, 20)]]);
       await turn({ message: 'How many students are in Math?' });
@@ -227,8 +228,7 @@ describe('Muley: turns, tools and who it answers', () => {
     });
 
     it('opens any conversation for the platform owner as the person saw it, and logs each reading', async () => {
-      process.env.PLATFORM_OWNER_EMAILS = 'owner@schoolmule.test';
-      const OWNER = { email: 'owner@schoolmule.test' };
+      process.env.PLATFORM_OWNER_EMAILS = OWNER.email;
       await switchOn();
       script([[text('Math has three students.')]]);
       const { of } = await turn({ message: 'How many students are in Math?' });
@@ -249,7 +249,7 @@ describe('Muley: turns, tools and who it answers', () => {
 
       // Each reading is on the school's audit log, by the owner.
       const { rows } = await pool.query(`SELECT school::text AS school, action, entity_type, actor_user_id FROM audit_log WHERE entity_id = $1`, [id]);
-      expect(rows).toEqual([{ school: 'ALHAADIACADEMY', action: 'assistant_conversation.read', entity_type: 'assistant_conversation', actor_user_id: ADMIN_ID }]);
+      expect(rows).toEqual([{ school: 'ALHAADIACADEMY', action: 'assistant_conversation.read', entity_type: 'assistant_conversation', actor_user_id: OWNER.userId }]);
     });
   });
 
@@ -427,6 +427,114 @@ describe('Muley: turns, tools and who it answers', () => {
       expect(admin.answer.results[0]).toMatchObject({ title: 'Report Templates', canOpen: true });
       expect(admin.answer.results[0].steps.join(' ')).toContain('Admin Panel');
       expect(admin.of('card')[0].card).toEqual({ type: 'link', label: 'Open Report Templates', href: '/admin-panel/report-templates' });
+    });
+
+    it("points to Get started only while the school has that page", async () => {
+      const ask = async (token = {}) => {
+        const fake = script([[toolCall('find_feature', { query: 'setup checklist', class: null }, 'find')], [text('Here.')]]);
+        const { of } = await turn({ message: 'where is the setup checklist?' }, token);
+        const { results } = JSON.parse(fake.calls.at(-1).messages.at(-1).content);
+        return { offered: results.some((r) => r.title === 'Get started'), button: of('card')[0]?.card.href ?? null };
+      };
+      const NOT = { offered: false, button: null };
+      expect(await ask()).toEqual(NOT); // a school SchoolMule's owner made
+      await pool.query("UPDATE schools SET origin = 'self_serve' WHERE school_code = 'ALHAADIACADEMY'");
+      expect(await ask()).toEqual({ offered: true, button: '/get-started' });
+      expect(await ask(TEACHER_A)).toEqual(NOT);
+      await pool.query("UPDATE schools SET setup_dismissed_at = NOW() WHERE school_code = 'ALHAADIACADEMY'");
+      expect(await ask()).toEqual(NOT);
+    });
+
+    it('points to Plan and billing only at a school that has a plan to choose, and only while billing is on', async () => {
+      const ask = async (token = {}, headers = {}) => {
+        const fake = script([[toolCall('find_feature', { query: 'choose a plan', class: null }, 'find')], [text('Here.')]]);
+        const { of } = await turn({ message: 'where do I choose a plan?' }, token, headers);
+        const { results } = JSON.parse(fake.calls.at(-1).messages.at(-1).content);
+        return { offered: results.some((r) => r.title === 'Plan and billing'), button: of('card')[0]?.card.href ?? null };
+      };
+      const NOT = { offered: false, button: null };
+      const set = async (fields) => { await pool.query(`UPDATE schools SET ${fields} WHERE school_code = 'ALHAADIACADEMY'`); require('../../../services/schools/standing').refresh(); };
+      const was = process.env.BILLING;
+      try {
+        process.env.BILLING = 'on';
+        expect(await ask()).toMatchObject(NOT); // a school SchoolMule's owner made
+        await set("origin = 'self_serve', trial_ends_at = NOW() + interval '9 days'");
+        expect(await ask()).toEqual({ offered: true, button: '/admin-panel/billing' });
+        expect((await ask(TEACHER_A)).button).toBeNull();
+        // Not to anyone in the app, whose store rules allow no word of paying there.
+        const inTheApp = [['X-App-Client', 'ios/1.0.5'], ['X-App-Client', 'android/1.0.5']];
+        for (const [name, value] of inTheApp) expect(await ask({}, { [name]: value })).toMatchObject(NOT);
+        expect(await ask({}, { 'User-Agent': 'Mozilla/5.0 (Macintosh) Safari/605.1.15' })).toEqual({ offered: true, button: '/admin-panel/billing' });
+        // Read-only: Muley, which costs money for every answer, waits too.
+        await set("trial_ends_at = NOW() - interval '90 days'");
+        const fake = script([[text('Hello.')]]);
+        const res = await authenticatedRequest('post', '/api/assistant/turns', {}).set(MULEY_CLIENT).send({ message: 'where do I choose a plan?' });
+        expect([res.status, res.body.code]).toEqual([429, 'AI_LIMIT_SCHOOL_PAUSED']);
+        expect(fake.calls).toHaveLength(0);
+        await set('billing_exempt = true');
+        expect(await ask()).toMatchObject(NOT);
+        await set('billing_exempt = false');
+        delete process.env.BILLING;
+        expect(await ask()).toMatchObject(NOT);
+      } finally { if (was === undefined) delete process.env.BILLING; else process.env.BILLING = was; }
+    });
+
+    it('says nothing of paying in a conversation from the web that is opened, and gone on with, in the app', async () => {
+      const APP = { 'X-App-Client': 'ios/1.0.5' };
+      const NEUTRAL = 'This part of SchoolMule is managed on the website.';
+      const PAYING = /admin-panel\/billing|\/pricing|Plan and billing|Stripe|by card|a month/;
+      const was = process.env.BILLING;
+      try {
+        process.env.BILLING = 'on';
+        await pool.query("UPDATE schools SET origin = 'self_serve', trial_ends_at = NOW() + interval '9 days' WHERE school_code = 'ALHAADIACADEMY'");
+        require('../../../services/schools/standing').refresh();
+        script([[text('Good morning.')]]);
+        const first = await turn({ message: 'hello' }, {});
+        const { conversationId } = first.events.find((e) => e.conversationId);
+        script([[toolCall('find_feature', { query: 'choose a plan', class: null }, 'find')], [text('Open Admin Panel, then Plan and billing. You pay by card on Stripe\'s page.')]]);
+        await turn({ message: 'where do I choose a plan?', conversationId }, {});
+        script([[text('Plans start at $79 a month: see schoolmule.ca/pricing.')]]);
+        await turn({ message: 'and the price?', conversationId }, {});
+
+        const open = async (headers = {}) => (await authenticatedRequest('get', `/api/assistant/conversations/${conversationId}`, {}).set({ ...MULEY_CLIENT, ...headers })).body.data.messages;
+        const onTheWeb = await open();
+        expect(JSON.stringify(onTheWeb)).toMatch(PAYING);
+        expect(onTheWeb.find((m) => m.card)).toMatchObject({ card: { href: '/admin-panel/billing' } });
+
+        const inTheApp = await open(APP);
+        expect(JSON.stringify(inTheApp)).not.toMatch(PAYING);
+        expect(inTheApp.map((m) => [m.role, m.text])).toEqual([
+          ['user', 'hello'], ['assistant', 'Good morning.'],
+          ['user', 'where do I choose a plan?'], ['assistant', NEUTRAL],
+          ['user', 'and the price?'], ['assistant', NEUTRAL],
+        ]);
+
+        // Nor does the model read it there, to say it again.
+        const fake = script([[text('It is on the website.')]]);
+        await turn({ message: 'say that again', conversationId }, {}, APP);
+        const history = JSON.stringify(fake.calls.at(-1).messages.filter((m) => m.role !== 'system'));
+        expect(history).not.toMatch(PAYING);
+        expect(history).toContain('Good morning.');
+        // What is stored is as it was.
+        expect(JSON.stringify(await open())).toMatch(PAYING);
+      } finally { if (was === undefined) delete process.env.BILLING; else process.env.BILLING = was; }
+    });
+
+    it('points to Bring in your lists only where the tool is on', async () => {
+      const ask = async (token = {}) => {
+        const fake = script([[toolCall('find_feature', { query: 'import students from a spreadsheet', class: null }, 'find')], [text('Here.')]]);
+        const { of } = await turn({ message: 'how do I import our student list?' }, token);
+        const { results } = JSON.parse(fake.calls.at(-1).messages.at(-1).content);
+        return { offered: results.some((r) => r.title === 'Bring in your lists'), button: of('card')[0]?.card.href ?? null };
+      };
+      const was = process.env.LIST_IMPORT;
+      try {
+        delete process.env.LIST_IMPORT;
+        expect((await ask()).offered).toBe(false);
+        process.env.LIST_IMPORT = 'on';
+        expect(await ask()).toEqual({ offered: true, button: '/admin-panel/import' });
+        expect((await ask(TEACHER_A)).button).not.toBe('/admin-panel/import');
+      } finally { if (was === undefined) delete process.env.LIST_IMPORT; else process.env.LIST_IMPORT = was; }
     });
 
     it('opens the class\'s own page from the guide, without telling the model the id', async () => {

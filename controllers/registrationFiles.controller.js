@@ -11,6 +11,7 @@ const archiver = require('archiver');
 const db = require('../config/database');
 const logger = require('../logger');
 const publicQueries = require('../queries/registrationPublic.queries');
+const { openSchoolBySlug } = require('../services/schools/publicSchool');
 const q = require('../queries/formFiles.queries');
 const fileStore = require('../services/forms/fileStore');
 const cleanup = require('../services/forms/cleanup');
@@ -26,7 +27,7 @@ const fail = (res, status, message, code) => res.status(status).json({ status: '
 
 /** The published form at this address, or null. */
 async function publishedForm({ schoolSlug, formSlug }) {
-  const { rows: [school] } = await db.query(publicQueries.selectSchoolBySlug, [schoolSlug]);
+  const school = await openSchoolBySlug(schoolSlug);
   if (!school) return null;
   const { rows: [form] } = await db.query(publicQueries.selectPublishedForm, [school.school_code, formSlug]);
   return form || null;

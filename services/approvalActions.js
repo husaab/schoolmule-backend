@@ -169,6 +169,7 @@ const approveSignup = async ({ school, userId, role, name, children = [], sendEm
     const wanted = normaliseChildren(children);
 
     const { rows: updated } = await client.query(queries.approveUser, [finalRole, userId, school]);
+    if (!updated[0]) throw new ApprovalError(404, "User not found");
     const linkedCount = await linkChildren(client, updated[0], wanted);
     return { user: updated[0], linkedCount };
   });
@@ -200,6 +201,7 @@ const changePendingRole = async ({ school, userId, role }) => {
     const { rows } = await client.query(queries.selectUserForUpdate, [userId, school]);
     expectState(rows[0], "pending", "change the role");
     const { rows: updated } = await client.query(queries.updatePendingRole, [role, userId, school]);
+    if (!updated[0]) throw new ApprovalError(404, "User not found");
     return updated[0];
   });
   return { user: toUser(user) };

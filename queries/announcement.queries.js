@@ -373,12 +373,13 @@ const announcementQueries = {
   `,
   // Claim by pushing send_after forward so another instance leaves it alone
   // while this one works; a crash mid-send simply retries in 5 minutes.
+  // $1 schools whose email waits (services/email/sendingGate.js)
   claimDueAnnouncementJob: `
     UPDATE announcement_email_jobs
     SET attempts = attempts + 1, send_after = NOW() + interval '5 minutes'
     WHERE job_id = (
       SELECT job_id FROM announcement_email_jobs
-      WHERE status = 'pending' AND send_after <= NOW()
+      WHERE status = 'pending' AND send_after <= NOW() AND school::text <> ALL($1::text[])
       ORDER BY send_after
       FOR UPDATE SKIP LOCKED
       LIMIT 1
@@ -403,6 +404,8 @@ const announcementQueries = {
         WHERE sal.user_id = j.recipient_id AND ${IN_AUDIENCE('s')} LIMIT 1) AS student_first_name,
       COALESCE(u.first_name, split_part(pl.name, ' ', 1)) AS recipient_first_name,
       u.is_archived AS recipient_archived,
+      -- An invite's button sets the account's password: it may only go to the address the account has now.
+      (j.kind = 'invite' AND LOWER(TRIM(u.email)) IS DISTINCT FROM LOWER(TRIM(j.recipient_email))) AS address_changed,
       (SELECT COUNT(*) FROM announcement_attachments x WHERE x.announcement_id = a.announcement_id)::int AS attachment_count,
       (SELECT ARRAY_AGG(DISTINCT s.name ORDER BY s.name) FROM students s
          CROSS JOIN LATERAL (${GUARDIAN_EMAILS('s')}) ge

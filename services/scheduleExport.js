@@ -9,7 +9,7 @@
 //   renderSchedulePdf(same args) -> Buffer
 //
 // Every page Chromium prints runs with JavaScript off and no requests but
-// data: and about: (utils/pdfGenerator lockDown), and every name in it is
+// data: and about: (utils/pdfGenerator openPage, strict), and every name in it is
 // HTML-escaped (templates/scheduleTemplate), since the names are typed by
 // people outside the school's staff, too.
 
@@ -31,7 +31,7 @@ const {
 } = require('docx');
 const JSZip = require('jszip');
 const { buildScheduleHtml, DAY_LABELS, SESSION_COLORS, colorFor, toHHMM } = require('../templates/scheduleTemplate');
-const { createPDFBuffer, launchPDFBrowser, lockDown } = require('../utils/pdfGenerator');
+const { createPDFBuffer, launchPDFBrowser, openPage } = require('../utils/pdfGenerator');
 
 const EXPORT_FORMATS = ['pdf', 'png', 'docx'];
 
@@ -242,9 +242,8 @@ const renderPngs = async (doc) => {
         '</style>',
         'body { padding: 0.35in; background: #fff; }\n</style>'
       );
-      const tab = await browser.newPage();
+      const tab = await openPage(browser, { strict: true });
       try {
-        await lockDown(tab);
         await tab.setViewport(PAGE_VIEWPORT);
         await tab.setContent(html, { waitUntil: 'networkidle0' });
         images.push({ title: page.title, buffer: await tab.screenshot({ type: 'png' }) });

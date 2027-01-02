@@ -12,18 +12,24 @@ const db = require('../../config/database');
 const adminUserQueries = require('../../queries/adminUser.queries');
 const { ownerEmails } = require('../../middleware/requirePlatformOwner');
 const { sendInvite } = require('../invites/sendInvite');
+const { addressTaken } = require('../account/addressTaken');
 const { SchoolError, getSchoolRow } = require('./schools');
+const { assertNotLastAdmin } = require('./lastAdmin');
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const HONORIFICS = ['Mr.', 'Ms.', 'Mrs.', 'Dr.'];
 
+// Not in yet: still the invitation's '!', and never signed in. The founder of a
+// school that made itself signs in before they choose a password.
+const PENDING = "(u.password = '!' AND u.last_login_at IS NULL)";
+
 const selectAdmins = `
   SELECT u.user_id, u.honorific, u.first_name, u.last_name, u.email, u.created_at, u.last_login_at,
-         (u.password = '!') AS pending,
+         ${PENDING} AS pending,
          (SELECT max(t.expires_at) FROM password_reset_tokens t WHERE t.user_id = u.user_id) AS invite_expires_at
   FROM users u
   WHERE u.school::text = $1 AND u.role = 'ADMIN' AND NOT u.is_archived
-  ORDER BY (u.password = '!') DESC, u.created_at
+  ORDER BY ${PENDING} DESC, u.created_at
 `;
 
 const isOwner = (email) => ownerEmails().includes(String(email || '').toLowerCase());
@@ -72,6 +78,8 @@ function readAdminInput(body) {
 async function inviteAdmin(code, body) {
   await requireSchool(code);
   const input = readAdminInput(body);
+  const taken = () => new SchoolError(409, 'EMAIL_TAKEN', 'An account with this email already exists. Each email belongs to one school.');
+  if (await addressTaken(input.email)) throw taken();
   let created;
   try {
     const { rows } = await db.query(adminUserQueries.insertInvitedUser, [
@@ -79,9 +87,7 @@ async function inviteAdmin(code, body) {
     ]);
     created = rows[0];
   } catch (error) {
-    if (error.code === '23505') {
-      throw new SchoolError(409, 'EMAIL_TAKEN', 'An account with this email already exists. Each email belongs to one school.');
-    }
+    if (error.code === '23505') throw taken();
     throw error;
   }
   let inviteSent = true;
@@ -94,17 +100,21 @@ async function inviteAdmin(code, body) {
   return { admin: toAdmin(rows[0]), inviteSent };
 }
 
-async function pendingAdmin(code, userId) {
+async function adminAt(code, userId) {
   const { rows } = await db.query(`${selectAdmins.replace('ORDER BY', 'AND u.user_id::text = $2 ORDER BY')}`, [code, String(userId)]);
   if (!rows[0]) throw new SchoolError(404, 'ADMIN_NOT_FOUND', "That administrator isn't at this school.");
-  if (!rows[0].pending) throw new SchoolError(409, 'ALREADY_JOINED', 'This administrator has already joined.');
   return rows[0];
 }
+
+const assertPending = (row) => {
+  if (!row.pending) throw new SchoolError(409, 'ALREADY_JOINED', 'This administrator has already joined.');
+};
 
 /** Email a pending admin a new link; their earlier links stop working. */
 async function resendAdminInvite(code, userId) {
   await requireSchool(code);
-  const row = await pendingAdmin(code, userId);
+  const row = await adminAt(code, userId);
+  assertPending(row);
   await db.query(adminUserQueries.deleteTokensForUser, [row.user_id]);
   await sendInvite({
     user: { user_id: row.user_id, email: row.email, first_name: row.first_name, school: code, role: 'ADMIN' },
@@ -130,16 +140,18 @@ const HAS_SCHOOL_RECORDS = `
 /**
  * Withdraw an invitation nobody has taken up: the account goes with it. An
  * account with school records, or one something else points at, is archived
- * instead.
+ * instead. A school that made itself never loses its only admin this way.
  */
 async function revokeAdminInvite(code, userId) {
   await requireSchool(code);
-  const row = await pendingAdmin(code, userId);
+  const row = await adminAt(code, userId);
   const archive = (client) =>
     client.query('UPDATE users SET is_archived = true, archived_at = NOW() WHERE user_id = $1', [row.user_id]);
   const client = await db.connect();
   try {
     await client.query('BEGIN');
+    await assertNotLastAdmin(client, row.user_id);
+    assertPending(row);
     await client.query('SELECT 1 FROM users WHERE user_id = $1 FOR UPDATE', [row.user_id]);
     await client.query('DELETE FROM password_reset_tokens WHERE user_id = $1', [row.user_id]);
     const { rows: [records] } = await client.query(HAS_SCHOOL_RECORDS, [row.user_id]);
@@ -148,7 +160,7 @@ async function revokeAdminInvite(code, userId) {
     } else {
       await client.query('SAVEPOINT revoke');
       try {
-        await client.query("DELETE FROM users WHERE user_id = $1 AND password = '!'", [row.user_id]);
+        await client.query("DELETE FROM users WHERE user_id = $1 AND password = '!' AND last_login_at IS NULL", [row.user_id]);
       } catch (error) {
         if (error.code !== '23503') throw error;
         await client.query('ROLLBACK TO SAVEPOINT revoke');

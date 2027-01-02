@@ -7,10 +7,58 @@ const {
 } = require('../../helpers/mockAuth');
 const { mockQueryResponse, mockQueryError } = require('../../helpers/mockDb');
 const { buildPatchNoteRow, buildPatchNoteDismissalRow } = require('../../helpers/factories');
+const standing = require('../../../services/schools/standing');
 
 const app = getApp();
 
 describe('Patch Note Controller', () => {
+  // A school SchoolMule's owner made, unless a test says otherwise.
+  let standingOf;
+  beforeEach(() => {
+    standingOf = jest.spyOn(standing, 'standingOf').mockResolvedValue({ status: 'active', origin: 'founder', onTrial: false });
+  });
+  afterEach(() => standingOf.mockRestore());
+
+  // Notes go to every school, and anyone can make a school at /start.
+  describe('an admin of a school that made itself', () => {
+    const url = '/api/patch-notes';
+    const note = { title: 'Title', body: 'Body', version: '1.0', category: 'feature', targetRoles: ['admin', 'parent'] };
+    const calls = [
+      ['get', '/all', {}], ['post', '/create', note], ['patch', '/some-id', { title: 'Other' }], ['delete', '/some-id', {}], ['post', '/some-id/image', {}],
+    ];
+    const owners = process.env.PLATFORM_OWNER_EMAILS;
+    beforeEach(() => standingOf.mockResolvedValue({ status: 'active', origin: 'self_serve', onTrial: true }));
+    afterEach(() => { if (owners === undefined) delete process.env.PLATFORM_OWNER_EMAILS; else process.env.PLATFORM_OWNER_EMAILS = owners; });
+
+    it.each(calls)('is refused: %s %s', async (method, path, body) => {
+      const res = await request(app)[method](`${url}${path}`).set('Authorization', `Bearer ${mockAdminUser()}`).send(body);
+      expect({ status: res.status, message: res.body.message })
+        .toEqual({ status: 403, message: "What's New goes to every school, so only SchoolMule can write it." });
+    });
+
+    it("still reads what's new", async () => {
+      mockQueryResponse([buildPatchNoteRow()]);
+      const res = await request(app).get(url).set('Authorization', `Bearer ${mockAdminUser()}`);
+      expect(res.status).toBe(200);
+    });
+
+    it("is refused when their account only holds the owner's address in other capitals", async () => {
+      process.env.PLATFORM_OWNER_EMAILS = 'owner@example.test';
+      require('../../__mocks__/config/database').query.mockOwnerAccountResponseOnce({ rows: [{ holds: false }] });
+      const token = mockAdminUser({ userId: '550e8400-e29b-41d4-a716-446655440097', email: 'OWNER@example.test' });
+      const res = await request(app).post(`${url}/create`).set('Authorization', `Bearer ${token}`).send(note);
+      expect(res.status).toBe(403);
+    });
+
+    it('may when they are the platform owner', async () => {
+      const token = mockAdminUser();
+      process.env.PLATFORM_OWNER_EMAILS = require('jsonwebtoken').decode(token).email;
+      mockQueryResponse([buildPatchNoteRow()]);
+      const res = await request(app).post(`${url}/create`).set('Authorization', `Bearer ${token}`).send(note);
+      expect(res.status).toBe(201);
+    });
+  });
+
   // ─── GET /api/patch-notes ──────────────────────────────────────
   describe('GET /api/patch-notes', () => {
     const url = '/api/patch-notes';

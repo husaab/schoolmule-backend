@@ -33,6 +33,15 @@ describe('login observe hooks', () => {
     expect(db.query.mock.calls.some(([sql]) => sql.includes('last_login_at'))).toBe(true);
   });
 
+  it("says isPlatformOwner: false to a second account holding the owner's address in other capitals", async () => {
+    jest.spyOn(bcrypt, 'compare').mockResolvedValue(true);
+    db.query.mockResolvedValueOnce({ rows: [userRow({ user_id: '550e8400-e29b-41d4-a716-446655440099', email: 'OWNER@test.com' })] });
+    db.query.mockOwnerAccountResponseOnce({ rows: [{ holds: false }] });
+    const res = await post({ email: 'OWNER@test.com', password: 'pw' });
+    expect(res.status).toBe(200);
+    expect(res.body.data.isPlatformOwner).toBe(false);
+  });
+
   it('returns 401 (not 500) for a wrong password and records bad_password', async () => {
     jest.spyOn(bcrypt, 'compare').mockResolvedValue(false);
     db.query.mockResolvedValueOnce({ rows: [userRow({ email: 'teacher@test.com' })] });

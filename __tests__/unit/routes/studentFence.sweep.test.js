@@ -8,6 +8,14 @@
 // it is never fenced. Those routes are pinned below (UNFENCED_ROUTES), and the
 // sweep fails on anything it cannot classify, so a new unguarded route or an
 // unreadable mount breaks this test instead of slipping past it.
+// This sweep sends one request per route as one student, and the app now has more
+// routes than that student's request limit for a minute (1000), so the last few
+// were answered 429 before reaching the fence. The limiter has its own tests.
+jest.mock('../../../middleware/globalRateLimit', () => ({
+  ...jest.requireActual('../../../middleware/globalRateLimit'),
+  globalLimiter: (req, res, next) => next(),
+}));
+
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
@@ -28,6 +36,14 @@ const UNFENCED_ROUTES = [
   'GET /api/health',                                              // liveness probe
   'GET /api/health/ip',                                           // the caller's own address, as the server sees it
   'GET /api/public/schools',                                      // the /signup directory (names and logos only)
+  'GET /api/public/schools/by-slug/:slug',                        // one school by its sign-up link (name and logo only)
+  'GET /api/public/schools/find',                                 // schools by part of a name (same four facts), rate limited
+  'GET /api/public/school-signup/status',                         // starting a school: whether it is open
+  'POST /api/public/school-signup/code',                          // starting a school: email a code, limited in Postgres
+  'POST /api/public/school-signup/verify',                        // starting a school: prove the address, five tries a code
+  'POST /api/public/school-signup/google',                        // starting a school: prove it with Google
+  'POST /api/public/school-signup/check',                         // starting a school: is this link name free (needs the ticket)
+  'POST /api/public/school-signup/school',                        // starting a school: make it (needs the ticket)
   'POST /api/auth/register',                                      // public signup
   'POST /api/auth/login',                                         // public sign-in
   'POST /api/auth/email-link',
@@ -58,6 +74,7 @@ const UNFENCED_ROUTES = [
   'GET /api/registration/public/payments/:token',                 // a family's payment link (the token is the secret), rate limited
   'POST /api/registration/public/payments/:token/checkout',       // a family's payment link: open Stripe's page, rate limited
   'POST /api/payments/stripe/webhook',                            // Stripe's webhook (signature over the raw body)
+  'POST /api/billing/stripe/webhook',                             // Stripe's webhook about schools paying SchoolMule (signature over the raw body)
   'GET /api/shop/local-images/*path',                             // shop product photos on local disk: public like their bucket; mounted only when SHOP_IMAGES_LOCAL_DIR is set (development, tests)
   'GET /api/shop/public/:schoolSlug',                             // the public shop (checks an optional PARENT or shop-staff token itself), rate limited
   'POST /api/shop/public/:schoolSlug/quote',                      // the public shop: price a cart, rate limited
@@ -91,11 +108,11 @@ const UNFENCED_ROUTES = [
 ];
 
 // server.js mounts on an /api path that are not routers.
-const NON_ROUTER_MOUNTS = ['/api/finance/families/import', '/api/registration/public', '/api/media-library', '/api/terms/next-term/apply', '/api/payments/stripe/webhook']; // larger JSON body limits; Stripe's raw body
+const NON_ROUTER_MOUNTS = ['/api/finance/families/import', '/api/registration/public', '/api/media-library', '/api/terms/next-term/apply', '/api/payments/stripe/webhook', '/api/billing/stripe/webhook']; // larger JSON body limits; Stripe's raw body
 // Path-less app.use(...) calls in server.js (global middleware, not routes).
 const GLOBAL_MIDDLEWARE = [
   'realClientIp', 'cors(corsOptions)', 'jsonBodies', 'globalLimiter', 'httpLogger', 'alertRequestCounter',
-  'verifyUser', 'observeRequest', 'attachAccess', 'parentApiGate', 'resolveSchoolYear', 'errorHandler',
+  'verifyUser', 'observeRequest', 'attachAccess', 'readOnlySchool', 'parentApiGate', 'resolveSchoolYear', 'errorHandler',
 ];
 
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');

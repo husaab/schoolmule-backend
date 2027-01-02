@@ -2,6 +2,9 @@
 // student is in that term, in one PDF (a term-grades page, then each class).
 jest.mock('puppeteer', () => {
   const page = {
+    setJavaScriptEnabled: jest.fn(),
+    setRequestInterception: jest.fn(),
+    on: jest.fn(),
     setContent: jest.fn(),
     evaluate: jest.fn(),
     // A real one-page PDF, so the controller's pdf-lib merge has something to load.

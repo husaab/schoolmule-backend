@@ -521,7 +521,7 @@ describe('messaging controller', () => {
     });
 
     it('resend: re-mints a token after an hour, 429 within the hour, 404 across schools', async () => {
-      const pending = { parent_student_link_id: LINK, parent_id: 'new-user', parent_name: 'Hana Test', parent_email: 'hana@example.com', relation: 'Mother', invite_conversation_id: CONVO, school: SCHOOL, student_name: 'Bilal Test', invite_pending: true, first_name: 'Hana' };
+      const pending = { parent_student_link_id: LINK, parent_id: 'new-user', parent_name: 'Hana Test', parent_email: 'hana@example.com', relation: 'Mother', invite_conversation_id: CONVO, school: SCHOOL, student_name: 'Bilal Test', invite_pending: true, first_name: 'Hana', account_email: 'hana.account@example.com' };
       const r = makeRouter({
         'WHERE ps.parent_student_link_id = $1 AND ps.school = $2': [{ ...pending, invited_at: new Date(Date.now() - 2 * 3600 * 1000).toISOString() }],
         'INSERT INTO password_reset_tokens': [{ token: 'tok-3' }], 'FROM schools': [{ name: 'Al Haadi Academy' }],
@@ -529,6 +529,8 @@ describe('messaging controller', () => {
       let res = await authenticatedRequest('post', `/api/messaging/conversations/invites/${LINK}/resend`, mockTeacherUser());
       expect(res.status).toBe(200);
       expect(global.__mockInviteSend).toHaveBeenCalledTimes(1);
+      // To the account's own address, whatever the guardian row says.
+      expect(global.__mockInviteSend.mock.calls[0][0].to).toEqual(['hana.account@example.com']);
       expect(r.ran('SET invited_at = NOW() WHERE parent_student_link_id')).toHaveLength(1);
 
       makeRouter({ 'WHERE ps.parent_student_link_id = $1 AND ps.school = $2': [{ ...pending, invited_at: new Date().toISOString() }] });

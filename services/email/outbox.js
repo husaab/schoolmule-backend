@@ -24,6 +24,8 @@ const logger = require('../../logger');
 const q = require('../../queries/emailOutbox.queries');
 const { getResend, sendOrThrow } = require('../../utils/emailUtils');
 const pushEvents = require('../push/pushEvents');
+const { holds, noteSent } = require('./sendingGate');
+const { RECEIPT_KINDS } = require('./staleEmail');
 
 const MAX_ATTEMPTS = 3;
 const DRAIN_LIMIT = 40;
@@ -62,6 +64,7 @@ const HANDLERS = {
   shop_low_stock: () => require('../shop/orderEmails').lowStockHandler,
   media_share: () => require('../media/shareEmail').mediaShareHandler,
   media_album: () => require('../media/albumNotices').mediaAlbumHandler,
+  tuition_statement: () => require('../tuitionStatements').tuitionStatementHandler,
 };
 
 // Refusals that a retry can't fix (a bad address, a misconfigured sender or key).
@@ -137,8 +140,11 @@ async function enqueue(client, rows) {
   return inserted.length;
 }
 
-/** Sends one claimed row (and its siblings). @returns {Promise<'sent'|'skipped'>}; throws when the send fails. */
-async function processJob(job, { now = new Date() } = {}) {
+/**
+ * Sends one claimed row (and its siblings, never a held school's).
+ * @returns {Promise<'sent'|'skipped'>}; throws when the send fails.
+ */
+async function processJob(job, { now = new Date(), held = { held: [], readOnly: [] } } = {}) {
   const resolve = HANDLERS[job.kind];
   if (!resolve) {
     await db.query(q.finishSkipped, [[job.id], 'Unknown kind']);
@@ -146,7 +152,7 @@ async function processJob(job, { now = new Date() } = {}) {
   }
   const handler = resolve();
   const { rows: siblings } = job.coalesce_key && job.recipient_email
-    ? await db.query(q.claimSiblings, [job.kind, job.recipient_email, job.coalesce_key, job.id])
+    ? await db.query(q.claimSiblings, [job.kind, job.recipient_email, job.coalesce_key, job.id, held.held, held.readOnly, RECEIPT_KINDS])
     : { rows: [] };
   const all = [job, ...siblings];
   try {
@@ -200,9 +206,10 @@ async function recordFailure(jobs, error) {
 async function drainOutbox({ limit = DRAIN_LIMIT, pauseMs = PAUSE_MS, now } = {}) {
   let handled = 0;
   while (handled < limit && !disabled) {
+    const held = await holds(db);
     let rows;
     try {
-      ({ rows } = await db.query(q.claimDue, []));
+      ({ rows } = await db.query(q.claimDue, [held.held, held.readOnly, RECEIPT_KINDS]));
     } catch (error) {
       if (error?.code === UNDEFINED_TABLE) {
         disabled = 'email_outbox_migration.sql has not been applied';
@@ -215,7 +222,8 @@ async function drainOutbox({ limit = DRAIN_LIMIT, pauseMs = PAUSE_MS, now } = {}
     if (!job) break;
     handled += 1;
     try {
-      const outcome = await processJob(job, { now: now ?? new Date() });
+      const outcome = await processJob(job, { now: now ?? new Date(), held });
+      if (outcome === 'sent') await noteSent(db, job.school);
       if (outcome === 'sent' && pauseMs > 0) await sleep(pauseMs);
     } catch (error) {
       const jobs = error.outboxJobs || [job];

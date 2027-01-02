@@ -9,6 +9,8 @@ const shopOrderView = require('../services/shop/orderView');
 const shopLifecycle = require('../services/shop/lifecycle');
 const { priceSelection, summaryAnswer, publicPaymentConfig, PaymentFieldError } = require('../services/payments/paymentField');
 const taxSettings = require('../services/payments/taxSettings');
+const { closedToPublic } = require('../services/schools/standing');
+const { openSchoolBySlug } = require('../services/schools/publicSchool');
 const formFileQueries = require('../queries/formFiles.queries');
 const { hashSecret } = require('./registrationFiles.controller');
 const fileStore = require('../services/forms/fileStore');
@@ -73,13 +75,13 @@ const getPublicForm = async (req, res) => {
     const { schoolSlug, formSlug } = req.params;
 
     // Resolve school by slug
-    const { rows: schoolRows } = await db.query(queries.selectSchoolBySlug, [schoolSlug]);
-    if (schoolRows.length === 0) {
+    const openSchool = await openSchoolBySlug(schoolSlug);
+    if (!openSchool) {
       return res.status(404).json({ status: 'failed', message: 'School not found' });
     }
 
-    const schoolCode = schoolRows[0].school_code;
-    const schoolName = schoolRows[0].name;
+    const schoolCode = openSchool.school_code;
+    const schoolName = openSchool.name;
 
     // Fetch published form with fields
     const { rows: formRows } = await db.query(queries.selectPublishedForm, [schoolCode, formSlug]);
@@ -133,9 +135,9 @@ const getChildren = async (req, res) => {
   try {
     const parent = signedInParent(req);
     if (!parent) return res.status(200).json({ status: 'success', data: { signedIn: false, children: [] } });
-    const { rows: schoolRows } = await db.query(queries.selectSchoolBySlug, [req.params.schoolSlug]);
-    if (schoolRows.length === 0) return res.status(404).json({ status: 'failed', message: 'School not found' });
-    const children = await childrenOf(parent, schoolRows[0].school_code);
+    const openSchool = await openSchoolBySlug(req.params.schoolSlug);
+    if (!openSchool) return res.status(404).json({ status: 'failed', message: 'School not found' });
+    const children = await childrenOf(parent, openSchool.school_code);
     return res.status(200).json({ status: 'success', data: { signedIn: true, children } });
   } catch (error) {
     logger.error({ err: error }, 'Error loading a parent’s children for a public form');
@@ -207,12 +209,12 @@ const submitForm = async (req, res) => {
     }
 
     // Resolve school
-    const { rows: schoolRows } = await db.query(queries.selectSchoolBySlug, [schoolSlug]);
-    if (schoolRows.length === 0) {
+    const openSchool = await openSchoolBySlug(schoolSlug);
+    if (!openSchool) {
       return res.status(404).json({ status: 'failed', message: 'School not found' });
     }
 
-    const schoolCode = schoolRows[0].school_code;
+    const schoolCode = openSchool.school_code;
 
     // Fetch form (check it's published)
     const { rows: formRows } = await db.query(queries.selectPublishedForm, [schoolCode, formSlug]);
@@ -276,7 +278,7 @@ const submitForm = async (req, res) => {
     if (signatures.length > 0) {
       const publicForm = toCamelForm(form);
       const rates = publicForm.fields.some((f) => f.fieldType === 'payment') ? await taxSettings.ratesById(schoolCode) : null;
-      wording = formWording({ ...publicForm, fields: publicForm.fields.map(publicField(rates)), schoolName: schoolRows[0].name });
+      wording = formWording({ ...publicForm, fields: publicForm.fields.map(publicField(rates)), schoolName: openSchool.name });
       if (req.body.wordingVersion !== wordingHash(wording)) {
         return res.status(409).json({
           status: 'failed', code: 'FORM_CHANGED', message: 'The school changed this form while you had it open. Read it again, then sign and submit.',
@@ -509,7 +511,8 @@ const getPayment = async (req, res) => {
  * POST /api/registration/public/payments/:token/checkout: a Stripe payment for
  * what is still owed. { ui: 'embedded' } answers with what Stripe.js needs to
  * show the form inside our page (the client secret, on the school's account);
- * otherwise a link to Stripe's own page.
+ * otherwise a link to Stripe's own page. A suspended or read-only school takes no new
+ * payment; the page above still reads, and one paid already is still recorded.
  */
 const startPayment = async (req, res) => {
   try {
@@ -521,6 +524,7 @@ const startPayment = async (req, res) => {
       }
       return res.status(404).json({ status: 'failed', message: 'Payment not found' });
     }
+    if (await closedToPublic(found.row.school)) throw charges.notTakingCards();
     const ui = req.body?.ui === 'embedded' ? 'embedded' : 'hosted';
     const opened = await charges.openCheckout(found.row.charge_id, { ui });
     return res.status(200).json({

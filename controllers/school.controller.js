@@ -3,13 +3,16 @@
 const db = require('../config/database');
 const schoolQueries = require('../queries/school.queries');
 const logger = require('../logger');
-const { isPlatformOwner } = require('../middleware/requirePlatformOwner');
+const { isPlatformOwnerAccount } = require('../middleware/requirePlatformOwner');
 
 // Staff only ever see and edit their own school; the platform owner sees all.
-const ownsSchool = (req, schoolCode) =>
-  String(schoolCode) === String(req.user.school) || (!req.user.impersonator && isPlatformOwner(req.user.email));
+const ownsSchool = async (req, schoolCode) =>
+  String(schoolCode) === String(req.user.school) || (!req.user.impersonator && isPlatformOwnerAccount(req.user));
 const { cleanEmailArray } = require('../utils/emailUtils');
 const { schoolSender, senderAddress } = require('../services/email/senderIdentity');
+const { cleanSchoolName, selfServeNameProblem } = require('../services/schools/schoolCode');
+const nameCache = require('../services/schools/nameCache');
+const { nameIsTaken, NAME_TAKEN } = require('../services/schools/schools');
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -99,7 +102,7 @@ const getSchoolByCode = async (req, res) => {
   }
 
   try {
-    if (!ownsSchool(req, code)) {
+    if (!(await ownsSchool(req, code))) {
       return res.status(404).json({ status: 'failed', message: 'School not found' });
     }
     const { rows } = await db.query(schoolQueries.selectSchoolByCode, [code]);
@@ -142,7 +145,7 @@ const getSchoolById = async (req, res) => {
   try {
     const { rows } = await db.query(schoolQueries.selectSchoolById, [id]);
     
-    if (rows.length === 0 || !ownsSchool(req, rows[0].school_code)) {
+    if (rows.length === 0 || !(await ownsSchool(req, rows[0].school_code))) {
       return res.status(404).json({
         status: 'failed',
         message: 'School not found'
@@ -207,6 +210,7 @@ const createSchool = async (req, res) => {
     ]);
 
     const school = rows[0];
+    nameCache.set(school.school_code, school.name);
     return res.status(201).json({
       status: 'success',
       data: toSchoolPayload(school)
@@ -274,11 +278,24 @@ const updateSchool = async (req, res) => {
 
   try {
     const { rows: found } = await db.query(schoolQueries.selectSchoolById, [id]);
-    if (found.length === 0 || !ownsSchool(req, found[0].school_code)) {
+    if (found.length === 0 || !(await ownsSchool(req, found[0].school_code))) {
       return res.status(404).json({ status: 'failed', message: 'School not found' });
     }
+    // Checked only when it changes, so a school whose name is older than these
+    // rules can still save its other details. The platform owner names a school
+    // freely in Observe → Schools, another school's name included.
+    const renamed = name !== found[0].name;
+    const newName = renamed ? cleanSchoolName(name) : name;
+    if (!newName) {
+      return res.status(400).json({ status: 'failed', code: 'BAD_NAME', message: "Enter the school's name (2 to 120 characters)." });
+    }
+    let problem = renamed ? selfServeNameProblem(newName) : null;
+    if (renamed && !problem && (await nameIsTaken(newName, { except: found[0].school_code }))) problem = NAME_TAKEN;
+    if (problem) {
+      return res.status(400).json({ status: 'failed', code: 'BAD_NAME', message: problem });
+    }
     const { rows } = await db.query(schoolQueries.updateSchool, [
-      name,
+      newName,
       address || null,
       phone || null,
       email || null,
@@ -299,6 +316,7 @@ const updateSchool = async (req, res) => {
     }
 
     const school = rows[0];
+    nameCache.set(school.school_code, school.name);
     return res.status(200).json({
       status: 'success',
       data: toSchoolPayload(school)
@@ -337,6 +355,7 @@ const deleteSchool = async (req, res) => {
     }
 
     const school = rows[0];
+    nameCache.remove(school.school_code);
     return res.status(200).json({
       status: 'success',
       message: 'School deleted successfully',

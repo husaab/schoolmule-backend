@@ -17,18 +17,21 @@ const adminUserQueries = require("../queries/adminUser.queries");
 const schoolYearQueries = require("../queries/schoolYear.queries");
 const { getActiveTermForSchool, getSchoolYearContext, getRolesForUser } = require("../utils/sessionContext");
 const invites = require("../services/invites/sendInvite");
+const { takeInvite, INVITES_FULL } = require("../services/invites/inviteCap");
 const { toUser } = require("../utils/userMapper");
 const { withPhotoUrls, photoUrlFor } = require("../services/profile/photos");
 const { assertStudentCanSignIn } = require("../services/classroom/studentLogin");
 const escalation = require("../services/access/escalation");
 const { sessionAccess } = require("../services/access/access");
 const { sessionExtras } = require("../services/account/sessionExtras");
+const { addressTaken } = require("../services/account/addressTaken");
 const { invalidateUser } = require("../services/access/accessStore");
 const { isTeachingStaffRow } = require("../services/access/teaching");
 const staffRoleQueries = require("../queries/staffRole.queries");
 const { readPhone } = require("../utils/phone");
 const staffQueries = require("../queries/staff.queries");
 const { toEntry: toStaffEntry } = require("../services/staffDirectory");
+const { keepingAnAdmin, refusedLastAdmin } = require("../services/schools/lastAdmin");
 
 const ROLES = ["ADMIN", "TEACHER", "PARENT"];
 // Roles an admin may preview. A full admin is never previewed (it shows the
@@ -252,6 +255,10 @@ const inviteUser = async (req, res) => {
   try {
     const accessRole = await readAccessRole(req.body, role, req.user.school);
     if (accessRole.error) return res.status(400).json({ status: "failed", message: accessRole.error });
+    if (await addressTaken(email)) {
+      return res.status(409).json({ status: "failed", message: "An account with this email already exists" });
+    }
+    if (!(await takeInvite(req.user.school))) return res.status(429).json(INVITES_FULL);
     const { rows } = await db.query(adminUserQueries.insertInvitedUser, [
       email, `${firstName} ${lastName}`, firstName, lastName, req.user.school, role, accessRole.id ?? null,
       honorific.value ?? null,
@@ -302,8 +309,10 @@ const resendInvite = async (req, res) => {
     const verdict = escalation.checkTouch(req.access, rows[0]);
     if (!verdict.ok) return refuse(res, verdict);
     if (!rows[0].invite_pending) {
-      return res.status(400).json({ status: "failed", message: "This user has already set a password" });
+      return res.status(400).json({ status: "failed", message: rows[0].has_password ? "This user has already set a password" : "This person has already signed in." });
     }
+
+    if (!(await takeInvite(req.user.school))) return res.status(429).json(INVITES_FULL);
 
     // Only the newest link should work.
     await db.query(adminUserQueries.deleteTokensForUser, [id]);
@@ -385,13 +394,16 @@ const updateUser = async (req, res) => {
       }
     }
 
-    const { rows } = await db.query(adminUserQueries.updateUserInSchool, [
+    const save = (client) => client.query(adminUserQueries.updateUserInSchool, [
       firstName, lastName, role, isVerifiedSchool, id, school, role === "ADMIN" ? staffTitle : null,
       setRole.provided, setRole.id ?? null,
       honorific.provided, honorific.value ?? null,
       phone.provided, phone.value ?? null,
       alsoTeaches,
     ]);
+    // Another role, or a restricted one, takes them out of the full admins.
+    const staysFullAdmin = role === "ADMIN" && !(setRole.provided && setRole.id);
+    const { rows } = staysFullAdmin ? await save(db) : await keepingAnAdmin({ school, userId: id }, save);
     if (rows.length === 0) {
       return res.status(404).json({ status: "failed", message: "User not found" });
     }
@@ -407,6 +419,7 @@ const updateUser = async (req, res) => {
     }
     return res.status(200).json({ status: "success", message: "User updated", data: toUser(rows[0]) });
   } catch (error) {
+    if (refusedLastAdmin(res, error)) return undefined;
     logger.error({ err: error }, "Failed to update user");
     return res.status(500).json({ status: "failed", message: "Error updating user" });
   }
@@ -444,16 +457,16 @@ const archiveUser = async (req, res) => {
       });
     }
 
-    const [{ rows }] = await Promise.all([
-      db.query(adminUserQueries.archiveUserInSchool, [id, school, selfId]),
-      db.query(adminUserQueries.deleteTokensForUser, [id]),
-    ]);
+    const { rows } = await keepingAnAdmin({ school, userId: id }, (client) =>
+      client.query(adminUserQueries.archiveUserInSchool, [id, school, selfId]));
+    await db.query(adminUserQueries.deleteTokensForUser, [id]);
     if (rows.length === 0) {
       return res.status(409).json({ status: "failed", message: "This account is already archived" });
     }
     invalidateUser(id);
     return res.status(200).json({ status: "success", message: "User archived", data: toUser(rows[0]) });
   } catch (error) {
+    if (refusedLastAdmin(res, error)) return undefined;
     logger.error({ err: error }, "Failed to archive user");
     return res.status(500).json({ status: "failed", message: "Error archiving user" });
   }
@@ -509,13 +522,15 @@ const deleteUser = async (req, res) => {
       });
     }
 
-    const result = await db.query(adminUserQueries.deleteUserInSchool, [id, req.user.school]);
+    const result = await keepingAnAdmin({ school: req.user.school, userId: id }, (client) =>
+      client.query(adminUserQueries.deleteUserInSchool, [id, req.user.school]));
     if (result.rowCount === 0) {
       return res.status(404).json({ status: "failed", message: "User not found" });
     }
     invalidateUser(id);
     return res.status(200).json({ status: "success", message: "User deleted" });
   } catch (error) {
+    if (refusedLastAdmin(res, error)) return undefined;
     // Lead teacher on a class, homeroom teacher, etc. — records still point at them.
     if (error.code === "23503") {
       return res.status(409).json({

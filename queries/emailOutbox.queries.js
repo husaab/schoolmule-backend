@@ -10,6 +10,11 @@ const COLUMNS = `id, kind, school::text AS school, recipient_user_id, recipient_
   class_id, student_id, dedupe_key, coalesce_key, payload, priority, send_after, status, attempts,
   error_count, created_by, created_at`;
 
+// A held school's rows are as if they weren't there; a read-only one's are,
+// but for the kinds it still sends (services/email/sendingGate.js).
+const NOT_HELD = (row, held, readOnly, kinds) => (
+  `${row}school::text <> ALL(${held}::text[]) AND (${row}school::text <> ALL(${readOnly}::text[]) OR ${row}kind = ANY(${kinds}::text[]))`);
+
 const emailOutboxQueries = {
   // Rows as JSON: one INSERT for the lot, inside the caller's transaction.
   // A 'skipped' row (nobody to email) is finished as it is written.
@@ -35,16 +40,19 @@ const emailOutboxQueries = {
   // coalesce key is claimable only as the oldest pending row of its group
   // (same kind, address and key): two workers then race for the same row
   // (SKIP LOCKED gives it to one), and the winner takes the rest of the
-  // group as siblings, so a family never gets two emails for one group.
+  // group as siblings, so a family never gets two emails for one group. A
+  // group can span two schools, one of them held.
+  // $1 held school codes, $2 read-only ones, $3 the kinds those still send
   claimDue: `
     UPDATE email_outbox
     SET attempts = attempts + 1, send_after = NOW() + interval '5 minutes'
     WHERE id = (
       SELECT o.id FROM email_outbox o
-      WHERE o.status = 'pending' AND o.send_after <= NOW()
+      WHERE o.status = 'pending' AND o.send_after <= NOW() AND ${NOT_HELD('o.', '$1', '$2', '$3')}
         AND (o.coalesce_key IS NULL OR NOT EXISTS (
           SELECT 1 FROM email_outbox e
           WHERE e.status = 'pending' AND e.kind = o.kind AND e.coalesce_key = o.coalesce_key
+            AND ${NOT_HELD('e.', '$1', '$2', '$3')}
             AND LOWER(e.recipient_email) = LOWER(o.recipient_email)
             AND (e.created_at, e.id) < (o.created_at, o.id)))
       ORDER BY o.priority, o.send_after
@@ -56,7 +64,7 @@ const emailOutboxQueries = {
   // The address's other pending rows with the same coalesce key, taken with
   // the claimed one so they go out as one email (leased the same way). Only
   // rows nobody holds: never claimed, or a retry whose wait is over.
-  // $1 kind, $2 address, $3 coalesce key, $4 the claimed row
+  // $1 kind, $2 address, $3 coalesce key, $4 the claimed row, $5 to $7 as claimDue's $1 to $3
   claimSiblings: `
     UPDATE email_outbox
     SET attempts = attempts + 1, send_after = NOW() + interval '5 minutes'
@@ -64,6 +72,7 @@ const emailOutboxQueries = {
       SELECT id FROM email_outbox
       WHERE kind = $1 AND LOWER(recipient_email) = LOWER($2) AND coalesce_key = $3
         AND status = 'pending' AND id <> $4 AND (attempts = 0 OR send_after <= NOW())
+        AND ${NOT_HELD('', '$5', '$6', '$7')}
       ORDER BY created_at
       FOR UPDATE SKIP LOCKED
     )

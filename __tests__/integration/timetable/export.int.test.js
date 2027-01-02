@@ -124,7 +124,7 @@ afterAll(async () => {
 
 const saved = {};
 beforeEach(() => {
-  for (const k of ['TIMETABLE_CODE_PEPPER', 'TIMETABLE_SHARE_KEY', 'FRONTEND_URL']) saved[k] = process.env[k];
+  for (const k of ['TIMETABLE_CODE_PEPPER', 'TIMETABLE_SHARE_KEY', 'FRONTEND_URL', 'SUPABASE_URL']) saved[k] = process.env[k];
   process.env.TIMETABLE_CODE_PEPPER = PEPPER;
   delete process.env.TIMETABLE_SHARE_KEY;
   process.env.FRONTEND_URL = `${WEB}/`;
@@ -385,13 +385,23 @@ describe('the PDF renderer', () => {
     <img src="${probeUrl('img')}"><iframe src="${probeUrl('frame')}"></iframe>
     <p style="background:url(${probeUrl('bg')})">x</p><script>fetch('${probeUrl('js')}')</script></body></html>`;
 
-  it('would fetch a hostile page\'s links when unlocked (the probe works)', async () => {
-    await createPDFBuffer(hostileHtml());
-    expect(probe.hits.length).toBeGreaterThan(0);
+  // Every print is locked down (utils/pdfGenerator openPage), but an ordinary
+  // one may still load a school's images from our storage. Here "our storage"
+  // is the probe, so an ordinary print proves the probe hears a fetch.
+  const storageImage = () => `<img src="${probeUrl('storage/v1/object/sign/logo.png')}">`;
+  const probeIsStorage = () => {
+    process.env.SUPABASE_URL = `http://127.0.0.1:${probeServer.address().port}`;
+  };
+
+  it('would fetch our storage\'s images in an ordinary print (the probe works)', async () => {
+    probeIsStorage();
+    await createPDFBuffer(`<!DOCTYPE html><html><body>${storageImage()}</body></html>`);
+    expect(probe.hits).toContain('/storage/v1/object/sign/logo.png');
   });
 
-  it('fetches nothing, and runs no script, when locked', async () => {
-    const pdf = await createPDFBuffer(hostileHtml(), { lockDown: true });
+  it('fetches nothing, not even our storage, and runs no script, when locked', async () => {
+    probeIsStorage();
+    const pdf = await createPDFBuffer(hostileHtml().replace('<body>', `<body>${storageImage()}`), { lockDown: true });
     expect(probe.hits).toEqual([]);
     expect(await pdfPages(pdf)).toBe(1);
   });

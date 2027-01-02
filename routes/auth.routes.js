@@ -6,7 +6,9 @@ const responseParser = require("../utils/responseParser");
 const verifyUser = require('../middleware/verifyUserMiddleware');
 // Approving signups is part of managing users (RBAC); verifyUser runs inline
 // here, so the guard resolves access itself.
-const { requirePermission } = require('../middleware/access');
+const { requirePermission, requireActiveSchool } = require('../middleware/access');
+// Nor may a read-only school take anybody in: this router stands ahead of the global check.
+const readOnlySchool = require('../middleware/readOnlySchool');
 const requireUsers = requirePermission('users');
 const { signupLimiter, loginLimiter, loginAccountLimiter, qrCardLimiter, inviteTokenLimiter, inviteNetworkLimiter, resetTokenLimiter, verificationEmailLimiter, passwordResetLimiter, studentRequestNetworkLimiter, studentRequestAddressLimiter } = require('../middleware/spamProtection');
 const { inspectInvite, acceptInvite } = require('../controllers/studentInvite.controller');
@@ -27,7 +29,7 @@ router.post( "/google", loginLimiter, responseParser(googleSignIn));
 // Sign in with Apple from the iOS app (identity token + nonce), and connecting
 // an Apple ID to the signed-in account when Apple hid the email.
 router.post('/apple', loginLimiter, responseParser(appleSignIn));
-router.post('/apple/connect', verifyUser, loginLimiter, responseParser(connectApple));
+router.post('/apple/connect', verifyUser, requireActiveSchool, loginLimiter, responseParser(connectApple));
 // The app's sign-out: stop notifying this phone, even with a just-expired session.
 router.post('/push-device/release', loginLimiter, responseParser(releaseDevice));
 
@@ -46,12 +48,12 @@ router.post('/student-request', studentRequestNetworkLimiter, studentRequestAddr
 router.post( "/verify-email", verificationEmailLimiter, sendVerificationEmail);
 router.get( "/confirm-email", verifyEmail);
 
-router.post('/approve-school', verifyUser, requireUsers, approveUserForSchool);
+router.post('/approve-school', verifyUser, requireUsers, readOnlySchool, approveUserForSchool);
 router.get('/pending-approvals', verifyUser, requireUsers, getPendingApprovals);
-router.post('/resend-approval-email', verifyUser, requireUsers, verificationEmailLimiter, resendSchoolApprovalEmail);
+router.post('/resend-approval-email', verifyUser, requireUsers, readOnlySchool, verificationEmailLimiter, resendSchoolApprovalEmail);
 // Token-only: a pending signup may delete itself from the waiting page.
-router.delete('/delete-user', verifyUser.tokenOnly, deleteUserAccount);
-router.post('/decline-school', verifyUser, requireUsers, declineUserForSchool);
+router.delete('/delete-user', verifyUser.tokenOnly, requireActiveSchool, deleteUserAccount);
+router.post('/decline-school', verifyUser, requireUsers, readOnlySchool, declineUserForSchool);
 router.post('/logout', logout);
 
 // Password reset routes
@@ -64,6 +66,6 @@ router.get("/me", validateSession);
 
 // Dual-role view switch (staff who are also parents). verifyUser already
 // refuses a POST from an admin "view as" preview token.
-router.post("/view", verifyUser, switchView);
+router.post("/view", verifyUser, requireActiveSchool, switchView);
 
 module.exports = router;
