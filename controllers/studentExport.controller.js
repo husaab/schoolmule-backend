@@ -40,7 +40,8 @@ const exportStudents = async (req, res) => {
       changes: [{ key: 'columns', label: 'Columns', before: null, after: columns.map((c) => c.label).join(', ') }],
     });
     res.setHeader('Content-Type', file.contentType);
-    res.setHeader('Content-Disposition', `attachment; filename="students.${format}"`);
+    // No name here: the app and the website name the file after the grade and the day.
+    res.setHeader('Content-Disposition', 'attachment');
     res.setHeader('Cache-Control', 'no-store');
     return res.send(file.body);
   } catch (error) {
