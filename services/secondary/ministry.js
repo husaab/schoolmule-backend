@@ -91,6 +91,9 @@ function describe(rawCode) {
 }
 
 /** The Ministry's courses whose code begins with `q` or whose title has every word of it. */
+// What most schools offer, ahead of the rest of the list when several match.
+const COMMON = /^(ENG|MTH|MPM|MFM|MCR|MCF|MBF|MHF|MCV|MDM|MAP|SNC|SBI|SCH|SPH|CGC|CHC|CHV|GLC|GLS|FSF|PPL|PAF|PSK|ICS|ICD|AVI|ADA|AMU|BEM|BAF|BBI|HSP|HSB|HFN|TAS|TIJ)/;
+
 function searchCourses(q, { grade = null, limit = 30 } = {}) {
   const words = String(q ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean);
   const first = words[0]?.toUpperCase() ?? '';
@@ -102,7 +105,8 @@ function searchCourses(q, { grade = null, limit = 30 } = {}) {
     const low = title.toLowerCase();
     if (!words.length || byCode || words.every((w) => low.includes(w))) hits.push({ code, byCode, starts: words.length > 0 && low.startsWith(words[0]) });
   }
-  hits.sort((a, b) => Number(b.byCode) - Number(a.byCode) || Number(b.starts) - Number(a.starts) || a.code.localeCompare(b.code));
+  const common = (h) => Number(COMMON.test(h.code));
+  hits.sort((a, b) => Number(b.byCode) - Number(a.byCode) || Number(b.starts) - Number(a.starts) || common(b) - common(a) || a.code.localeCompare(b.code));
   return hits.slice(0, limit).map((h) => describe(h.code));
 }
 

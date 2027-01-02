@@ -89,14 +89,28 @@ async function worked(client, cls, period) {
 
 const resultsOf = async (client, sheetId) => new Map((await client.query('SELECT * FROM course_results WHERE sheet_id = $1', [sheetId])).rows.map((r) => [r.attempt_id, r]));
 
-const toRow = (w, r) => ({
-  attemptId: w.attemptId, studentId: w.studentId, name: w.name, grade: w.grade, resultId: r?.result_id ?? null,
-  calculated: r?.locked_at ? (r.calculated_mark === null ? null : Number(r.calculated_mark)) : w.calculated === null ? null : Math.round(w.calculated * 10) / 10,
-  mark: r ? r.mark : w.calculated === null ? null : Math.min(100, Math.round(w.calculated)), markCode: r?.mark_code ?? null, saved: Boolean(r),
-  skills: Object.fromEntries(Object.entries(SKILL_COLUMNS).map(([k, column]) => [k, r?.[column] ?? null])),
-  comment: r?.comment ?? '', esl: r?.esl ?? false, iep: r?.iep ?? false, waitingFor: w.waitingFor,
-  attendance: { missed: r?.classes_missed ?? w.attendance.missed, total: r?.classes_total ?? w.attendance.total, late: r?.times_late ?? w.attendance.late },
-});
+const wholeMark = (calculated) => (calculated === null ? null : Math.min(100, Math.round(calculated)));
+
+/** `w` is the gradebook and the rolls now, `r` what is stored. They are followed while the sheet is open, and kept as submitted after. */
+function toRow(w, r, open) {
+  const kept = r && !open;
+  return {
+    attemptId: w.attemptId, studentId: w.studentId, name: w.name, grade: w.grade, resultId: r?.result_id ?? null,
+    calculated: kept ? (r.calculated_mark === null ? null : Number(r.calculated_mark)) : w.calculated === null ? null : Math.round(w.calculated * 10) / 10,
+    mark: kept || r?.mark_typed ? r.mark : wholeMark(w.calculated), markCode: r?.mark_code ?? null, typed: r?.mark_typed ?? false,
+    skills: Object.fromEntries(Object.entries(SKILL_COLUMNS).map(([k, column]) => [k, r?.[column] ?? null])),
+    comment: r?.comment ?? '', esl: r?.esl ?? false, iep: r?.iep ?? false, waitingFor: w.waitingFor,
+    attendance: kept ? { missed: r.classes_missed, total: r.classes_total, late: r.times_late } : w.attendance,
+  };
+}
+
+const upsert = (client, sheetId, attemptId, change) => {
+  const columns = Object.keys(change);
+  return client.query(
+    `INSERT INTO course_results (sheet_id, attempt_id, ${columns.join(', ')}) VALUES ($1, $2, ${columns.map((_, i) => `$${i + 3}`).join(', ')})
+     ON CONFLICT (sheet_id, attempt_id) DO UPDATE SET ${columns.map((c) => `${c} = EXCLUDED.${c}`).join(', ')}, updated_at = NOW()`,
+    [sheetId, attemptId, ...Object.values(change)]);
+};
 
 /** What stops a sheet being submitted or locked, student by student. */
 function problemsOf(rows, role, cls) {
@@ -104,7 +118,7 @@ function problemsOf(rows, role, cls) {
   return rows.flatMap((r) => {
     const say = (message) => ({ attemptId: r.attemptId, name: r.name, message });
     const found = [];
-    if (!r.saved || (r.mark === null && !r.markCode)) found.push(say('has no mark yet'));
+    if (r.mark === null && !r.markCode) found.push(say('has no mark yet'));
     if (role === 'final' && senior && r.markCode === 'I') found.push(say('needs a mark: “I” can’t be a final in Grade 11 or 12'));
     if (role === 'final' && !r.markCode && r.waitingFor.length) found.push(say(`has nothing for ${r.waitingFor.join(' or ')}. Enter a mark, or excuse them in the gradebook`));
     const blank = Object.entries(SKILLS).filter(([k]) => !r.skills[k]).map(([, label]) => label);
@@ -118,7 +132,7 @@ async function view(client, school, classId, periodId) {
   const period = await getPeriod(school, periodId, client);
   const sheet = await sheetRow(client, school, cls, period);
   const saved = await resultsOf(client, sheet.sheet_id);
-  const rows = (await worked(client, cls, period)).map((w) => toRow(w, saved.get(w.attemptId)));
+  const rows = (await worked(client, cls, period)).map((w) => toRow(w, saved.get(w.attemptId), sheet.status === 'open'));
   return {
     cls, period, sheet, rows,
     data: {
@@ -139,11 +153,12 @@ function readEntry(e) {
   const out = {};
   if ('mark' in e) {
     if (e.mark !== null && !(Number.isInteger(e.mark) && e.mark >= 0 && e.mark <= 100)) throw bad('A mark is a whole number from 0 to 100.');
-    Object.assign(out, { mark: e.mark, mark_code: null });
+    // null gives the mark back to the gradebook.
+    Object.assign(out, { mark: e.mark, mark_code: null, mark_typed: e.mark !== null });
   }
   if (e.markCode) {
     if (e.markCode !== 'I') throw bad('The only letter in place of a mark is I.');
-    Object.assign(out, { mark: null, mark_code: 'I' });
+    Object.assign(out, { mark: null, mark_code: 'I', mark_typed: true });
   }
   for (const [k, value] of Object.entries(e.skills ?? {})) {
     if (!Object.hasOwn(SKILL_COLUMNS, k) || (value !== null && !LEVELS.includes(value))) throw bad('A learning skill is E, G, S or N.');
@@ -168,23 +183,27 @@ const saveEntries = (school, classId, periodId, entries, { userId, office }) => 
   for (const raw of entries) {
     const row = byAttempt.get(raw?.attemptId);
     if (!row) throw new SecondaryError(409, 'NOT_IN_CLASS', "Someone in this list isn't in the class any more. Reload the page.");
-    const change = { mark: row.mark, mark_code: row.markCode, ...readEntry(raw), calculated_mark: row.calculated, classes_missed: row.attendance.missed, classes_total: row.attendance.total, times_late: row.attendance.late, updated_by: userId };
-    const columns = Object.keys(change);
-    await client.query(
-      `INSERT INTO course_results (sheet_id, attempt_id, ${columns.join(', ')}) VALUES ($1, $2, ${columns.map((_, i) => `$${i + 3}`).join(', ')})
-       ON CONFLICT (sheet_id, attempt_id) DO UPDATE SET ${columns.map((c) => `${c} = EXCLUDED.${c}`).join(', ')}, updated_at = NOW()`,
-      [sheet.sheet_id, raw.attemptId, ...Object.values(change)]);
+    const change = readEntry(raw);
+    if (sheet.status === 'submitted' && change.mark_typed === false) change.mark = wholeMark(row.calculated);
+    await upsert(client, sheet.sheet_id, raw.attemptId, { ...change, updated_by: userId });
   }
   return (await view(client, school, classId, periodId)).data;
 });
 
 const incomplete = (problems) => Object.assign(new SecondaryError(409, 'INCOMPLETE', `${problems.length} ${problems.length === 1 ? 'thing is' : 'things are'} missing.`), { data: { problems } });
 
+/** Hands the sheet in, and keeps what the gradebook and the rolls said that day. */
 const submit = (school, classId, periodId, userId) => inTransaction(async (client) => {
-  const { sheet, data } = await view(client, school, classId, periodId);
+  const { sheet, rows, data } = await view(client, school, classId, periodId);
   if (sheet.status !== 'open') throw new SecondaryError(409, 'ALREADY_SUBMITTED', 'These marks are already submitted.');
   if (!data.students.length) throw new SecondaryError(409, 'NO_STUDENTS', 'This class has no students.');
   if (data.problems.length) throw incomplete(data.problems);
+  for (const r of rows) {
+    await upsert(client, sheet.sheet_id, r.attemptId, {
+      mark: r.mark, mark_code: r.markCode, calculated_mark: r.calculated, updated_by: userId,
+      classes_missed: r.attendance.missed, classes_total: r.attendance.total, times_late: r.attendance.late,
+    });
+  }
   await client.query("UPDATE course_mark_sheets SET status = 'submitted', submitted_by = $2, submitted_at = NOW(), returned_note = NULL, updated_at = NOW() WHERE sheet_id = $1", [sheet.sheet_id, userId]);
   return (await view(client, school, classId, periodId)).data;
 });
@@ -234,7 +253,7 @@ const correct = (school, resultId, body, userId) => inTransaction(async (client)
       WHERE r.result_id = $1 AND m.school = $2 FOR UPDATE OF r`, [resultId, school]) : { rows: [] };
   if (!r) throw new SecondaryError(404, 'NOT_FOUND', "That mark isn't there any more.");
   if (!r.locked_at) throw new SecondaryError(409, 'NOT_LOCKED', "These marks aren't locked. Change them on the class's marks page.");
-  const change = readEntry(body);
+  const { mark_typed: _, ...change } = readEntry(body);
   if (r.role === 'final' && change.mark === null) throw new SecondaryError(400, 'BAD_ENTRY', 'A final mark is corrected to another mark.');
   if (!Object.keys(change).length) throw new SecondaryError(400, 'BAD_ENTRY', 'Nothing to correct.');
 

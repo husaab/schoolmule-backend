@@ -90,6 +90,24 @@ describe('Integration: high school marks', () => {
     expect(refused.body.data.problems.map((p) => p.message)).toEqual(expect.arrayContaining(['has no mark yet', 'has no learning skills yet']));
   });
 
+  it('follows the gradebook until a mark is typed, and keeps what was submitted', async () => {
+    await score(a, 71); await score(b, 60);
+    const row = async (s) => (await teacher('get', url()).expect(200)).body.data.students.find((x) => x.studentId === s);
+    const save = async (s, entry) => teacher('put', url(), { students: [{ attemptId: (await attemptOf(s)).attempt_id, ...entry }] }).expect(200);
+    await save(a, { skills: SKILLS });
+    await save(b, { skills: SKILLS, mark: 65 });
+    await score(a, 78); await score(b, 61);
+    expect([await row(a), await row(b)]).toEqual([expect.objectContaining({ mark: 78, typed: false }), expect.objectContaining({ mark: 65, calculated: 61, typed: true })]);
+    await save(b, { mark: null });
+    expect(await row(b)).toMatchObject({ mark: 61, typed: false });
+
+    await teacher('post', `${url()}/submit`).expect(200);
+    await score(a, 20);
+    expect(await row(a)).toMatchObject({ mark: 78, calculated: 78 });
+    await teacher('post', `${url()}/reopen`).expect(200);
+    expect(await row(a)).toMatchObject({ mark: 20 });
+  });
+
   it('goes to the office, comes back with a note, and is locked as the permanent record', async () => {
     await score(a, 81); await score(b, 42);
     await fill({ [a]: 82, [b]: 42 }).then((r) => expect(r.status).toBe(200));

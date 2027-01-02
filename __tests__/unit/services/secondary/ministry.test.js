@@ -47,6 +47,7 @@ describe('looking for a course', () => {
   it('finds it by the start of its code, then by words of its name', () => {
     expect(searchCourses('mth').every((c) => c.code.startsWith('MTH'))).toBe(true);
     expect(searchCourses('advanced functions')[0].code).toBe('MHF4U');
+    expect(searchCourses('english', { grade: '10' })[0].code).toBe('ENG2D');
     expect(searchCourses('biology', { grade: '12' }).every((c) => c.grade === '12')).toBe(true);
   });
 });

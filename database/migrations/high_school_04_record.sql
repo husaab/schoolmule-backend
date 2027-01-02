@@ -148,9 +148,11 @@ CREATE TABLE IF NOT EXISTS course_results (
   result_id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   sheet_id          UUID NOT NULL REFERENCES course_mark_sheets(sheet_id) ON DELETE RESTRICT,
   attempt_id        UUID NOT NULL REFERENCES course_attempts(attempt_id) ON DELETE RESTRICT,
-  -- What the gradebook said when it was last saved, and what the teacher reports.
+  -- What the gradebook said when it was submitted, and what the teacher reports.
   calculated_mark   NUMERIC(5,2),
   mark              INTEGER CHECK (mark BETWEEN 0 AND 100),
+  -- The teacher typed it. Until then the mark follows the gradebook, up to the day it is submitted.
+  mark_typed        BOOLEAN NOT NULL DEFAULT FALSE,
   -- I: not enough evidence for a mark (not at the end of a course in Grades 11 and 12).
   mark_code         TEXT CHECK (mark_code IN ('I')),
   median            INTEGER,

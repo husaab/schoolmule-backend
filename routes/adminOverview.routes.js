@@ -9,7 +9,7 @@ const { requirePermission } = require('../middleware/access');
 const { getOverview } = require('../controllers/adminOverview.controller');
 
 const router = express.Router();
-router.use(requirePermission('users', 'school_setup', 'scheduling', 'forms', 'messages.all'));
+router.use(requirePermission('users', 'school_setup', 'scheduling', 'bells', 'forms', 'shop', 'messages.all', 'high_school_records'));
 
 router.get('/', getOverview);
 
