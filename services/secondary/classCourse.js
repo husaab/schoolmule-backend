@@ -55,7 +55,8 @@ async function linkCourse(client, classId, course, span) {
 /** A class that runs all year is in the term that is on now; the database moves it from there. */
 const followTerm = (client, classId) => client.query(
   `UPDATE classes c SET term_id = t.term_id, term_name = t.name FROM terms t
-    WHERE c.class_id = $1 AND c.course_span = 'full_year' AND t.school = c.school AND t.school_year_id = c.school_year_id AND t.is_active`, [classId]);
+    WHERE c.class_id = $1 AND c.course_span = 'full_year' AND t.school = c.school AND t.school_year_id = c.school_year_id AND t.is_active
+    RETURNING c.*`, [classId]);
 
 /** Takes the course away: its categories stay as ordinary ones, with their marks. */
 async function unlinkCourse(client, classId) {
@@ -94,4 +95,4 @@ async function hasLockedMarks(client, classId) {
   return rows.length > 0;
 }
 
-module.exports = { courseForClass, courseNamed, readSpan, linkCourse, changeCourse, hasLockedMarks };
+module.exports = { courseForClass, courseNamed, readSpan, linkCourse, changeCourse, followTerm, hasLockedMarks };

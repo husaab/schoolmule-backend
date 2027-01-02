@@ -25,20 +25,7 @@ const getAssessmentById = async (req, res) => {
     const a = rows[0]
     return res.status(200).json({
       status: 'success',
-      data: {
-        assessmentId:       a.assessment_id,
-        classId:            a.class_id,
-        name:               a.name,
-        weightPercent:      parseFloat(a.weight_percent),
-        createdAt:          a.created_at,
-        lastModifiedAt:     a.last_modified_at,
-        parentAssessmentId: a.parent_assessment_id || null,
-        isParent:           a.is_parent === true,
-        sortOrder:          a.sort_order,
-        maxScore:           a.max_score,
-        weightPoints:       a.weight_points,
-        date:               a.date,
-      },
+      data: mapAssessmentRow(a),
     })
   } catch (error) {
     logger.error(error)
@@ -64,20 +51,7 @@ const getAssessmentsByClass = async (req, res) => {
 
     return res.status(200).json({
       status: 'success',
-      data: rows.map((a) => ({
-        assessmentId:       a.assessment_id,
-        classId:            a.class_id,
-        name:               a.name,
-        weightPercent:      parseFloat(a.weight_percent),
-        createdAt:          a.created_at,
-        lastModifiedAt:     a.last_modified_at,
-        parentAssessmentId: a.parent_assessment_id || null,
-        isParent:           a.is_parent === true,
-        sortOrder:          a.sort_order,
-        maxScore:           a.max_score,
-        weightPoints:       a.weight_points,
-        date:               a.date,
-      })),
+      data: rows.map(mapAssessmentRow),
     })
   } catch (error) {
     logger.error(error)
@@ -137,20 +111,7 @@ const createAssessment = async (req, res) => {
     logger.info(`Assessment created with id ${a.assessment_id}`)
     return res.status(201).json({
       status: 'success',
-      data: {
-        assessmentId:       a.assessment_id,
-        classId:            a.class_id,
-        name:               a.name,
-        weightPercent:      parseFloat(a.weight_percent),
-        createdAt:          a.created_at,
-        lastModifiedAt:     a.last_modified_at,
-        parentAssessmentId: a.parent_assessment_id || null,
-        isParent:           a.is_parent === true,
-        sortOrder:          a.sort_order,
-        maxScore:           a.max_score,
-        weightPoints:       a.weight_points,
-        date:               a.date,
-      },
+      data: mapAssessmentRow(a),
     })
   } catch (error) {
     if (answeredRule(res, error)) return undefined
@@ -374,20 +335,7 @@ const updateAssessment = async (req, res) => {
     await recordMaxChanges(req, changes)
     return res.status(200).json({
       status: 'success',
-      data: {
-        assessmentId:       a.assessment_id,
-        classId:            a.class_id,
-        name:               a.name,
-        weightPercent:      parseFloat(a.weight_percent),
-        createdAt:          a.created_at,
-        lastModifiedAt:     a.last_modified_at,
-        parentAssessmentId: a.parent_assessment_id || null,
-        isParent:           a.is_parent === true,
-        sortOrder:          a.sort_order,
-        maxScore:           a.max_score,
-        weightPoints:       a.weight_points,
-        date:               a.date,
-      },
+      data: mapAssessmentRow(a),
     })
   } catch (error) {
     if (answeredRule(res, error)) return undefined
@@ -442,20 +390,7 @@ const getChildAssessments = async (req, res) => {
     
     return res.status(200).json({
       status: 'success',
-      data: rows.map((a) => ({
-        assessmentId:       a.assessment_id,
-        classId:            a.class_id,
-        name:               a.name,
-        weightPercent:      parseFloat(a.weight_percent),
-        createdAt:          a.created_at,
-        lastModifiedAt:     a.last_modified_at,
-        parentAssessmentId: a.parent_assessment_id || null,
-        isParent:           a.is_parent === true,
-        sortOrder:          a.sort_order,
-        maxScore:           a.max_score,
-        weightPoints:       a.weight_points,
-        date:               a.date,
-      })),
+      data: rows.map(mapAssessmentRow),
     })
   } catch (error) {
     logger.error(error)
@@ -484,6 +419,8 @@ const mapAssessmentRow = (a) => ({
   maxScore:           a.max_score,
   weightPoints:       a.weight_points,
   date:               a.date,
+  // The part of a high school course's mark this category is.
+  ...(a.course_part && { coursePart: a.course_part }),
 })
 
 /**

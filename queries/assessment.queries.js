@@ -40,6 +40,7 @@ const assessmentQueries = {
       sort_order,
       max_score,
       weight_points,
+      course_part,
       date
     FROM assessments
     WHERE class_id = $1

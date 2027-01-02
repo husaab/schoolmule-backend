@@ -15,6 +15,7 @@ const logger = require('../../logger');
 const q = require('../../queries/classwork.queries');
 const assessmentQueries = require('../../queries/assessment.queries');
 const { rescaleForInsert, rescaleForRemoval, round2 } = require('./weights');
+const { WORK_WEIGHT } = require('../secondary/recipe');
 const { BUCKET, SIGNED_URL_TTL, youtubeIdOf } = require('../../utils/classworkUpload');
 const { signedUrlMap } = require('../../utils/attachmentUpload');
 const engine = require('../analyticsEngine');
@@ -363,6 +364,7 @@ function toCurrent(row, studentIds) {
 
 const toCategoryOption = (r) => ({
   assessmentId: r.assessment_id, name: r.name, weightPoints: num(r.weight_points) ?? 0, childCount: Number(r.child_count) || 0,
+  ...(r.course_part && { coursePart: r.course_part }),
 });
 const toColumnOption = (r) => ({
   assessmentId: r.assessment_id, name: r.name, categoryName: r.category_name ?? null, maxScore: num(r.max_score),
@@ -448,11 +450,23 @@ async function lockCategoryWithChildren(client, categoryId, classId) {
 
 const nextSortOrder = (children) => children.reduce((m, s) => Math.max(m, Number(s.sort_order || 0)), 0) + 1;
 
+/**
+ * What a column joining a category is worth there. Its siblings shrink so the
+ * category keeps its points. A part of a course's mark (course_part) is worth
+ * what the course says, however much is in it: its columns only weigh against
+ * each other, so a new one starts at the usual weight and the others stay.
+ */
+async function makeRoom(client, category, siblings) {
+  if (category.course_part) return WORK_WEIGHT;
+  const { updates, newWeight } = rescaleForInsert(Number(category.weight_points || 0), siblings);
+  await applyWeights(client, updates);
+  return newWeight;
+}
+
 /** A new column under a category; its siblings shrink so the category keeps its points. Returns the assessment id. */
 async function addColumnUnderCategory(client, { classId, categoryId, title, maxScore, date }) {
   const { parent, children } = await lockCategoryWithChildren(client, categoryId, classId);
-  const { updates, newWeight } = rescaleForInsert(Number(parent.weight_points || 0), children);
-  await applyWeights(client, updates);
+  const newWeight = await makeRoom(client, parent, children);
   const { rows } = await client.query(assessmentQueries.createAssessment, [
     classId, title, null, parent.assessment_id, false, nextSortOrder(children), maxScore, newWeight, date]);
   return rows[0].assessment_id; // the insert trigger has given it a kind='assessment' item
@@ -485,8 +499,8 @@ async function leaveCategory(client, { assessmentId, classId, fromCategoryId, we
 
 /** The category's remaining columns grow back to fill it. */
 async function refillCategory(client, categoryId) {
-  const parent = await one(client, `SELECT assessment_id, weight_points FROM assessments WHERE assessment_id = $1 FOR UPDATE`, [categoryId]);
-  if (!parent) return;
+  const parent = await one(client, `SELECT assessment_id, weight_points, course_part FROM assessments WHERE assessment_id = $1 FOR UPDATE`, [categoryId]);
+  if (!parent || parent.course_part) return;
   const remaining = (await client.query(q.lockChildren, [categoryId])).rows;
   await applyWeights(client, rescaleForRemoval(Number(parent.weight_points || 0), remaining));
 }
@@ -508,8 +522,7 @@ async function moveColumn(client, { assessmentId, classId, fromCategoryId, toCat
   await client.query(q.lockCategoriesInOrder, [[fromCategoryId, toCategoryId].map(lower).sort()]);
   const { parent, children } = await lockCategoryWithChildren(client, toCategoryId, classId);
   const siblings = children.filter((c) => c.assessment_id !== assessmentId);
-  const { updates, newWeight } = rescaleForInsert(Number(parent.weight_points || 0), siblings);
-  await applyWeights(client, updates);
+  const newWeight = await makeRoom(client, parent, siblings);
   await client.query(q.reparentAssessment, [assessmentId, parent.assessment_id, newWeight, nextSortOrder(siblings)]);
   if (fromCategoryId) await refillCategory(client, fromCategoryId);
 }

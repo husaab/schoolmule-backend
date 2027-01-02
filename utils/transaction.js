@@ -15,6 +15,8 @@ async function inTransaction(fn) {
     return result;
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
+    // A rule of the database's own (high_school_03_courses.sql), in words for the person.
+    if (err.code === 'SM409') Object.assign(err, { status: 409, expose: true });
     throw err;
   } finally {
     client.release();

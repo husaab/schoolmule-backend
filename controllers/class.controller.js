@@ -19,7 +19,7 @@ const { withPhotoUrls } = require("../services/profile/photos");
 const { isTeachingStaffOfSchool } = require("../services/access/teaching");
 const { insertClass, enrollGrade } = require("../services/classes/insertClass");
 const { assertGrade, SecondaryError } = require("../services/secondary/settings");
-const { courseForClass, readSpan, linkCourse, changeCourse } = require("../services/secondary/classCourse");
+const { courseForClass, readSpan, linkCourse, changeCourse, followTerm } = require("../services/secondary/classCourse");
 const { applyRecipe, answeredRule } = require("../services/secondary/recipe");
 
 // RBAC. Class lists (names, grades, teachers) show the whole school to every
@@ -306,8 +306,11 @@ const createClass = async (req, res) => {
   try {
     await client.query("BEGIN");
 
-    const newClass = await insertClass(client, { school, grade, subject, teacherName, teacherId, termId, termName, schoolYearId });
-    if (course) await linkCourse(client, newClass.class_id, course, courseSpan);
+    let newClass = await insertClass(client, { school, grade, subject, teacherName, teacherId, termId, termName, schoolYearId });
+    if (course) {
+      await linkCourse(client, newClass.class_id, course, courseSpan);
+      ({ rows: [newClass] } = await client.query(classQueries.selectClassNow, [newClass.class_id]));
+    }
 
     // Enroll every active student of the class's grade/school/year. The class
     // is brand-new, so no conflicts are possible and rowCount is the exact count.
@@ -335,6 +338,7 @@ const createClass = async (req, res) => {
         termName:     newClass.term_name,
         createdAt:    newClass.created_at,
         lastModifiedAt: newClass.last_modified_at,
+        course:       newClass.course ?? null,
         autoEnrolled: autoEnroll,
         enrolledCount
       }
@@ -409,6 +413,12 @@ const updateClass = async (req, res) => {
       classQueries.updateClassById,
       vals
     );
+    let c = rows[0];
+    if (c?.course_id) {
+      // One that runs all year stays in the term that is on, whatever term was sent.
+      if (c.course_span === "full_year") await followTerm(client, id);
+      ({ rows: [c] } = await client.query(classQueries.selectClassNow, [id]));
+    }
     if (movesCourse) await client.query("COMMIT");
     if (rowCount === 0) {
       return res
@@ -417,7 +427,6 @@ const updateClass = async (req, res) => {
     }
 
     logger.info(`Class ${id} updated`);
-    const c = rows[0];
     return res.status(200).json({
       status: "success",
       data: {
@@ -430,7 +439,8 @@ const updateClass = async (req, res) => {
         termId:       c.term_id,
         termName:     c.term_name,
         createdAt:    c.created_at,
-        lastModifiedAt: c.last_modified_at
+        lastModifiedAt: c.last_modified_at,
+        course:       c.course ?? null
       }
     });
   } catch (error) {
@@ -539,7 +549,9 @@ const getAssessmentsByClass = async (req, res) => {
         weightPoints:       a.weight_points,
         date:               a.date || null,
         // Parents and students see an assessment's marks only once it is published.
-        isPublished:        a.is_published === true
+        isPublished:        a.is_published === true,
+        // The part of a high school course's mark this category is.
+        ...(a.course_part && { coursePart: a.course_part })
       })),
     });
   } catch (error) {

@@ -63,15 +63,16 @@ async function moveAssessment(client, { classId, assessmentId, categoryId }) {
     const target = await one(client, q.lockCategory, [to, classId]);
     if (!target) throw httpError(400, NOT_A_CATEGORY_MESSAGE);
     sortOrder = nextSortOrder((await client.query(q.lockChildren, [to])).rows);
-    await client.query(q.updateAssessmentWeight, [round2(Number(target.weight_points || 0) + points), to]);
+    if (!target.course_part) await client.query(q.updateAssessmentWeight, [round2(Number(target.weight_points || 0) + points), to]);
   }
   let emptied = false;
   if (from) {
     const source = await one(client, q.lockCategory, [from, classId]);
     const others = (await client.query(q.lockChildren, [from])).rows.filter((c) => lower(c.assessment_id) !== lower(assessmentId));
-    emptied = others.length === 0;
+    // A part of a course's mark keeps its weight, and its place when it empties.
+    emptied = others.length === 0 && !source?.course_part;
     if (!to) sortOrder = source?.sort_order ?? sortOrder;
-    if (source && !emptied) {
+    if (source && !source.course_part && !emptied) {
       await client.query(q.updateAssessmentWeight, [round2(Math.max(0, Number(source.weight_points || 0) - points)), from]);
     }
   }
@@ -129,6 +130,7 @@ const toAssessmentPayload = (a) => ({
   maxScore: a.max_score == null ? null : Number(a.max_score),
   weightPoints: a.weight_points == null ? null : Number(a.weight_points),
   date: a.date,
+  ...(a.course_part && { coursePart: a.course_part }),
 });
 
 async function listClassAssessments(client, classId) {

@@ -143,7 +143,7 @@ ORDER BY i.created_at, i.item_id`,
 
   //  The class's categories (gradebook parents) with how many columns each holds. $1 class_id
   selectCategories: `
-    SELECT p.assessment_id, p.name, p.weight_points,
+    SELECT p.assessment_id, p.name, p.weight_points, p.course_part,
            (SELECT COUNT(*) FROM assessments c WHERE c.parent_assessment_id = p.assessment_id)::int AS child_count
     FROM assessments p
     WHERE p.class_id = $1 AND COALESCE(p.is_parent, FALSE)
@@ -192,7 +192,7 @@ ORDER BY i.created_at, i.item_id`,
 
   //  A category of this class, locked so two creates cannot both rescale it. $1 category id, $2 class_id
   lockCategory: `
-    SELECT assessment_id, class_id, name, weight_points, sort_order
+    SELECT assessment_id, class_id, name, weight_points, sort_order, course_part
     FROM assessments
     WHERE assessment_id = $1 AND class_id = $2 AND COALESCE(is_parent, FALSE)
     FOR UPDATE`,

@@ -119,6 +119,31 @@ describe('Integration: high school courses', () => {
       await admin('delete', `/api/classes/${classId}`).expect(200);
     });
 
+    it('keeps every weight when Classwork adds, moves or deletes work', async () => {
+      const weights = async () => Object.fromEntries((await all('SELECT name, weight_points::float AS w FROM assessments WHERE class_id = $1', [classId])).map((a) => [a.name, a.w]));
+      const category = async (part) => (await one('SELECT assessment_id FROM assessments WHERE class_id = $1 AND course_part = $2', [classId, part])).assessment_id;
+      const item = (title, categoryId) => admin('post', `/api/classroom/classes/${classId}/items`, { kind: 'assessment', title, status: 'posted', gradebook: { mode: 'category', categoryId, maxScore: 10 } }).expect(201);
+      const [work, exam] = [await category('classwork'), await category('exam')];
+      await item('Quiz 1', work);
+      await item('Quiz 2', work);
+      const before = await weights();
+      expect(before).toMatchObject({ Classwork: 65, 'Final exam': 20, 'Quiz 1': 10, 'Quiz 2': 10 });
+
+      const quiz = await one("SELECT assessment_id FROM assessments WHERE class_id = $1 AND name = 'Quiz 1'", [classId]);
+      const move = (categoryId) => admin('post', `/api/classroom/classes/${classId}/assessments/${quiz.assessment_id}/move`, { categoryId });
+      const moved = (await move(exam).expect(200)).body.data.assessments;
+      expect(moved.find((a) => a.name === 'Quiz 1').parentAssessmentId).toBe(exam);
+      expect(moved.find((a) => a.name === 'Final exam')).toMatchObject({ coursePart: 'exam', weightPoints: 20 });
+      // Out on its own isn't a place in a course: it goes back to Classwork.
+      const back = (await move(null).expect(200)).body.data.assessments;
+      expect(back.find((a) => a.name === 'Quiz 1').parentAssessmentId).toBe(work);
+      expect(await weights()).toEqual(before);
+
+      const own = await admin('post', `/api/classroom/classes/${classId}/categories`, { name: 'Projects', weightPoints: 10 });
+      expect([own.status, own.body.message]).toEqual([409, expect.stringMatching(/come from its course/)]);
+      expect((await admin('get', `/api/classes/${classId}/assessments`).expect(200)).body.data.filter((a) => a.coursePart).map((a) => a.coursePart).sort()).toEqual(['attendance', 'classwork', 'exam']);
+    });
+
     it("can't move to a grade its course isn't in", async () => {
       const res = await admin('patch', `/api/classes/${classId}`, { grade: '10' });
       expect([res.status, res.body.message]).toEqual([409, 'MTH1W is a Grade 9 course, so its classes are in Grade 9.']);

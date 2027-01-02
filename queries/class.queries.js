@@ -7,6 +7,12 @@ const COURSE = (t) => `(SELECT jsonb_build_object('courseId', k.course_id, 'code
          FROM courses k WHERE k.course_id = ${t}.course_id) AS course`;
 
 const classQueries = {
+  //  What a class is now, with its course. $1 class_id
+  selectClassNow: `
+    SELECT c.class_id, c.school, c.grade, c.subject, c.teacher_name, c.teacher_id, c.term_id, c.term_name, c.created_at, c.last_modified_at,
+      ${COURSE('c')}
+    FROM classes c WHERE c.class_id = $1`,
+
   //
   // 1) GET /classes?school={school}
   //    → List all classes for a given school
@@ -211,7 +217,9 @@ const classQueries = {
       term_id,
       term_name,
       created_at,
-      last_modified_at
+      last_modified_at,
+      course_id,
+      course_span
   `,
 
   //
@@ -274,6 +282,7 @@ const classQueries = {
       max_score,
       weight_points,
       is_published,
+      course_part,
       date
     FROM assessments
     WHERE class_id = $1
