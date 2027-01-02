@@ -94,10 +94,13 @@ describe('terms of its own', () => {
     expect(await left()).toEqual([{ termId: hs.terms.sem1, name: 'Semester 1', classes: 1, periods: 2 }, { termId: hs.terms.sem2, name: 'Semester 2', classes: 0, periods: 2 }]);
     await hs.admin('post', '/api/high-school/terms/move-over', { fromTermId: hs.terms.sem1, toTermId: hs.terms.sem2 }).expect(400);
     await hs.teacher('post', '/api/high-school/terms/move-over', { fromTermId: hs.terms.sem1, toTermId: fall.termId }).expect(403);
+    const averaged = async (termId) => (await hs.admin('get', `/api/analytics/classes-health?termId=${termId}`).expect(200)).body.data.classes.map((c) => c.classId);
+    expect(await averaged(hs.terms.sem1)).toEqual([cls]); // a class with no work yet isn't in the numbers
     const { body: { data } } = await hs.admin('post', '/api/high-school/terms/move-over', { fromTermId: hs.terms.sem1, toTermId: fall.termId }).expect(200);
     expect(data).toEqual({ classes: 1, periods: 2, from: 'Semester 1', to: 'Fall' });
     expect([await termOf(cls), await termOf(young)]).toEqual(['Fall', 'Semester 1']);
     expect((await left()).map((t) => t.name)).toEqual(['Semester 2']);
+    expect([await averaged(hs.terms.sem1), await averaged(fall.termId)]).toEqual([[], [cls]]); // not the ones kept from before
     await hs.lock(cls, 'Semester 1 Final', { [student]: 72 }); // its marks go on as before
     expect(await hs.attempt(cls, student)).toMatchObject({ status: 'completed', credit: 1 });
     // A new period goes by the high school's own terms.
