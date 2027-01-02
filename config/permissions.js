@@ -40,6 +40,10 @@ const PERMISSIONS = [
     description: 'Report cards, progress reports, student summaries and report emails for the whole school.',
   },
   {
+    key: 'high_school_records', group: 'academics', label: 'High school records',
+    description: 'Lock final marks and correct them with a reason, credits and diploma progress, and transcripts. For schools with Grades 9 to 12.',
+  },
+  {
     key: 'students', group: 'people', label: 'Students',
     description: 'The student directory, student profiles and student views.',
   },
@@ -116,7 +120,7 @@ const TEACHER_DEFAULT = Object.freeze(['analytics', 'report_cards', 'students', 
 // for someone who only hands orders out (`shop` already covers it), so no
 // default holds it: only full admins, who hold every key.
 const OFFICE_STAFF_PRESET = Object.freeze(
-  KEYS.filter((k) => !['classes.all', 'classes.manage', 'analytics', 'finance', 'shop.handout', 'media.manage'].includes(k)),
+  KEYS.filter((k) => !['classes.all', 'classes.manage', 'analytics', 'finance', 'shop.handout', 'media.manage', 'high_school_records'].includes(k)),
 );
 
 // A custom role can't take a built-in's name, so the Users page never shows

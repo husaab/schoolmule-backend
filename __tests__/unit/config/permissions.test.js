@@ -1,9 +1,9 @@
 const perms = require('../../../config/permissions');
 
 describe('config/permissions', () => {
-  it('has 20 unique keys, each in a known group', () => {
-    expect(perms.KEYS).toHaveLength(20);
-    expect(new Set(perms.KEYS).size).toBe(20);
+  it('has 21 unique keys, each in a known group', () => {
+    expect(perms.KEYS).toHaveLength(21);
+    expect(new Set(perms.KEYS).size).toBe(21);
     const groups = new Set(perms.GROUPS.map((g) => g.id));
     perms.PERMISSIONS.forEach((p) => {
       expect(groups.has(p.group)).toBe(true);
@@ -58,7 +58,7 @@ describe('config/permissions', () => {
 
   it('describes the catalog for the roles editor', () => {
     const catalog = perms.catalogForApi();
-    expect(catalog.permissions).toHaveLength(20);
+    expect(catalog.permissions).toHaveLength(21);
     expect(catalog.builtIns.map((b) => b.id)).toEqual(['admin', 'teacher']);
     expect(catalog.presets[0]).toEqual({ id: 'office-staff', name: 'Office Staff', permissions: [...perms.OFFICE_STAFF_PRESET] });
   });

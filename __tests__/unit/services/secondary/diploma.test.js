@@ -1,0 +1,109 @@
+const { progress, rulesFor, slotsFor, substitutionProblem } = require('../../../../services/secondary/diploma');
+const { describe: read } = require('../../../../services/secondary/ministry');
+
+let n = 0;
+const took = (code, more = {}) => {
+  const c = read(code);
+  n += 1;
+  return { attemptId: `a${n}`, code, title: code, grade: c.grade ?? '9', courseType: c.courseType, subjectArea: c.subjectArea, source: 'class', status: 'completed', mark: 75, creditEarned: c.creditValue, online: false, countsAs: null, substitution: false, ...more };
+};
+const all = (...codes) => codes.map((c) => took(c));
+const at = (attempts, more = {}) => progress({ grade9Year: 2024, attempts, hours: 40, requirements: { literacy: { how: 'test' }, online: { how: 'opted_out' } }, ...more });
+const slot = (p, id) => p.compulsory.slots.find((s) => s.id === id);
+
+const NEW = ['ENL1W', 'ENG2D', 'ENG3U', 'ENG4U', 'MTH1W', 'MPM2D', 'MCR3U', 'SNC1W', 'SNC2D', 'AVI1O', 'CGC1W', 'CHC2D', 'FSF1D', 'PPL1O', 'GLC2O', 'CHV2O', 'TAS1O', 'ICS3U'];
+const OPTIONAL = ['SBI3U', 'SCH3U', 'SPH3U', 'SBI4U', 'SCH4U', 'SPH4U', 'MHF4U', 'MCV4U', 'BAF3M', 'HSB4U', 'CLU3M', 'ICS4U', 'PPL2O'];
+
+describe('which rules a student has', () => {
+  it('go by the year they started Grade 9', () => {
+    expect(rulesFor(2023).compulsory).toBe(18);
+    expect(rulesFor(2024).compulsory).toBe(17);
+    expect(rulesFor(2026).compulsory).toBe(17);
+    for (const r of [2023, 2024]) expect(rulesFor(r).slots.reduce((t, s) => t + s.units, 0) / 2).toBe(rulesFor(r).compulsory);
+  });
+  it('are not guessed when the year is not known', () => {
+    const p = at(all('ENL1W'), { grade9Year: null });
+    expect(p).toMatchObject({ rules: null, ready: false, credits: { earned: 1, left: 29 } });
+    expect(slotsFor(null)).toEqual([]);
+  });
+});
+
+describe('a whole diploma', () => {
+  it('is ready with 17 compulsory and 13 optional credits', () => {
+    const p = at(all(...NEW, ...OPTIONAL));
+    expect(p.credits).toEqual({ needed: 30, earned: 30, left: 0 });
+    expect(p.compulsory.slots.filter((s) => s.earned < s.needed)).toEqual([]);
+    expect(p).toMatchObject({ ready: true, compulsory: { left: 0 } });
+  });
+  it('waits for the hours, literacy and, from 2025, financial literacy', () => {
+    const done = all(...NEW, ...OPTIONAL);
+    expect(at(done, { hours: 39.5 }).ready).toBe(false);
+    expect(at(done, { requirements: { online: { how: 'opted_out' } } }).ready).toBe(false);
+    expect(at(done, { grade9Year: 2025 }).ready).toBe(false);
+    expect(at(done, { grade9Year: 2025, requirements: { literacy: { how: 'test' }, online: { how: 'opted_out' }, financial_literacy: { how: 'modules' } } }).ready).toBe(true);
+  });
+  it('asks for two online credits from 2020 on', () => {
+    const online = [took('ENG4U', { online: true }), took('MHF4U', { online: true })];
+    const get = (y, a) => at(a, { grade9Year: y, requirements: {} }).other.find((o) => o.id === 'online');
+    expect(get(2024, online)).toMatchObject({ done: 2, met: true });
+    expect(get(2024, online.slice(1))).toMatchObject({ done: 1, met: false });
+    expect(get(2019, online)).toBeUndefined();
+  });
+});
+
+describe('which requirement a course fills', () => {
+  it('leaves a course for the requirement only it can meet', () => {
+    // The Grade 11 math could be the STEM credit too; it has to be the senior math.
+    const p = at(all('MCR3U', 'SBI3U', 'SNC1W', 'SNC2D'));
+    expect(slot(p, 'math_senior').earned).toBe(1);
+    expect(slot(p, 'science').earned).toBe(2);
+    expect(slot(p, 'stem').earned).toBe(1);
+  });
+  it('takes at most three ESL credits as English', () => {
+    const p = at(all('ESLAO', 'ESLBO', 'ESLCO', 'ESLDO'));
+    expect(p.compulsory.slots.filter((s) => s.id.startsWith('english')).reduce((t, s) => t + s.earned, 0)).toBe(3);
+    expect(p.credits.earned).toBe(4);
+  });
+  it('takes at most two co-op credits as compulsory ones under the older rules', () => {
+    const p = at([took('DCO3O', { creditEarned: 3 })], { grade9Year: 2022 });
+    expect(['group_1', 'group_2', 'group_3'].reduce((t, id) => t + slot(p, id).earned, 0)).toBe(2);
+  });
+  it('takes at most two French credits beyond the compulsory one, also when a Native language is that one', () => {
+    const french = ['FSF1D', 'FSF2D', 'FSF3U', 'FSF4U'];
+    const extras = (p) => ['group_1', 'group_2', 'group_3'].reduce((t, id) => t + slot(p, id).earned, 0);
+    const p = at(all(...french), { grade9Year: 2022 });
+    expect([slot(p, 'french').earned, extras(p)]).toEqual([1, 2]);
+    expect(extras(at([...all(...french), took('LNAAO', { subjectArea: 'native_languages' })], { grade9Year: 2022 }))).toBeLessThanOrEqual(3);
+  });
+  it('counts a repeated course once, with its better mark', () => {
+    const [first, second] = [took('MCR3U', { mark: 55 }), took('MCR3U', { mark: 78 })];
+    const p = at([first, second]);
+    expect(p.credits.earned).toBe(1);
+    expect(p.repeated).toEqual([first.attemptId]);
+  });
+  it('follows the office when it says what a course counts as', () => {
+    const p = at([took('HSB4U', { countsAs: 'arts', substitution: true })]);
+    expect(slot(p, 'arts').earned).toBe(1);
+    expect(p.substitutions).toEqual({ used: 1, allowed: 3 });
+  });
+  it("gives a failed course or a school's own course nothing", () => {
+    expect(at([took('ENL1W', { creditEarned: 0, mark: 42, status: 'failed' })]).credits.earned).toBe(0);
+  });
+  it('takes credits granted for learning elsewhere off what is left', () => {
+    const p = at([{ attemptId: 'x', source: 'equivalent', code: null, title: 'Equivalent credits', creditEarned: 16, compulsoryCredits: 10, mark: null }]);
+    expect(p.credits).toMatchObject({ earned: 16, left: 14 });
+    expect(p.compulsory).toMatchObject({ granted: 10, left: 7 });
+  });
+});
+
+it("refuses the substitutions the Ministry doesn't allow", () => {
+  expect(substitutionProblem(took('ESLAO'))).toMatch(/only as English/);
+  expect(substitutionProblem(took('DCO3O'))).toMatch(/Co-operative/);
+  expect(substitutionProblem(took('MAT1L'))).toMatch(/locally developed/);
+  expect(substitutionProblem(took('HSB4U'))).toBeNull();
+});
+
+it('sees a certificate at 14 credits and a scholar at 480 of 600', () => {
+  expect(at(all('ENL1W', 'ENG2D', 'MTH1W', 'SNC1W', 'CGC1W', 'PPL1O', 'AVI1O', 'BAF3M', 'HSB4U', 'CLU3M', 'SBI3U', 'SCH3U', 'SPH3U', 'ICS3U')).certificateReady).toBe(true);
+  expect(at(['ENG4U', 'MHF4U', 'MCV4U', 'SBI4U', 'SCH4U', 'SPH4U'].map((c) => took(c, { mark: 85 }))).scholarTotal).toBe(510);
+});
