@@ -48,6 +48,10 @@ const PERMISSIONS = [
     description: 'The student directory, student profiles and student views.',
   },
   {
+    key: 'students.export', group: 'people', label: 'Export students',
+    description: "Save the student list as a spreadsheet, with parents' contact details, medical notes or any other column they pick.",
+  },
+  {
     key: 'users', group: 'people', label: 'Users and approvals',
     description: 'Staff and parent accounts, student accounts and invites, sign-up approvals and parent relations. Cannot make anyone an administrator. Gets the sign-up and student request emails.',
   },

@@ -1,9 +1,9 @@
 const perms = require('../../../config/permissions');
 
 describe('config/permissions', () => {
-  it('has 21 unique keys, each in a known group', () => {
-    expect(perms.KEYS).toHaveLength(21);
-    expect(new Set(perms.KEYS).size).toBe(21);
+  it('has 22 unique keys, each in a known group', () => {
+    expect(perms.KEYS).toHaveLength(22);
+    expect(new Set(perms.KEYS).size).toBe(22);
     const groups = new Set(perms.GROUPS.map((g) => g.id));
     perms.PERMISSIONS.forEach((p) => {
       expect(groups.has(p.group)).toBe(true);
@@ -26,7 +26,7 @@ describe('config/permissions', () => {
 
   it('builds the Office Staff preset without classes, analytics, finance or hand-out only', () => {
     expect(perms.OFFICE_STAFF_PRESET).toEqual([
-      'report_cards', 'students', 'users', 'attendance.daily', 'attendance.classes', 'staff_attendance',
+      'report_cards', 'students', 'students.export', 'users', 'attendance.daily', 'attendance.classes', 'staff_attendance',
       'messages.all', 'announcements.school', 'media', 'forms', 'shop', 'scheduling', 'bells', 'school_setup',
     ]);
   });
@@ -58,7 +58,7 @@ describe('config/permissions', () => {
 
   it('describes the catalog for the roles editor', () => {
     const catalog = perms.catalogForApi();
-    expect(catalog.permissions).toHaveLength(21);
+    expect(catalog.permissions).toHaveLength(22);
     expect(catalog.builtIns.map((b) => b.id)).toEqual(['admin', 'teacher']);
     expect(catalog.presets[0]).toEqual({ id: 'office-staff', name: 'Office Staff', permissions: [...perms.OFFICE_STAFF_PRESET] });
   });

@@ -13,6 +13,7 @@ const {
   unarchiveStudent,
   getAllStudentsWithArchived
 } = require("../controllers/student.controller");
+const { getColumns, exportStudents } = require("../controllers/studentExport.controller");
 const { getStudentOverview, getStudentGrades } = require("../controllers/studentOverview.controller");
 const requireStaff = require("../middleware/requireStaff");
 const { requirePermission } = require("../middleware/access");
@@ -32,12 +33,17 @@ const readsRoster = requirePermission(
   "classes.all", "classes.manage", "messages.all", "announcements.school",
 );
 const managesStudents = requirePermission("students");
+// A copy of everybody at once is more than opening one file at a time: teachers don't have this by default.
+const exportsStudents = requirePermission("students.export");
 
 router.get("/", readsRoster, getAllStudents);
 router.get("/archived", readsRoster, getArchivedStudents);
 router.get("/all", readsRoster, getAllStudentsWithArchived);
 // Recently deleted: whoever may delete may see and restore.
 router.get("/deleted", managesStudents, getDeletedStudents);
+// The list as a spreadsheet, with the columns the office picks.
+router.get("/export/columns", exportsStudents, getColumns);
+router.post("/export", exportsStudents, exportStudents);
 router.get("/:id", readsRoster, getStudentById);
 // The staff student profile (/students/[id]).
 router.get("/:id/overview", managesStudents, getStudentOverview);

@@ -29,6 +29,7 @@ const ROUTES = Object.freeze([
   ['POST', '/api/meetings/events/:eventId/print', "prints a teacher's day of meetings"],
   ['POST', '/api/meetings/events/:eventId/print-day', "prints the office's day of meetings"],
   ['POST', '/api/student-views/:viewId/certificates.pdf', 'prints certificates, kept nowhere'],
+  ['POST', '/api/students/export', "the student list as a spreadsheet: a school can always take its own records out"],
 
   // Asking for help: a school that can't pay, or doesn't know why nothing is saved, has to be able to reach us.
   ['POST', '/api/email/ticket', "Help and contact: a message to SchoolMule, kept nowhere here (its router stands ahead of the check today; open wherever it stands)"],
