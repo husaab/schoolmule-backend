@@ -126,6 +126,8 @@ CREATE TABLE school_signups (
   ip                TEXT,
   user_agent        TEXT,
   terms_accepted_at TIMESTAMPTZ,
+  heard_from        TEXT,
+  came_from         TEXT,
   created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX school_signups_email_idx ON school_signups (email, created_at);

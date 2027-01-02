@@ -292,7 +292,7 @@ describe('Integration: suspending a school', () => {
         ['made@example.test', 'code', 'created', 'MAPLEGROVE'],
         ['old@example.test', 'code', 'created', 'OLDSCHOOL'],
       ]);
-      expect(Object.keys(res.body.data.recent[0]).sort()).toEqual(['createdAt', 'email', 'fullName', 'method', 'schoolCode', 'state']);
+      expect(Object.keys(res.body.data.recent[0]).sort()).toEqual(['cameFrom', 'createdAt', 'email', 'fullName', 'heardFrom', 'method', 'schoolCode', 'state']);
 
       for (let i = 0; i < 30; i += 1) await add(`more${i}@example.test`, '10 seconds');
       expect((await call('get', '/api/observe/schools/signups', owner)).body.data.recent).toHaveLength(30);

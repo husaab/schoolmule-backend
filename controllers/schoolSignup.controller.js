@@ -157,16 +157,18 @@ const checkName = answer('check a link name', async (req) => {
   return { linkName, ...(await checkLinkName(db, linkName)) };
 });
 
-// POST /school { ticket, schoolName, linkName, grades, sizeBand, termCount?, acceptTerms: true, password }
+// POST /school { ticket, schoolName, linkName, grades, sizeBand, termCount?, acceptTerms: true, password, heardFrom?, cameFrom? }
 // `password` is needed after a code, and may be left out after Google. Answers what a sign-in does: the founder is
 // signed in to their new school.
 const createSchool = answer('create the school', async (req) => {
   if (!rules.signupOpen()) throw closed();
-  const { ticket, schoolName, linkName, grades, sizeBand, termCount, acceptTerms, password } = req.body ?? {};
+  const { ticket, schoolName, linkName, grades, sizeBand, termCount, acceptTerms, password, heardFrom, cameFrom } = req.body ?? {};
   const signup = await signups.signupFor(ticket);
   if (acceptTerms !== true) throw badInput('Agree to the Terms and Privacy Policy to create your school.');
 
-  const { user, school } = await createSchoolFromSignup({ signup, schoolName, linkName, grades, sizeBand, termCount, password, ip: visitor(req).network });
+  const { user, school, source } = await createSchoolFromSignup({
+    signup, schoolName, linkName, grades, sizeBand, termCount, password, heardFrom, cameFrom, ip: visitor(req).network,
+  });
   await audit.record({
     school: school.code,
     action: 'school.self_signup',
@@ -186,7 +188,7 @@ const createSchool = answer('create the school', async (req) => {
   } finally {
     // Either way: when the session failed, the welcome email says how they get in.
     afterwards(async () => {
-      await Promise.all([emails.sendWelcome({ user, school }), emails.noticeOwner({ user, school })]);
+      await Promise.all([emails.sendWelcome({ user, school }), emails.noticeOwner({ user, school, source })]);
       await tellAboutLimits();
     });
   }
