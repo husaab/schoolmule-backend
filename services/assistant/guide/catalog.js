@@ -81,7 +81,7 @@ const ENTRIES = [
     steps: ["In the sidebar, choose What's New."] },
   // Titled "Help", not the page's "Help and contact": a title word counts most, and "contact" is what people ask about parents and teachers.
   { id: 'support', title: 'Help', button: 'Open Help and contact', words: ['help', 'contact support', 'contact schoolmule', 'report a problem', 'text schoolmule', 'whatsapp', 'guides'], path: '/support', needs: STAFF,
-    steps: ['In the sidebar, choose Help, then Help and contact.', 'Text, WhatsApp or email SchoolMule, or send a message from the page.'] },
+    steps: ['In the sidebar, choose Help.', 'Text, WhatsApp or email SchoolMule, or send a message from the page.'] },
 
   // ── Forms ───────────────────────────────────────────────────
   { id: 'forms', title: 'Form Builder', words: ['forms', 'registration form', 'create a form', 'sign-up form'], path: '/admin-panel/forms', needs: ['forms'],
@@ -195,7 +195,7 @@ const ENTRIES = [
   { id: 'parent-settings', title: 'Settings', words: ['my account', 'account settings', 'password', 'change password', 'reset password', 'forgot password', 'username', 'change username', 'phone number', 'profile photo', 'avatar', 'delete my account'], path: '/settings', needs: PARENT, own: true,
     steps: ['In the menu, choose Settings.', 'Your photo and avatar are at the top; Change Username, Phone number and Change Password each have their own card.'] },
   { id: 'parent-support', title: 'Help', button: 'Open Help and contact', words: ['help', 'contact support', 'contact schoolmule', 'report a problem'], path: '/support', needs: PARENT,
-    steps: ['In the menu, choose Help, then Help and contact.', 'Email SchoolMule, or send a message from the page. For marks, absences or report cards, write to the school from Messages.'] },
+    steps: ['In the menu, choose Help.', 'Email SchoolMule, or send a message from the page. For marks, absences or report cards, write to the school from Messages.'] },
 ];
 
 module.exports = { ENTRIES, STAFF, FULL_ADMIN, PARENT };
