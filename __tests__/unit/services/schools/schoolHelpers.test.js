@@ -1,5 +1,5 @@
 const { codeFromName, slugFromName, cleanSchoolName, nameKey, isSchoolCode } = require('../../../../services/schools/schoolCode');
-const { defaultYear, defaultTerms } = require('../../../../services/schools/defaults');
+const { defaultYear, defaultTerms, isTermCount } = require('../../../../services/schools/defaults');
 
 describe('school code and slug', () => {
   it('derives the enum code and slug from the name', () => {
@@ -78,5 +78,30 @@ describe('default school year and terms (Al Haadi dates)', () => {
     const year = defaultYear(august);
     expect(year.label).toBe('2027-2028');
     expect(defaultTerms(year, august).map((t) => t.isActive)).toEqual([true, false]);
+  });
+
+  it('splits the year into three or four terms with no day between them', () => {
+    const now = new Date('2027-02-10T15:00:00Z');
+    const year = defaultYear(now);
+    expect(defaultTerms(year, now, 3)).toEqual([
+      { name: 'Term 1', startDate: '2026-09-02', endDate: '2026-12-31', isActive: false },
+      { name: 'Term 2', startDate: '2027-01-01', endDate: '2027-03-31', isActive: true },
+      { name: 'Term 3', startDate: '2027-04-01', endDate: '2027-06-30', isActive: false },
+    ]);
+    expect(defaultTerms(year, now, 4).map((t) => [t.startDate, t.endDate, t.isActive])).toEqual([
+      ['2026-09-02', '2026-11-15', false],
+      ['2026-11-16', '2027-01-31', false],
+      ['2027-02-01', '2027-04-15', true],
+      ['2027-04-16', '2027-06-30', false],
+    ]);
+  });
+
+  it('after the last day of June the last term stays the current one', () => {
+    const year = defaultYear(new Date('2027-03-10T15:00:00Z'));
+    expect(defaultTerms(year, new Date('2027-07-05T15:00:00Z'), 3).map((t) => t.isActive)).toEqual([false, false, true]);
+  });
+
+  it('knows how many terms a school can start with', () => {
+    expect([1, 2, 3, 4, 5, '3', null, undefined].filter(isTermCount)).toEqual([2, 3, 4]);
   });
 });

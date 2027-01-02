@@ -154,7 +154,7 @@ const getStream = async (req, res) => {
   const { userId } = req.user;
   const yearId = req.schoolYear?.schoolYearId ?? null;
   try {
-    const [postRes, comingRes, previewRes, noticeRes] = await Promise.all([
+    const [postRes, comingRes, previewRes, noticeRes, markedRes] = await Promise.all([
       // Any scope with this class: class posts, and custom posts composed in this
       // class's Stream (their audience stays the picked students).
       db.query(announcementQueries.listAnnouncements, [
@@ -163,6 +163,7 @@ const getStream = async (req, res) => {
       yearId ? db.query(classroomQueries.COMING_UP, [userId, school, classRole(req), yearId, classId]) : Promise.resolve({ rows: [] }),
       db.query(announcementQueries.selectAudiencePreview, [school, 'class', classId, null, yearId, null]),
       db.query(classroomQueries.STREAM_NOTICES, [classId]),
+      db.query(classroomQueries.HAS_ASSESSMENTS, [classId]),
     ]);
     const p = previewRes.rows[0] || {};
     const photos = await authorPhotoUrls(postRes.rows);
@@ -174,6 +175,8 @@ const getStream = async (req, res) => {
         students: p.students_with_account ?? 0,
         guardians: (p.guardians_with_account ?? 0) + (p.guardians_invite_pending ?? 0) + (p.guardians_email_only ?? 0),
       },
+      // Without one the Stream says where to make the first.
+      hasAssessments: markedRes.rows[0].has_assessments,
     });
   } catch (error) {
     logger.error({ err: error, classId }, 'Failed to load the class stream');

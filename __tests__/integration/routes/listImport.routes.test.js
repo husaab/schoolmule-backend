@@ -93,7 +93,7 @@ describe('Integration: bring in your lists', () => {
       const batch = await ok(drop(fixtures(CLEAN)), 201);
       expect(batch).toEqual({
         batchId: expect.any(String), status: 'draft', createdAt: expect.any(String), appliedAt: null, undoneAt: null,
-        schoolYear: { id: expect.any(String), label: '2025-2026' }, summary: { files: [CLEAN], rows: { students: 24, staff: 0, classes: 0 } }, sheets: [expect.any(Object)],
+        schoolYear: { id: expect.any(String), label: '2025-2026' }, summary: { files: [CLEAN], rows: { students: 24, staff: 0, parents: 0, classes: 0 } }, sheets: [expect.any(Object)],
       });
       const [sheet] = batch.sheets;
       expect(Object.keys(sheet)).toEqual(['sheetId', 'fileName', 'sheetName', 'kind', 'kindSource', 'headerRow', 'skippedAbove', 'rowCount', 'columns', 'valueMaps', 'nameOrder', 'sampleRows', 'notes', 'fields']);
@@ -331,7 +331,7 @@ describe('Integration: bring in your lists', () => {
       expect(sheet).toMatchObject({ kind: 'staff', kindSource: 'rules' });
       const skipped = await ok(call('patch', url, { kind: 'skip' }));
       expect(skipped.sheets[0]).toMatchObject({ kind: 'skip', kindSource: 'admin', fields: [] });
-      expect(skipped.summary.rows).toEqual({ students: 0, staff: 0, classes: 0 });
+      expect(skipped.summary.rows).toEqual({ students: 0, staff: 0, parents: 0, classes: 0 });
       const back = await ok(call('patch', url, { kind: 'staff' }));
       expect(by(back.sheets[0])).toEqual(by(sheet));
       expect(back.summary.rows.staff).toBe(8);
@@ -352,7 +352,7 @@ describe('Integration: bring in your lists', () => {
     it('refuses what makes no sense, and changes nothing', async () => {
       const { batch, url } = await sheetOf(CLEAN);
       const CASES = [
-        [{}, 'NOTHING_TO_CHANGE'], [{ kind: 'parents' }, 'BAD_KIND'], [{ headerRow: 99 }, 'BAD_HEADING_ROW'], [{ headerRow: '1' }, 'BAD_HEADING_ROW'], [{ headerRow: -1 }, 'BAD_HEADING_ROW'],
+        [{}, 'NOTHING_TO_CHANGE'], [{ kind: 'families' }, 'BAD_KIND'], [{ headerRow: 99 }, 'BAD_HEADING_ROW'], [{ headerRow: '1' }, 'BAD_HEADING_ROW'], [{ headerRow: -1 }, 'BAD_HEADING_ROW'],
         [{ mapping: { 77: 'name' } }, 'BAD_MAPPING'], [{ mapping: { 0: 'password' } }, 'BAD_MAPPING'], [{ mapping: { 0: 7 } }, 'BAD_MAPPING'], [{ mapping: ['name'] }, 'BAD_MAPPING'], [{ mapping: 'name' }, 'BAD_MAPPING'],
         [{ mapping: { 6: 'motherEmail' } }, 'FIELD_TWICE'], [{ valueMaps: { grade: { JK: '9' } } }, 'BAD_VALUES'], [{ valueMaps: { grade: { Owls: '4' } } }, 'BAD_VALUES'],
         [{ valueMaps: { role: { JK: 'ADMIN' } } }, 'BAD_VALUES'], [{ valueMaps: { constructor: {} } }, 'BAD_VALUES'], [{ valueMaps: null }, 'BAD_VALUES'], [{ kind: 'skip', mapping: { 0: 'name' } }, 'BAD_MAPPING'],

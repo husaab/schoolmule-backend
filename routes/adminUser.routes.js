@@ -19,6 +19,9 @@ router.param("id", (req, res, next, id) => {
 
 router.get("/", controller.listUsers);
 router.post("/", controller.inviteUser);
+// Before "/:id", which is anyone's id.
+router.get("/parents-on-file", controller.getParentsOnFile);
+router.post("/invite-parents", controller.inviteParents);
 router.get("/:id", controller.getUserDetails);
 router.patch("/:id", controller.updateUser);
 router.delete("/:id", controller.deleteUser);

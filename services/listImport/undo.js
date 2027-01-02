@@ -5,9 +5,10 @@
 // within 30 days, all in one transaction. When there is nothing to take back
 // the import stays as it is, and can be undone later.
 //
-// Classes go first, then students, then staff: an account leads the classes and
-// homerooms the import gave it until those are gone. A class that stays keeps
-// its students. A student is deleted the way the product deletes one
+// Parents go first, so that what links them to a new student doesn't keep the
+// student: a parent whose account stays keeps their children. Then classes, then
+// students, then staff: an account leads the classes and homerooms the import
+// gave it until those are gone. A class that stays keeps its students. A student is deleted the way the product deletes one
 // (restorable, never erased); a class and an unused account are deleted outright.
 
 const { inTransaction } = require('../../utils/transaction');
@@ -74,26 +75,59 @@ async function judgeStudents(client, batch, before, inKeptClass) {
   });
 }
 
+/** Accounts that are still as the import made them. `except`: what the caller judges itself */
+async function judgeAccounts(client, batch, ids, invited, except, builtOn) {
+  const { rows } = await client.query(lockRows.user, [ids, batch.school]);
+  const built = await tablesPointingAt(client, 'user', idsOf(rows), except);
+  return judge(rows, (u) => {
+    if (u.used) return 'HAS_SIGNED_IN';
+    const tables = built.get(u.id);
+    return builtOn?.(u.id, tables) ?? (tables || invited.has(u.id) || u.is_archived || u.touched ? 'CHANGED' : null);
+  });
+}
+
+const selectRoles = "SELECT user_id AS id FROM users WHERE user_id = ANY($1::uuid[]) AND role::text = 'PARENT'";
+// Only a row that still has the account the import gave it. $1 [{ id, account }]
+const GIVEN = 'jsonb_to_recordset($1::jsonb) AS g(id UUID, account UUID) WHERE ps.parent_student_link_id = g.id AND ps.parent_id = g.account';
+const dropLinks = `DELETE FROM parent_students ps USING ${GIVEN} RETURNING ps.parent_id AS account`;
+const emptyLinks = `UPDATE parent_students ps SET parent_id = NULL FROM ${GIVEN} RETURNING g.account`;
+// Copies of the parents on a new student's file, made with the links: they say nothing the file doesn't. Only where
+// nobody else is left on the child: beside another row they are what the other parent gets the emails by. $1 student_id[]
+const IS_COPY = (ps) => `(${ps}.source = 'file' AND ${ps}.parent_id IS NULL AND ${ps}.invited_at IS NULL)`;
+const dropCopies = `DELETE FROM parent_students ps WHERE ps.student_id = ANY($1::uuid[]) AND ${IS_COPY('ps')}
+  AND NOT EXISTS (SELECT 1 FROM parent_students o WHERE o.student_id = ps.student_id AND ${IS_COPY('o')} IS NOT TRUE)`;
+
+/** Takes the parents back: their links, and the accounts nobody has used. -> the accounts to delete, those that stay, and how many people are off their children */
+async function removeParents(client, batch, { accounts, links, students, invited }) {
+  const parents = idsOf((await client.query(selectRoles, [accounts])).rows);
+  const verdict = await judgeAccounts(client, batch, parents, invited, ['parent_students.parent_id']);
+  const staying = new Set(idsOf(verdict.stay));
+  const given = (entity) => JSON.stringify(links.filter((l) => l.entity === entity && !staying.has(l.account)).map(({ id, account }) => ({ id, account })));
+  const off = [...(await client.query(dropLinks, [given('guardian_added')])).rows, ...(await client.query(emptyLinks, [given('guardian_linked')])).rows];
+  if (links.length) await client.query(dropCopies, [students]);
+  // Somebody linked them to a child since, by hand or from another list: the account is in use.
+  const { rows: linked } = await client.query('SELECT DISTINCT parent_id AS id FROM parent_students WHERE parent_id = ANY($1::uuid[])', [idsOf(verdict.go)]);
+  const inUse = new Set(idsOf(linked));
+  return {
+    go: verdict.go.filter((p) => !inUse.has(p.id)), stay: [...verdict.stay, ...verdict.go.filter((p) => inUse.has(p.id)).map((p) => ({ ...p, why: 'CHANGED' }))],
+    off: new Set([...idsOf(verdict.go).filter((id) => !inUse.has(id)), ...off.map((l) => l.account)]).size, all: new Set(parents),
+  };
+}
+
 // After the students have gone: a deleted student's homeroom teacher doesn't count.
 const selectHomerooms = 'SELECT DISTINCT homeroom_teacher_id AS id FROM students WHERE homeroom_teacher_id = ANY($1::uuid[])';
 
 async function judgeStaff(client, batch, ids, invited) {
-  const { rows } = await client.query(lockRows.user, [ids, batch.school]);
-  const built = await tablesPointingAt(client, 'user', idsOf(rows), ['students_all.homeroom_teacher_id']);
-  const withHomeroom = new Set((await client.query(selectHomerooms, [idsOf(rows)])).rows.map((r) => r.id));
-  return judge(rows, (u) => {
-    if (u.used) return 'HAS_SIGNED_IN';
-    const tables = built.get(u.id);
-    if (withHomeroom.has(u.id) || (tables && [...tables].some((t) => ['classes', 'class_teachers'].includes(t)))) return 'HAS_STUDENTS';
-    return tables || invited.has(u.id) || u.is_archived || u.touched ? 'CHANGED' : null;
-  });
+  const withHomeroom = new Set((await client.query(selectHomerooms, [ids])).rows.map((r) => r.id));
+  return judgeAccounts(client, batch, ids, invited, ['students_all.homeroom_teacher_id'],
+    (id, tables) => (withHomeroom.has(id) || (tables && [...tables].some((t) => ['classes', 'class_teachers'].includes(t))) ? 'HAS_STUDENTS' : null));
 }
 
 const refusal = (code, message) => new ImportError(409, code, message);
 
 /**
  * POST /batches/:id/undo
- * @returns {Promise<{ removed: { students, staff, classes }, kept: Array<{ entity, name, reason }>, status: 'undone'|'applied' }>}
+ * @returns {Promise<{ removed: { students, staff, parents, classes }, kept: Array<{ entity, name, reason }>, status: 'undone'|'applied' }>}
  *   the batch's status now. 'applied': nothing could be taken back, and undo can be pressed again. Otherwise the result is kept on the batch.
  */
 async function undoBatch({ school, batchId, userId }) {
@@ -109,14 +143,20 @@ async function undoBatch({ school, batchId, userId }) {
     const { rows: records } = await client.query('SELECT entity, entity_id, enrolled, invited_at FROM import_records WHERE batch_id = $1 ORDER BY entity, entity_id FOR UPDATE', [batchId]);
     const made = (entity) => new Map(records.filter((r) => r.entity === entity).map((r) => [r.entity_id, r.enrolled || []]));
 
+    const invited = new Set(records.filter((r) => r.invited_at).map((r) => r.entity_id));
+    const parents = await removeParents(client, batch, {
+      accounts: [...made('user').keys()], invited, students: [...made('student').keys()],
+      links: records.filter((r) => /^guardian_/.test(r.entity)).map((r) => ({ id: r.entity_id, entity: r.entity, account: r.enrolled[0] })),
+    });
+
     // Judged before anything goes: taking a class away changes who is in what.
     const classes = await judgeClasses(client, batch, made('class'));
     const students = await judgeStudents(client, batch, made('student'), classes.studentsKept);
     for (const id of idsOf(classes.go)) await client.query(classQueries.deleteClassById, [id]);
     if (students.go.length) await client.query(studentQueries.softDeleteStudents, [idsOf(students.go), school, userId]);
 
-    const staff = await judgeStaff(client, batch, [...made('user').keys()], new Set(records.filter((r) => r.invited_at).map((r) => r.entity_id)));
-    accounts = idsOf(staff.go);
+    const staff = await judgeStaff(client, batch, [...made('user').keys()].filter((id) => !parents.all.has(id)), invited);
+    accounts = [...idsOf(staff.go), ...idsOf(parents.go)];
     if (accounts.length) {
       // Only deleted students are left with them; one who is restored has no homeroom teacher any more.
       await client.query('UPDATE students_all SET homeroom_teacher_id = NULL WHERE homeroom_teacher_id = ANY($1::uuid[])', [accounts]);
@@ -125,8 +165,8 @@ async function undoBatch({ school, batchId, userId }) {
 
     const kept = (entity, rows, name) => rows.map((row) => ({ entity, name: name(row), reason: row.why }));
     const outcome = {
-      removed: { students: students.go.length, staff: staff.go.length, classes: classes.go.length },
-      kept: [...kept('student', students.stay, (s) => s.name), ...kept('user', staff.stay, (u) => u.name), ...kept('class', classes.stay, (c) => `${gradeLabel(c.grade)} ${c.subject}`)],
+      removed: { students: students.go.length, staff: staff.go.length, parents: parents.off, classes: classes.go.length },
+      kept: [...kept('student', students.stay, (s) => s.name), ...kept('user', [...staff.stay, ...parents.stay], (u) => u.name), ...kept('class', classes.stay, (c) => `${gradeLabel(c.grade)} ${c.subject}`)],
     };
     const undone = Object.values(outcome.removed).some((n) => n > 0);
     if (undone) await client.query("UPDATE import_batches SET status = 'undone', undone_at = NOW(), summary = summary || $2 WHERE batch_id = $1", [batchId, JSON.stringify({ undone: outcome })]);

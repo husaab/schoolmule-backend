@@ -10,7 +10,10 @@
 //   type      text | textarea | email | phone | date | enum
 //   values    for an enum, what it may become
 //   required  the list can't be brought in without it (see missingFields for a name in two halves)
-//   joins     several columns may go to it, joined in their order ("Address", "City", "Postal code")
+//   joins     several columns may go to it, joined in their order by this ("Address", "City", "Postal code")
+//
+// On a list of parents every row names a child and one or two parents: the first
+// is parent..., the second is second...
 
 const { mappableFields } = require('../import/studentImportTarget');
 const { ALLOWED } = require('./values');
@@ -32,7 +35,7 @@ const FIELDS = Object.freeze({
     ...mappableFields.map((f) => field(f.targetField, STUDENT_LABELS[f.targetField] || f.label, f.dataType, {
       required: f.required,
       ...(f.enumValues ? { values: f.enumValues } : {}),
-      ...(JOINS.has(f.targetField) ? { joins: true } : {}),
+      ...(JOINS.has(f.targetField) ? { joins: ', ' } : {}),
     })),
     field('section', 'Class section'),
     field('homeroomTeacher', 'Homeroom teacher'),
@@ -44,6 +47,20 @@ const FIELDS = Object.freeze({
     field('email', 'Email', 'email', { required: true }),
     field('role', 'Role', 'enum', { values: ALLOWED.role }),
     field('title', 'Job title'),
+  ]),
+  parents: Object.freeze([
+    field('childName', "Child's full name", 'text', { required: true, joins: '; ' }),
+    field('childFirstName', "Child's first name"),
+    field('childLastName', "Child's last name"),
+    field('grade', "Child's grade", 'enum', { values: ALLOWED.grade }),
+    ...[['parent', "Parent's"], ['second', "Second parent's"]].flatMap(([who, whose]) => [
+      field(`${who}Name`, `${whose} full name`),
+      field(`${who}FirstName`, `${whose} first name`),
+      field(`${who}LastName`, `${whose} last name`),
+      field(`${who}Email`, `${whose} email`, 'email', { required: who === 'parent' }),
+      field(`${who}Phone`, `${whose} phone`, 'phone'),
+      field(`${who}Relation`, who === 'parent' ? 'Relation to the child' : "Second parent's relation to the child"),
+    ]),
   ]),
   classes: Object.freeze([
     field('subject', 'Subject', 'text', { required: true }),
@@ -65,6 +82,7 @@ function missingFields(kind, mapping) {
   const have = new Set(Object.values(mapping || {}).filter(Boolean));
   const missing = FIELDS[kind].filter((f) => f.required && !have.has(f.field)).map((f) => f.field);
   if (kind === 'students' && have.has('firstName') && have.has('lastName')) return missing.filter((f) => f !== 'name');
+  if (kind === 'parents' && have.has('childFirstName') && have.has('childLastName')) return missing.filter((f) => f !== 'childName');
   if (kind === 'staff' && !have.has('fullName') && !(have.has('firstName') && have.has('lastName'))) return ['fullName', ...missing];
   return missing;
 }

@@ -1,7 +1,7 @@
 // controllers/listImport.controller.js: /api/list-import
 //
 // "Bring in your lists": the drop, what was understood, the admin's corrections,
-// the check, bringing it in, inviting its staff and undoing it. The school is
+// the check, bringing it in, inviting its people and undoing it. The school is
 // always the signed-in admin's own, from their session. A new batch belongs to
 // the school year they have selected, and keeps it whatever they select later.
 const multer = require('multer');
@@ -78,9 +78,9 @@ const receiveFiles = (req, res, next) => upload(req, res, (err) => {
 // GET /
 const list = answer('load your imports', async (req) => ({ enabled: true, batches: await batches.listBatches(req.user.school) }));
 
-// POST /batches (after receiveFiles)
+// POST /batches (after receiveFiles): files, and `expected`, the kind of list they said they were bringing in
 const create = answer('read these files', (req) => batches.createBatch({
-  school: req.user.school, schoolYearId: req.schoolYear.schoolYearId, userId: req.user.userId, files: req.files,
+  school: req.user.school, schoolYearId: req.schoolYear.schoolYearId, userId: req.user.userId, files: req.files, expected: req.body?.expected || undefined,
 }), 201);
 
 // GET /batches/:id
@@ -93,7 +93,7 @@ const updateSheet = answer('save that change', (req) => batches.updateSheet(req.
 const remove = answer('delete this import', (req) => batches.deleteDraft(req.user.school, req.params.id));
 
 const record = (req, action, summary) => audit.record({ ...audit.actorOf(req), action, entityType: 'list_import', entityId: req.params.id, summary });
-const say = ({ students, staff, classes }) => `${students} students, ${staff} staff, ${classes} classes`;
+const say = ({ students, staff, parents, classes }) => `${students} students, ${staff} staff, ${parents} parents, ${classes} classes`;
 
 // POST /batches/:id/check
 const check = answer('check these lists', (req) => checkBatch(req.user.school, req.params.id));
@@ -101,13 +101,13 @@ const check = answer('check these lists', (req) => checkBatch(req.user.school, r
 // POST /batches/:id/apply { checkToken }
 const apply = answer('bring these lists in', async (req) => {
   const out = await applyBatch({ school: req.user.school, batchId: req.params.id, checkToken: req.body?.checkToken });
-  const { students, staff, classes } = out.counts;
-  await record(req, 'list_import.apply', `Lists brought in: ${say({ students: students.created, staff: staff.created, classes: classes.created })}`);
+  const created = Object.fromEntries(Object.entries(out.counts).map(([kind, n]) => [kind, n.created]));
+  await record(req, 'list_import.apply', `Lists brought in: ${say(created)}`);
   return out;
 });
 
-// POST /batches/:id/invites
-const invite = answer('send the invitations', (req) => sendBatchInvites({ school: req.user.school, batchId: req.params.id, userId: req.user.userId }));
+// POST /batches/:id/invites { most? }: how many at a time, for a page that shows how far it is
+const invite = answer('send the invitations', (req) => sendBatchInvites({ school: req.user.school, batchId: req.params.id, userId: req.user.userId, most: req.body?.most }));
 
 // POST /batches/:id/undo
 const undo = answer('undo this import', async (req) => {

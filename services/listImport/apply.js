@@ -1,12 +1,13 @@
 // services/listImport/apply.js
 //
-// Brings a checked batch in, all of it or none of it: staff, then students,
-// then classes, each made the way the product makes them by hand, and a line in
+// Brings a checked batch in, all of it or none of it: staff, then students, then
+// parents, then classes, each made the way the product makes them by hand, and a line in
 // import_records for everything made, in one transaction. A student who is here
 // already is never written on: only a new class takes them, with their grade.
-// Staff get no email here; invites.js sends those when the admin asks. Parents'
-// contact details go on the student's file and nowhere else, as from the
-// student form: guardian rows made here would freeze who gets the emails.
+// Nobody gets an email here; invites.js sends those when the admin asks. The
+// parents' contact details on a list of students go on the student's file and
+// nowhere else, as from the student form: guardian rows made from them would
+// freeze who gets the emails. A list of parents is what makes accounts for them.
 
 const { inTransaction } = require('../../utils/transaction');
 const adminUserQueries = require('../../queries/adminUser.queries');
@@ -15,9 +16,11 @@ const { insertStudent } = require('../students/insertStudent');
 const { insertClass } = require('../classes/insertClass');
 const { addressTaken } = require('../account/addressTaken');
 const { takeInvite } = require('../invites/inviteCap');
+const { makeParentAccounts, linkParents } = require('../guardians/parentAccounts');
+const { cleanPhone } = require('../../utils/phone');
 const { ImportError } = require('./readFiles');
 const { clip } = require('./profile');
-const { loadBatch, lockImports, uninvitedStaff } = require('./batches');
+const { loadBatch, lockImports, uninvitedPeople } = require('./batches');
 const { planBatch, tokenOf, toRemember, assertOpen } = require('./check');
 const { enrolmentsOf } = require('./enrolment');
 
@@ -55,6 +58,21 @@ async function makeStudents(client, students, { school, schoolYearId }) {
   return made;
 }
 
+/**
+ * Makes the parents' accounts and links them, and those who have one, to their children.
+ * Inviting them is what a school on trial does so many times a day, not this (invites.js).
+ */
+async function makeParents(client, people, newStudents, school) {
+  const fresh = people.filter((p) => !p.userId);
+  // Their addresses were asked about in this transaction, with the plan.
+  const made = await makeParentAccounts(client, school, fresh.map((p) => ({ ...p, phone: p.phone && cleanPhone(p.phone) })));
+  const links = people.flatMap((p) => p.children.map((child) => ({
+    studentId: child.studentId ?? newStudents[child.made].student_id, userId: p.userId ?? made.get(p.email),
+    email: p.email, name: `${p.first} ${p.last}`.trim(), phone: p.phone, relation: child.relation,
+  })));
+  return { userIds: [...made.values()], ...(await linkParents(client, school, links)) };
+}
+
 /** Makes the classes and puts the plan's students in them, the new ones in the classes there were already too. -> the new classes' ids */
 async function makeClasses(client, plan, newStudents, { school, schoolYearId }) {
   const enrol = (classId, students) => (students.length ? client.query(bulkQueries.enrollSpecificStudents, [classId, students]) : null);
@@ -79,7 +97,7 @@ const markApplied = "UPDATE import_batches SET status = 'applied', applied_at = 
 /**
  * POST /batches/:id/apply
  * @param {{ school: string, batchId: string, checkToken: string }} p  into the batch's own school year
- * @returns {Promise<{ counts: { students: { created }, staff: { created }, classes: { created } }, invitesPending: number }>}
+ * @returns {Promise<{ counts: { students: { created }, staff: { created }, parents: { created }, classes: { created } }, linkedParents?: number, invitesPending: number }>}
  * @throws {ImportError} NOT_A_DRAFT (a second press as well), CHECK_AGAIN, NOT_READY, EXPIRED; nothing is written then
  */
 async function applyBatch({ school, batchId, checkToken }) {
@@ -96,23 +114,28 @@ async function applyBatch({ school, batchId, checkToken }) {
 
       await makeStaff(client, plan.staff.create, school);
       const students = await makeStudents(client, plan.students.create, where);
+      const parents = await makeParents(client, plan.parents.people, students, school);
       const classIds = await makeClasses(client, plan, students, where);
 
       const studentIds = students.map((s) => s.student_id);
       const [inClasses, ofClasses] = [await enrolmentsOf(client, 'student', studentIds), await enrolmentsOf(client, 'class', classIds)];
       const made = (entity, id, enrolled = null) => ({ entity, id, enrolled });
       await client.query(insertRecords, [batchId, JSON.stringify([
-        ...plan.staff.create.map((p) => made('user', p.userId)),
+        ...[...plan.staff.create.map((p) => p.userId), ...parents.userIds].map((id) => made('user', id)),
+        ...parents.added.map((l) => made('guardian_added', l.linkId, [l.userId])),
+        ...parents.linked.map((l) => made('guardian_linked', l.linkId, [l.userId])),
         ...studentIds.map((id) => made('student', id, inClasses.get(id))),
         ...classIds.map((id) => made('class', id, ofClasses.get(id))),
       ])]);
 
-      const created = { students: students.length, staff: plan.staff.create.length, classes: classIds.length };
-      const { rowCount } = await client.query(markApplied, [batchId, JSON.stringify({ created, ...toRemember(plan) })]);
+      const created = { students: students.length, staff: plan.staff.create.length, parents: parents.userIds.length, classes: classIds.length };
+      const linked = plan.counts.parents.linked; // parents who had an account already, and got a child
+      const { rowCount } = await client.query(markApplied, [batchId, JSON.stringify({ created, ...(linked ? { linkedParents: linked } : {}), ...toRemember(plan) })]);
       if (rowCount !== 1) throw checkAgain();
       return {
         counts: Object.fromEntries(Object.entries(created).map(([kind, n]) => [kind, { created: n }])),
-        invitesPending: (await uninvitedStaff(school, batchId, client)).length,
+        ...(linked ? { linkedParents: linked } : {}),
+        invitesPending: (await uninvitedPeople(school, batchId, client)).length,
       };
     });
   } catch (err) {

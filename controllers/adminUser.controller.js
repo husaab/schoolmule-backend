@@ -32,6 +32,11 @@ const { readPhone } = require("../utils/phone");
 const staffQueries = require("../queries/staff.queries");
 const { toEntry: toStaffEntry } = require("../services/staffDirectory");
 const { keepingAnAdmin, refusedLastAdmin } = require("../services/schools/lastAdmin");
+const { inTransaction } = require("../utils/transaction");
+const guardianQueries = require("../queries/guardians.queries");
+const { whoHolds, linkParents } = require("../services/guardians/parentAccounts");
+const { couldBeTheSame } = require("../services/guardians/sameName");
+const { MAX_AT_ONCE, parentsOnFile, inviteParentsOnFile } = require("../services/guardians/onFile");
 
 const ROLES = ["ADMIN", "TEACHER", "PARENT"];
 // Roles an admin may preview. A full admin is never previewed (it shows the
@@ -226,7 +231,54 @@ const readHonorific = (body, role) => {
   return { provided: true, value };
 };
 
-// POST /api/admin/users  { firstName, lastName, email, role, honorific?, accessRoleId?, alsoTeaches? }
+const MAX_CHILDREN = 20;
+const MAX_RELATION = 60;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The children a new parent comes with: { children } (none when not sent) or { error } */
+const readChildren = (body, role) => {
+  const sent = body?.children;
+  if (sent === undefined || sent === null) return { children: [] };
+  if (!Array.isArray(sent) || sent.length > MAX_CHILDREN) return { error: `Choose up to ${MAX_CHILDREN} children` };
+  if (sent.length && role !== "PARENT") return { error: "Only a parent can be added with their children" };
+  const children = sent.map((c) => ({ studentId: c?.studentId, relation: typeof c?.relation === "string" ? c.relation.trim().slice(0, MAX_RELATION) : "" }));
+  if (children.some((c) => !UUID_RE.test(c.studentId) || !c.relation)) return { error: "Choose each child, and how this person is related to them" };
+  return { children };
+};
+
+const allStudentsHere = async (children, school) => {
+  const ids = [...new Set(children.map((c) => c.studentId))];
+  const { rows } = await db.query(guardianQueries.selectStudentsInSchool, [ids, school]);
+  return rows.length === ids.length;
+};
+
+// GET /admin/users/parents-on-file: who could be invited from the student files
+const getParentsOnFile = async (req, res) => {
+  try {
+    return res.status(200).json({ status: "success", data: await parentsOnFile(req.user.school) });
+  } catch (error) {
+    logger.error({ err: error }, "Failed to read the parents on file");
+    return res.status(500).json({ status: "failed", message: "Error loading the parents on your student files" });
+  }
+};
+
+// POST /admin/users/invite-parents { emails }: a few of them at a time
+const inviteParents = async (req, res) => {
+  const emails = req.body?.emails;
+  if (!Array.isArray(emails) || !emails.length || emails.length > MAX_AT_ONCE || emails.some((e) => typeof e !== "string")) {
+    return res.status(400).json({ status: "failed", message: `Choose up to ${MAX_AT_ONCE} parents at a time` });
+  }
+  try {
+    const results = await inviteParentsOnFile({ school: req.user.school, emails, userId: req.user.userId });
+    return res.status(200).json({ status: "success", data: { results } });
+  } catch (error) {
+    logger.error({ err: error }, "Failed to invite the parents on file");
+    return res.status(500).json({ status: "failed", message: "Error inviting these parents" });
+  }
+};
+
+// POST /api/admin/users  { firstName, lastName, email, role, honorific?, accessRoleId?, alsoTeaches?,
+//   children?: [{ studentId, relation }] }   a parent's, linked in the same step
 const inviteUser = async (req, res) => {
   const firstName = req.body?.firstName?.trim();
   const lastName = req.body?.lastName?.trim();
@@ -250,28 +302,54 @@ const inviteUser = async (req, res) => {
   if (phone.error) return res.status(400).json({ status: "failed", message: phone.error });
   const alsoTeaches = readAlsoTeaches(req.body);
   if (alsoTeaches.error) return res.status(400).json({ status: "failed", message: alsoTeaches.error });
+  const { children, error: childrenError } = readChildren(req.body, role);
+  if (childrenError) return res.status(400).json({ status: "failed", message: childrenError });
 
   let created;
   try {
     const accessRole = await readAccessRole(req.body, role, req.user.school);
     if (accessRole.error) return res.status(400).json({ status: "failed", message: accessRole.error });
+    if (children.length && !(await allStudentsHere(children, req.user.school))) {
+      return res.status(404).json({ status: "failed", message: "One of these students isn't at your school any more. Close this and try again." });
+    }
+    const childLinks = (userId) => children.map(({ studentId, relation }) => ({
+      studentId, userId, email, name: `${firstName} ${lastName}`, phone: phone.value ?? null, relation,
+    }));
+    const holder = children.length ? (await whoHolds([email], req.user.school, db)).get(email) : null;
+    if (holder?.student) return res.status(409).json({ status: "failed", message: "This is a student's own email. A parent needs theirs." });
     if (await addressTaken(email)) {
-      return res.status(409).json({ status: "failed", message: "An account with this email already exists" });
+      // Someone who has an account here only needs their children. A wrong letter must not give them to another family.
+      if (holder?.userId && !couldBeTheSame(`${firstName} ${lastName}`, holder.name)) {
+        return res.status(409).json({ status: "failed", message: `This email is on ${holder.name}'s account. If that is who you mean, link them with "Link an account" in Parent Relations.` });
+      }
+      if (!holder?.userId) return res.status(409).json({ status: "failed", message: "An account with this email already exists" });
+      await inTransaction((client) => linkParents(client, req.user.school, childLinks(holder.userId)));
+      const { rows: [account] } = await db.query(adminUserQueries.selectUserInSchool, [holder.userId, req.user.school]);
+      return res.status(200).json({
+        status: "success",
+        message: "This person has an account already. They are linked to these children now.",
+        data: { ...toUser(account), inviteSent: false, linkedExisting: true },
+      });
     }
     if (!(await takeInvite(req.user.school))) return res.status(429).json(INVITES_FULL);
-    const { rows } = await db.query(adminUserQueries.insertInvitedUser, [
-      email, `${firstName} ${lastName}`, firstName, lastName, req.user.school, role, accessRole.id ?? null,
-      honorific.value ?? null,
-    ]);
-    created = rows[0];
-    if (role === "ADMIN" && alsoTeaches.value === true) {
-      const { rows: [set] } = await db.query(adminUserQueries.setAlsoTeachesInSchool, [created.user_id, req.user.school]);
-      created = { ...created, also_teaches: set?.also_teaches === true };
-    }
-    if (phone.provided && phone.value) {
-      const { rows: [withPhone] } = await db.query(adminUserQueries.updatePhoneInSchool, [created.user_id, req.user.school, phone.value]);
-      created = { ...created, phone: withPhone?.phone ?? null };
-    }
+    const make = async (client) => {
+      const { rows: [user] } = await client.query(adminUserQueries.insertInvitedUser, [
+        email, `${firstName} ${lastName}`, firstName, lastName, req.user.school, role, accessRole.id ?? null,
+        honorific.value ?? null,
+      ]);
+      const extras = {};
+      if (role === "ADMIN" && alsoTeaches.value === true) {
+        const { rows: [set] } = await client.query(adminUserQueries.setAlsoTeachesInSchool, [user.user_id, req.user.school]);
+        extras.also_teaches = set?.also_teaches === true;
+      }
+      if (phone.provided && phone.value) {
+        const { rows: [withPhone] } = await client.query(adminUserQueries.updatePhoneInSchool, [user.user_id, req.user.school, phone.value]);
+        extras.phone = withPhone?.phone ?? null;
+      }
+      if (children.length) await linkParents(client, req.user.school, childLinks(user.user_id));
+      return { ...user, ...extras };
+    };
+    created = children.length ? await inTransaction(make) : await make(db);
   } catch (error) {
     if (error.code === "23505") {
       return res.status(409).json({ status: "failed", message: "An account with this email already exists" });
@@ -689,6 +767,8 @@ module.exports = {
   listUsers,
   getUserDetails,
   inviteUser,
+  getParentsOnFile,
+  inviteParents,
   resendInvite,
   updateUser,
   archiveUser,

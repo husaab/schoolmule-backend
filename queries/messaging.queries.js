@@ -210,6 +210,34 @@ const MINE_SCOPE = `${TEACHER_SCOPE}
 // An older parent–teacher thread about them never matches.
 const STUDENT_SCOPE = "c.includes_student AND EXISTS (SELECT 1 FROM student_account_links sal WHERE sal.user_id = $1 AND sal.student_id = c.student_id)";
 
+// The mother and father on the student file as guardian rows, for the students `which` says ("= $1").
+const guardianRowsFromFile = (which) => `
+    INSERT INTO parent_students (student_id, parent_name, parent_email, relation, school, source)
+    SELECT s.student_id, NULLIF(TRIM(f.name), ''), TRIM(f.email), f.relation, s.school, 'file'
+    FROM students s
+    CROSS JOIN LATERAL (
+      SELECT DISTINCT ON (LOWER(TRIM(v.email))) v.*
+      FROM (VALUES ('Mother', s.mother_name, s.mother_email), ('Father', s.father_name, s.father_email)) AS v(relation, name, email)
+      WHERE ${IS_EMAIL('v.email')}
+      ORDER BY LOWER(TRIM(v.email)), v.relation DESC
+    ) f
+    WHERE s.student_id ${which}
+      AND NOT ${OFFICE_REMOVED('s', 'f.email')}
+      AND NOT EXISTS (
+        SELECT 1 FROM parent_students ps LEFT JOIN users u ON u.user_id = ps.parent_id
+        WHERE ps.student_id = s.student_id AND LOWER(TRIM(COALESCE(u.email, ps.parent_email, ''))) = LOWER(TRIM(f.email)))
+      AND NOT EXISTS (
+        SELECT 1 FROM users u
+        WHERE LOWER(u.email) = LOWER(TRIM(f.email)) AND u.school = s.school AND (u.is_archived IS TRUE OR u.role::text = 'STUDENT'))
+  `;
+// Rows made from the file, not yet invited, whose address has since left it.
+const staleFileGuardians = (which) => `
+    DELETE FROM parent_students ps USING students s
+    WHERE ps.student_id ${which} AND s.student_id = ps.student_id
+      AND ps.source = 'file' AND ps.parent_id IS NULL AND ps.invited_at IS NULL
+      AND LOWER(TRIM(COALESCE(ps.parent_email, ''))) NOT IN (LOWER(TRIM(COALESCE(s.mother_email, ''))), LOWER(TRIM(COALESCE(s.father_email, ''))))
+  `;
+
 const messagingQueries = {
   selectConversationAccess: `${CONVERSATION_ACCESS_SELECT} WHERE c.conversation_id = $1`,
 
@@ -825,33 +853,10 @@ const messagingQueries = {
   // ── Phase 2: guardian invites ───────────────────────────────
   // The mother and father on the student file become guardian rows, so the
   // invite, the reminder and the grade emails all have one list to read. $1 student_id
-  insertGuardianRowsFromFile: `
-    INSERT INTO parent_students (student_id, parent_name, parent_email, relation, school, source)
-    SELECT s.student_id, NULLIF(TRIM(f.name), ''), TRIM(f.email), f.relation, s.school, 'file'
-    FROM students s
-    CROSS JOIN LATERAL (
-      SELECT DISTINCT ON (LOWER(TRIM(v.email))) v.*
-      FROM (VALUES ('Mother', s.mother_name, s.mother_email), ('Father', s.father_name, s.father_email)) AS v(relation, name, email)
-      WHERE ${IS_EMAIL('v.email')}
-      ORDER BY LOWER(TRIM(v.email)), v.relation DESC
-    ) f
-    WHERE s.student_id = $1
-      AND NOT ${OFFICE_REMOVED('s', 'f.email')}
-      AND NOT EXISTS (
-        SELECT 1 FROM parent_students ps LEFT JOIN users u ON u.user_id = ps.parent_id
-        WHERE ps.student_id = s.student_id AND LOWER(TRIM(COALESCE(u.email, ps.parent_email, ''))) = LOWER(TRIM(f.email)))
-      AND NOT EXISTS (
-        SELECT 1 FROM users u
-        WHERE LOWER(u.email) = LOWER(TRIM(f.email)) AND u.school = s.school AND (u.is_archived IS TRUE OR u.role::text = 'STUDENT'))
-  `,
+  insertGuardianRowsFromFile: guardianRowsFromFile('= $1'),
   // A row made from the file, not yet invited, whose address has since left the
   // file: inviting it would write to an address the school corrected. $1 student_id
-  deleteStaleFileGuardians: `
-    DELETE FROM parent_students ps USING students s
-    WHERE ps.student_id = $1 AND s.student_id = ps.student_id
-      AND ps.source = 'file' AND ps.parent_id IS NULL AND ps.invited_at IS NULL
-      AND LOWER(TRIM(COALESCE(ps.parent_email, ''))) NOT IN (LOWER(TRIM(COALESCE(s.mother_email, ''))), LOWER(TRIM(COALESCE(s.father_email, ''))))
-  `,
+  deleteStaleFileGuardians: staleFileGuardians('= $1'),
   // Is this address already someone on this student's list, or one the office
   // removed? $3 skips the row being edited. $1 student_id, $2 email, $3 link_id|null
   selectGuardianEmailTaken: `
@@ -1037,6 +1042,8 @@ const messagingQueries = {
 };
 
 messagingQueries.GUARDIANS_HIDDEN = GUARDIANS_HIDDEN;
+messagingQueries.guardianRowsFromFile = guardianRowsFromFile;
+messagingQueries.staleFileGuardians = staleFileGuardians;
 messagingQueries.STUDENT_SCOPE = STUDENT_SCOPE;
 
 module.exports = messagingQueries;

@@ -32,14 +32,15 @@ async function understandOne(sheet, refused, who) {
 /**
  * @param {Array<{ fileName, sheetName, rows, described, others }>} sheets  readFiles.js readUploads
  * @param {{ school: string, userId: string }} who
+ * @param {string} [expected]  the kind of list they said they were bringing in
  */
-async function understand(sheets, who) {
+async function understand(sheets, who, expected) {
   const refusals = [];
   for (let i = 0; i < sheets.length; i += 1) refusals.push(await refusalFor(who)); // one at a time, so the caps count each
   const breath = () => new Promise((resolve) => { setImmediate(resolve); });
   const asked = [];
   for (let i = 0; i < sheets.length; i += 1) {
-    asked.push(understandOne(sheets[i], refusals[i], who));
+    asked.push(understandOne({ ...sheets[i], expected }, refusals[i], who));
     await breath(); // other requests are answered between two sheets
   }
   return Promise.all(asked);

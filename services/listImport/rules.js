@@ -12,7 +12,7 @@ const MAX_COLUMNS = 100; // columns further right are left out
 const MAX_CELL_CHARS = 2000;
 const MAX_FILLED_CELLS = 60_000; // in one sheet: 1,000 rows of 60 full columns
 const MAX_DROP_CHARS = 5_000_000; // of all the rows of a drop, as they are stored: a small .xlsx can repeat one long text thousands of times
-const MAX_DROP_ROWS = Object.freeze({ students: 2000, staff: 300, classes: 500 }); // of each kind, in all the sheets of a drop
+const MAX_DROP_ROWS = Object.freeze({ students: 2000, staff: 300, parents: 2000, classes: 500 }); // of each kind, in all the sheets of a drop
 const DROP_READ_MS = 45_000; // to read all its files, once its turn has come
 const DROP_HELD_MINUTES = 5; // the longest a drop takes: four others read first, its own files, and the model. A server that stopped holds the school's place no longer
 const MAX_PLACES = 100_000; // places in classes that one import fills: 2,000 students in 50 classes each
@@ -31,7 +31,7 @@ const AI_FEATURE = 'list_import'; // services/aiUsage.js
 const AI_TIMEOUT_MS = 30_000;
 const DEFAULT_MODEL = 'gpt-6.2-sol';
 
-const KINDS = Object.freeze(['students', 'staff', 'classes', 'unknown', 'skip']);
+const KINDS = Object.freeze(['students', 'staff', 'parents', 'classes', 'unknown', 'skip']);
 
 /** The tool exists only where LIST_IMPORT is exactly `on`. */
 const listImportOn = () => process.env.LIST_IMPORT === 'on';

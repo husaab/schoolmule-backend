@@ -1043,5 +1043,12 @@ describe('Integration: classwork', () => {
       expect(notices.find((n) => n.itemId === m.itemId).dueAt).toBeNull();
       expect(notices.find((n) => n.title === 'Only Amal').total).toBe(1);
     });
+
+    it('the teacher stream says whether the class has anything to mark yet', async () => {
+      const stream = async () => (await call('get', `${BASE}/classes/${sciId}/stream`)).body.data.hasAssessments;
+      expect(await stream()).toBe(true);
+      await pool.query('DELETE FROM assessments WHERE class_id = $1', [sciId]);
+      expect(await stream()).toBe(false);
+    });
   });
 });

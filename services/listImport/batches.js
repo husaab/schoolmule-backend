@@ -87,15 +87,15 @@ const sheetView = (sheet, sample) => ({
   fields: FIELDS[sheet.kind],
 });
 
-/** Staff accounts this batch made that nobody has invited yet, and that have never been used. $1 batch_id, $2 school */
+/** Accounts this batch made, staff first, that nobody has invited yet and that have never been used. $1 batch_id, $2 school */
 const selectUninvited = `
   SELECT u.user_id, u.email, u.first_name, u.last_name, u.school, u.role
     FROM import_records r JOIN users u ON u.user_id = r.entity_id
    WHERE r.batch_id = $1 AND r.entity = 'user' AND r.invited_at IS NULL
      AND u.school::text = $2 AND u.password = '!' AND u.last_login_at IS NULL AND NOT u.is_archived
      AND NOT EXISTS (SELECT 1 FROM password_reset_tokens t WHERE t.user_id = u.user_id)
-   ORDER BY u.last_name, u.first_name, u.user_id`;
-const uninvitedStaff = async (school, batchId, client = db) => (await client.query(selectUninvited, [batchId, school])).rows;
+   ORDER BY u.role::text = 'PARENT', u.last_name, u.first_name, u.user_id`;
+const uninvitedPeople = async (school, batchId, client = db) => (await client.query(selectUninvited, [batchId, school])).rows;
 
 /** GET /batches/:id */
 async function getBatch(school, batchId) {
@@ -104,7 +104,7 @@ async function getBatch(school, batchId) {
   const [{ rows }, { rows: [year] }, uninvited] = await Promise.all([
     db.query(`SELECT ${SHEET}, s.sample FROM import_sheets s WHERE s.batch_id = $1 ORDER BY s.position`, [batchId]),
     db.query('SELECT school_year_id AS id, label FROM school_years WHERE school_year_id = $1', [batch.schoolYearId]),
-    batch.status === 'applied' ? uninvitedStaff(school, batchId) : [],
+    batch.status === 'applied' ? uninvitedPeople(school, batchId) : [],
   ]);
   return {
     batchId: batch.batchId, status: batch.status, createdAt: batch.createdAt, appliedAt: batch.appliedAt, undoneAt: batch.undoneAt,
@@ -125,7 +125,7 @@ async function listBatches(school) {
 
 // ── Making one ───
 
-/** What a draft holds, for the list of imports: { files: ['a.csv'], rows: { students: 24, staff: 0, classes: 0 } } */
+/** What a draft holds, for the list of imports: { files: ['a.csv'], rows: { students: 24, staff: 0, parents: 0, classes: 0 } } */
 const draftSummary = (sheets) => ({
   files: [...new Set(sheets.map((s) => s.fileName))],
   rows: Object.fromEntries(IMPORTED_KINDS.map((kind) => [kind, sheets.filter((s) => s.kind === kind).reduce((n, s) => n + s.rowCount, 0)])),
@@ -167,16 +167,18 @@ const inProgress = () => new ImportError(409, 'DROP_IN_PROGRESS', 'Your school i
 /**
  * POST /batches: read the files, work out every sheet, keep a draft.
  * One file that can't be read refuses the whole drop, and says which.
- * @param {{ school: string, schoolYearId: string, userId: string, files: Array<{ buffer: Buffer, originalname: string }> }} drop
+ * @param {{ school: string, schoolYearId: string, userId: string, files: Array<{ buffer: Buffer, originalname: string }>, expected?: string }} drop
+ *   expected: the kind of list they said they were bringing in
  */
-async function createBatch({ school, schoolYearId, userId, files }) {
+async function createBatch({ school, schoolYearId, userId, files, expected }) {
+  if (expected !== undefined && !IMPORTED_KINDS.includes(expected)) throw bad('BAD_KIND', 'Choose Students, Staff, Parents or Classes.');
   const { rows: [place] } = await db.query(takePlace, [school, schoolYearId, userId]);
   if (!place) throw inProgress();
   const batchId = place.batch_id;
   try {
     await assertRoomForDraft(school); // nobody else at the school can add one meanwhile
     const sheets = await readUploads(files.map((file) => ({ buffer: file.buffer, fileName: file.originalname })));
-    const understood = await understand(sheets, { school, userId });
+    const understood = await understand(sheets, { school, userId }, expected);
     assertRoomForRows(understood);
     await inTransaction(async (client) => {
       const { rowCount: ours } = await client.query(keepAsDraft, [batchId, JSON.stringify(draftSummary(understood))]);
@@ -238,7 +240,7 @@ function withValues(current, changes) {
 /** A sheet with the admin's changes put on it. `sheet` has its rows. */
 async function changeSheet(sheet, { kind, headerRow, mapping, valueMaps, nameOrder }) {
   if ([kind, headerRow, mapping, valueMaps, nameOrder].every((change) => change === undefined)) throw bad('NOTHING_TO_CHANGE', 'Say what to change.');
-  if (kind !== undefined && !KINDS.includes(kind)) throw bad('BAD_KIND', 'Choose Students, Staff, Classes or Skip.');
+  if (kind !== undefined && !KINDS.includes(kind)) throw bad('BAD_KIND', 'Choose Students, Staff, Parents, Classes or Skip.');
   if (headerRow !== undefined && !(Number.isInteger(headerRow) && headerRow >= 0 && headerRow <= sheet.rows.length)) throw bad('BAD_HEADING_ROW', "That row isn't on this sheet.");
 
   const next = { ...sheet };
@@ -344,4 +346,4 @@ async function clearOldRows() {
   return { drafts: drafts || 0, sheets };
 }
 
-module.exports = { createBatch, listBatches, getBatch, loadBatch, batchRow, uninvitedStaff, updateSheet, deleteDraft, clearOldRows, lockImports, notADraft, expired };
+module.exports = { createBatch, listBatches, getBatch, loadBatch, batchRow, uninvitedPeople, updateSheet, deleteDraft, clearOldRows, lockImports, notADraft, expired };

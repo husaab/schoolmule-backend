@@ -157,16 +157,16 @@ const checkName = answer('check a link name', async (req) => {
   return { linkName, ...(await checkLinkName(db, linkName)) };
 });
 
-// POST /school { ticket, schoolName, linkName, grades, sizeBand, acceptTerms: true, password }
+// POST /school { ticket, schoolName, linkName, grades, sizeBand, termCount?, acceptTerms: true, password }
 // `password` is needed after a code, and may be left out after Google. Answers what a sign-in does: the founder is
 // signed in to their new school.
 const createSchool = answer('create the school', async (req) => {
   if (!rules.signupOpen()) throw closed();
-  const { ticket, schoolName, linkName, grades, sizeBand, acceptTerms, password } = req.body ?? {};
+  const { ticket, schoolName, linkName, grades, sizeBand, termCount, acceptTerms, password } = req.body ?? {};
   const signup = await signups.signupFor(ticket);
   if (acceptTerms !== true) throw badInput('Agree to the Terms and Privacy Policy to create your school.');
 
-  const { user, school } = await createSchoolFromSignup({ signup, schoolName, linkName, grades, sizeBand, password, ip: visitor(req).network });
+  const { user, school } = await createSchoolFromSignup({ signup, schoolName, linkName, grades, sizeBand, termCount, password, ip: visitor(req).network });
   await audit.record({
     school: school.code,
     action: 'school.self_signup',

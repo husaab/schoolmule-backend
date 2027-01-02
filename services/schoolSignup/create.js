@@ -17,6 +17,7 @@
 const db = require('../../config/database');
 const { createSchool, checkLinkName, nameIsTaken, NAME_TAKEN, SchoolError } = require('../schools/schools');
 const { cleanSchoolName, selfServeNameProblem } = require('../schools/schoolCode');
+const { DEFAULT_TERM_COUNT, isTermCount } = require('../schools/defaults');
 const { SignupError, accountExists, schoolReady, hasAccount, schoolsToday, UNUSED, isUnused } = require('./signups');
 const { PASSWORD_TOO_SHORT, isLongEnough, hashPassword } = require('../account/passwords');
 const { queue } = require('./queue');
@@ -47,7 +48,7 @@ const linkGone = async (signup, linkName) => goneBecause(signup, linkTaken((awai
  * What the founder filled in, checked in the order of the page. Every length
  * the inserts depend on is checked here or at /code, before the label is added.
  */
-async function readSchool(signup, { schoolName, linkName, grades, sizeBand }) {
+async function readSchool(signup, { schoolName, linkName, grades, sizeBand, termCount = DEFAULT_TERM_COUNT }) {
   const name = cleanSchoolName(schoolName);
   if (!name) throw badName("Enter your school's name (2 to 120 characters).");
   const problem = selfServeNameProblem(name);
@@ -58,7 +59,8 @@ async function readSchool(signup, { schoolName, linkName, grades, sizeBand }) {
   if (link.reason) throw badInput(LINK_PROBLEMS[link.reason]);
   if (!Array.isArray(grades) || !grades.length || !grades.every((g) => GRADES.includes(g))) throw badInput('Pick at least one grade, JK to 8.');
   if (typeof sizeBand !== 'string' || !Object.hasOwn(rules.SIZE_LABELS, sizeBand)) throw badInput('Pick about how many students you have.');
-  return { name, code: linkName.toUpperCase(), gradesOffered: GRADES.filter((g) => grades.includes(g)), sizeBand };
+  if (!isTermCount(termCount)) throw badInput('Pick how your school year is split.');
+  return { name, code: linkName.toUpperCase(), gradesOffered: GRADES.filter((g) => grades.includes(g)), sizeBand, termCount };
 }
 
 // Somebody may have had the page open since before it asked for a password. It keeps what was typed in the browser.
@@ -139,7 +141,7 @@ async function create({ signup, linkName, school, networks, passwordHash }) {
       code: school.code,
       showOnSignup: false,
       origin: 'self_serve',
-      extras: { trialEndsAt: rules.trialEnd(), sizeBand: school.sizeBand, gradesOffered: school.gradesOffered },
+      extras: { trialEndsAt: rules.trialEnd(), sizeBand: school.sizeBand, gradesOffered: school.gradesOffered, termCount: school.termCount },
       inTransaction: async (client, ids) => { user = await addFounder(client, ids, { signup, name: school.name, networks, passwordHash }); },
     });
     return { user, school: made };
@@ -153,13 +155,13 @@ async function create({ signup, linkName, school, networks, passwordHash }) {
 
 /**
  * Make the school of a proved sign-up (signups.signupFor) and its founder's account.
- * @param {{ signup: object, schoolName: unknown, linkName: unknown, grades: unknown, sizeBand: unknown, password?: unknown, ip: string|null }} input
- *   what the founder sent, unchecked; `ip` is their network as signups counts it
+ * @param {{ signup: object, schoolName: unknown, linkName: unknown, grades: unknown, sizeBand: unknown, termCount?: unknown, password?: unknown, ip: string|null }} input
+ *   what the founder sent, unchecked (a page from before terms were asked about sends no termCount); `ip` is their network as signups counts it
  * @returns {Promise<{ user: object, school: object }>} the users row, and the school as listSchools shows it
  * @throws {SignupError}
  */
-async function createSchoolFromSignup({ signup, schoolName, linkName, grades, sizeBand, password, ip }) {
-  const school = await readSchool(signup, { schoolName, linkName, grades, sizeBand });
+async function createSchoolFromSignup({ signup, schoolName, linkName, grades, sizeBand, termCount, password, ip }) {
+  const school = await readSchool(signup, { schoolName, linkName, grades, sizeBand, termCount });
   const chosen = readPassword(signup, password);
   // Slow on purpose, so it is done here and not while others wait.
   const passwordHash = chosen === null ? null : await hashPassword(chosen);
