@@ -66,6 +66,7 @@ const schoolRow = {
   phone: '555-0100',
   email: 'office@example.test',
   timezone: 'America/Toronto',
+  report_wording: 'islamic',
 };
 
 /** Routes every report needs: student, teacher, absences, school, year. */
@@ -481,16 +482,16 @@ describe('modified marks on a report card', () => {
 });
 
 describe('assembleReportData — grades 1-8 progress report', () => {
-  function routes() {
+  function routes({ standards = 'Meets most', school = schoolRow } = {}) {
     return [
-      ...baseRoutes({ student: studentRow({ grade: '6' }), school: [schoolRow] }),
+      ...baseRoutes({ student: studentRow({ grade: '6' }), school: [school] }),
       [termQueries.selectTermByNameForStudent, ([name]) => (name === 'Term 1' ? [{ term_id: 'term-1' }] : [])],
       [q.selectStudentClassesForProgressTerm, ([, termId]) => (termId === 'term-1' ? [
         { class_id: 'c-eng', subject: 'English', teacher_name: 'Teacher Sample', class_grade: '6' },
         { class_id: 'c-sci', subject: 'Science', teacher_name: null, class_grade: '6' },
       ] : [])],
       [progressReportsQueries.getProgressReportFeedback, ([, classId]) => (classId === 'c-eng'
-        ? [{ core_standards: 'Meets most', work_habit: 'G', behavior: 'E', comment: 'Reads daily.' }]
+        ? [{ core_standards: standards, work_habit: 'G', behavior: 'E', comment: 'Reads daily.' }]
         : [])],
     ];
   }
@@ -694,6 +695,12 @@ describe('assembleReportData — SK', () => {
       ]],
     ];
   }
+
+  it('a school with the neutral wording has no Islamic comment rows, unless something is written in one', async () => {
+    const client = fakeClient([[q.selectSchoolByCode, [{ ...schoolRow, report_wording: 'neutral' }]], ...progressContextRoutes(), ...routes('progress_report')]);
+    const data = await assembleReportData({ studentId: SID, docType: 'progress_report', term: 'Term 2', client });
+    expect(data.comments.map((c) => c.key)).toEqual(['language_arts', 'mathematics', 'science', 'social_studies', 'creativity', 'french']);
+  });
 
   it('progress report: subjects → standards, subject comments, the nine Strengths/Next Steps rows', async () => {
     const client = fakeClient([...progressContextRoutes({ choice: () => [{ teacher_assistant_user_id: null, no_assistant: true }] }), ...routes('progress_report')]);

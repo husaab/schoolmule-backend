@@ -20,6 +20,7 @@ const schoolQueries = {
       email_reply_to,
       principal_name,
       board_name,
+      report_wording,
       created_at,
       last_updated_at
     FROM schools
@@ -46,6 +47,7 @@ const schoolQueries = {
       email_reply_to,
       principal_name,
       board_name,
+      report_wording,
       logo_path,
       logo_email_path,
       created_at,
@@ -74,6 +76,7 @@ const schoolQueries = {
       email_reply_to,
       principal_name,
       board_name,
+      report_wording,
       created_at,
       last_updated_at
     FROM schools
@@ -104,7 +107,8 @@ const schoolQueries = {
    * Update school
    * Params: name, address, phone, email, timezone, academic_year_start_date, academic_year_end_date,
    *         email_reply_to (TEXT[] or NULL to leave unchanged), school_id,
-   *         principal_name, board_name (NULL = leave unchanged, '' = clear)
+   *         principal_name, board_name (NULL = leave unchanged, '' = clear),
+   *         report_wording (NULL = leave unchanged)
    */
   updateSchool: `
     UPDATE schools 
@@ -119,6 +123,7 @@ const schoolQueries = {
       email_reply_to = COALESCE($8::text[], email_reply_to),
       principal_name = CASE WHEN $10::text IS NULL THEN principal_name ELSE NULLIF(btrim($10::text), '') END,
       board_name = CASE WHEN $11::text IS NULL THEN board_name ELSE NULLIF(btrim($11::text), '') END,
+      report_wording = COALESCE($12::text, report_wording),
       last_updated_at = NOW()
     WHERE school_id = $9
     RETURNING *

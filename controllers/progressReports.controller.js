@@ -14,6 +14,7 @@ const { withReportEngine, reportEngineSession, progressReportResult } = require(
 const { applySubjectLayout, loadSubjectLayout } = require('../services/reportEngine/subjectLayout');
 const { visibleReports } = require('../middleware/requireReportAccess');
 const { studentReportPath } = require('../services/reportStorage');
+const { wordingOf } = require('../services/schools/reportWording');
 
 /**
  * Resolve a class's own term name (canonical, via the terms FK). Progress-report
@@ -515,7 +516,7 @@ const legacyGenerateSingleProgressReport = async (studentId, term, opts = {}) =>
 
   // 6. Get school information (if available)
   const { rows: schoolRows } = await db.query(`
-    SELECT school_id, name, address, phone, email
+    SELECT school_id, name, address, phone, email, report_wording
     FROM schools
     WHERE school_code = $1
   `, [student.school]);
@@ -572,7 +573,8 @@ const legacyGenerateSingleProgressReport = async (studentId, term, opts = {}) =>
     term,
     progressData,
     generatedDate: new Date().toLocaleDateString(),
-    schoolAssets
+    schoolAssets,
+    wording: wordingOf(schoolRows[0])
   });
 
   // 9. Generate PDF buffer (reuse the batch's browser when provided)

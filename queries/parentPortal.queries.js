@@ -114,13 +114,15 @@ const parentPortalQueries = {
    * What a parent sees of a child's progress report comments (Feedback, the
    * home card, the weekly summary): only terms whose report has been emailed
    * to the family (SENT_IN_CLASS_YEAR), and only school year $2 when given.
-   * Same columns as progressReports.queries getStudentProgressReportFeedback.
+   * Same columns as progressReports.queries getStudentProgressReportFeedback, and
+   * the school's wording the Core Standards level is read in.
    * Params: student_id, school_year_id | null
    */
   selectReleasedProgressFeedbackByStudent: `
     SELECT prf.id, prf.student_id, prf.class_id, prf.term, prf.core_standards, prf.work_habit,
            prf.behavior, prf.comment, prf.created_at,
-           c.subject, c.grade AS class_grade, c.teacher_name, c.progress_comments_only
+           c.subject, c.grade AS class_grade, c.teacher_name, c.progress_comments_only,
+           (SELECT sc.report_wording FROM schools sc WHERE sc.school_code = c.school) AS report_wording
     FROM progress_report_feedback prf
     JOIN classes c ON prf.class_id = c.class_id
     WHERE prf.student_id = $1

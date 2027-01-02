@@ -19,6 +19,7 @@ const { academicYearToRange } = require('../utils/agendaCalendar');
 const analyticsQueries = require('../queries/analytics.queries');
 const { markTaughtByViewer } = require('../utils/parentPortalView');
 const { resolveTerm } = require('../services/classroom/resolveTerm');
+const { standardsText, wordingOf } = require('../services/schools/reportWording');
 
 // ────────────────────────────────────────────────────────────────────
 // Helpers
@@ -62,7 +63,7 @@ const mapProgressFeedback = (row) => ({
   classGrade: row.class_grade,
   teacherName: row.teacher_name,
   term: row.term,
-  coreStandards: row.core_standards,
+  coreStandards: standardsText(row.core_standards, wordingOf(row)),
   workHabit: row.work_habit,
   behavior: row.behavior,
   comment: row.comment,

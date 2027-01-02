@@ -81,7 +81,9 @@ describe('assembleGrid', () => {
     // Younes's school-applied subsidy is not the grant's problem.
     expect(g.grant.byFamily.map((f) => f.familyId)).toEqual(['fa']);
     expect(g.grant.cells['2026-09']).toMatchObject({ invoiced: 500, balance: 500, status: 'overdue' });
-    expect(g.grant.label).toBe("Al-Ma'arif Subsidy (grant)");
+    // The funder's name is each school's own setting; without one it is just the subsidy.
+    expect(g.grant.label).toBe('Subsidy (grant)');
+    expect(assembleGrid({ ...base(), settings: { ...base().settings, grantLabel: 'Sample Fund' } }).grant.label).toBe('Sample Fund Subsidy (grant)');
     expect(g.schoolSubsidy.cells['2026-09']).toMatchObject({ invoiced: 250, balance: 250 });
     expect(g.schoolSubsidy.byFamily.map((f) => f.familyId)).toEqual(['fb']);
 

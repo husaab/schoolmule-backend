@@ -65,7 +65,7 @@ const toDetail = (row) => ({
   publishedDoc: row.published_doc ?? null,
 });
 
-const toDefault = (t) => ({ key: t.key, name: t.name, description: t.description || '', docType: t.docType, grades: t.grades || [] });
+const toDefault = (t) => ({ key: t.key, name: t.name, description: t.description || '', docType: t.docType, grades: t.grades || [], ...(t.wording ? { wording: t.wording } : {}) });
 
 const toVersion = (row) => ({
   versionId: row.version_id,

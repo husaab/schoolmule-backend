@@ -23,7 +23,7 @@ const { mulishFontFaces, escapeHtml, formatLongDate, schoolYearWording, contactL
 
 // The "Strengths/Next Steps for Improvement" rows, as on the paper template
 // (one list with the report engine: ./kindergartenProgressComments.js).
-const { SK_PROGRESS_COMMENT_ROWS } = require('./kindergartenProgressComments');
+const { SK_PROGRESS_COMMENT_ROWS, skProgressRows } = require('./kindergartenProgressComments');
 
 const EVALUATION_KEY = [
   ['E', 'Excellent'],
@@ -117,8 +117,8 @@ function sectionHtml(section, ratingMap, isFirst) {
   return `<tbody class="section">${banner}${heading}${rows}</tbody>`;
 }
 
-function commentRowsHtml(comments, commentSpan = 3) {
-  return SK_PROGRESS_COMMENT_ROWS.map(
+function commentRowsHtml(comments, wording, commentSpan = 3) {
+  return skProgressRows(wording, comments).map(
     (row) => `<tr>
       <td class="subject">${escapeHtml(row.label)}${row.caption ? `<div class="caption">${escapeHtml(row.caption)}</div>` : ''}</td>
       <td class="comment" colspan="${commentSpan}">${escapeHtml((comments[row.key] || '').trim())}</td>
@@ -156,6 +156,7 @@ function runningHeaderTemplate(studentName, dateLabel) {
  * @param {Array}  data.subjects          [{ subjectId, name, standards: [{ standardId, name }] }]
  * @param {object} data.ratingMap         standardId → rating
  * @param {object} data.comments          SK_PROGRESS_COMMENT_ROWS key → comment
+ * @param {'neutral'|'islamic'} data.wording  which of those rows print (services/schools/reportWording.js)
  * @param {string} data.reportDate        YYYY-MM-DD
  * @param {string|null} data.schoolYearLabel  e.g. "2025-2026"
  * @returns {{ html: string, pdfOptions: object }}
@@ -163,7 +164,7 @@ function runningHeaderTemplate(studentName, dateLabel) {
 function renderAlHaadiProgressReportSK(data) {
   const {
     schoolInfo, logoDataUri, principalSignatureDataUri, teacherSignatureDataUri = null, assistantSignatureDataUri = null,
-    student, subjects, ratingMap = {}, comments = {}, reportDate, schoolYearLabel,
+    student, subjects, ratingMap = {}, comments = {}, wording, reportDate, schoolYearLabel,
   } = data;
   const ta = String(student.teacherAssistant || '').trim();
   const dateLabel = formatLongDate(reportDate);
@@ -283,7 +284,7 @@ function renderAlHaadiProgressReportSK(data) {
     <colgroup>${commentCols.map((w) => `<col style="width: ${w}%" />`).join('')}</colgroup>
     <thead><tr><th>Subjects</th><th colspan="${commentCols.length - 1}">Strengths/Next Steps for Improvement</th></tr></thead>
     <tbody>
-      ${commentRowsHtml(comments, commentCols.length - 1)}
+      ${commentRowsHtml(comments, wording, commentCols.length - 1)}
       <tr class="signatures">
         ${signatureRow}
       </tr>

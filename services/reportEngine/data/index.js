@@ -26,6 +26,7 @@
 
 const db = require('../../../config/database');
 const { loadProgressReportContext, loadReportCardStaff } = require('../../kindergartenProgressReport');
+const { standardsText } = require('../../schools/reportWording');
 const { ReportSkip } = require('./errors');
 const {
   loadStudent,
@@ -100,9 +101,10 @@ async function assembleReportData({ studentId, docType, term, reportDate = null,
 
   // Subjects first: the grades 1-8 progress report's skips fire here, before
   // any other work, as they do in the legacy generator.
-  const subjects = isKindergarten ? [] : await buildSubjects(client, student, docType, term);
+  const rows = isKindergarten ? [] : await buildSubjects(client, student, docType, term);
 
   const school = await loadSchool(client, student.school);
+  const subjects = rows.map((s) => ({ ...s, coreStandards: standardsText(s.coreStandards, school.wording) }));
   const assets = await loadAssets(client, school);
 
   let homeroomTeacher;
@@ -136,7 +138,7 @@ async function assembleReportData({ studentId, docType, term, reportDate = null,
   }
 
   const skills = await buildSkills(client, student, docType, term);
-  const comments = await buildComments(client, student, docType, term);
+  const comments = await buildComments(client, student, docType, term, school.wording);
   const learningSkills = await buildLearningSkills(client, student, docType, term);
 
   const { firstName, lastName } = splitName(student.name);

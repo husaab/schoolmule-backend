@@ -43,7 +43,8 @@ const getStudentProgressReportFeedback = `
     c.subject,
     c.grade as class_grade,
     c.teacher_name,
-    c.progress_comments_only
+    c.progress_comments_only,
+    (SELECT sc.report_wording FROM schools sc WHERE sc.school_code = c.school) AS report_wording
   FROM progress_report_feedback prf
   JOIN classes c ON prf.class_id = c.class_id
   WHERE prf.student_id = $1

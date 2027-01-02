@@ -20,10 +20,11 @@ const reportEngineDataQueries = {
     WHERE student_id = $1 AND status = 'ABSENT'
   `,
 
-  // jk.controller.js:50 (fetchSchoolData), plus timezone for the report date.
+  // jk.controller.js:50 (fetchSchoolData), plus timezone for the report date
+  // and what School Settings adds.
   // Params: $1 school_code (normalised)
   selectSchoolByCode: `
-    SELECT school_id, name, address, phone, email, timezone, principal_name, board_name
+    SELECT school_id, name, address, phone, email, timezone, principal_name, board_name, report_wording
     FROM schools WHERE school_code = $1
   `,
 

@@ -3,7 +3,7 @@
 // Decides what kind of invoice a QBO invoice is, from its own content:
 //
 //   parent          what the family owes (tuition, registration, discounts)
-//   subsidy_grant   the Al-Ma'arif share, paid by the grant transfer
+//   subsidy_grant   an outside funder's share, paid by the grant transfer
 //   subsidy_school  a share the school absorbs itself (nobody external pays)
 //   other           anything else (field trips, corrections) — surfaced for review
 //
@@ -23,7 +23,9 @@ const DEFAULT_SETTINGS = Object.freeze({
     grant: "Al-Ma'arif subsidy portion",
     school: 'School-applied subsidy portion',
   }),
-  grantLabel: "Al-Ma'arif",
+  // The funder's name, as the Tuition page shows it. Each school's own: '' says
+  // just "Subsidy" (report_wording_migration.sql gave it to the school that has one).
+  grantLabel: '',
 });
 
 /** Lower-cases and straightens curly apostrophes/dashes so prefixes compare reliably. */
