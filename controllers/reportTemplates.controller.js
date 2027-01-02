@@ -23,6 +23,7 @@ const { GRADES, resolveTemplate, coverage, defaultByKey } = require('../services
 const { engineMode } = require('../services/reportEngine/generate');
 const { loadFieldValues, mergeExtras, isBlank } = require('../services/reportEngine/fields');
 const { sampleKeys, sampleWithSchool, studentPreviewData } = require('../services/reportEngine/preview');
+const { loadWording } = require('../services/schools/reportWording');
 
 const DOC_TYPES = ['report_card', 'progress_report'];
 const DOC_LABEL = { report_card: 'report card', progress_report: 'progress report' };
@@ -210,10 +211,15 @@ const STUDENT_NOT_FOUND = 'Student not found';
 // GET /api/report-templates
 const listTemplates = async (req, res) => {
   try {
-    const { rows } = await db.query(q.listTemplates, [req.user.school]);
+    const { school } = req.user;
+    const { rows } = await db.query(q.listTemplates, [school]);
+    const wording = await loadWording(db, school);
+    const rules = (await Promise.all(DOC_TYPES.map((docType) => db.query(q.listAssignments, [school, docType])))).flatMap((r) => r.rows);
+    // The designs made for the school's wording, and any other a rule of its own still prints.
+    const listed = (t) => !t.wording || t.wording === wording || rules.some((r) => r.default_key === t.key);
     return res.status(200).json({
       templates: rows.map(toSummary),
-      defaults: (kit().DEFAULT_TEMPLATES || []).map(toDefault),
+      defaults: (kit().DEFAULT_TEMPLATES || []).filter(listed).map(toDefault),
     });
   } catch (err) {
     logger.error({ err }, 'Failed to list report templates');
