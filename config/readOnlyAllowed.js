@@ -56,6 +56,7 @@ const ROUTES = Object.freeze([
   ['POST', '/api/analytics/invalidate-cache', "works the numbers out again from what is there"],
   ['POST', '/api/dashboard/refresh-grade-cache', "works the average out again from what is there"],
   ['POST', '/api/ai-usage/record', "what an AI answer already given used, SchoolMule's own count; asking for a new one is refused"],
+  ['POST', '/api/schedule-planner/check-swap', "checks a hand swap of two lessons against the planner's rules and answers; saves nothing (saving the swap is refused)"],
 
   // The person's own note that they read something. Refused, opening a message would be an error.
   ['POST', '/api/messaging/conversations/:id/read', 'opening a conversation; the email about it, no longer needed, is dropped'],
@@ -83,6 +84,8 @@ const QUIET = Object.freeze([
  */
 const ASKS_AI = Object.freeze([
   '/api/assistant/turns', '/api/assistant/transcribe', '/api/assistant/notice', '/api/ai-usage/start', '/api/certificate-templates/suggest',
+  // The Schedule Planner's timetable reader: reading a description, and "Change anything".
+  '/api/schedule-planner/read', '/api/schedule-planner/revise',
 ]);
 
 module.exports = { AREAS, ROUTES, QUIET, ASKS_AI };

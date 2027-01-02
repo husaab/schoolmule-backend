@@ -390,7 +390,7 @@ describe('In-app twins: POST /api/schedule-planner/read and /revise', () => {
       global.fetch = jest.fn();
       const second = await authenticatedRequest('post', '/api/schedule-planner/read', STAFF).field('text', GRADE4_TEXT);
       expect(second.status).toBe(429);
-      expect(second.body.status).toBe('failed');
+      expect(second.body).toMatchObject({ status: 'failed', code: 'AI_LIMIT_USER_DAILY' });
       expect(global.fetch).not.toHaveBeenCalled();
     } finally {
       delete process.env.AI_USER_DAILY_REQUESTS;

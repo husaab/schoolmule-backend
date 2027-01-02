@@ -16,11 +16,11 @@ const { revise } = require('../services/timetable/ai/revise');
 const { readInput, reviseInput } = require('../services/timetable/ai/requests');
 const { ReaderError } = require('../services/timetable/ai/errors');
 
-const fail = (res, status, message) => res.status(status).json({ status: 'failed', message });
+const fail = (res, status, message, code) => res.status(status).json({ status: 'failed', message, ...(code ? { code } : {}) });
 const ok = (res, data) => res.status(200).json({ status: 'success', data });
 
 function handleError(res, err, what) {
-  if (err instanceof ReaderError) return fail(res, err.status, err.message);
+  if (err instanceof ReaderError) return fail(res, err.status, err.message, err.code);
   logger.error({ err }, `Failed ${what}`);
   return fail(res, 500, 'Something went wrong. Try again in a minute.');
 }
@@ -47,13 +47,17 @@ async function plannerNames(req) {
   }
 }
 
-/** Count the request before the model is asked (a refusal stops it), and its tokens after. */
+/**
+ * Count the request before the model is asked (a refusal stops it), and its
+ * tokens after. A refusal carries aiUsage's code (AI_LIMIT_...), as every AI
+ * feature's does, so the clients show it as a limit.
+ */
 function usageCtx(req, feature) {
   const { school, userId } = req.user;
   return {
     beforeModel: async () => {
       const verdict = await aiUsage.start({ school, userId, feature });
-      if (!verdict.ok) throw new ReaderError(verdict.message, 429);
+      if (!verdict.ok) throw Object.assign(new ReaderError(verdict.message, 429), { code: verdict.code });
     },
     // start() counted the first call; a retry is one more request.
     onUsage: (usage, attempt) =>
