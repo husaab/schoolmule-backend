@@ -485,13 +485,17 @@ const deleteClassGroup = async (req, res) => {
 
 // ─── Courses ─────────────────────────────────────────────────────────────
 
-const validateCourseTeachers = (assignedTeacherId, candidateTeacherIds) => {
+// storedPool: the course's pool before an edit ([] for a new course).
+const validateCourseTeachers = (assignedTeacherId, candidateTeacherIds, storedPool = []) => {
   const hasAssigned = assignedTeacherId != null;
   const hasPool = Array.isArray(candidateTeacherIds) && candidateTeacherIds.length > 0;
   if (hasAssigned && hasPool) return 'Set either an assigned teacher or a candidate pool, not both';
   if (!hasAssigned && !hasPool) return 'A course needs an assigned teacher or a candidate pool';
-  // The same cap as a setup's (a bigger pool makes a model the scheduler won't build).
-  if (hasPool && candidateTeacherIds.length > MAX_PEOPLE_PER_ACTIVITY) {
+  // The same cap as a setup's (a bigger pool makes a model the scheduler won't
+  // build). A course made before the cap may keep a bigger pool through an
+  // edit (the web sends the whole pool with every one), but no pool grows past it.
+  const storedSize = Array.isArray(storedPool) ? storedPool.length : 0;
+  if (hasPool && candidateTeacherIds.length > MAX_PEOPLE_PER_ACTIVITY && candidateTeacherIds.length > storedSize) {
     return `A course can have up to ${MAX_PEOPLE_PER_ACTIVITY} teachers to choose from.`;
   }
   return null;
@@ -622,7 +626,7 @@ const updateCourse = async (req, res) => {
       body.assignedTeacherId !== undefined ? body.assignedTeacherId : existing.assigned_teacher_id;
     const candidateTeacherIds =
       body.candidateTeacherIds !== undefined ? body.candidateTeacherIds : existing.candidate_teacher_ids;
-    const teacherError = validateCourseTeachers(assignedTeacherId, candidateTeacherIds);
+    const teacherError = validateCourseTeachers(assignedTeacherId, candidateTeacherIds, existing.candidate_teacher_ids);
     if (teacherError) return fail(res, 400, teacherError);
 
     // A new list of classes may move the course to another owner: its first class.

@@ -93,6 +93,42 @@ describe('a course that picks its teacher from a pool', () => {
     expect(grown.status).toBe(400);
     expect(grown.body.message).toBe('A course can have up to 20 teachers to choose from.');
   });
+
+  // Before the cap a pool had no limit, so a school may have one of 21. The web
+  // sends the whole pool with every edit of the course.
+  it('keeps a pool made bigger before the cap through an edit, but never grows it', async () => {
+    const teachers = [];
+    for (let i = 0; i < 22; i += 1) {
+      const res = await asAdmin('post', `${BASE}/teachers`).send({ displayName: `Pool Teacher ${i + 1}` });
+      teachers.push(res.body.data.plannerTeacherId);
+    }
+    const group = (await asAdmin('post', `${BASE}/class-groups`).send({ name: 'Grade 7' })).body.data.classGroupId;
+    const made = await asAdmin('post', `${BASE}/class-groups/${group}/courses`).send({ name: 'Science', sessionsPerWeek: 2, candidateTeacherIds: teachers.slice(0, 20) });
+    expect(made.status).toBe(201);
+    const { courseId } = made.body.data;
+    const pool21 = teachers.slice(0, 21);
+    await getTestPool().query('UPDATE planner_courses SET candidate_teacher_ids = $1::jsonb WHERE course_id = $2', [JSON.stringify(pool21), courseId]);
+    const edit = (body) => asAdmin('patch', `${BASE}/courses/${courseId}`).send(body);
+
+    const renamed = await edit({ name: 'Science and Technology' });
+    expect(renamed.status).toBe(200);
+    expect(renamed.body.data.candidateTeacherIds).toEqual(pool21);
+
+    const sameAgain = await edit({ name: 'Science and Technology', sessionsPerWeek: 3, candidateTeacherIds: pool21 });
+    expect(sameAgain.status).toBe(200);
+    expect(sameAgain.body.data.sessionsPerWeek).toBe(3);
+
+    const grown = await edit({ candidateTeacherIds: teachers });
+    expect(grown.status).toBe(400);
+    expect(grown.body).toEqual({ status: 'failed', message: 'A course can have up to 20 teachers to choose from.' });
+    const { rows: [row] } = await getTestPool().query('SELECT candidate_teacher_ids FROM planner_courses WHERE course_id = $1', [courseId]);
+    expect(row.candidate_teacher_ids).toEqual(pool21);
+
+    // A new course is held to the cap as before.
+    const another = await asAdmin('post', `${BASE}/class-groups/${group}/courses`).send({ name: 'Art', sessionsPerWeek: 1, candidateTeacherIds: pool21 });
+    expect(another.status).toBe(400);
+    expect(another.body.message).toBe('A course can have up to 20 teachers to choose from.');
+  });
 });
 
 describe('GET /my-schedule/pdf', () => {
