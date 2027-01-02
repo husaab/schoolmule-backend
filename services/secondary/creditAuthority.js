@@ -92,6 +92,20 @@ async function addPeriod(school, body, ownerId) {
   return toPeriod(row);
 }
 
+/** Credits already on students' records were granted on days the school had the right to: new dates must still cover them. */
+async function assertNoCreditsLeftOut(school, before, next) {
+  const { rows: [left] } = await db.query(
+    `SELECT COUNT(*)::int AS credits, MIN(completed_on)::text AS first, MAX(completed_on)::text AS last
+       FROM course_attempts
+      WHERE school = $1 AND source = 'class' AND is_ministry AND credit_earned > 0
+        AND completed_on >= $2::date AND completed_on <= COALESCE($3::date, 'infinity')
+        AND NOT (completed_on >= $4::date AND completed_on <= COALESCE($5::date, 'infinity'))`,
+    [school, before.grantedOn, before.endedOn, next.grantedOn, next.endedOn]);
+  if (!left.credits) return;
+  const when = left.first === left.last ? `on ${left.first}` : `from ${left.first} to ${left.last}`;
+  throw new SecondaryError(409, 'CREDITS_GRANTED', `${left.credits} ${left.credits === 1 ? 'mark that earned a credit was' : 'marks that earned credits were'} locked with a report ${when}, and these dates would leave ${left.credits === 1 ? 'it' : 'them'} out. Choose dates that cover ${left.credits === 1 ? 'it' : 'them'}.`);
+}
+
 /** The owner corrects a period, or ends it by giving its last day. */
 async function changePeriod(school, authorityId, body, ownerId) {
   const periods = await periodsOf(school);
@@ -100,6 +114,7 @@ async function changePeriod(school, authorityId, body, ownerId) {
   const next = readPeriod({ ...before, ...body });
   const overlaps = periods.some((p) => p !== before && p.grantedOn <= (next.endedOn ?? '9999-12-31') && next.grantedOn <= (p.endedOn ?? '9999-12-31'));
   if (overlaps) throw new SecondaryError(409, 'OVERLAPS', 'That overlaps another period.');
+  await assertNoCreditsLeftOut(school, before, next);
   const { rows: [row] } = await db.query(
     `UPDATE school_credit_authority
         SET granted_on = $3, ended_on = $4, note = $5, ended_by = CASE WHEN $4::date IS NULL THEN NULL ELSE $6::uuid END

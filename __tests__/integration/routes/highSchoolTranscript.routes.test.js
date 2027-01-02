@@ -4,6 +4,7 @@ jest.mock('../../../utils/pdfGenerator', () => ({ createPDFBuffer: jest.fn(async
 
 const { getApp } = require('../setup/integrationApp');
 const { highSchool, SCHOOL } = require('../setup/highSchool');
+const { changePeriod, periodsOf } = require('../../../services/secondary/creditAuthority');
 
 let hs;
 const url = (studentId, rest = 'transcript') => `/api/high-school/students/${studentId}/${rest}`;
@@ -23,6 +24,21 @@ const issue = (studentId, stamp, more) => hs.admin('post', url(studentId, 'trans
 
 beforeAll(() => { getApp(); });
 beforeEach(async () => { hs = await highSchool(); });
+
+describe("the days the school could grant credits", () => {
+  it('can be changed, but not so that a credit already earned falls outside them', async () => {
+    const student = await hs.student('Sam Example', '11');
+    const cls = await hs.course('ENG3U');
+    await hs.enroll(cls, student);
+    await hs.lock(cls, 'Semester 1 Midterm', { [student]: 70 });
+    await hs.lock(cls, 'Semester 1 Final', { [student]: 72 }); // its report is of January 31, 2027
+    const [{ authorityId }] = await periodsOf(SCHOOL);
+    const change = (body) => changePeriod(SCHOOL, authorityId, body, null);
+    await expect(change({ endedOn: '2026-12-31' })).rejects.toMatchObject({ status: 409, code: 'CREDITS_GRANTED', message: expect.stringMatching(/^1 mark that earned a credit was locked with a report on 2027-01-31/) });
+    await expect(change({ grantedOn: '2027-02-01' })).rejects.toMatchObject({ code: 'CREDITS_GRANTED' });
+    expect((await change({ grantedOn: '2026-09-01', endedOn: '2027-01-31' })).after).toMatchObject({ grantedOn: '2026-09-01', endedOn: '2027-01-31' });
+  });
+});
 
 describe('issuing', () => {
   it('says what is missing, then keeps exactly what was issued', async () => {

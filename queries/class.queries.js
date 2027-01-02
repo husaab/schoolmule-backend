@@ -1,6 +1,7 @@
 // queries/class.queries.js
 
 const { studentAvatarSql, studentPhotoSql } = require('../utils/avatar');
+const { GRADEBOOK_ORDER } = require('./assessmentOrder');
 
 // The high school course a class teaches; null for every other class.
 const COURSE = (t) => `(SELECT jsonb_build_object('courseId', k.course_id, 'code', k.code, 'title', k.title, 'creditValue', k.credit_value, 'span', ${t}.course_span)
@@ -286,8 +287,7 @@ const classQueries = {
       date
     FROM assessments
     WHERE class_id = $1
-    ORDER BY 
-      CASE WHEN parent_assessment_id IS NULL THEN assessment_id ELSE parent_assessment_id END,
+    ORDER BY ${GRADEBOOK_ORDER},
       is_parent DESC,
       sort_order ASC,
       created_at ASC

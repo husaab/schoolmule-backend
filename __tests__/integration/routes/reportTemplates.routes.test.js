@@ -136,11 +136,14 @@ describe('templates CRUD', () => {
     const list = await admin('get', BASE);
     expect(list.status).toBe(200);
     expect(list.body.templates.map((t) => t.templateId)).toEqual([id]);
-    // Only the designs made for the school's own wording.
-    const keysFor = (wording) => kit.DEFAULT_TEMPLATES.filter((d) => !d.wording || d.wording === wording).map((d) => d.key);
+    // Only the designs made for the school's own wording, and none for Grades 9 to 12 until it has them.
+    const keysFor = (wording, highSchool = []) => kit.DEFAULT_TEMPLATES
+      .filter((d) => (d.key.startsWith('report-card-high') ? highSchool.includes(d.key) : !d.wording || d.wording === wording)).map((d) => d.key);
     expect(list.body.defaults.map((d) => d.key)).toEqual(keysFor('islamic'));
     await getTestPool().query("UPDATE schools SET report_wording = 'neutral'");
     expect((await admin('get', BASE)).body.defaults.map((d) => d.key)).toEqual(keysFor('neutral'));
+    await getTestPool().query("INSERT INTO school_secondary_settings (school, enabled, top_grade) VALUES ($1, true, '12')", [SCHOOL]);
+    expect((await admin('get', BASE)).body.defaults.map((d) => d.key)).toEqual(keysFor('neutral', ['report-card-high']));
 
     const blank = await admin('post', BASE).send({ name: 'Blank card', docType: 'report_card' });
     expect(blank.status).toBe(201);

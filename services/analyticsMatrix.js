@@ -54,6 +54,7 @@ function joinMatrixRows({ classes, assessments, enrollments, students, scores, l
         assessment_name: a.assessment_name,
         weight_percent: a.weight_percent,
         weight_points: a.weight_points,
+        course_part: a.course_part,
         max_score: a.max_score,
         is_parent: a.is_parent,
         parent_assessment_id: a.parent_assessment_id,

@@ -14,6 +14,8 @@
 //   own       the person's own page or setting (My signature, My Attendance):
 //             it ranks first when they ask about "my" something
 //   steps     how to get there by hand, in the app's own labels
+//   highSchool  only a school with Grades 9 to 12 has it (tools/staff/guide.js
+//             leaves it out for any other)
 //   muley     the Muley tool that can do it, when there is one; a list
 //             gives the tool to name first where the conversation has it
 //             (a change tool only where the school allows changes)
@@ -116,7 +118,7 @@ const ENTRIES = [
     steps: ['In the sidebar, open Admin Panel.', 'Under School setup, choose School Settings.', 'Classroom & parent emails there covers student sign-in, class emails and the weekly summary for parents.'] },
   { id: 'list-import', title: 'Bring in your lists', words: ['import a list', 'import a spreadsheet', 'import students', 'import staff', 'import classes', 'upload a student list', 'upload a class list', 'excel file', 'csv file', 'add many students at once', 'undo an import'], path: '/admin-panel/import', needs: FULL_ADMIN,
     steps: ['In the sidebar, open Admin Panel.', 'Under School setup, choose Bring in your lists.', 'Drop in your spreadsheets of students, staff or classes (.xlsx or .csv) and check what each column goes to.', 'Choose Check to see what would come in, then Bring them in. An import can be undone for 30 days.', 'For students alone there is a shorter way on the website: Students, then Import students.'] },
-  { id: 'plan-and-billing', title: 'Plan and billing', words: ['choose a plan', 'upgrade', 'subscription', 'subscribe', 'pricing', 'what schoolmule costs', 'free trial', 'credit', 'cancel schoolmule', 'read-only'], path: '/admin-panel/billing', needs: FULL_ADMIN,
+  { id: 'plan-and-billing', title: 'Plan and billing', words: ['choose a plan', 'upgrade', 'subscription', 'subscribe', 'pricing', 'what schoolmule costs', 'free trial', 'credit card', 'cancel schoolmule', 'read-only'], path: '/admin-panel/billing', needs: FULL_ADMIN,
     steps: ['In the sidebar, open Admin Panel.', 'Under School setup, choose Plan and billing.', 'Pick monthly or yearly, then Choose this plan, and pay by card on the same page. In the free trial, the card is charged when the trial ends.', 'With a plan, the same page has Update card, Pay now when a payment is due, your invoices, Change plan and Cancel plan. A plan you cancelled can be kept with Keep my plan.', 'If your price was agreed with SchoolMule, there is no plan to choose: the page shows what was agreed, and you add your card there.'] },
   { id: 'new-school-year', title: 'New school year', words: ['rollover', 'roll over', 'next year', 'next school year', 'start the new year', 'end of year', 'year end', 'promote students', 'school years'], path: '/admin-panel/school-settings/new-year', needs: ['school_setup'],
     steps: ['In the sidebar, open Admin Panel.', 'Under School setup, choose School Settings.', 'Under School Years, choose New school year.', 'The wizard goes through Year, Students, Classes, and Terms & extras, then a Review, before it creates the year.'] },
@@ -135,6 +137,21 @@ const ENTRIES = [
     steps: ['In the sidebar, open Admin Panel.', 'Under School setup, choose Certificate Templates.', 'Choose New template, pick a look, then change the colours, wording, date and signers. The first template you save becomes the default.', 'To print, open a Student View and choose Certificates: pick the template and the paper, then download or email.'] },
   { id: 'report-templates', title: 'Report Templates', words: ['report card design', 'report layout', 'progress report template', 'comment limits', 'word limits', 'lock comments for review', 'reopen comments', 'subject headings'], path: '/admin-panel/report-templates', needs: ['school_setup'],
     steps: ['In the sidebar, open Admin Panel.', 'Under School setup, choose Report Templates.', 'Word limits for comments and Lock comments for review are on its Comments tab.'] },
+
+  // ── High school (Grades 9 to 12) ────────────────────────────
+  // Any school can switch it on, so this one is never left out.
+  { id: 'high-school', title: 'High school settings', words: ['grades 9 to 12', 'grade 9', 'grade 12', 'turn on high school', 'switch on high school', 'bsid', 'ministry school number', 'secondary school'], path: '/admin-panel/school-settings', needs: ['school_setup'], button: 'Open School Settings',
+    steps: ['In the sidebar, open Admin Panel.', 'Under School setup, choose School Settings and find High school.', 'Tick We teach high school grades, pick the highest grade and save. Your other grades stay as they are.', 'If your school grants Ontario credits, ask for them there: SchoolMule confirms it with you.'] },
+  { id: 'high-school-terms', title: 'High school terms', words: ['semester dates', 'separate terms for high school', 'different term dates', 'semesters', 'terms for grades 9 to 12'], path: '/admin-panel/school-settings', needs: ['school_setup'], highSchool: true, button: 'Open School Settings',
+    steps: ['In the sidebar, open Admin Panel and choose School Settings.', 'Under Academic Terms, choose Add Term and set Grades to Only Grades 9 to 12. Your other terms are then for the other grades, and each has its own active term.', 'High school classes and reporting periods still in the other terms are listed there: choose Move them.'] },
+  { id: 'courses', title: 'Courses', words: ['course list', 'course code', 'add a course', 'ministry courses', 'credit courses', 'how a course mark is made up'], path: '/admin-panel/courses', needs: ['school_setup', 'classes.manage'], highSchool: true,
+    steps: ['In the sidebar, open Admin Panel.', 'Under High school, choose Courses.', 'Choose Add course and find it on the Ministry\'s list, or add one of your own. Then pick the course when you add a class.'] },
+  { id: 'course-marks', title: 'Course marks', words: ['reporting periods', 'midterm marks', 'final marks', 'lock marks', 'unlock marks', 'submitted marks', 'correct a locked mark'], path: '/admin-panel/course-marks', needs: ['school_setup', 'high_school_records'], highSchool: true,
+    steps: ['In the sidebar, open Admin Panel.', 'Under High school, choose Course marks and pick the reporting period.', 'Open a class its teacher has submitted, check the marks and lock them. Locked marks are what report cards print, and a final mark goes on the student\'s record with its credit.'] },
+  { id: 'report-card-marks', title: 'Submit course marks', words: ['report card marks', 'submit marks', 'submit midterm marks', 'submit final marks', 'learning skills for a course', 'course comments', 'grade 9 report card comments'], path: '/classes', classPath: '/classes/:classId?tab=grades&sub=course-marks', needs: STAFF, highSchool: true, button: 'Open Classes', classButton: 'Open Report card marks',
+    steps: ['In the sidebar, choose Classes and open the class.', 'Choose Grades, then Report card marks, and pick the reporting period.', 'Check each mark, add learning skills and a comment, then submit them. The office locks them.'] },
+  { id: 'student-credits', title: 'Diploma progress and transcripts', words: ['credits', 'ossd', 'community hours', 'volunteer hours', 'literacy requirement', 'osslt', 'transcript', 'ost', 'credits earned', 'credits from another school', 'graduation requirements'], path: '/students', needs: ['students'], highSchool: true, button: 'Open Students',
+    steps: ['In the sidebar, choose Students and open the student.', 'Choose the High school tab: credits, courses, what is left for the diploma, and community hours.', 'With the High school records permission you can add credits from another school, hours and requirements there, and issue a transcript.'] },
 
   // ── Admin Panel: Planning ───────────────────────────────────
   { id: 'schedule-planner', title: 'Schedule Planner', words: ['build the timetable', 'schedule builder', 'assign periods', 'rooms'], path: '/admin-panel/schedule-planner', needs: ['scheduling'],
@@ -170,6 +187,8 @@ const ENTRIES = [
     steps: ['In the menu, choose Overview.'], muley: 'list_my_children' },
   { id: 'parent-grades', title: 'Grades', words: ['marks', 'scores', 'how is my child doing', 'tests', 'assessments', 'average', 'report'], path: '/parent/grades', needs: PARENT,
     steps: ['In the menu, choose Grades.', 'Pick your child at the top, then open a class to see each mark.', 'A mark shows once the teacher publishes it.'], muley: 'get_child_grades' },
+  { id: 'parent-credits', title: 'Credits and courses', words: ['diploma', 'credits', 'community hours', 'volunteer hours', 'graduation', 'high school courses', 'final marks'], path: '/parent/grades', needs: PARENT, highSchool: true, button: 'Open Grades',
+    steps: ['In the menu, choose Grades and pick the child.', 'Choose See credits and courses. It is there for children in Grades 9 to 12.'] },
   { id: 'parent-classes', title: 'Classes', words: ['homework', 'classwork', 'assignments', 'due', 'missing work', 'stream', 'class posts', 'hand in'], path: '/parent/classes', needs: PARENT,
     steps: ['In the menu, choose Classes.', 'Pick your child to see their classes, what is due and what was posted.'], muley: 'get_whats_due' },
   { id: 'parent-attendance', title: 'Attendance', words: ['absent', 'late', 'absences', 'days missed', 'report an absence'], path: '/parent/attendance', needs: PARENT,

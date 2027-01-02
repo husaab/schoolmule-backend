@@ -270,7 +270,7 @@ describe('the site guide', () => {
   // Every title and every word anybody listed: what a school is told must not
   // depend on a page it doesn't have being in the catalogue.
   it('a page a school is not offered changes nothing it finds', () => {
-    const OPTIONAL = ['plan-and-billing', 'list-import', 'get-started'];
+    const OPTIONAL = ['plan-and-billing', 'list-import', 'get-started', ...guide.HIGH_SCHOOL_PAGES];
     const queries = [...new Set(ENTRIES.filter((e) => !OPTIONAL.includes(e.id)).flatMap((e) => [e.title, ...e.words]))];
     const answers = (options) => queries.map((query) => {
       const hits = guide.find(query, options);
@@ -309,6 +309,19 @@ describe('the site guide', () => {
     const entry = ENTRIES.find((e) => e.id === 'plan-and-billing');
     const office = { isStaffView: true, isFullAdmin: false, permissions: new Set(['users', 'school_setup', 'finance']) };
     expect([admin, office, teacher].map((who) => guide.canOpen(entry, who))).toEqual([true, false, false]);
+  });
+
+  it('points a school with Grades 9 to 12 at its courses, marks and credits, and no other school', () => {
+    const asked = {
+      courses: 'add a course', 'course-marks': 'lock the final marks', 'report-card-marks': 'submit midterm marks',
+      'student-credits': 'issue a transcript', 'high-school-terms': 'semester dates for high school',
+    };
+    for (const [id, query] of Object.entries(asked)) {
+      expect({ query, top: top(query) }).toEqual({ query, top: id });
+      expect(guide.find(query, { without: guide.HIGH_SCHOOL_PAGES }).map((h) => h.entry.id)).not.toContain(id);
+    }
+    expect(guide.find('community hours', { parent: true })[0].entry.id).toBe('parent-credits');
+    expect(guide.find('turn on high school', { without: guide.HIGH_SCHOOL_PAGES })[0].entry.id).toBe('high-school');
   });
 
   it('finds nothing for something that is not in the app', () => {

@@ -369,6 +369,8 @@ function getStudentClassBreakdown(matrix, studentId, { classroom = false } = {})
           score: r.score == null ? null : parseFloat(r.score),
           maxScore: r.max_score == null ? null : parseFloat(r.max_score),
           weightPoints: r.weight_points == null ? null : parseFloat(r.weight_points),
+          // A high school course's category (classwork, exam…): its weight is a percent of the mark.
+          ...(r.course_part && { coursePart: r.course_part }),
           isExcluded: Boolean(r.is_excluded),
           isParent,
           parentAssessmentId: r.parent_assessment_id,

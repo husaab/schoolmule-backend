@@ -17,6 +17,7 @@ const { visibleToFamilies } = require('../../../staffDirectory');
 const { isSetupOpen } = require('../../../schoolSetup/setup');
 const { listImportOn } = require('../../../listImport/rules');
 const { standingOf } = require('../../../schools/standing');
+const { sessionView: highSchoolView } = require('../../../secondary/creditAuthority');
 
 const STAFF = ['ADMIN', 'TEACHER'];
 const EVERYONE = ['ADMIN', 'TEACHER', 'PARENT'];
@@ -48,10 +49,11 @@ defineTool({
     // Nobody is told about it in the app: the stores allow no word there of paying elsewhere.
     const { billing } = ctx.user && !ctx.fromApp ? await standingOf(ctx.user.school) : { billing: null };
     const hasPlan = billing !== null && billing !== 'exempt';
+    const hasHighSchool = Boolean(ctx.user && (await highSchoolView(ctx.user.school)));
     const hits = guide
       .find(String(args.query).slice(0, 200), {
         parent,
-        without: [...(hasSetup ? [] : ['get-started']), ...(listImportOn() ? [] : ['list-import']), ...(hasPlan ? [] : ['plan-and-billing'])],
+        without: [...(hasSetup ? [] : ['get-started']), ...(listImportOn() ? [] : ['list-import']), ...(hasPlan ? [] : ['plan-and-billing']), ...(hasHighSchool ? [] : guide.HIGH_SCHOOL_PAGES)],
         canOpen: (entry) => guide.canOpen(entry, ctx.access),
       })
       .filter(({ entry }) => !(hideDirectory && entry.id === 'parent-staff'));

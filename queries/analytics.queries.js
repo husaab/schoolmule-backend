@@ -72,6 +72,7 @@ const analyticsQueries = {
       a.name                  AS assessment_name,
       a.weight_percent,
       a.weight_points,
+      a.course_part,
       a.max_score,
       a.is_parent,
       a.parent_assessment_id,

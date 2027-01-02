@@ -106,6 +106,9 @@ function whoCan(entry) {
   return 'Someone whose role includes this area, such as an administrator';
 }
 
+/** The pages only a school with Grades 9 to 12 has. */
+const HIGH_SCHOOL_PAGES = ENTRIES.filter((entry) => entry.highSchool).map((entry) => entry.id);
+
 const AUDIENCES = {
   staff: ENTRIES.filter((entry) => entry.needs !== PARENT),
   parent: ENTRIES.filter((entry) => entry.needs === PARENT),
@@ -180,4 +183,4 @@ const isClear = (hits) => {
   return best.score >= 2 && best.matched * 2 > best.of && (!next || best.score > next.score);
 };
 
-module.exports = { find, canOpen, whoCan, pathFor, isClear, stem };
+module.exports = { HIGH_SCHOOL_PAGES, find, canOpen, whoCan, pathFor, isClear, stem };

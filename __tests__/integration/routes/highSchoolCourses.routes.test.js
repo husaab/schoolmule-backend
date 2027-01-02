@@ -141,7 +141,7 @@ describe('Integration: high school courses', () => {
 
       const own = await admin('post', `/api/classroom/classes/${classId}/categories`, { name: 'Projects', weightPoints: 10 });
       expect([own.status, own.body.message]).toEqual([409, expect.stringMatching(/come from its course/)]);
-      expect((await admin('get', `/api/classes/${classId}/assessments`).expect(200)).body.data.filter((a) => a.coursePart).map((a) => a.coursePart).sort()).toEqual(['attendance', 'classwork', 'exam']);
+      expect((await admin('get', `/api/classes/${classId}/assessments`).expect(200)).body.data.filter((a) => a.coursePart).map((a) => a.coursePart)).toEqual(['classwork', 'exam', 'attendance']);
     });
 
     it("can't move to a grade its course isn't in", async () => {

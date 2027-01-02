@@ -49,6 +49,13 @@ describe('Integration: finding one school without signing in', () => {
       expect((await bySlug('maplegrove')).body.data).toEqual(MAPLE);
     });
 
+    it('says how far its grades go only while high school is on', async () => {
+      await pool.query("INSERT INTO school_secondary_settings (school, enabled, top_grade) VALUES ('MAPLEGROVE', true, '10')");
+      expect((await bySlug('maplegrove')).body.data).toEqual({ ...MAPLE, topGrade: '10' });
+      await pool.query("UPDATE school_secondary_settings SET enabled = false WHERE school::text = 'MAPLEGROVE'");
+      expect((await bySlug('maplegrove')).body.data).toEqual(MAPLE);
+    });
+
     it('carries an uploaded logo', async () => {
       await pool.query("UPDATE schools SET logo_path = 'MAPLEGROVE/brand/logo.webp' WHERE school_code::text = 'MAPLEGROVE'");
       expect((await bySlug('maplegrove')).body.data.logoUrl).toMatch(/\/school-assets\/MAPLEGROVE\/brand\/logo\.webp\?v=\d+$/);

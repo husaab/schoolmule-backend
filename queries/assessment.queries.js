@@ -1,5 +1,7 @@
 // File: src/queries/assessment.queries.js
 
+const { GRADEBOOK_ORDER } = require('./assessmentOrder');
+
 const assessmentQueries = {
   //
   // 1) GET /assessments/:id
@@ -44,8 +46,7 @@ const assessmentQueries = {
       date
     FROM assessments
     WHERE class_id = $1
-    ORDER BY 
-      CASE WHEN parent_assessment_id IS NULL THEN assessment_id ELSE parent_assessment_id END,
+    ORDER BY ${GRADEBOOK_ORDER},
       is_parent DESC,
       sort_order ASC,
       created_at ASC

@@ -1,3 +1,5 @@
+const { GRADEBOOK_ORDER } = require('./assessmentOrder');
+
 // Get school information
 const getSchoolInfoByCode = `
   SELECT name, address, phone, email
@@ -47,8 +49,7 @@ const getAssessmentsByClass = `
     is_parent
   FROM assessments
   WHERE class_id = $1
-  ORDER BY
-    CASE WHEN parent_assessment_id IS NULL THEN assessment_id ELSE parent_assessment_id END,
+  ORDER BY${GRADEBOOK_ORDER},
     parent_assessment_id NULLS FIRST,
     sort_order ASC,
     date ASC,
@@ -130,8 +131,7 @@ const getAssessmentsByClasses = `
   FROM assessments
   WHERE class_id = ANY($1::uuid[])
   ORDER BY
-    class_id,
-    CASE WHEN parent_assessment_id IS NULL THEN assessment_id ELSE parent_assessment_id END,
+    class_id,${GRADEBOOK_ORDER},
     parent_assessment_id NULLS FIRST,
     sort_order ASC,
     date ASC,
