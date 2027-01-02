@@ -61,6 +61,9 @@ async function readSchool(signup, { schoolName, linkName, grades, sizeBand }) {
   return { name, code: linkName.toUpperCase(), gradesOffered: GRADES.filter((g) => grades.includes(g)), sizeBand };
 }
 
+// Somebody may have had the page open since before it asked for a password. It keeps what was typed in the browser.
+const PASSWORD_NEEDED = 'Choose a password for your account. If there is no place for one, refresh this page: what you typed is kept.';
+
 /**
  * The password the founder chose, or null for none: that is for someone who
  * proved their address with Google, and signs in that way. Nobody else has
@@ -72,7 +75,7 @@ function readPassword(signup, password) {
   const none = password === undefined || password === null || password === '';
   if (none && signup.method === 'google') return null;
   const typed = typeof password === 'string' && password.trim() !== '';
-  if (!typed && signup.method !== 'google') throw new SignupError(400, 'PASSWORD_NEEDED', 'Choose a password for your account.');
+  if (!typed && signup.method !== 'google') throw new SignupError(400, 'PASSWORD_NEEDED', PASSWORD_NEEDED);
   if (!typed || !isLongEnough(password)) throw new SignupError(400, 'PASSWORD_WEAK', PASSWORD_TOO_SHORT);
   return password;
 }

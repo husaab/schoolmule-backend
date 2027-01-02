@@ -286,7 +286,8 @@ describe('Integration: starting a school from the website', () => {
   });
 
   describe('the password', () => {
-    const NEEDED = { status: 'failed', code: 'PASSWORD_NEEDED', message: 'Choose a password for your account.' };
+    // Read only on a page from before the field was there: the page now has a sentence of its own for the code.
+    const NEEDED = { status: 'failed', code: 'PASSWORD_NEEDED', message: 'Choose a password for your account. If there is no place for one, refresh this page: what you typed is kept.' };
     // The sentence of signing up at a school, and of Forgot password.
     const WEAK = { status: 'failed', code: 'PASSWORD_WEAK', message: 'Password must be at least 6 characters.' };
     const without = ({ password, ...rest }) => rest;
