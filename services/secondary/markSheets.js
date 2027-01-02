@@ -269,22 +269,33 @@ const correct = (school, resultId, body, userId) => inTransaction(async (client)
   return { classId: r.class_id, periodId: r.period_id, attemptId: r.attempt_id };
 });
 
-/** Every class a period reports on, and how far its sheet is. `teacherId`: only the classes they teach. */
+/**
+ * Every class a period reports on, and how far its sheet is, and the Grade 9 to
+ * 12 classes of its term with no course, which report nothing. `teacherId`:
+ * only the classes they teach.
+ */
 async function classesIn(school, periodId, { teacherId = null } = {}) {
   const period = await getPeriod(school, periodId);
+  const TAUGHT = '($3::uuid IS NULL OR c.teacher_id = $3::uuid OR EXISTS (SELECT 1 FROM class_teachers ct WHERE ct.class_id = c.class_id AND ct.teacher_id = $3::uuid))';
   const { rows } = await db.query(
     `SELECT c.class_id, c.subject, c.grade::text AS grade, c.teacher_id, c.teacher_name, c.term_id, c.course_id, c.course_span, k.code, k.title, m.status, m.submitted_at, m.locked_at, m.returned_note,
             (SELECT COUNT(*)::int FROM course_attempts a WHERE a.class_id = c.class_id AND a.status IN ('enrolled', 'completed', 'failed')) AS students
-       FROM classes c JOIN courses k ON k.course_id = c.course_id LEFT JOIN course_mark_sheets m ON m.class_id = c.class_id AND m.period_id = $3
-      WHERE c.school = $1 AND c.school_year_id = $2 AND c.archived_at IS NULL
-        AND ($4::uuid IS NULL OR c.teacher_id = $4::uuid OR EXISTS (SELECT 1 FROM class_teachers ct WHERE ct.class_id = c.class_id AND ct.teacher_id = $4::uuid))
-      ORDER BY k.grade::int, k.code, c.teacher_name`, [school, period.schoolYearId, periodId, teacherId]);
+       FROM classes c JOIN courses k ON k.course_id = c.course_id LEFT JOIN course_mark_sheets m ON m.class_id = c.class_id AND m.period_id = $4
+      WHERE c.school = $1 AND c.school_year_id = $2 AND c.archived_at IS NULL AND ${TAUGHT}
+      ORDER BY k.grade::int, k.code, c.teacher_name`, [school, period.schoolYearId, teacherId, periodId]);
+  const { rows: withoutCourse } = await db.query(
+    `SELECT c.class_id AS "classId", c.subject, c.grade::text AS grade, c.teacher_name AS "teacherName"
+       FROM classes c
+      WHERE c.school = $1 AND c.school_year_id = $2 AND c.archived_at IS NULL AND ${TAUGHT}
+        AND c.term_id = $4 AND c.course_id IS NULL AND c.grade::text IN ('9', '10', '11', '12')
+      ORDER BY c.grade::text::int, c.subject, c.teacher_name`, [school, period.schoolYearId, teacherId, period.termId]);
   return {
     period,
     classes: rows.map((c) => ({ ...c, role: roleFor(period, c) })).filter((c) => c.role !== 'none').map((c) => ({
       classId: c.class_id, code: c.code, title: c.title, subject: c.subject, grade: c.grade, teacherName: c.teacher_name, span: c.course_span, role: c.role,
       students: c.students, status: c.status ?? 'open', submittedAt: c.submitted_at, lockedAt: c.locked_at, returnedNote: (c.status ?? 'open') === 'open' ? c.returned_note : null,
     })),
+    withoutCourse,
   };
 }
 

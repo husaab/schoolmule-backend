@@ -165,6 +165,20 @@ describe('Integration: high school marks', () => {
     expect(done.body.data.students.find((s) => s.studentId === a).attendance).toEqual({ missed: 1, total: 3, late: 1 });
   });
 
+  it('names the Grade 9 to 12 classes that have no course, which report nothing', async () => {
+    const plain = async (grade, subject, termId) => (await admin('post', '/api/classes', { grade, subject, teacherName: 'Test Teacher', teacherId: TEACHER, termId, termName: 'Semester' }).expect(201)).body.data.classId;
+    const assembly = await plain('10', 'Assembly', sem1);
+    await plain('8', 'Math', sem1);
+    await plain('10', 'Assembly', sem2);
+    const list = (asker) => asker('get', `/api/high-school/reporting-periods/${final}/classes`).expect(200).then((r) => r.body.data);
+    for (const asker of [admin, teacher]) {
+      const { classes, withoutCourse } = await list(asker);
+      expect(classes.map((c) => c.classId)).toEqual([classId]);
+      expect(withoutCourse).toEqual([{ classId: assembly, subject: 'Assembly', grade: '10', teacherName: 'Test Teacher' }]);
+    }
+    expect((await list(as(OTHER))).withoutCourse).toEqual([]);
+  });
+
   it('is open to the teachers of the class and the office only', async () => {
     expect((await as(OTHER)('get', url())).status).toBe(403);
     expect((await teacher('get', `/api/high-school/reporting-periods/${final}/classes`).expect(200)).body.data.classes).toEqual([expect.objectContaining({ classId, role: 'final', status: 'open', students: 2 })]);
