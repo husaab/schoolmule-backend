@@ -4,6 +4,7 @@
 const express = require('express');
 const courses = require('../controllers/secondary/courses.controller');
 const marks = require('../controllers/secondary/marks.controller');
+const records = require('../controllers/secondary/records.controller');
 const requireClassOwnership = require('../middleware/requireClassOwnership');
 const { requirePermission, requireStaffAccess } = require('../middleware/access');
 
@@ -35,5 +36,19 @@ router.post('/classes/:classId/marks/:periodId/submit', marksOf, marks.submit);
 router.post('/classes/:classId/marks/:periodId/reopen', marksOf, marks.reopen);
 router.post('/classes/:classId/marks/:periodId/lock', office, marks.lock);
 router.patch('/results/:resultId', office, marks.correct);
+
+// A student's credits and diploma progress: the office.
+router.get('/students/:studentId/record', office, records.get);
+router.patch('/students/:studentId/record', office, records.update);
+router.put('/students/:studentId/record/courses/:attemptId/leaving', office, records.leaving);
+router.put('/students/:studentId/record/courses/:attemptId/counts-as', office, records.countsAs);
+router.post('/students/:studentId/record/prior', office, records.addPrior);
+router.patch('/students/:studentId/record/prior/:attemptId', office, records.updatePrior);
+router.delete('/students/:studentId/record/prior/:attemptId', office, records.deletePrior);
+router.post('/students/:studentId/record/hours', office, records.addHours);
+router.patch('/students/:studentId/record/hours/:entryId', office, records.updateHours);
+router.delete('/students/:studentId/record/hours/:entryId', office, records.deleteHours);
+router.put('/students/:studentId/record/requirements/:requirement', office, records.requirement);
+router.get('/corrections/:attemptId', office, records.corrections);
 
 module.exports = router;
