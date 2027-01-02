@@ -52,6 +52,15 @@ router.post('/students/:studentId/record/hours', office, records.addHours);
 router.patch('/students/:studentId/record/hours/:entryId', office, records.updateHours);
 router.delete('/students/:studentId/record/hours/:entryId', office, records.deleteHours);
 router.put('/students/:studentId/record/requirements/:requirement', office, records.requirement);
+router.put('/students/:studentId/record/courses/:attemptId/transcript-notes', office, records.transcriptNotes);
 router.get('/corrections/:attemptId', office, records.corrections);
+
+// Transcripts: the same people. Refused for a school without credit authority.
+router.get('/students/:studentId/transcript', office, records.transcript);
+router.get('/students/:studentId/transcript.pdf', office, records.unofficialTranscript);
+router.post('/students/:studentId/transcripts', office, records.issueTranscript);
+router.get('/transcripts/:issueId/transcript.pdf', office, records.issuedTranscript);
+router.post('/students/:studentId/record/same-as/:recordId', office, records.joinRecord);
+router.post('/students/:studentId/record/not-same-as/:recordId', office, records.otherStudent);
 
 module.exports = router;

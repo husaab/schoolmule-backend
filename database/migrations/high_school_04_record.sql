@@ -37,6 +37,8 @@ CREATE TABLE IF NOT EXISTS secondary_records (
   diploma_on               DATE,
   certificate_on           DATE,
   notes                    TEXT,
+  -- Records that look like this student's but the office said are somebody else's.
+  not_same_as              UUID[] NOT NULL DEFAULT '{}',
   created_at               TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at               TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -84,6 +86,8 @@ CREATE TABLE IF NOT EXISTS course_attempts (
   -- The requirement the office counts it toward; NULL lets SchoolMule work it out.
   counts_as       TEXT,
   substitution    BOOLEAN NOT NULL DEFAULT FALSE,
+  -- Letters the office adds in a transcript's Note column (services/secondary/transcript.js NOTES).
+  transcript_notes TEXT CHECK (transcript_notes ~ '^[SFP]{1,3}$'),
   other_school    TEXT,
   reason          TEXT,
   decided_by      UUID REFERENCES users(user_id) ON DELETE SET NULL,
@@ -243,6 +247,8 @@ DECLARE
   was JSONB;
   now_is JSONB;
 BEGIN
+  -- Two records of one student being joined: whose it is changes, nothing it says does.
+  IF current_setting('schoolmule.joining_records', TRUE) = 'on' THEN ignored := ignored || 'record_id'::text; END IF;
   IF TG_OP = 'DELETE' THEN
     RAISE EXCEPTION 'A locked mark can''t be deleted.' USING ERRCODE = 'SM409';
   END IF;
@@ -280,7 +286,8 @@ CREATE TRIGGER trg_secondary_revisions_same BEFORE UPDATE OF entity, entity_id, 
 DROP TRIGGER IF EXISTS trg_transcript_issues_keep ON transcript_issues;
 CREATE TRIGGER trg_transcript_issues_keep BEFORE DELETE ON transcript_issues FOR EACH ROW EXECUTE FUNCTION secondary_never_changes();
 DROP TRIGGER IF EXISTS trg_transcript_issues_same ON transcript_issues;
-CREATE TRIGGER trg_transcript_issues_same BEFORE UPDATE OF school, record_id, issued_to, reason, contents, issued_at ON transcript_issues FOR EACH ROW EXECUTE FUNCTION secondary_never_changes();
+-- record_id may change: joining two records of one student brings its transcripts along.
+CREATE TRIGGER trg_transcript_issues_same BEFORE UPDATE OF school, issued_to, reason, contents, issued_at ON transcript_issues FOR EACH ROW EXECUTE FUNCTION secondary_never_changes();
 
 -- ── Whose record ──
 -- The record a yearly student row belongs to: its own, one from another of the

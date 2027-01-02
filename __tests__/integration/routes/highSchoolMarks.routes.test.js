@@ -139,6 +139,8 @@ describe('Integration: high school marks', () => {
     expect((await teacher('patch', `/api/high-school/results/${resultId}`, { mark: 52, reason: 'Exam re-marked' })).status).toBe(403);
     await admin('patch', `/api/high-school/results/${resultId}`, { mark: 52, reason: 'Exam re-marked' }).expect(200);
     expect(await attemptOf(b)).toMatchObject({ status: 'completed', mark: 52, credit: 1 });
+    const seen = async (student) => (await admin('get', `/api/high-school/students/${student}/record`).expect(200)).body.data.attempts[0].markCorrected;
+    expect([await seen(a), await seen(b)]).toEqual([false, true]);
     expect(await all('SELECT entity, before, after, reason FROM secondary_revisions ORDER BY revision_id')).toEqual([
       { entity: 'result', before: { mark: 48 }, after: { mark: 52 }, reason: 'Exam re-marked' },
       { entity: 'attempt', before: { mark: 48, status: 'failed', credit_earned: 0 }, after: { mark: 52, status: 'completed', credit_earned: 1 }, reason: 'Exam re-marked' }]);

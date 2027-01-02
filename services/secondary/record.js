@@ -12,6 +12,7 @@ const { isSecondary } = require('../../utils/gradeRank');
 const { SecondaryError, settingsOf } = require('./settings');
 const { SUBJECT_AREAS, cleanCode, describe: readCode } = require('./ministry');
 const { progress, slotsFor, substitutionProblem, METHODS, MAX_SUBSTITUTIONS } = require('./diploma');
+const { NOTES, showsEveryTry } = require('./transcript');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const bad = (message, code = 'BAD_INPUT') => new SecondaryError(400, code, message);
@@ -42,12 +43,14 @@ const toAttempt = (a) => ({
   attemptId: a.attempt_id, source: a.source, classId: a.class_id, code: a.code, title: a.title, grade: a.grade, courseType: a.course_type,
   subjectArea: a.subject_area, isMinistry: a.is_ministry, creditValue: number(a.credit_value), creditEarned: number(a.credit_earned), online: a.online, span: a.span,
   status: a.status, startedOn: a.started_on, endedOn: a.ended_on, completedOn: a.completed_on, mark: a.mark, compulsoryCredits: number(a.compulsory_credits),
-  countsAs: a.counts_as, substitution: a.substitution, otherSchool: a.other_school, reason: a.reason, locked: Boolean(a.locked_at), corrections: a.corrections ?? 0,
+  countsAs: a.counts_as, substitution: a.substitution, transcriptNotes: [...(a.transcript_notes ?? '')], otherSchool: a.other_school, reason: a.reason, locked: Boolean(a.locked_at),
+  corrections: a.corrections ?? 0, markCorrected: Boolean(a.mark_corrected),
 });
 const ATTEMPTS = `
   SELECT a.attempt_id, a.source, a.class_id, a.code, a.title, a.grade, a.course_type, a.subject_area, a.is_ministry, a.credit_value, a.credit_earned, a.online, a.span, a.status,
-         a.started_on::text, a.ended_on::text, a.completed_on::text, a.mark, a.compulsory_credits, a.counts_as, a.substitution, a.other_school, a.reason, a.locked_at, a.record_id,
-         (SELECT COUNT(*)::int FROM secondary_revisions v WHERE v.attempt_id = a.attempt_id AND v.entity = 'attempt') AS corrections
+         a.started_on::text, a.ended_on::text, a.completed_on::text, a.mark, a.compulsory_credits, a.counts_as, a.substitution, a.transcript_notes, a.other_school, a.reason, a.locked_at, a.record_id,
+         (SELECT COUNT(*)::int FROM secondary_revisions v WHERE v.attempt_id = a.attempt_id AND v.entity = 'attempt') AS corrections,
+         EXISTS (SELECT 1 FROM secondary_revisions v WHERE v.attempt_id = a.attempt_id AND v.entity = 'attempt' AND v.after ? 'mark') AS mark_corrected
     FROM course_attempts a`;
 
 async function readRecord(client, school, studentId) {
@@ -71,7 +74,7 @@ async function readRecord(client, school, studentId) {
     progress: progress({ grade9Year: r.grade9_year, attempts, hours: hours.reduce((n, h) => n + h.hours, 0), hoursNeeded: r.community_hours_required, requirements }),
     // Left a class, and the office hasn't said what that was.
     undecided: attempts.filter((a) => a.status === 'left').map((a) => a.attemptId),
-    options: { slots: slotsFor(r.grade9_year), methods: METHODS },
+    options: { slots: slotsFor(r.grade9_year), methods: METHODS, notes: NOTES },
   };
 }
 const getRecord = (school, studentId) => inTransaction((client) => readRecord(client, school, studentId));
@@ -140,6 +143,17 @@ const setCountsAs = (school, studentId, attemptId, body, userId) => change(schoo
   // The mark is locked; which requirement it meets is the principal's to decide, and is kept like any change to it.
   await client.query("SELECT set_config('schoolmule.change_reason', $1, TRUE), set_config('schoolmule.change_by', $2, TRUE)", [text(body.reason, 300) ?? 'Changed the requirement it counts toward', userId]);
   await client.query('UPDATE course_attempts SET counts_as = $2, substitution = $3, decided_by = $4, decided_at = NOW(), updated_at = NOW() WHERE attempt_id = $1', [attemptId, countsAs, substitution, userId]);
+  return a;
+});
+
+/** Letters the office adds beside a course on the transcript. */
+const setTranscriptNotes = (school, studentId, attemptId, body, userId) => change(school, studentId, async (client, recordId) => {
+  const a = await attemptIn(client, recordId, attemptId);
+  const letters = Array.isArray(body.notes) ? Object.keys(NOTES).filter((n) => body.notes.includes(n)) : null;
+  if (!letters || letters.length !== new Set(body.notes).size) throw bad('Choose notes from the list.');
+  if (letters.includes('S') && !showsEveryTry(a)) throw bad('Only a Grade 11 or 12 course can be marked for extraordinary circumstances.');
+  await client.query("SELECT set_config('schoolmule.change_reason', $1, TRUE), set_config('schoolmule.change_by', $2, TRUE)", [text(body.reason, 300) ?? 'Changed the notes on the transcript', userId]);
+  await client.query('UPDATE course_attempts SET transcript_notes = $2, updated_at = NOW() WHERE attempt_id = $1', [attemptId, letters.join('') || null]);
   return a;
 });
 
@@ -229,7 +243,7 @@ const setRequirement = (school, studentId, requirement, body, userId) => change(
     [recordId, requirement, body.how, day(body.metOn, 'Enter the day it was met.'), mark, text(body.note, 300), userId]);
 });
 
-/** What was corrected on one course, newest first. */
+/** What was changed on one locked course, newest first: its mark, or what it counts as. */
 async function corrections(school, attemptId) {
   if (!UUID_RE.test(String(attemptId))) throw gone("That course isn't on this record any more.");
   const { rows } = await db.query(
@@ -239,4 +253,4 @@ async function corrections(school, attemptId) {
   return rows.map((r) => ({ before: r.before, after: r.after, reason: r.reason, changedAt: r.changed_at, changedBy: r.changed_by || null }));
 }
 
-module.exports = { readRecord, getRecord, updateRecord, decideLeaving, setCountsAs, addPrior, updatePrior, deletePrior, addHours, updateHours, deleteHours, setRequirement, corrections };
+module.exports = { recordOf, readRecord, getRecord, setTranscriptNotes, updateRecord, decideLeaving, setCountsAs, addPrior, updatePrior, deletePrior, addHours, updateHours, deleteHours, setRequirement, corrections };

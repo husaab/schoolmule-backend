@@ -131,7 +131,7 @@ function fill(slots, courses) {
   for (const unit of units) place(unit, new Set());
   return slots.map((slot) => {
     const inIt = seats.filter((s) => s.slot === slot && s.unit);
-    return { id: slot.id, label: slot.label, needed: slot.units / 2, earned: inIt.length / 2, courses: [...new Set(inIt.map((s) => s.unit.course))] };
+    return { id: slot.id, label: slot.label, needed: slot.units / 2, earned: inIt.length / 2, courses: [...new Set(inIt.map((s) => s.unit.course))], halves: inIt.map((s) => s.unit.course.attemptId) };
   });
 }
 
@@ -158,6 +158,9 @@ function progress({ grade9Year, attempts, hours, hoursNeeded = 40, requirements 
   const grantedCompulsory = sum(granted, (c) => c.compulsoryCredits ?? 0);
 
   const slots = rules ? fill(rules.slots, courses) : [];
+  // How much of each course's credit meets a requirement, by attempt.
+  const used = {};
+  for (const id of slots.flatMap((s) => s.halves)) used[id] = (used[id] ?? 0) + 0.5;
   const open = sum(slots, (s) => s.needed - s.earned);
   const compulsoryLeft = Math.max(0, open - grantedCompulsory);
 
@@ -177,7 +180,7 @@ function progress({ grade9Year, attempts, hours, hoursNeeded = 40, requirements 
   return {
     rules: rules ? { from: rules.from, label: rules.label, compulsory: rules.compulsory } : null,
     credits: { needed: CREDITS, earned, left: Math.max(0, CREDITS - earned) },
-    compulsory: { needed: rules?.compulsory ?? null, left: rules ? compulsoryLeft : null, granted: grantedCompulsory, slots: slots.map((s) => ({ ...s, courses: s.courses.map((c) => c.attemptId) })) },
+    compulsory: { needed: rules?.compulsory ?? null, left: rules ? compulsoryLeft : null, granted: grantedCompulsory, credits: used, slots: slots.map(({ halves, ...s }) => ({ ...s, courses: s.courses.map((c) => c.attemptId) })) },
     other,
     substitutions: { used: courses.filter((c) => c.substitution).length, allowed: MAX_SUBSTITUTIONS },
     repeated: attempts.filter((a) => a.creditEarned > 0 && a.source !== 'equivalent' && !courses.includes(a)).map((a) => a.attemptId),
@@ -188,6 +191,17 @@ function progress({ grade9Year, attempts, hours, hoursNeeded = 40, requirements 
   };
 }
 
+const EXCUSED = { literacy: 'exempt', online: 'opted_out', financial_literacy: 'not_required' };
+/** What a report card and a transcript tick beside the credits: `met`, or `na` when it doesn't apply to this student. */
+function boxesOf({ other }, requirements = {}) {
+  const box = (id) => {
+    const r = other.find((o) => o.id === id);
+    const na = !r || (id === 'hours' ? r.needed === 0 : requirements[id]?.how === EXCUSED[id]);
+    return { met: Boolean(r?.met) && !na, na };
+  };
+  return { hours: box('hours'), literacy: box('literacy'), online: box('online'), financial_literacy: box('financial_literacy') };
+}
+
 const slotsFor = (grade9Year) => (rulesFor(grade9Year)?.slots ?? []).map(({ id, label }) => ({ id, label }));
 
-module.exports = { CREDITS, MAX_SUBSTITUTIONS, METHODS, progress, rulesFor, slotsFor, substitutionProblem };
+module.exports = { CREDITS, MAX_SUBSTITUTIONS, METHODS, progress, boxesOf, rulesFor, slotsFor, substitutionProblem };

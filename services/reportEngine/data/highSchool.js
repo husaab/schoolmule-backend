@@ -10,7 +10,7 @@ const authority = require('../../secondary/creditAuthority');
 const { listPeriods } = require('../../secondary/periods');
 const { coursesOf, periodNamed } = require('../../secondary/reportCards');
 const { readRecord } = require('../../secondary/record');
-const { CREDITS, progress } = require('../../secondary/diploma');
+const { CREDITS, boxesOf, progress } = require('../../secondary/diploma');
 const { ReportSkip, NO_PROGRESS_REPORT } = require('./errors');
 const { loadDaysAbsent, loadSchool, loadAssets } = require('./common');
 const { formatSchoolYearLabel, generatedDateToday, gradeLabel, gradeNumber, gradeText, splitName, text } = require('./format');
@@ -86,8 +86,8 @@ function graduationOf(record, period, here) {
   const total = (key, label, needed, earned, toDate) => ({ key, label, bold: true, needed: String(needed), earned: String(earned), toDate: String(toDate) });
   const credits = (key, label, needed) => total(key, label, needed, p.done[key] - before.done[key], p.done[key]);
   const other = Object.fromEntries(p.other.map((o) => [o.id, o]));
-  const excused = { online: ['opted_out'], financial_literacy: ['not_required'] };
-  const notApplicable = (id) => !other[id] || excused[id].includes(requirements[id]?.how);
+  const boxes = boxesOf(p, requirements);
+  const online = boxes.online.na ? [] : [2, shown(p.done.online - before.done.online), other.online.how ?? shown(other.online.done)];
 
   return {
     rules: p.rules.label,
@@ -97,9 +97,9 @@ function graduationOf(record, period, here) {
       credits('optional', 'Optional Credits', CREDITS - p.rules.compulsory),
       credits('total', 'Total Credits Required for Graduation', CREDITS),
       total('hours', 'Community Involvement', `${other.hours.needed} hours`, sum(hours.filter((h) => h.doneOn >= period.startsOn), (h) => h.hours), other.hours.done),
-      { ...total('online', 'Online Learning Graduation Requirement', notApplicable('online') ? '' : 2, notApplicable('online') ? '' : shown(p.done.online - before.done.online), notApplicable('online') ? '' : other.online.how ?? shown(other.online.done)), notApplicable: notApplicable('online') },
+      { ...total('online', 'Online Learning Graduation Requirement', online[0] ?? '', online[1] ?? '', online[2] ?? ''), notApplicable: boxes.online.na },
       { ...total('literacy', 'Ontario Secondary School Literacy Graduation Requirement', '', '', ''), done: other.literacy.met },
-      { ...total('financial_literacy', 'Ontario Financial Literacy Graduation Requirement', '', '', ''), done: Boolean(other.financial_literacy?.met) && !notApplicable('financial_literacy'), notApplicable: notApplicable('financial_literacy') },
+      { ...total('financial_literacy', 'Ontario Financial Literacy Graduation Requirement', '', '', ''), done: boxes.financial_literacy.met, notApplicable: boxes.financial_literacy.na },
     ],
   };
 }
