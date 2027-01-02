@@ -79,8 +79,10 @@ async function createPeriod(school, schoolYearId, body) {
 async function updatePeriod(school, periodId, body) {
   const before = await getPeriod(school, periodId);
   const next = await readPeriod(db, school, before.schoolYearId, { ...before, ...body });
+  if (next[1] !== before.name && (await reportCardsIn(school, before)))
+    throw new SecondaryError(409, 'REPORTS_PRINTED', 'Report cards are already made under this name, so it stays.');
   const moved = next[0] !== before.termId || next[5] !== before.semesterRole || next[6] !== before.fullYearRole || next[2] !== before.startsOn || next[3] !== before.endsOn;
-  if (moved && before.locked) throw new SecondaryError(409, 'MARKS_LOCKED', 'Marks are locked in this period. Only its name and the day report cards go home can change.');
+  if (moved && before.locked) throw new SecondaryError(409, 'MARKS_LOCKED', 'Marks are locked in this period, so the days it covers and what it is for stay as they are.');
   try {
     await db.query(
       `UPDATE reporting_periods SET term_id = $2, name = $3, starts_on = $4, ends_on = $5, issued_on = $6, semester_role = $7, full_year_role = $8, updated_at = NOW()
@@ -88,6 +90,11 @@ async function updatePeriod(school, periodId, body) {
   } catch (err) { throw worded(err); }
   return { before, period: await getPeriod(school, periodId) };
 }
+
+/** Report cards are kept under the period's name, as a younger grade's are under the term's. */
+const reportCardsIn = async (school, period) => (await db.query(
+  `SELECT 1 FROM report_cards r JOIN students_all s ON s.student_id = r.student_id
+    WHERE s.school = $1 AND s.school_year_id = $2 AND s.grade::text IN ('9', '10', '11', '12') AND r.term = $3 LIMIT 1`, [school, period.schoolYearId, period.name])).rows.length > 0;
 
 /** Gone only while no teacher has put anything in it. */
 async function deletePeriod(school, periodId) {

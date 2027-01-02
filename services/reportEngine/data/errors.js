@@ -14,4 +14,7 @@ class ReportSkip extends Error {
   }
 }
 
-module.exports = { ReportSkip };
+/** Grades 9 to 12: what a request for the wrong document answers, wherever it is caught. */
+const NO_PROGRESS_REPORT = 'Grades 9 to 12 get report cards, not progress reports.';
+
+module.exports = { ReportSkip, NO_PROGRESS_REPORT };

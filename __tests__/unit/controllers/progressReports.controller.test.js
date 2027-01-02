@@ -445,6 +445,7 @@ describe('Progress Reports Controller', () => {
     const logger = require('../../../logger');
     const notEnrolled = () => {
       const { mockQueryResponse: q } = require('../../helpers/mockDb');
+      q([{ grade: '5' }]); // not in high school
       q([buildStudentRow({ student_id: 's1', grade: '5', homeroom_teacher_id: null })]); // the student
       q([]); // homeroom teacher
       q([{ term_id: 't1', name: 'Term 1' }]); // the term

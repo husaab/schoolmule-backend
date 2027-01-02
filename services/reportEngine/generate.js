@@ -14,6 +14,9 @@
 // would, so report emails, parent access and deletes keep working. The six
 // legacy entry points call withReportEngine (see the comments marked
 // "Report engine" in controllers/reportCard, progressReports, jk and sk).
+//
+// Grades 9 to 12 have no legacy report: the engine prints them in every mode,
+// and a failure is a failure (never a card for the grades below).
 
 const db = require('../../config/database');
 const supabase = require('../../config/supabaseClient');
@@ -21,8 +24,9 @@ const logger = require('../../logger');
 const studentQueries = require('../../queries/student.queries');
 const q = require('../../queries/reportTemplates.queries');
 const { assembleReportData } = require('./data');
-const { ReportSkip } = require('./data/errors');
+const { ReportSkip, NO_PROGRESS_REPORT } = require('./data/errors');
 const { gradeText } = require('./data/format');
+const { isSecondary } = require('../../utils/gradeRank');
 const render = require('./render');
 const { resolveTemplate } = require('./templates/resolve');
 const { loadFieldValues, mergeExtras, missingRequired } = require('./fields');
@@ -167,6 +171,11 @@ async function forgetEngineProvenance(docType, studentId, term) {
   }
 }
 
+const inHighSchool = async (studentId) => {
+  const { rows } = await db.query('SELECT grade::text AS grade FROM students WHERE student_id = $1', [studentId]);
+  return isSecondary(rows?.[0]?.grade);
+};
+
 /**
  * Run one legacy entry point under REPORT_ENGINE.
  * @param {object}   args
@@ -179,7 +188,15 @@ async function forgetEngineProvenance(docType, studentId, term) {
  */
 async function withReportEngine({ docType, studentId, term, opts = {}, shape = (r) => r }, legacy) {
   const mode = engineMode();
-  if (mode === 'legacy' || opts[ENGINE_HANDLED]) return legacy(opts);
+  if (opts[ENGINE_HANDLED]) return legacy(opts);
+  if (await inHighSchool(studentId)) {
+    if (docType !== 'report_card') throw new ReportSkip(NO_PROGRESS_REPORT, 422);
+    const browser = opts.engine ? await opts.engine.browser({ always: true }) : null;
+    const printed = await generateWithEngine({ studentId, docType, term, reportDate: opts.reportDate || null, browser });
+    if (!printed) throw new ReportSkip("No report card design prints this student's grade. Pick one in Report Templates.", 422);
+    return shape(printed);
+  }
+  if (mode === 'legacy') return legacy(opts);
   const inner = { ...opts, [ENGINE_HANDLED]: true };
 
   if (mode === 'shadow') {
@@ -207,14 +224,15 @@ async function withReportEngine({ docType, studentId, term, opts = {}, shape = (
 }
 
 /**
- * One engine browser for a bulk run, launched on first use (never under
- * REPORT_ENGINE=legacy). Pass as opts.engine; close() in the run's finally.
+ * One engine browser for a bulk run, launched on first use (under
+ * REPORT_ENGINE=legacy only for Grades 9 to 12, which always print with the
+ * engine). Pass as opts.engine; close() in the run's finally.
  */
 function reportEngineSession() {
   let pending = null;
   return {
-    browser() {
-      if (engineMode() === 'legacy') return Promise.resolve(null);
+    browser({ always = false } = {}) {
+      if (!always && engineMode() === 'legacy') return Promise.resolve(null);
       if (!pending) pending = render.launchReportBrowser();
       return pending;
     },

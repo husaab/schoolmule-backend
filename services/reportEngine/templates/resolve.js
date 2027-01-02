@@ -16,6 +16,11 @@
 //      fits the school's wording (services/schools/reportWording.js).
 //   3. null.
 //
+// Grades 9 to 12 print courses by reporting period, so "every grade" never
+// means them: a rule names them, a design without a `courses` block is passed
+// over, and one laid out like the Ministry's form prints only at a school that
+// grants credits (services/secondary/creditAuthority.js).
+//
 // The built-in list is read from the bundle at runtime: never assume which
 // defaults exist.
 
@@ -23,8 +28,9 @@ const db = require('../../../config/database');
 const q = require('../../../queries/reportTemplates.queries');
 const { reportKit } = require('../render');
 const { gradeText } = require('../data/format');
-const { GRADE_CODES, ELEMENTARY_GRADES } = require('../../../utils/gradeRank');
+const { GRADE_CODES, ELEMENTARY_GRADES, isSecondary } = require('../../../utils/gradeRank');
 const { loadWording } = require('../../schools/reportWording');
+const { canGrant } = require('../../secondary/creditAuthority');
 
 const GRADES = GRADE_CODES;
 const LEGACY_NAME = 'Legacy layout';
@@ -42,13 +48,16 @@ function defaultByKey(key) {
 }
 
 /** The built-in that prints (docType, grade) at a school with this wording when no assignment does, or null. */
-function defaultFor(docType, grade, wording) {
+function defaultFor(docType, grade, wording, credits = false) {
   const g = gradeText(grade);
-  return defaults().find((t) => t.docType === docType && Array.isArray(t.grades) && t.grades.includes(g) && (!t.wording || t.wording === wording)) || null;
+  return defaults().find((t) => t.docType === docType && Array.isArray(t.grades) && t.grades.includes(g) && (!t.wording || t.wording === wording) && (!t.needsCredits || credits)) || null;
 }
 
+/** The built-in or designed template prints Grades 9 to 12. */
+const forHighSchool = (def) => Array.isArray(def.grades) && def.grades.some(isSecondary);
+
 function appliesTo(a, grade, term) {
-  if (Array.isArray(a.grades) && !a.grades.map(gradeText).includes(grade)) return false;
+  if (Array.isArray(a.grades) ? !a.grades.map(gradeText).includes(grade) : isSecondary(grade)) return false;
   if (Array.isArray(a.terms) && !a.terms.some((t) => termKey(t) === term)) return false;
   return true;
 }
@@ -71,9 +80,10 @@ function compareAssignments(a, b) {
  * What an assignment row prints, or null when it can't print right now.
  * Row shape: queries/reportTemplates.queries.js listAssignments.
  */
-function targetOf(a, docType) {
+function targetOf(a, docType, { grade = null, credits = false } = {}) {
+  const high = isSecondary(grade);
   if (a.template_id) {
-    if (!a.published_version_id || a.template_archived_at) return null;
+    if (!a.published_version_id || a.template_archived_at || (high && !a.has_courses)) return null;
     return {
       source: 'assignment',
       templateId: a.template_id,
@@ -84,7 +94,7 @@ function targetOf(a, docType) {
     };
   }
   const def = defaultByKey(a.default_key);
-  if (!def || def.docType !== docType) return null;
+  if (!def || def.docType !== docType || (high && !forHighSchool(def)) || (def.needsCredits && !credits)) return null;
   return {
     source: 'assignment',
     templateId: null,
@@ -99,17 +109,17 @@ function targetOf(a, docType) {
  * Pure: the winner for one (docType, grade, term) among a school's
  * assignment rows, without its doc. null = legacy.
  */
-function pickTarget(assignments, { docType, grade, term, wording }) {
+function pickTarget(assignments, { docType, grade, term, wording, credits = false }) {
   const g = gradeText(grade);
   const t = termKey(term);
   const candidates = (assignments || [])
     .filter((a) => a.doc_type === docType && appliesTo(a, g, t))
     .sort(compareAssignments);
   for (const a of candidates) {
-    const target = targetOf(a, docType);
+    const target = targetOf(a, docType, { grade: g, credits });
     if (target) return target;
   }
-  const def = defaultFor(docType, g, wording);
+  const def = defaultFor(docType, g, wording, credits);
   if (!def) return null;
   return { source: 'default', templateId: null, versionId: null, defaultKey: def.key, name: def.name, assignmentId: null };
 }
@@ -120,7 +130,8 @@ function pickTarget(assignments, { docType, grade, term, wording }) {
  */
 async function resolveTemplate({ school, docType, grade, term, client = db }) {
   const { rows } = await client.query(q.listAssignments, [school, docType]);
-  const target = pickTarget(rows, { docType, grade, term, wording: await loadWording(client, school) });
+  const credits = isSecondary(grade) && await canGrant(school, { client });
+  const target = pickTarget(rows, { docType, grade, term, wording: await loadWording(client, school), credits });
   if (!target) return null;
   let doc;
   if (target.versionId) {
@@ -141,10 +152,11 @@ async function resolveTemplate({ school, docType, grade, term, client = db }) {
 async function coverage({ school, docType, terms, grades = ELEMENTARY_GRADES, client = db }) {
   const { rows } = await client.query(q.listAssignments, [school, docType]);
   const wording = await loadWording(client, school);
+  const credits = grades.some(isSecondary) && await canGrant(school, { client });
   const cells = [];
   for (const grade of grades) {
     for (const term of terms || []) {
-      const target = pickTarget(rows, { docType, grade, term, wording });
+      const target = pickTarget(rows, { docType, grade, term, wording, credits });
       cells.push(target
         ? { grade, term, ...target }
         : { grade, term, source: 'legacy', name: LEGACY_NAME, templateId: null, versionId: null, defaultKey: null, assignmentId: null });
@@ -163,4 +175,5 @@ module.exports = {
   compareAssignments,
   defaultByKey,
   defaultFor,
+  forHighSchool,
 };

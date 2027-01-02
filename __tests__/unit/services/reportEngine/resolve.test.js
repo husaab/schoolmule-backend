@@ -9,6 +9,8 @@ const mockDefaults = [
   { key: 'progress-sk', name: 'SK progress report', description: '', docType: 'progress_report', grades: ['SK'] },
   { key: 'report-card-jk', name: 'JK report card', description: '', docType: 'report_card', grades: ['JK'] },
   { key: 'progress-plain', name: 'Progress report', description: '', docType: 'progress_report', grades: ['1', '2'], wording: 'neutral' },
+  { key: 'high-provincial', name: 'Provincial', description: '', docType: 'report_card', grades: ['9', '10', '11', '12'], needsCredits: true },
+  { key: 'high-own', name: 'High school', description: '', docType: 'report_card', grades: ['9', '10', '11', '12'] },
   { key: 'progress-islamic', name: 'Progress report (Islamic school)', description: '', docType: 'progress_report', grades: ['1', '2'], wording: 'islamic' },
 ];
 jest.mock('../../../../services/reportEngine/render', () => ({
@@ -64,6 +66,25 @@ function fakeClient({ assignments = [], docs = {}, wording = 'islamic' } = {}) {
 }
 
 const pick = (assignments, grade, term, docType = 'progress_report') => pickTarget(assignments, { docType, grade, term });
+
+describe('pickTarget: Grades 9 to 12', () => {
+  const card = (fields) => toTemplate(T1, V1, 'Ours', { doc_type: 'report_card', ...fields });
+  const high = (assignments, credits = true) => pickTarget(assignments, { docType: 'report_card', grade: '11', term: 'Semester 1 Final', credits });
+
+  it('"every grade" never means them, and a rule that names them needs a design with courses', () => {
+    expect(high([card()])).toMatchObject({ source: 'default', defaultKey: 'high-provincial' });
+    expect(high([card({ grades: ['11'] })])).toMatchObject({ source: 'default' });
+    expect(high([card({ grades: ['11'], has_courses: true })])).toMatchObject({ source: 'assignment', name: 'Ours' });
+    expect(high([row({ doc_type: 'report_card', default_key: 'report-card-jk', grades: ['11'] })])).toMatchObject({ source: 'default' });
+  });
+
+  it("the provincial card is only for a school that grants credits, a rule or not", () => {
+    const rule = row({ doc_type: 'report_card', default_key: 'high-provincial', grades: ['11'] });
+    expect(high([], false)).toMatchObject({ defaultKey: 'high-own' });
+    expect(high([rule], false)).toMatchObject({ source: 'default', defaultKey: 'high-own' });
+    expect(high([rule])).toMatchObject({ source: 'assignment', defaultKey: 'high-provincial' });
+  });
+});
 
 describe('pickTarget: which assignment wins', () => {
   it('a lower priority wins over a more specific one', () => {

@@ -3,6 +3,7 @@
 const audit = require('../../services/audit/auditLog');
 const periods = require('../../services/secondary/periods');
 const sheets = require('../../services/secondary/markSheets');
+const { marksStatus } = require('../../services/secondary/reportCards');
 const { can } = require('../../services/access/access');
 const { answer } = require('./answer');
 
@@ -84,4 +85,7 @@ const correct = answer('correct the mark', async (req) => {
   return sheets.getSheet(req.user.school, classId, periodId);
 });
 
-module.exports = { OFFICE, listPeriods, createPeriod, makePeriods, updatePeriod, deletePeriod, classes, getSheet, saveEntries, submit, reopen, lock, correct };
+/** GET /high-school/reporting-periods/:periodId/report-cards: whose marks are all locked, for the Report Cards page. */
+const reportCards = answer('load the report cards', async (req) => ({ students: await marksStatus(req.user.school, req.params.periodId) }));
+
+module.exports = { reportCards, OFFICE, listPeriods, createPeriod, makePeriods, updatePeriod, deletePeriod, classes, getSheet, saveEntries, submit, reopen, lock, correct };

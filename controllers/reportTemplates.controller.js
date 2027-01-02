@@ -19,9 +19,13 @@ const logger = require('../logger');
 const q = require('../queries/reportTemplates.queries');
 const render = require('../services/reportEngine/render');
 const { ReportSkip } = require('../services/reportEngine/data/errors');
-const { GRADES, resolveTemplate, coverage, defaultByKey } = require('../services/reportEngine/templates/resolve');
+const { GRADES, resolveTemplate, coverage, defaultByKey, forHighSchool } = require('../services/reportEngine/templates/resolve');
 const { engineMode } = require('../services/reportEngine/generate');
 const { settingsOf, gradesOf } = require('../services/secondary/settings');
+const { canGrant } = require('../services/secondary/creditAuthority');
+const { listPeriods } = require('../services/secondary/periods');
+const { periodToPreview } = require('../services/secondary/reportCards');
+const { isSecondary } = require('../utils/gradeRank');
 const { loadFieldValues, mergeExtras, isBlank } = require('../services/reportEngine/fields');
 const { sampleKeys, sampleWithSchool, studentPreviewData } = require('../services/reportEngine/preview');
 const { loadWording } = require('../services/schools/reportWording');
@@ -36,7 +40,8 @@ const MAX_TERMS = 20;
 const MAX_VALUE = 10000;
 const MAX_HEADER_WARNINGS = 40;
 const DEFAULT_SAMPLE = 'SK';
-const PUBLISH_SAMPLE = 'worst';
+// The longest content: a Grade 11 student's for a design that prints courses.
+const publishSample = (doc) => (kit().usesBlock(doc, 'courses') ? 'worst-high' : 'worst');
 
 const kit = () => render.reportKit();
 const fail = (res, status, message, extra = {}) => res.status(status).json({ status: 'failed', message, ...extra });
@@ -186,8 +191,9 @@ async function schoolTermNames(req) {
   return all.map((r) => r.name);
 }
 
-/** The term a preview uses when none is given: the active one, else Term 1. */
-async function defaultTerm(req) {
+/** The term a preview uses when none is given: the active one, else Term 1. In Grades 9 to 12, a reporting period. */
+async function defaultTerm(req, student) {
+  if (isSecondary(student.grade)) return (await periodToPreview(db, student)) || 'Report card';
   const { rows } = await db.query(q.selectActiveTermName, [req.user.school, yearOf(req)]);
   return (rows[0] && rows[0].name) || 'Term 1';
 }
@@ -215,9 +221,13 @@ const listTemplates = async (req, res) => {
     const { school } = req.user;
     const { rows } = await db.query(q.listTemplates, [school]);
     const wording = await loadWording(db, school);
+    const highSchool = (await settingsOf(school)).enabled;
+    const credits = highSchool && await canGrant(school);
     const rules = (await Promise.all(DOC_TYPES.map((docType) => db.query(q.listAssignments, [school, docType])))).flatMap((r) => r.rows);
     // The designs made for the school's wording, and any other a rule of its own still prints.
-    const listed = (t) => !t.wording || t.wording === wording || rules.some((r) => r.default_key === t.key);
+    // The Grades 9 to 12 ones only where there are such grades, and credits for the one that needs them.
+    const fits = (t) => (!t.wording || t.wording === wording) && (!forHighSchool(t) || highSchool) && (!t.needsCredits || credits);
+    const listed = (t) => fits(t) || rules.some((r) => r.default_key === t.key);
     return res.status(200).json({
       templates: rows.map(toSummary),
       defaults: (kit().DEFAULT_TEMPLATES || []).filter(listed).map(toDefault),
@@ -400,7 +410,7 @@ const publishTemplate = async (req, res) => {
 
   let rendered;
   try {
-    rendered = await render.renderReportPdf({ template: doc, data: kit().sampleReportData(PUBLISH_SAMPLE, row.doc_type) });
+    rendered = await render.renderReportPdf({ template: doc, data: kit().sampleReportData(publishSample(doc), row.doc_type) });
   } catch (err) {
     logger.warn({ err, templateId }, 'Report template failed its publish render');
     return fail(res, 422, `This template couldn't be printed: ${err.message}`);
@@ -531,16 +541,26 @@ async function readAssignment(body, base, school) {
     out.priority = body.priority;
   }
 
+  const high = (out.grades || []).filter(isSecondary);
+  const design = { name: '', courses: false };
   if (out.templateId) {
     if (!isUuid(out.templateId)) return { error: 'That template does not exist' };
     const { rows } = await db.query(q.selectAssignableTemplate, [out.templateId, school]);
     if (rows.length === 0) return { error: 'That template does not exist' };
     if (rows[0].doc_type !== out.docType) return { error: `"${rows[0].name}" is a ${DOC_LABEL[rows[0].doc_type]}` };
+    Object.assign(design, { name: rows[0].name, courses: rows[0].has_courses });
   } else {
     const def = typeof out.defaultKey === 'string' ? defaultByKey(out.defaultKey) : null;
     if (!def) return { error: 'Unknown built-in template' };
     if (def.docType !== out.docType) return { error: `"${def.name}" is a ${DOC_LABEL[def.docType] || def.docType}` };
+    if (def.needsCredits && !(await canGrant(school))) return { error: `"${def.name}" prints credits, and your school isn't set up to grant them yet. Ask for it in School Settings.` };
+    Object.assign(design, { name: def.name, courses: forHighSchool(def) });
   }
+  // Grades 9 to 12 print courses, every other grade subjects: one rule can't do both.
+  if (high.length && out.docType === 'progress_report') return { error: 'Grades 9 to 12 have report cards, not progress reports' };
+  if (high.length && high.length < out.grades.length) return { error: 'Give Grades 9 to 12 a rule of their own. They print courses, and the other grades print subjects.' };
+  if (high.length && !design.courses) return { error: `"${design.name}" has no courses on it, so it can't print Grades 9 to 12. Start from a high school design, or add a Courses block.` };
+  if (!high.length && design.courses) return { error: `"${design.name}" prints courses. Pick the grades it is for, 9 to 12.` };
   return out;
 }
 
@@ -620,10 +640,19 @@ const getCoverage = async (req, res) => {
   const { docType } = req.query;
   if (!DOC_TYPES.includes(docType)) return fail(res, 400, 'Pick a document type: report_card or progress_report');
   try {
+    const { school } = req.user;
     const terms = await schoolTermNames(req);
-    const grades = gradesOf(await settingsOf(req.user.school));
-    const cells = await coverage({ school: req.user.school, docType, terms, grades });
-    return res.status(200).json({ terms, grades, cells, engineMode: engineMode() });
+    const all = gradesOf(await settingsOf(school));
+    const grades = all.filter((g) => !isSecondary(g));
+    const cells = await coverage({ school, docType, terms, grades });
+    // Grades 9 to 12 by reporting period; left out for a school without them.
+    let highSchool = null;
+    if (docType === 'report_card' && all.length > grades.length) {
+      const high = all.filter(isSecondary);
+      const periods = (await listPeriods(school, yearOf(req))).map((p) => p.name);
+      highSchool = { terms: periods, grades: high, cells: await coverage({ school, docType, terms: periods, grades: high }) };
+    }
+    return res.status(200).json({ terms, grades, cells, ...(highSchool && { highSchool }), engineMode: engineMode() });
   } catch (err) {
     logger.error({ err }, 'Failed to compute report template coverage');
     return fail(res, 500, 'Error loading coverage');
@@ -656,7 +685,7 @@ const previewData = async (req, res) => {
     const student = await loadSchoolStudent(studentId, req.user.school);
     if (!student) return fail(res, 404, STUDENT_NOT_FOUND);
     let term = req.query.term;
-    if (term === undefined || term === '') term = await defaultTerm(req);
+    if (term === undefined || term === '') term = await defaultTerm(req, student);
     const read = readTerm(term);
     if (read.error) return fail(res, 400, read.error);
     const data = await studentPreviewData({ studentId, docType, term: read.term });
@@ -706,7 +735,7 @@ const previewPdf = async (req, res) => {
       const student = await loadSchoolStudent(studentId, req.user.school);
       if (!student) return fail(res, 404, STUDENT_NOT_FOUND);
       let term = req.body.term;
-      if (term === undefined || term === null || term === '') term = await defaultTerm(req);
+      if (term === undefined || term === null || term === '') term = await defaultTerm(req, student);
       const read = readTerm(term);
       if (read.error) return fail(res, 400, read.error);
       data = await studentPreviewData({ studentId, docType, term: read.term, fields: doc.fields });

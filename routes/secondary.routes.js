@@ -27,6 +27,9 @@ router.patch('/reporting-periods/:periodId', setsPeriods, marks.updatePeriod);
 router.delete('/reporting-periods/:periodId', setsPeriods, marks.deletePeriod);
 router.get('/reporting-periods/:periodId/classes', requireStaffAccess, marks.classes);
 
+// Who is ready for a report card: the same people as the Report Cards page.
+router.get('/reporting-periods/:periodId/report-cards', requirePermission('report_cards'), marks.reportCards);
+
 // A class's marks: its teachers and the office. Only the office locks or corrects.
 const marksOf = requireClassOwnership.or(marks.OFFICE);
 const office = requirePermission(marks.OFFICE);

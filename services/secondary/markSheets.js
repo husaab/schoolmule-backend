@@ -53,15 +53,15 @@ async function sheetRow(client, school, cls, period) {
   return sheet;
 }
 
-/** Each student's calculated mark and attendance so far, by attempt. */
-async function worked(client, cls, period) {
+/** Each student's calculated mark and attendance so far, by attempt. Someone who left is only on a sheet that was locked with them on it. */
+async function worked(client, cls, period, sheetId) {
   const from = cls.course_span === 'full_year' ? cls.year_start : cls.term_start;
   const [{ rows: students }, { rows: assessments }, { rows: scores }, { rows: days }] = [
     await client.query(
       `SELECT a.attempt_id, a.student_id, a.status AS attempt_status, s.name, s.grade::text AS grade
          FROM course_attempts a JOIN students_all s ON s.student_id = a.student_id
-        WHERE a.class_id = $1 AND (a.status IN ('enrolled', 'completed', 'failed') OR EXISTS (SELECT 1 FROM course_results r WHERE r.attempt_id = a.attempt_id AND r.locked_at IS NOT NULL))
-        ORDER BY s.name, a.attempt_id`, [cls.class_id]),
+        WHERE a.class_id = $1 AND (a.status IN ('enrolled', 'completed', 'failed') OR EXISTS (SELECT 1 FROM course_results r WHERE r.attempt_id = a.attempt_id AND r.sheet_id = $2 AND r.locked_at IS NOT NULL))
+        ORDER BY s.name, a.attempt_id`, [cls.class_id, sheetId]),
     await client.query('SELECT assessment_id, parent_assessment_id, is_parent, weight_points, max_score, name, course_part FROM assessments WHERE class_id = $1', [cls.class_id]),
     await client.query('SELECT sa.student_id, sa.assessment_id, sa.score, sa.status FROM student_assessments sa JOIN assessments a ON a.assessment_id = sa.assessment_id WHERE a.class_id = $1', [cls.class_id]),
     await client.query(
@@ -132,7 +132,7 @@ async function view(client, school, classId, periodId) {
   const period = await getPeriod(school, periodId, client);
   const sheet = await sheetRow(client, school, cls, period);
   const saved = await resultsOf(client, sheet.sheet_id);
-  const rows = (await worked(client, cls, period)).map((w) => toRow(w, saved.get(w.attemptId), sheet.status === 'open'));
+  const rows = (await worked(client, cls, period, sheet.sheet_id)).map((w) => toRow(w, saved.get(w.attemptId), sheet.status === 'open'));
   return {
     cls, period, sheet, rows,
     data: {

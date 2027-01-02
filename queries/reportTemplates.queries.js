@@ -169,13 +169,19 @@ const selectPublishedDoc = `SELECT doc FROM report_template_versions WHERE versi
 
 // ── assignments ──
 
+/** A Grades 9 to 12 design has a `courses` block. Looked at only for a rule that names those grades. */
+const HAS_COURSES = (doc) => `jsonb_path_exists(${doc}, '$.** ? (@.type == "courses")')`;
+const PRINTS_COURSES = `(CASE WHEN a.grades && ARRAY['9', '10', '11', '12']
+                 THEN (SELECT ${HAS_COURSES('v.doc')} FROM report_template_versions v WHERE v.version_id = t.published_version_id) END)`;
+
 // Every assignment of a school (one doc type, or both when $2 is NULL), with
 // what the resolver needs to know about a template target. No docs.
 // $1 school, $2 doc_type | NULL
 const listAssignments = `
     SELECT a.assignment_id, a.doc_type, a.template_id, a.default_key, a.grades, a.terms,
            a.priority, a.created_at,
-           t.name AS template_name, t.published_version_id, t.archived_at AS template_archived_at
+           t.name AS template_name, t.published_version_id, t.archived_at AS template_archived_at,
+           ${PRINTS_COURSES} AS has_courses
     FROM report_template_assignments a
     LEFT JOIN report_templates t ON t.template_id = a.template_id
     WHERE a.school = $1 AND ($2::text IS NULL OR a.doc_type = $2)
@@ -186,7 +192,8 @@ const listAssignments = `
 const selectAssignment = `
     SELECT a.assignment_id, a.doc_type, a.template_id, a.default_key, a.grades, a.terms,
            a.priority, a.created_at,
-           t.name AS template_name, t.published_version_id, t.archived_at AS template_archived_at
+           t.name AS template_name, t.published_version_id, t.archived_at AS template_archived_at,
+           ${PRINTS_COURSES} AS has_courses
     FROM report_template_assignments a
     LEFT JOIN report_templates t ON t.template_id = a.template_id
     WHERE a.assignment_id = $1 AND a.school = $2
@@ -214,7 +221,7 @@ const deleteAssignment = `
 
 // A template an assignment may point at. $1 template_id, $2 school
 const selectAssignableTemplate = `
-    SELECT template_id, doc_type, name FROM report_templates
+    SELECT template_id, doc_type, name, ${HAS_COURSES('draft_doc')} AS has_courses FROM report_templates
     WHERE template_id = $1 AND school = $2 AND archived_at IS NULL
   `;
 
@@ -276,7 +283,7 @@ const selectStudentsInGrade = `
 
 // A student of the caller's school. $1 student_id, $2 school
 const selectSchoolStudent = `
-    SELECT student_id, name, grade::text AS grade, school
+    SELECT student_id, name, grade::text AS grade, school, school_year_id
     FROM students
     WHERE student_id = $1 AND school = $2
   `;

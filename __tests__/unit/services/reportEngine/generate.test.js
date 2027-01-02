@@ -44,6 +44,7 @@ const reportData = () => ({ dataVersion: 1, student: { name: 'Sam Example' }, as
 function routeDb({ studentRow = student(), stored = [], recordRow = { student_id: SID } } = {}) {
   db.query.mockImplementation(async (sql) => {
     if (sql === studentQueries.selectStudentById) return { rows: studentRow ? [studentRow] : [] };
+    if (sql.startsWith('SELECT grade::text AS grade FROM students')) return { rows: studentRow ? [{ grade: studentRow.grade }] : [] };
     if (sql === studentQueries.selectStudentYearLabel) return { rows: [{ label: '2026-2027' }] };
     if (sql === q.selectFieldValues) return { rows: stored };
     if (sql === q.upsertEngineProgressReport) return { rows: [recordRow] };
@@ -154,20 +155,40 @@ describe('withReportEngine: REPORT_ENGINE modes', () => {
   );
   const legacyResult = { studentId: SID, studentName: 'Sam Example', term: 'Term 1', filePath: 'legacy.pdf' };
 
+  /** Only the look at the grade: Grades 9 to 12 never print the legacy way. */
+  const readsNothingElse = () => expect(db.query.mock.calls.map(([sql]) => sql)).toEqual([expect.stringMatching(/^SELECT grade/)]);
+
   it('legacy (unset): only the legacy generator, no engine reads', async () => {
     delete process.env.REPORT_ENGINE;
     const legacy = jest.fn().mockResolvedValue(legacyResult);
     const opts = { browser: 'shared' };
     expect(await run(legacy, opts)).toBe(legacyResult);
     expect(legacy).toHaveBeenCalledWith(opts);
-    expect(db.query).not.toHaveBeenCalled();
+    readsNothingElse();
   });
 
   it('an unknown value is legacy', async () => {
     process.env.REPORT_ENGINE = 'sometimes';
     const legacy = jest.fn().mockResolvedValue(legacyResult);
     await run(legacy);
-    expect(db.query).not.toHaveBeenCalled();
+    readsNothingElse();
+  });
+
+  it.each(['legacy', 'new', 'shadow'])('Grades 9 to 12 print with the engine under %s, and a refusal is never a legacy card', async (mode) => {
+    process.env.REPORT_ENGINE = mode;
+    routeDb({ studentRow: student({ grade: '9' }) });
+    const legacy = jest.fn();
+    const printHigh = (docType) => gen.withReportEngine({ docType, studentId: SID, term: 'Semester 1 Final' }, legacy);
+    resolveTemplate.mockResolvedValue(resolvedTemplate());
+    expect(await printHigh('report_card')).toMatchObject({ studentId: SID, templateId: TEMPLATE_ID });
+    await expect(printHigh('progress_report')).rejects.toMatchObject({ status: 422, message: 'Grades 9 to 12 get report cards, not progress reports.' });
+    // No design for them, and a print that breaks: both are said, never papered over.
+    resolveTemplate.mockResolvedValue(null);
+    await expect(printHigh('report_card')).rejects.toMatchObject({ status: 422, message: expect.stringMatching(/No report card design/) });
+    resolveTemplate.mockResolvedValue(resolvedTemplate());
+    render.renderReportPdf.mockRejectedValueOnce(new Error('chromium died'));
+    await expect(printHigh('report_card')).rejects.toThrow('chromium died');
+    expect(legacy).not.toHaveBeenCalled();
   });
 
   it('new: the engine prints, shaped like the legacy return value', async () => {

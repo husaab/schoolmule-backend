@@ -103,7 +103,7 @@ function counting(attempts) {
   return [...best.values(), ...rest];
 }
 
-/** Fills the slots with half credits, as many as can be. -> slot id -> the courses in it, and the units used */
+/** Fills the slots with half credits, as many as can be. -> per slot, the courses in it and `credits`: how much of each, by attempt */
 function fill(slots, courses) {
   const seats = slots.flatMap((slot) => Array.from({ length: slot.units }, () => ({ slot, unit: null })));
   // A half credit past a limit is kept out of the requirements the limit is about, whatever moves later.
@@ -128,7 +128,9 @@ function fill(slots, courses) {
   for (const unit of units) place(unit, new Set());
   return slots.map((slot) => {
     const inIt = seats.filter((s) => s.slot === slot && s.unit);
-    return { id: slot.id, label: slot.label, needed: slot.units / 2, earned: inIt.length / 2, courses: [...new Set(inIt.map((s) => s.unit.course))] };
+    const credits = {};
+    for (const { unit: { course } } of inIt) credits[course.attemptId] = (credits[course.attemptId] ?? 0) + 0.5;
+    return { id: slot.id, label: slot.label, needed: slot.units / 2, earned: inIt.length / 2, courses: [...new Set(inIt.map((s) => s.unit.course))], credits };
   });
 }
 

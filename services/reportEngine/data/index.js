@@ -2,9 +2,10 @@
 //
 // ONE assembler for everything a student's report can print: the ReportData
 // object (contract: schoolmule/src/reportkit/types.ts, `ReportData`) for any
-// grade (JK, SK, 1-8) and either document type. It reads exactly what the
-// four legacy generators read — same queries, fallbacks and grade numbers —
-// so a designed template prints the same values the old cards do:
+// grade (JK, SK, 1-8; Grades 9-12 are ./highSchool.js) and either document
+// type. It reads exactly what the four legacy generators read — same queries,
+// fallbacks and grade numbers — so a designed template prints the same values
+// the old cards do:
 //
 //   grades 1-8 report card      controllers/reportCard.controller.js:584
 //     Al Haadi Term 2 variant   controllers/reportCard.controller.js:760
@@ -27,7 +28,9 @@
 const db = require('../../../config/database');
 const { loadProgressReportContext, loadReportCardStaff } = require('../../kindergartenProgressReport');
 const { standardsText } = require('../../schools/reportWording');
+const { isSecondary } = require('../../../utils/gradeRank');
 const { ReportSkip } = require('./errors');
+const { assembleHighSchool } = require('./highSchool');
 const {
   loadStudent,
   loadHomeroomTeacher,
@@ -79,7 +82,7 @@ function buildSubjects(client, student, docType, term) {
  * @param {object}  args
  * @param {string}  args.studentId
  * @param {'report_card'|'progress_report'} args.docType
- * @param {string}  args.term        the term name, e.g. "Term 1"
+ * @param {string}  args.term        the term name, e.g. "Term 1"; for Grades 9-12 a reporting period's
  * @param {string|null} [args.reportDate]  YYYY-MM-DD; default today in the school's timezone
  * @param {{ query: Function }} [args.client]  a pg pool or client (default: the app pool)
  * @returns {Promise<object>} ReportData (dataVersion 2)
@@ -96,6 +99,7 @@ async function assembleReportData({ studentId, docType, term, reportDate = null,
 
   const student = await loadStudent(client, studentId);
   const grade = gradeText(student.grade);
+  if (isSecondary(grade)) return assembleHighSchool({ student, docType, term, reportDate, client, dataVersion: DATA_VERSION });
   const isKindergarten = KINDERGARTEN.has(grade);
   const kindergartenProgress = isKindergarten && docType === 'progress_report';
 

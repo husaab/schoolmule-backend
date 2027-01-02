@@ -86,7 +86,7 @@ async function launchReportBrowser() {
 }
 
 function pageSizeOf(template) {
-  return vendor().kit.PAGE_SIZES[template?.page?.size] || vendor().kit.PAGE_SIZES.letter;
+  return vendor().kit.pageSizeOf(template?.page);
 }
 
 function shellHtml(size) {

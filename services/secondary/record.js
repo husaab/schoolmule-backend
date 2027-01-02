@@ -50,7 +50,7 @@ const ATTEMPTS = `
          (SELECT COUNT(*)::int FROM secondary_revisions v WHERE v.attempt_id = a.attempt_id AND v.entity = 'attempt') AS corrections
     FROM course_attempts a`;
 
-async function view(client, school, studentId) {
+async function readRecord(client, school, studentId) {
   const { recordId, name, grade } = await recordOf(client, school, studentId);
   const { rows: [r] } = await client.query(
     `SELECT legal_last_name, legal_first_names, grade9_year, entered_on::text, left_on::text, community_hours_required, diploma_on::text, certificate_on::text, notes
@@ -74,14 +74,14 @@ async function view(client, school, studentId) {
     options: { slots: slotsFor(r.grade9_year), methods: METHODS },
   };
 }
-const getRecord = (school, studentId) => inTransaction((client) => view(client, school, studentId));
+const getRecord = (school, studentId) => inTransaction((client) => readRecord(client, school, studentId));
 
 /** Runs a change to one student's record and answers the whole record after it. */
 const change = (school, studentId, fn) => inTransaction(async (client) => {
   const { recordId } = await recordOf(client, school, studentId);
   await client.query('SELECT 1 FROM secondary_records WHERE record_id = $1 FOR UPDATE', [recordId]);
   const about = await fn(client, recordId);
-  return { about, record: await view(client, school, studentId) };
+  return { about, record: await readRecord(client, school, studentId) };
 });
 
 const FIELDS = {
@@ -239,4 +239,4 @@ async function corrections(school, attemptId) {
   return rows.map((r) => ({ before: r.before, after: r.after, reason: r.reason, changedAt: r.changed_at, changedBy: r.changed_by || null }));
 }
 
-module.exports = { getRecord, updateRecord, decideLeaving, setCountsAs, addPrior, updatePrior, deletePrior, addHours, updateHours, deleteHours, setRequirement, corrections };
+module.exports = { readRecord, getRecord, updateRecord, decideLeaving, setCountsAs, addPrior, updatePrior, deletePrior, addHours, updateHours, deleteHours, setRequirement, corrections };
