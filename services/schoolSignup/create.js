@@ -18,6 +18,7 @@ const db = require('../../config/database');
 const { createSchool, checkLinkName, nameIsTaken, NAME_TAKEN, SchoolError } = require('../schools/schools');
 const { cleanSchoolName, selfServeNameProblem } = require('../schools/schoolCode');
 const { SignupError, accountExists, schoolReady, hasAccount, schoolsToday, UNUSED, isUnused } = require('./signups');
+const { PASSWORD_TOO_SHORT, isLongEnough, hashPassword } = require('../account/passwords');
 const { queue } = require('./queue');
 const rules = require('./rules');
 
@@ -60,6 +61,22 @@ async function readSchool(signup, { schoolName, linkName, grades, sizeBand }) {
   return { name, code: linkName.toUpperCase(), gradesOffered: GRADES.filter((g) => grades.includes(g)), sizeBand };
 }
 
+/**
+ * The password the founder chose, or null for none: that is for someone who
+ * proved their address with Google, and signs in that way. Nobody else has
+ * another way back in, so with a code one is needed.
+ * @param {{ method: 'code'|'google' }} signup
+ * @param {unknown} password as it was typed; nothing is trimmed from it, and it is in no error
+ */
+function readPassword(signup, password) {
+  const none = password === undefined || password === null || password === '';
+  if (none && signup.method === 'google') return null;
+  const typed = typeof password === 'string' && password.trim() !== '';
+  if (!typed && signup.method !== 'google') throw new SignupError(400, 'PASSWORD_NEEDED', 'Choose a password for your account.');
+  if (!typed || !isLongEnough(password)) throw new SignupError(400, 'PASSWORD_WEAK', PASSWORD_TOO_SHORT);
+  return password;
+}
+
 /** Throws unless the platform and this network may make another school today. */
 async function assertRoom(client, networks) {
   const today = await schoolsToday(client, networks);
@@ -73,16 +90,17 @@ function splitName(fullName) {
   return at === -1 ? [fullName, ''] : [fullName.slice(0, at), fullName.slice(at + 1)];
 }
 
-// '!' is "no password chosen yet", as for an invited account; password_set_at stays null.
+// Without a password: '!' is "none chosen yet", as for an invited account, and
+// password_set_at stays null, so the product offers to set one. $7 = the hash, or null
 const insertFounder = `
-  INSERT INTO users (user_id, email, username, password, first_name, last_name, school, role, google_sub,
+  INSERT INTO users (user_id, email, username, password, password_set_at, first_name, last_name, school, role, google_sub,
                      is_verified, is_verified_school, created_at, last_modified_at)
-  VALUES (gen_random_uuid(), $1, $2, '!', $3, $4, $5, 'ADMIN', $6, true, true, NOW(), NOW())
+  VALUES (gen_random_uuid(), $1, $2, COALESCE($7::text, '!'), CASE WHEN $7::text IS NOT NULL THEN NOW() END, $3, $4, $5, 'ADMIN', $6, true, true, NOW(), NOW())
   RETURNING *
 `;
 
 /** Inside the school's transaction: use up the sign-up and make the founder's account. */
-async function addFounder(client, { schoolId, code }, { signup, name, networks }) {
+async function addFounder(client, { schoolId, code }, { signup, name, networks, passwordHash }) {
   await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`school-signup:${signup.email}`]);
   await assertRoom(client, networks);
   const { rowCount } = await client.query(
@@ -97,7 +115,7 @@ async function addFounder(client, { schoolId, code }, { signup, name, networks }
   if (strangers.length) throw linkTaken();
   const [firstName, lastName] = splitName(signup.full_name);
   const { rows: [user] } = await client.query(insertFounder, [
-    signup.email, signup.full_name, firstName, lastName, code, signup.google_sub,
+    signup.email, signup.full_name, firstName, lastName, code, signup.google_sub, passwordHash,
   ]);
   await client.query('UPDATE schools SET created_by_user_id = $2 WHERE school_id = $1', [schoolId, user.user_id]);
   return user;
@@ -105,7 +123,7 @@ async function addFounder(client, { schoolId, code }, { signup, name, networks }
 
 const ACCOUNT_KEYS = new Set(['users_duplicate_email_key', 'users_google_sub_key']);
 
-async function create({ signup, linkName, school, networks }) {
+async function create({ signup, linkName, school, networks, passwordHash }) {
   // Asked again: the attempt this one waited for may have used the ticket.
   if (!(await isUnused(signup.signup_id))) throw schoolReady();
   await assertRoom(db, networks);
@@ -119,7 +137,7 @@ async function create({ signup, linkName, school, networks }) {
       showOnSignup: false,
       origin: 'self_serve',
       extras: { trialEndsAt: rules.trialEnd(), sizeBand: school.sizeBand, gradesOffered: school.gradesOffered },
-      inTransaction: async (client, ids) => { user = await addFounder(client, ids, { signup, name: school.name, networks }); },
+      inTransaction: async (client, ids) => { user = await addFounder(client, ids, { signup, name: school.name, networks, passwordHash }); },
     });
     return { user, school: made };
   } catch (error) {
@@ -132,14 +150,17 @@ async function create({ signup, linkName, school, networks }) {
 
 /**
  * Make the school of a proved sign-up (signups.signupFor) and its founder's account.
- * @param {{ signup: object, schoolName: unknown, linkName: unknown, grades: unknown, sizeBand: unknown, ip: string|null }} input
+ * @param {{ signup: object, schoolName: unknown, linkName: unknown, grades: unknown, sizeBand: unknown, password?: unknown, ip: string|null }} input
  *   what the founder sent, unchecked; `ip` is their network as signups counts it
  * @returns {Promise<{ user: object, school: object }>} the users row, and the school as listSchools shows it
  * @throws {SignupError}
  */
-async function createSchoolFromSignup({ signup, schoolName, linkName, grades, sizeBand, ip }) {
+async function createSchoolFromSignup({ signup, schoolName, linkName, grades, sizeBand, password, ip }) {
   const school = await readSchool(signup, { schoolName, linkName, grades, sizeBand });
-  return inTurn(() => create({ signup, linkName, school, networks: [signup.ip, ip] }));
+  const chosen = readPassword(signup, password);
+  // Slow on purpose, so it is done here and not while others wait.
+  const passwordHash = chosen === null ? null : await hashPassword(chosen);
+  return inTurn(() => create({ signup, linkName, school, networks: [signup.ip, ip], passwordHash }));
 }
 
-module.exports = { createSchoolFromSignup };
+module.exports = { createSchoolFromSignup, readPassword };

@@ -37,6 +37,7 @@ const { logoUrlsFor } = require('../services/schools/brand');
 const { getSchoolName } = require('../utils/schoolUtils');
 const studentAccountQueries = require('../queries/studentAccount.queries');
 const { getSettings: getClassroomSettings } = require('../services/classroom/classroomSettings');
+const { PASSWORD_TOO_SHORT, isLongEnough } = require('../services/account/passwords');
 const {
   recordActivation, acceptGoogleChecks, recordGoogleAcceptance, passwordProblem,
 } = require('../services/classroom/studentInvites');
@@ -135,8 +136,6 @@ const signupRefusalFor = (rows, typed) => {
   if (user?.invite_pending && user.role !== 'STUDENT') return SIGNUP_INVITED;
   return EMAIL_TAKEN;
 };
-// Same minimum as the signup form and Forgot password.
-const SIGNUP_PASSWORD_MIN = 6;
 /** loginUser-style rows → { user } (null when none) or { ambiguous: true }. */
 const matchAccountByEmail = (rows, typed) => {
   if (rows.length <= 1) return { user: rows[0] || null };
@@ -301,8 +300,8 @@ const passwordNotSetMessage = (user) => {
       return { status: 400, message: "Missing required fields" };
     }
     // The form checks this too; the API must not take a shorter one.
-    if (password.length < SIGNUP_PASSWORD_MIN) {
-      return { status: 400, code: 'PASSWORD_TOO_SHORT', message: `Password must be at least ${SIGNUP_PASSWORD_MIN} characters.` };
+    if (!isLongEnough(password)) {
+      return { status: 400, code: 'PASSWORD_TOO_SHORT', message: PASSWORD_TOO_SHORT };
     }
     // Public signup can only ask for a teacher or parent account. Admins
     // skip the approval queue at login, so letting a request pick ADMIN
@@ -1264,8 +1263,8 @@ const validateResetToken = async (req, res) => {
 const resetPassword = async (req, res) => {
   const { token, newPassword } = req.body ?? {};
   if (typeof token !== 'string' || !RESET_TOKEN_RE.test(token)) return res.status(400).json(INVALID_RESET_TOKEN);
-  if (typeof newPassword !== 'string' || newPassword.length < 6) {
-    return res.status(400).json({ success: false, message: 'Password must be at least 6 characters.' });
+  if (!isLongEnough(newPassword)) {
+    return res.status(400).json({ success: false, message: PASSWORD_TOO_SHORT });
   }
 
   try {
