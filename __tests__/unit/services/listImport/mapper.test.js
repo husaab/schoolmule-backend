@@ -156,7 +156,7 @@ describe('the rules take over', () => {
   });
 
   it.each([
-    ['not an object', 'hello'], ['null', null], ['no columns', { kind: 'students' }], ['a kind we do not have', { ...good, kind: 'parents' }],
+    ['not an object', 'hello'], ['null', null], ['no columns', { kind: 'students' }], ['a kind we do not have', { ...good, kind: 'families' }],
     ['"skip", which is the admin\'s word', { ...good, kind: 'skip' }], ['a kind with not one usable column', { ...good, columns: [{ index: 0, field: 'nope', confidence: 1 }] }],
   ])('when the answer is %s, and the tokens it used are kept', async (_what, answer) => {
     expect(await mapSheet(clean, { ask: says(answer) })).toMatchObject({ ...byRules, ai: { used: false, reason: 'BAD_ANSWER', inputTokens: 900 } });

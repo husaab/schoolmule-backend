@@ -268,6 +268,27 @@ describe('Integration: starting a school from the website', () => {
     expect((await signIn(`${PASSWORD} `)).status).toBe(401);
   });
 
+  it('has the terms the founder chose, two when the page sent nothing, and refuses any other number', async () => {
+    const ticket = await prove();
+    for (const termCount of [0, 1, 5, '3', null]) {
+      const res = await post('/school', { ...SCHOOL, ticket, termCount });
+      expect([termCount, res.status]).toEqual([termCount, 400]);
+    }
+    expect((await post('/school', { ...SCHOOL, ticket, termCount: 3 })).status).toBe(200);
+    const terms = await rowsOf("SELECT name, is_active FROM terms WHERE school::text = 'MAPLEGROVE' ORDER BY start_date");
+    expect(terms.map((t) => t.name)).toEqual(['Term 1', 'Term 2', 'Term 3']);
+    expect(terms.filter((t) => t.is_active)).toHaveLength(1);
+  });
+
+  it('remembers where the founder heard of SchoolMule, and a page that sends nothing or nonsense still makes its school', async () => {
+    const source = () => rowsOf('SELECT heard_from, came_from FROM school_signups WHERE completed_at IS NOT NULL ORDER BY completed_at');
+    expect((await post('/school', { ...SCHOOL, ticket: await prove(), heardFrom: 'school', cameFrom: 'ofis' })).status).toBe(200);
+    expect(await source()).toEqual([{ heard_from: 'school', came_from: 'ofis' }]);
+    const second = { ...SCHOOL, schoolName: 'Cedar Hill Academy', linkName: 'cedarhill', ticket: await prove('second@example.test') };
+    expect((await post('/school', { ...second, heardFrom: 'a friend', cameFrom: { $ne: 1 } })).status).toBe(200);
+    expect((await source())[1]).toEqual({ heard_from: null, came_from: null });
+  });
+
   it('a school whose founder could not be signed in: said plainly, and the password they chose is the way in', async () => {
     const ticket = await prove();
     const query = db.query.bind(db);

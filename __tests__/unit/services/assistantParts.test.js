@@ -257,11 +257,15 @@ describe('the site guide', () => {
   });
 
   it('points at Bring in your lists, for a full admin, and at the older imports for what they do', () => {
-    for (const query of ['bring in our lists', 'import students from a spreadsheet', 'upload a student list', 'import staff', 'import classes from excel', 'csv file', 'undo an import']) {
+    for (const query of ['bring in our lists', 'import students from a spreadsheet', 'upload a student list', 'import staff', 'import parents', 'import classes from excel', 'csv file', 'undo an import']) {
       const hits = guide.find(query);
       expect({ query, top: hits[0]?.entry.path, clear: guide.isClear(hits) }).toEqual({ query, top: '/admin-panel/import', clear: true });
     }
     expect(top('import students from a form')).toBe('form-submissions');
+    expect(top('invite every parent')).toBe('users');
+    expect(guide.find('add a teacher').map((h) => h.entry.id)).toContain('users');
+    expect(top('invite all students')).toBe('student-accounts');
+    for (const query of ['add a parent', 'add a parent to a student']) expect({ query, top: top(query) }).toEqual({ query, top: 'relations' });
     const entry = ENTRIES.find((e) => e.id === 'list-import');
     const office = { isStaffView: true, isFullAdmin: false, permissions: new Set(['users', 'school_setup']) };
     expect([admin, office, teacher].map((who) => guide.canOpen(entry, who))).toEqual([true, false, false]);

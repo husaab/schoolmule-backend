@@ -1,5 +1,5 @@
 {
-  "about": "What each made-up file is. `mapping` is column index to field. `rules` is what the headings alone give without the model, where that falls short of `mapping`; no `rules` means the same. `either` lists other fields that are also right for a column.",
+  "about": "What each made-up file is. `mapping` is column index to field. `rules` is what the headings alone give without the model, where that falls short of `mapping`; no `rules` means the same. `either` lists other fields that are also right for a column. `said` is what the person said they were bringing in, where they did.",
   "files": {
     "students-clean.csv": [
       { "sheet": null, "kind": "students", "headerRow": 1, "rowCount": 24,
@@ -16,6 +16,17 @@
       { "sheet": null, "kind": "students", "headerRow": 1, "rowCount": 16,
         "mapping": { "0": "name", "1": "grade", "2": "section", "3": "dateOfBirth", "4": "motherName", "5": "motherPhone", "6": "motherEmail" },
         "gradeValues": { "Gr. 4": "4", "JK": "JK", "SK": "SK" } }
+    ],
+    "parents.csv": [
+      { "sheet": null, "kind": "parents", "headerRow": 1, "rowCount": 6,
+        "mapping": { "0": "parentName", "1": "parentEmail", "2": "parentPhone", "3": "parentRelation", "4": "childName", "5": "grade" },
+        "gradeValues": { "4": "4", "SK": "SK" } }
+    ],
+    "parents-of-each-student.csv": [
+      { "sheet": null, "kind": "parents", "headerRow": 1, "rowCount": 4, "said": "parents",
+        "mapping": { "0": "childName", "1": "grade", "2": "parentName", "3": "parentEmail", "4": "parentPhone", "5": "secondName", "6": "secondEmail" },
+        "gradeValues": { "Gr 4": "4", "SK": "SK" },
+        "rules": { "kind": "parents", "mapping": { "0": "childName", "1": "grade", "3": "parentEmail", "4": "parentPhone" } } }
     ],
     "staff.csv": [
       { "sheet": null, "kind": "staff", "headerRow": 1, "rowCount": 8,

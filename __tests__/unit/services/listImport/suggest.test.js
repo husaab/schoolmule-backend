@@ -61,8 +61,28 @@ it('classes', () => {
   expect(map('classes', 'Class|Course|Instructor\n4A|Math|Ms. Test')).toEqual({ Class: 'grade', Course: 'subject', Instructor: 'teacher' });
 });
 
-describe('what a sheet is', () => {
+describe('parents', () => {
   it.each([
+    ['Parent Name|Email|Phone|Relationship|Child|Grade\nLayla Test|l@example.test|416-555-0100|Mother|Amina Test|4', ['parentName', 'parentEmail', 'parentPhone', 'parentRelation', 'childName', 'grade']],
+    ['Student Name|Grade|Mother Name|Mother Cell|Mother Email|Father Name|Father Cell|Father Email\nAmina Test|4|Layla Test|416-555-0100|l@example.test|Sami Test|416-555-0101|s@example.test', ['childName', 'grade', 'parentName', 'parentPhone', 'parentEmail', 'secondName', 'secondPhone', 'secondEmail']],
+    ['First Name|Last Name|Email|Child 1|Child 2\nLayla|Test|l@example.test|Amina Test|Omar Test', ['parentFirstName', 'parentLastName', 'parentEmail', 'childName', 'childName']],
+    ['Name|Parent 1|Phone|Email|Parent 2|Cell Phone|Email Address\nAmina Test|Layla Test|416-555-0100|l@example.test|Sami Test|416-555-0101|s@example.test', ['childName', 'parentName', 'parentPhone', 'parentEmail', 'secondName', 'secondPhone', 'secondEmail']],
+    ['Child first name|Child last name|Father|Father email\nAmina|Test|Sami Test|s@example.test', ['childFirstName', 'childLastName', 'parentName', 'parentEmail']], // only a father: the row's first parent
+  ])('%s', (text, fields) => expect(suggestFields('parents', sheet(text).columns).map((o) => o.field)).toEqual(fields));
+});
+
+describe('what a sheet is', () => {
+  const FAMILIES = 'Student Name|Grade|Mother Name|Mother Email\nAmina Test|4|Layla Test|l@example.test';
+  it('what the person said it is, where the headings leave room for it', () => {
+    const { columns } = sheet(FAMILIES);
+    // The mothers of a list of students are no staff, whatever somebody said.
+    expect([undefined, 'parents', 'staff', 'classes'].map((said) => suggestKind(columns, '', said))).toEqual(['students', 'parents', 'students', 'students']);
+    const people = sheet('Name|Email\nAmina Test|a@example.test').columns;
+    expect([undefined, 'staff', 'parents'].map((said) => suggestKind(people, '', said))).toEqual(['unknown', 'staff', 'unknown']); // parents of whom?
+  });
+
+  it.each([
+    ['parents', 'Parent Name|Email|Child|Grade\nLayla Test|l@example.test|Amina Test|4', ''],
     ['students', 'Student Name|Grade|Parent Email\nAmina Test|4|x@example.test', ''],
     ['students', 'First Name|Last Name|Grade\nAmina|Test|4', 'export.csv'],
     ['staff', 'Name|Email|Role\nAmina Test|a@example.test|Teacher', ''],

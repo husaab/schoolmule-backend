@@ -123,6 +123,9 @@ const STREAM_NOTICES = `
   ORDER BY COALESCE(i.posted_at, i.publish_at) DESC, i.created_at DESC, i.item_id
   LIMIT 20`;
 
+// Has the class anything to mark yet? $1 class_id
+const HAS_ASSESSMENTS = 'SELECT EXISTS (SELECT 1 FROM assessments WHERE class_id = $1) AS has_assessments';
+
 // One ClassCard row. `extraColumns` is the header's additions (options, year).
 const cardSelect = (where, orderBy, extraColumns = '') => `
 SELECT c.class_id, c.subject, c.grade::text AS grade, c.term_id, c.term_name, c.teacher_id, c.teacher_name,
@@ -150,6 +153,7 @@ const classroomQueries = {
   COMING_UP,
   DRAFTS_AND_SCHEDULED,
   STREAM_NOTICES,
+  HAS_ASSESSMENTS,
 
   //  The Classes home. $1 user_id, $2 school, $3 role, $4 school_year_id,
   //  $5 include_archived

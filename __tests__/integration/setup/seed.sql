@@ -126,6 +126,8 @@ CREATE TABLE school_signups (
   ip                TEXT,
   user_agent        TEXT,
   terms_accepted_at TIMESTAMPTZ,
+  heard_from        TEXT,
+  came_from         TEXT,
   created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX school_signups_email_idx ON school_signups (email, created_at);
@@ -4794,7 +4796,7 @@ CREATE TABLE IF NOT EXISTS import_sheets (
   file_name   TEXT NOT NULL,
   -- NULL for a .csv, which has no sheets.
   sheet_name  TEXT,
-  kind        TEXT NOT NULL CHECK (kind IN ('students', 'staff', 'classes', 'unknown', 'skip')),
+  kind        TEXT NOT NULL CHECK (kind IN ('students', 'staff', 'parents', 'classes', 'unknown', 'skip')),
   kind_source TEXT NOT NULL CHECK (kind_source IN ('ai', 'rules', 'admin')),
   -- The row of the headings, counted from 1; 0 when the list has none.
   header_row  INT NOT NULL CHECK (header_row >= 0),
@@ -4824,7 +4826,7 @@ CREATE TABLE IF NOT EXISTS import_sheets (
 
 CREATE TABLE IF NOT EXISTS import_records (
   batch_id  UUID NOT NULL REFERENCES import_batches(batch_id) ON DELETE CASCADE,
-  entity    TEXT NOT NULL CHECK (entity IN ('student', 'user', 'class')),
+  entity    TEXT NOT NULL CHECK (entity IN ('student', 'user', 'class', 'guardian_added', 'guardian_linked')),
   entity_id UUID NOT NULL,
   -- For a student the ids of the classes they were put in, for a class those of
   -- its students: to tell whether a person has changed that since.

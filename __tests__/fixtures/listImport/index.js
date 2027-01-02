@@ -7,13 +7,13 @@ const expected = require('./expected.json').files;
 
 const bufferOf = (name) => fs.readFileSync(path.join(__dirname, name));
 
-/** Every sheet of every file: [{ name, sheet: { fileName, sheetName, rows }, expected }] */
+/** Every sheet of every file: [{ name, sheet: { fileName, sheetName, rows, expected? }, expected }], `sheet.expected` being what the person said it is */
 async function loadFixtures() {
   const out = [];
   for (const [name, sheets] of Object.entries(expected)) {
     const read = await readFile({ buffer: bufferOf(name), fileName: name });
     if (read.length !== sheets.length) throw new Error(`${name}: ${read.length} sheets, expected ${sheets.length}`);
-    read.forEach((sheet, i) => out.push({ name: sheet.sheetName ? `${name} / ${sheet.sheetName}` : name, sheet, expected: sheets[i] }));
+    read.forEach((read, i) => { const sheet = sheets[i].said ? { ...read, expected: sheets[i].said } : read; out.push({ name: sheet.sheetName ? `${name} / ${sheet.sheetName}` : name, sheet, expected: sheets[i] }); });
   }
   return out;
 }

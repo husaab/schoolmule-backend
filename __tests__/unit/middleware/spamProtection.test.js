@@ -157,6 +157,37 @@ describe('spamProtection middleware', () => {
       expect(next).toHaveBeenCalledTimes(1);
     });
 
+    // Unicode counts 0 to 9 as emoji, so a phone number once read as ten of them.
+    it.each([
+      'We have 120 students. Please call 416-555-0123.',
+      'Grades 1, 2, 3, 4, 5 and 6, opening September 2027',
+      'Our address is 1234 King St, M5V 1A1 #5',
+    ])('allows numbers: %s', (message) => {
+      req.body = { name: 'John', message };
+
+      validateInput(req, res, next);
+
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(res.status).not.toHaveBeenCalled();
+    });
+
+    it('allows a website whose name only ends like a URL shortener', () => {
+      req.body = { name: 'John', message: 'Our site is www.schoolonthemount.com' };
+
+      validateInput(req, res, next);
+
+      expect(next).toHaveBeenCalledTimes(1);
+    });
+
+    it('still refuses t.co', () => {
+      req.body = { name: 'John', message: 'Look: https://t.co/abc' };
+
+      validateInput(req, res, next);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(next).not.toHaveBeenCalled();
+    });
+
     it('handles missing name and message gracefully', () => {
       req.body = {};
 

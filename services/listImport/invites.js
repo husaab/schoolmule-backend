@@ -1,8 +1,9 @@
 // services/listImport/invites.js
 //
-// Emails the staff an import made, when the admin asks: the ordinary invitation
-// (services/invites/sendInvite.js), counted against a trial school's daily
-// limit like any other; an account made today was counted when it was made. Each
+// Emails the staff and parents an import made, when the admin asks: the ordinary
+// invitation (services/invites/sendInvite.js), counted against a trial school's
+// daily limit like any other. A staff account made today was counted when it was
+// made; a parent's is counted here, so a long list goes out over a few days. Each
 // account is claimed before its email goes out, and the import is held until the
 // last one has: a second press, or an undo, is refused meanwhile.
 
@@ -14,7 +15,7 @@ const { sendInvite, inviterName } = require('../invites/sendInvite');
 const { takeInvite } = require('../invites/inviteCap');
 const { inTransaction } = require('../../utils/transaction');
 const { ImportError } = require('./readFiles');
-const { batchRow, uninvitedStaff } = require('./batches');
+const { batchRow, uninvitedPeople } = require('./batches');
 
 const GAP_MS = 600; // between two emails: the provider's limit (as services/messageNotifier.js)
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
@@ -48,28 +49,34 @@ const letGo = "UPDATE import_records SET invited_at = NULL WHERE batch_id = $1 A
 
 /**
  * POST /batches/:id/invites
- * @returns {Promise<{ sent: number, refused: number }>}  refused: today's limit is reached, or the email couldn't be sent; they can be tried again
+ * @param {number} [p.most]  how many people this call gets to; without it, all of them
+ * @returns {Promise<{ sent: number, refused: number, left: number, full: boolean }>}  refused: today's limit is reached (full), or the email couldn't be sent;
+ *   they can be tried again. left: who this call didn't get to
  * @throws {ImportError} 409 BUSY_WITH_BATCH while it is being undone or its invitations are going out
  */
-async function sendBatchInvites({ school, batchId, userId, gapMs = GAP_MS }) {
+async function sendBatchInvites({ school, batchId, userId, most, gapMs = GAP_MS }) {
   const madeToday = await take(school, batchId);
   try {
-    return await sendAll({ school, batchId, userId, gapMs, madeToday });
+    return await sendAll({ school, batchId, userId, gapMs, madeToday, most: Number.isInteger(most) && most > 0 ? most : Infinity });
   } finally {
     await db.query(release, [batchId]);
   }
 }
 
-async function sendAll({ school, batchId, userId, gapMs, madeToday }) {
-  const people = await uninvitedStaff(school, batchId);
+async function sendAll({ school, batchId, userId, gapMs, madeToday, most }) {
+  const everyone = await uninvitedPeople(school, batchId);
+  const people = everyone.slice(0, most);
   const invitedBy = people.length ? await inviterName(userId) : null;
   let sent = 0;
   let refused = 0;
+  let full = false;
   for (const [i, user] of people.entries()) {
     await db.query(hold, [batchId]);
     const { rowCount: mine } = await db.query(claim, [batchId, user.user_id]);
     if (!mine) continue;
-    if (!madeToday && !(await takeInvite(school))) {
+    const counted = madeToday && user.role !== 'PARENT';
+    if (!counted && !(await takeInvite(school))) {
+      full = true;
       await db.query(letGo, [batchId, user.user_id]);
       refused += people.length - i;
       break;
@@ -86,7 +93,7 @@ async function sendAll({ school, batchId, userId, gapMs, madeToday }) {
       await db.query(letGo, [batchId, user.user_id]);
     }
   }
-  return { sent, refused };
+  return { sent, refused, left: everyone.length - people.length, full };
 }
 
 module.exports = { sendBatchInvites };

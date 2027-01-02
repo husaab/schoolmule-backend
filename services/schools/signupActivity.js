@@ -13,7 +13,7 @@ const selectCounts = `
 `;
 
 const selectRecent = `
-  SELECT email, full_name, method, school_code, created_at,
+  SELECT email, full_name, method, school_code, heard_from, came_from, created_at,
          CASE WHEN completed_at IS NOT NULL THEN 'created'
               WHEN verified_at IS NOT NULL THEN 'proven'
               WHEN has_account THEN 'has_account'
@@ -24,6 +24,7 @@ const selectRecent = `
 /**
  * `last7Days` follows the sign-ups begun in the last 7 days. `state`:
  * 'code_sent' | 'has_account' (the address already had an account) | 'proven' | 'created'.
+ * `heardFrom` and `cameFrom` (schoolSignup/source.js) are known once the school is made, when given.
  */
 async function signupActivity() {
   const [{ rows: [last7Days] }, { rows }] = await Promise.all([db.query(selectCounts), db.query(selectRecent)]);
@@ -35,6 +36,8 @@ async function signupActivity() {
       method: r.method,
       state: r.state,
       schoolCode: r.school_code,
+      heardFrom: r.heard_from,
+      cameFrom: r.came_from,
       createdAt: r.created_at,
     })),
   };

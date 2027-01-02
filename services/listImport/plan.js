@@ -18,16 +18,12 @@ const { plain, readGrade, readRole, readPersonName } = require('./values');
 const { ELEMENTARY_GRADES, isSecondary } = require('../../utils/gradeRank');
 const { dateReader } = require('./dates');
 const { MAX_PLACES } = require('./rules');
+const { MAX_NAME, isEmail, readRows, unreadRows, said, emailOf, gradeOf, addressesIn } = require('./cells');
+const { planParents } = require('./planParents');
 const { staffDirectory, splitHonorific, readStaffName, isSamePerson } = require('./people');
 const { writtenOen, looksLikeOen, childOf, listsBy, matchStudents, contestedOens, repeatsIn, alikeAmong } = require('./sameChild');
 
-const KINDS = ['students', 'staff', 'classes'];
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/; // as the invite and student forms check it
-const isEmail = (text) => text.length <= MAX_EMAIL && EMAIL_RE.test(text);
-const MAX_NAME = 200;
-const MAX_SHORT = 300; // of a cell that holds one thing; addresses and notes are longer
-const MAX_EMAIL = 254;
-const NOTHING_SAID = /^(?:n\/?a|none|nil|null|-+|\.+|x|tbd|tba|unknown|no|no (?:email|phone|number))$/i;
+const KINDS = ['students', 'staff', 'parents', 'classes'];
 
 const gradeName = (grade) => (/^\d/.test(grade) ? `Grade ${grade}` : grade);
 const inAnotherGrade = (grades) => `A student with this name is already here in ${grades.map(gradeName).join(' and ') || 'another grade'}. If this is the same child, change their grade there instead.`;
@@ -63,6 +59,15 @@ const SENTENCES = Object.freeze({
   SECTION_NOT_READ: (_f, v) => `We couldn't read ${quoted(v) || 'this'} as a section, so this student joins only classes without one.`,
   HOMEROOM_NOT_FOUND: (_f, v) => NOBODY(v),
   ROLE_NOT_READ: (f, v) => `We couldn't tell if ${quoted(v) || 'this person'} is a teacher or an administrator.${f === 'role' ? '' : ' Choose Role for this column to say which.'}`,
+  MISSING_PARENT_EMAIL: () => 'There is no email for this parent. Parents sign in with theirs.',
+  CHILD_MISSING: () => 'There is no child in this row.',
+  CHILD_NOT_FOUND: (_f, v) => `We couldn't find ${quoted(v) || 'this child'} among your students. Write the name as it is on the Students page.`,
+  CHILD_SEVERAL: (_f, v) => `Your school has more than one student called ${quoted(v)}. Put their grade in the list, or link this parent by hand.`,
+  CHILD_OTHER_GRADE: (_f, v) => `${quoted(v) || 'This child'} is at your school in another grade than your list says. Check which one is right.`,
+  EMAIL_IS_STUDENTS: (_f, v) => `${quoted(v) || 'This address'} is a student's own. A parent needs theirs.`,
+  PARENT_ACCOUNT_CLOSED: (_f, v) => `${quoted(v) || 'This address'} has an account at your school that can't be linked to a child right now.`,
+  ONE_EMAIL_TWO_PARENTS: (_f, v) => `${quoted(v) || 'This address'} is beside two parents in your lists. They share one account, in the first one's name.`,
+  PARENT_TAKEN_OFF: (_f, v) => `Your school took ${quoted(v) || 'this parent'} off this child, so the list doesn't put them back. If they belong there again, add them in Parent Relations.`,
   MISSING_SUBJECT: () => 'There is no subject in this row.',
   MISSING_TEACHER: () => 'There is no teacher in this row. Every class needs one.',
   TEACHER_NOT_FOUND: (_f, v) => NOBODY(v),
@@ -110,39 +115,6 @@ const PARENTS_ADDRESS = "This is a parent's address. A student needs their own."
 const ADDRESS_TWICE = 'This address is in your lists for another student too, so neither was given it.';
 const STUDENTS_ADDRESS = 'Another student at your school has this address.';
 
-const READ_WHOLE = new Set(['grade', 'gender', 'role']); // by what the sheet says each text means
-/** A sheet's rows as { row, get(field) }: `row` as the spreadsheet numbers it. Rows with nothing in a mapped column aren't there (unreadRows counts them). */
-function readRows(sheet) {
-  const columns = Object.entries(sheet.mapping).map(([index, field]) => [Number(index), field]).sort((a, b) => a[0] - b[0]);
-  const long = new Set(columns.map(([, field]) => field).filter((field) => READ_WHOLE.has(field) || fieldOf(sheet.kind, field)?.joins));
-  const out = [];
-  for (let i = sheet.headerRow; i < sheet.rows.length; i += 1) {
-    const cells = {};
-    for (const [index, field] of columns) {
-      const text = sheet.rows[i][index];
-      // A name of two thousand characters is nobody's, and takes long to read.
-      if (text) cells[field] = cells[field] ? `${cells[field]}, ${text}` : long.has(field) ? text : clip(text, MAX_SHORT); // only an address, notes and an emergency contact have several
-    }
-    if (Object.keys(cells).length) out.push({ row: i + 1, get: (field) => cells[field] || '' });
-  }
-  return out;
-}
-
-const unreadRows = (sheet) => sheet.rows.slice(sheet.headerRow).filter((cells) => cells.some(Boolean)).length - readRows(sheet).length;
-
-const said = (text) => (NOTHING_SAID.test(text) ? '' : text);
-const emailOf = (text) => flat(text).replace(/^mailto:/i, '').toLowerCase();
-
-/** { grade, section } or { code }: how a grade cell reads, the admin's own word first. The section is the cell's, whatever grade they chose. `grades`: the school's own. */
-function gradeOf(raw, sheet, grades) {
-  if (!raw) return { code: 'MISSING_GRADE' };
-  const { section, outside } = readGrade(raw);
-  const grade = valueOf('grade', raw, sheet.valueMaps);
-  if (grade && !grades.includes(grade)) return { code: 'GRADE_NOT_OFFERED' };
-  if (grade) return { grade, section };
-  return { code: outside ? 'GRADE_OUTSIDE_RANGE' : 'GRADE_NOT_READ' };
-}
-
 const NO_SECTION = /^(?:n\/?a|none|nil|null|[-.?]+|tb[ad]|unknown)$/i;
 /** What a student's own section column says: { section }, or null for one we can't read. "A", "Sec. A", "(a)", "4A" beside Grade 4. */
 function sectionFrom(raw, grade) {
@@ -161,9 +133,9 @@ const staffName = (get, order) => {
   return { first: rest, last: flat(get('lastName')), honorific };
 };
 
-/** Every address on the staff lists that could be one, for check.js to ask who holds it. */
-const staffEmails = (sheets) => [...new Set(sheets.filter((s) => s.kind === 'staff')
-  .flatMap((s) => readRows(s).map((r) => emailOf(r.get('email')))).filter(isEmail))];
+/** Every address on the staff lists, and on the lists of parents. */
+const staffEmails = (sheets) => addressesIn(sheets, 'staff', ['email']);
+const parentEmails = (sheets) => addressesIn(sheets, 'parents', ['parentEmail', 'secondEmail']);
 
 // ── Students ───
 
@@ -314,7 +286,7 @@ function summaryOf({ joins, unplaced }, made, term, highSchoolTerm) {
   return lines.join(' ') || null;
 }
 
-const MAKE_SURE = new Set(['ENCODING_UNSURE', 'POSSIBLE_DUPLICATE', 'POSSIBLE_DUPLICATE_STAFF', 'SAME_NAME_OTHER_GRADE', 'OEN_OF_ANOTHER', 'OEN_SHARED']);
+const MAKE_SURE = new Set(['ENCODING_UNSURE', 'POSSIBLE_DUPLICATE', 'POSSIBLE_DUPLICATE_STAFF', 'SAME_NAME_OTHER_GRADE', 'OEN_OF_ANOTHER', 'OEN_SHARED', 'CHILD_NOT_FOUND', 'CHILD_SEVERAL', 'CHILD_OTHER_GRADE', 'ONE_EMAIL_TWO_PARENTS', 'PARENT_TAKEN_OFF', 'EMAIL_HELD_BY_OTHER']);
 /** Problems of rows that come in, as what to do about them: a person or a list to look at, not a value that was left blank. */
 const LOOK_AT = new Set([...MAKE_SURE, 'SECTION_CONFLICT', 'SECTION_NOT_READ', 'OEN_UNUSUAL']);
 /** The order to show them in: what blocks, rows left out, who may be who, values left out, and what only looks odd. */
@@ -324,22 +296,25 @@ const placeOf = ({ tier, code }) => (tier < 2 ? tier : MAKE_SURE.has(code) ? 2 :
  * @param {object} p
  * @param {Array} p.sheets    batches.loadBatch's sheets
  * @param {Array} p.students  the year's students, archived ones too: { student_id, name, grade, oen, date_of_birth: 'YYYY-MM-DD'|null,
- *                            student_email, mother_email, father_email, archived }
+ *                            student_email, mother_name, mother_email, father_name, father_email, archived }
  * @param {Array} p.people    every staff account of the school: { id, first, last, email, teaches, archived, waiting }
  * @param {Array} p.classes   the current term's classes: { class_id, subject, grade, teacher_id }
  * @param {Map}   p.holders   who holds each of staffEmails(): { owner: true } the platform owner's, { userId } a staff
  *                            account of this school, { otherRole: true } another account of it (a parent, one waiting for
  *                            approval, an archived one), {} another school's. Not in it: free.
+ * @param {Map}   [p.parentHolders]  who holds each of parentEmails(), as planParents.js reads it
+ * @param {Set}   [p.removed]  `${studentId}|${email}` of every parent the office took off a child
+ * @param {Set}   [p.links]   `${studentId}|${userId}` of the parents who are linked already
  * @param {object|null} p.term  the year's current term
  * @param {object|null} p.highSchoolTerm  the high school's own, where it has one
  * @param {string[]} [p.offered]  the grades this school has (JK to 8, more with high school on)
  * @param {number|null} [p.staffRoom]  how many staff accounts a school on trial may still make today; null: no limit
- * @returns {{ counts, problems, problemCounts, leftOut, ready, newStudents, newStaff, admins, classPlan, enrolSummary, staff: { create }, students: { create, already }, classes: { create }, enrol: { existing } }}
+ * @returns {{ counts, problems, problemCounts, leftOut, ready, newStudents, newStaff, newParents, admins, classPlan, enrolSummary, staff: { create }, students: { create, already }, parents: { people }, classes: { create }, enrol: { existing } }}
  *   `problems` is all of them, in the order to show; `admins` who would get an administrator account; new students are
  *   named by their place in students.create; `already` has a studentId only where the match is certain
  */
-function planImport({ sheets, students, people, classes, holders, term, highSchoolTerm = null, offered = ELEMENTARY_GRADES, staffRoom = null, now = new Date() }) {
-  const counts = Object.fromEntries(KINDS.map((kind) => [kind, { create: 0, already: 0, problems: 0 }]));
+function planImport({ sheets, students, people, classes, holders, parentHolders = new Map(), links = new Set(), removed = new Set(), term, highSchoolTerm = null, offered = ELEMENTARY_GRADES, staffRoom = null, now = new Date() }) {
+  const counts = Object.fromEntries(KINDS.map((kind) => [kind, { create: 0, ...(kind === 'parents' ? { linked: 0 } : {}), already: 0, problems: 0 }]));
   const problems = [];
   const order = new Map(sheets.map((s, i) => [s.sheetId, i]));
   const names = new Map(); // whom or what a row is about, for whoever reads its problems
@@ -502,6 +477,21 @@ function planImport({ sheets, students, people, classes, holders, term, highScho
   counts.students.create = studentPlan.create.length;
   counts.students.already = studentPlan.already.length;
 
+  // Parents: of the students who are here, and of the new ones.
+  const files = [...present.map((s) => [[s.mother_email, s.mother_name], [s.father_email, s.father_name]]), ...studentPlan.create.map(({ values: v }) => [[v.motherEmail, v.motherName], [v.fatherEmail, v.fatherName]])].flat();
+  const parents = planParents({
+    sheets: of('parents'),
+    children: [...present.map((s) => ({ name: s.name, grade: s.grade, studentId: s.student_id })), ...studentPlan.create.map(({ values: v }, made) => ({ name: v.name, grade: v.grade, made }))],
+    holders: parentHolders, links, removed,
+    onFile: new Map(files.filter(([email, name]) => email && name).map(([email, name]) => [emailOf(email), name])),
+    staffEmails: new Set(staff.create.map((p) => p.email)),
+    studentEmails: new Set([...present.map((s) => s.student_email), ...studentPlan.create.map((s) => s.values.studentEmail)].filter(Boolean).map(emailOf)),
+    tell: { isAbout, report, leaveOut },
+  });
+  counts.parents.create = parents.people.filter((p) => !p.userId).length;
+  counts.parents.linked = parents.people.length - counts.parents.create;
+  counts.parents.already = parents.already;
+
   // Classes.
   const classPlan = { create: [] };
   const idOf = (teacher) => teacher.id ?? teacher.planned.email;
@@ -552,14 +542,15 @@ function planImport({ sheets, students, people, classes, holders, term, highScho
     leftOut: KINDS.reduce((sum, kind) => sum + counts[kind].problems, 0),
     newStudents: studentPlan.create.map(({ sheetId, row, values }) => ({ sheetId, row, name: values.name, grade: values.grade })),
     newStaff: staff.create.map((p) => ({ sheetId: p.sheetId, row: p.row, name: `${p.first} ${p.last}`, email: p.email })),
+    newParents: parents.people.map((p) => ({ sheetId: p.sheetId, row: p.row, name: p.accountName || `${p.first} ${p.last}`.trim(), email: p.email, hasAccount: p.userId !== null, children: p.children.map((c) => c.name) })),
     admins: staff.create.filter((p) => p.role === 'ADMIN').map((p) => ({ sheetId: p.sheetId, row: p.row, name: `${p.first} ${p.last}`, email: p.email })),
     classPlan: classPlan.create.map(({ sheetId, row, subject, grade, section, teacher }) => {
       const { first, last, email } = teacher.planned ?? teacher;
       return { sheetId, row, name: subject, grade, section, teacher: { name: `${first ?? ''} ${last ?? ''}`.trim(), email } };
     }),
     enrolSummary: summaryOf(enrol, term ? classPlan.create : [], term, highSchoolTerm),
-    staff, students: studentPlan, classes: classPlan, enrol: { existing: enrol.existing },
+    staff, students: studentPlan, parents, classes: classPlan, enrol: { existing: enrol.existing },
   };
 }
 
-module.exports = { KINDS, SENTENCES, LOOK_AT, ENCODING_UNSURE, planImport, staffEmails };
+module.exports = { KINDS, SENTENCES, LOOK_AT, ENCODING_UNSURE, planImport, staffEmails, parentEmails };

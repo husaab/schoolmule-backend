@@ -10,9 +10,11 @@ const db = require('../../config/database');
 const { selectCurrentTerm, inCurrentTerm } = require('../../queries/termScope');
 const { TEACHING_STAFF, STAFF_ACCOUNT } = require('../../queries/teachingStaff');
 const { addressHolders } = require('../account/addressTaken');
+const { selectRemovals } = require('../../queries/guardians.queries');
+const { whoHolds } = require('../guardians/parentAccounts');
 const { invitesLeft } = require('../invites/inviteCap');
 const { loadBatch, notADraft, expired } = require('./batches');
-const { planImport, staffEmails, LOOK_AT } = require('./plan');
+const { planImport, staffEmails, parentEmails, LOOK_AT } = require('./plan');
 const { FIELDS } = require('./fields');
 const { settingsOf, gradesOf } = require('../secondary/settings');
 const { nameColumn } = require('./mapper');
@@ -20,11 +22,14 @@ const { nameColumn } = require('./mapper');
 const MAX_LISTED = 200; // of anything the check lists
 
 // Archived students as well: nobody else may be given their OEN. $1 school, $2 school_year_id
-const selectStudents = `SELECT student_id, name, grade::text AS grade, oen, date_of_birth, student_email, mother_email, father_email, is_archived IS TRUE AS archived
+const selectStudents = `SELECT student_id, name, grade::text AS grade, oen, date_of_birth, student_email, mother_name, mother_email, father_name, father_email, is_archived IS TRUE AS archived
   FROM students WHERE school::text = $1 AND school_year_id = $2 ORDER BY student_id`;
 // Everyone with a staff account: "Ms. Khan" may be any of them, also one who doesn't teach or has left (people.js). $1 school
 const selectStaff = `SELECT user_id AS id, first_name AS first, last_name AS last, email, ${TEACHING_STAFF('users')} AS teaches, is_archived IS TRUE AS archived, is_verified_school IS NOT TRUE AS waiting
   FROM users WHERE school::text = $1 AND ${STAFF_ACCOUNT('users')} ORDER BY user_id`;
+// Who is linked to which child already. $1 school, $2 school_year_id
+const selectLinks = `SELECT ps.student_id, ps.parent_id FROM parent_students ps JOIN students s ON s.student_id = ps.student_id
+  WHERE s.school::text = $1 AND s.school_year_id = $2 AND ps.parent_id IS NOT NULL`;
 // Not the archived ones, which nobody joins any more. Older classes carry only their term's name, which every year has: those of this year. $1 school, $2 term_id, $3 its name, $4 school_year_id
 const selectTermClasses = `SELECT c.class_id, c.subject, c.grade::text AS grade, c.teacher_id FROM classes c
   WHERE c.school::text = $1 AND ${inCurrentTerm('c', '$2', '$3')} AND (c.term_id IS NOT NULL OR c.school_year_id = $4) AND c.archived_at IS NULL ORDER BY c.class_id`;
@@ -55,17 +60,20 @@ async function planBatch(batch, client) {
   const { rows: classes } = term ? await client.query(selectTermClasses, [school, term.term_id, term.name, schoolYearId]) : { rows: [] };
   const held = emails.length ? await addressHolders(emails, client) : new Map();
   const holders = new Map([...held].map(([email, holder]) => [email, holderFor(school)(holder)]));
-
+  const hasParents = sheets.some((s) => s.kind === 'parents');
+  const parentHolders = await whoHolds(hasParents ? parentEmails(sheets) : [], school, client);
+  const { rows: links } = hasParents ? await client.query(selectLinks, [school, schoolYearId]) : { rows: [] };
+  const { rows: removals } = hasParents ? await client.query(selectRemovals, [school, schoolYearId]) : { rows: [] };
   const staffRoom = emails.length ? await invitesLeft(school, client) : null;
 
-  return { ...planImport({ sheets, students: students.map((s) => ({ ...s, date_of_birth: isoDay(s.date_of_birth) })), people, classes, holders, term, highSchoolTerm, offered: gradesOf(await settingsOf(school, client)), staffRoom }), term, highSchoolTerm };
+  return { ...planImport({ sheets, students: students.map((s) => ({ ...s, date_of_birth: isoDay(s.date_of_birth) })), people, classes, holders, parentHolders, links: new Set(links.map((l) => `${l.student_id}|${l.parent_id}`)), removed: new Set(removals.map((r) => `${r.student_id}|${r.email}`)), term, highSchoolTerm, offered: gradesOf(await settingsOf(school, client)), staffRoom }), term, highSchoolTerm };
 }
 
 const sorted = (map) => Object.entries(map || {}).sort(([a], [b]) => (a < b ? -1 : 1));
 /** Everything the admin decided and everything they were told, as one short text. */
 const tokenOf = (sheets, plan) => crypto.createHash('sha256').update(JSON.stringify([
   sheets.map((s) => [s.sheetId, s.kind, s.headerRow, sorted(s.mapping), sorted(s.valueMaps).map(([name, map]) => [name, sorted(map)]), s.nameOrder]),
-  plan.counts, plan.problems, plan.newStudents, plan.newStaff, plan.admins, plan.classPlan, plan.enrolSummary, plan.term?.term_id ?? null,
+  plan.counts, plan.problems, plan.newStudents, plan.newStaff, plan.newParents, plan.admins, plan.classPlan, plan.enrolSummary, plan.term?.term_id ?? null,
   ...(plan.highSchoolTerm ? [plan.highSchoolTerm.term_id] : []),
 ])).digest('hex');
 
@@ -106,6 +114,7 @@ async function checkBatch(school, batchId) {
   return {
     counts: plan.counts, problems: first(plan.problems), problemCounts: plan.problemCounts, ready: plan.ready,
     newStudents: first(plan.newStudents), newStudentsTotal: plan.newStudents.length, newStaff: first(plan.newStaff), newStaffTotal: plan.newStaff.length,
+    newParents: first(plan.newParents), newParentsTotal: plan.newParents.length,
     admins: first(plan.admins), adminsTotal: plan.admins.length, classPlan: first(plan.classPlan), classPlanTotal: plan.classPlan.length,
     enrolSummary: plan.enrolSummary, checkToken,
     changedColumns: changedSince(batch.checkedColumns, batch.sheets),

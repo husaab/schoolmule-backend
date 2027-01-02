@@ -119,6 +119,15 @@ describe('sign-up emails', () => {
       expect(ownerPush.send).toHaveBeenCalledWith(expect.objectContaining({ path: '/observe/schools', title: 'New school: Maple Grove Academy' }));
     });
 
+    it('says where they heard of SchoolMule, when it is known', async () => {
+      claimed();
+      await noticeOwner({ user: founder, school, source: { heardFrom: 'search', cameFrom: 'ofis' } });
+      for (const fact of ['Google or another search', 'from=ofis']) expect(sent().html).toContain(fact);
+      claimed();
+      await noticeOwner({ user: founder, school, source: { heardFrom: null, cameFrom: null } });
+      expect(mockSend.mock.calls[1][0].html).not.toContain('Heard about us');
+    });
+
     it('is claimed first, against 10 an hour, and says nothing when it is not given', async () => {
       claimed(false);
       await noticeOwner({ user: founder, school });

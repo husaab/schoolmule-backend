@@ -189,8 +189,9 @@ const validateInput = (req, res, next) => {
   const fieldsToCheck = [name, message].filter(Boolean);
 
   // Patterns that indicate spam/bot activity
-  const urlPattern = /(bit\.ly|tinyurl|goo\.gl|t\.co|ow\.ly|buff\.ly|is\.gd)/i;
-  const excessiveEmojiPattern = /(\p{Emoji}.*){5,}/u;
+  const urlPattern = /\b(bit\.ly|tinyurl|goo\.gl|t\.co|ow\.ly|buff\.ly|is\.gd)\b/i;
+  // Not \p{Emoji}: that counts 0 to 9, so a phone number read as ten emoji.
+  const excessiveEmojiPattern = /(\p{Extended_Pictographic}.*){5,}/u;
 
   for (const field of fieldsToCheck) {
     if (typeof field !== 'string') continue;

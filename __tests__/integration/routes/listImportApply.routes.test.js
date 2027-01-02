@@ -74,12 +74,12 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       const batch = await drop(lists());
       expect(batch.schoolYear).toEqual({ id: expect.any(String), label: '2025-2026' });
       expect(await check(batch.batchId)).toEqual({
-        counts: { students: { create: 3, already: 0, problems: 0 }, staff: { create: 3, already: 0, problems: 0 }, classes: { create: 3, already: 0, problems: 0 } },
+        counts: { students: { create: 3, already: 0, problems: 0 }, staff: { create: 3, already: 0, problems: 0 }, parents: { create: 0, linked: 0, already: 0, problems: 0 }, classes: { create: 3, already: 0, problems: 0 } },
         problems: [{ sheetId: batch.sheets[1].sheetId, row: 4, field: 'homeroomTeacher', code: 'HOMEROOM_NOT_FOUND', message: expect.stringContaining('Nobody Known'), value: 'Nobody Known', rowComesIn: true, name: 'Adam Sample' }],
         problemCounts: { HOMEROOM_NOT_FOUND: 1 },
         ready: true,
         newStudents: [['Omar Test', '4'], ['Hana Test', '4'], ['Adam Sample', '5']].map(([name, grade], i) => ({ sheetId: batch.sheets[1].sheetId, row: i + 2, name, grade })), newStudentsTotal: 3,
-        newStaff: [['Amina Hadley', 'amina'], ['Yusuf Sample', 'yusuf'], ['Sara Example', 'sara']].map(([name, email], i) => ({ sheetId: batch.sheets[0].sheetId, row: i + 2, name, email: `${email}@example.test` })), newStaffTotal: 3,
+        newStaff: [['Amina Hadley', 'amina'], ['Yusuf Sample', 'yusuf'], ['Sara Example', 'sara']].map(([name, email], i) => ({ sheetId: batch.sheets[0].sheetId, row: i + 2, name, email: `${email}@example.test` })), newStaffTotal: 3, newParents: [], newParentsTotal: 0,
         admins: [{ sheetId: batch.sheets[0].sheetId, row: 3, name: 'Yusuf Sample', email: 'yusuf@example.test' }], adminsTotal: 1,
         classPlan: [['Math A', '4', 'A', 'Amina Hadley', 'amina'], ['Math B', '4', 'B', 'Sara Example', 'sara'], ['Science', '5', null, 'Yusuf Sample', 'yusuf']]
           .map(([name, grade, section, teacher, email], i) => ({ sheetId: batch.sheets[2].sheetId, row: i + 2, name, grade, section, teacher: { name: teacher, email: `${email}@example.test` } })),
@@ -156,7 +156,7 @@ describe('Integration: checking, bringing in and undoing lists', () => {
   describe('bringing them in', () => {
     it('makes the staff, students and classes as the product does, sends no email, and keeps a record', async () => {
       const { id, applied } = await bringIn(lists());
-      expect(applied).toEqual({ counts: { students: { created: 3 }, staff: { created: 3 }, classes: { created: 3 } }, invitesPending: 3 });
+      expect(applied).toEqual({ counts: { students: { created: 3 }, staff: { created: 3 }, parents: { created: 0 }, classes: { created: 3 } }, invitesPending: 3 });
       expect(mockSend).not.toHaveBeenCalled();
 
       const staff = await rows(`SELECT first_name, last_name, email, role::text, password, honorific, staff_title, also_teaches, is_verified, is_verified_school FROM users WHERE ${newStaff} ORDER BY email`);
@@ -187,12 +187,12 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       const shown = await ok(call('get', `/batches/${id}`));
       expect(shown).toMatchObject({
         status: 'applied', appliedAt: expect.any(String), invitesPending: 3,
-        summary: { files: ['staff.csv', 'students.csv', 'classes.csv'], rows: { students: 3, staff: 3, classes: 3 }, created: { students: 3, staff: 3, classes: 3 }, leftOut: { rows: 0, problems: [] }, makeSure: [], withoutValue: [{ code: 'HOMEROOM_NOT_FOUND', name: 'Adam Sample' }], problemCounts: { HOMEROOM_NOT_FOUND: 1 } },
+        summary: { files: ['staff.csv', 'students.csv', 'classes.csv'], rows: { students: 3, staff: 3, parents: 0, classes: 3 }, created: { students: 3, staff: 3, parents: 0, classes: 3 }, leftOut: { rows: 0, problems: [] }, makeSure: [], withoutValue: [{ code: 'HOMEROOM_NOT_FOUND', name: 'Adam Sample' }], problemCounts: { HOMEROOM_NOT_FOUND: 1 } },
       });
       expect(shown.undone).toBeUndefined();
       const { makeSure, withoutValue, ...listed } = shown.summary;
       expect((await ok(call('get', ''))).batches[0].summary).toEqual({ ...listed, leftOut: { rows: 0 } });
-      expect(await rows("SELECT action, summary FROM audit_log WHERE entity_type = 'list_import'")).toEqual([{ action: 'list_import.apply', summary: 'Lists brought in: 3 students, 3 staff, 3 classes' }]);
+      expect(await rows("SELECT action, summary FROM audit_log WHERE entity_type = 'list_import'")).toEqual([{ action: 'list_import.apply', summary: 'Lists brought in: 3 students, 3 staff, 0 parents, 3 classes' }]);
     });
 
     it('what the check said that still matters is kept for the page of the import, 200 of each kind', async () => {
@@ -218,8 +218,8 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       await bringIn(lists());
       const before = await everything();
       const again = await drop(lists());
-      expect((await check(again.batchId)).counts).toEqual({ students: { create: 0, already: 3, problems: 0 }, staff: { create: 0, already: 3, problems: 0 }, classes: { create: 0, already: 3, problems: 0 } });
-      expect((await apply(again.batchId)).counts).toEqual({ students: { created: 0 }, staff: { created: 0 }, classes: { created: 0 } });
+      expect((await check(again.batchId)).counts).toEqual({ students: { create: 0, already: 3, problems: 0 }, staff: { create: 0, already: 3, problems: 0 }, parents: { create: 0, linked: 0, already: 0, problems: 0 }, classes: { create: 0, already: 3, problems: 0 } });
+      expect((await apply(again.batchId)).counts).toEqual({ students: { created: 0 }, staff: { created: 0 }, parents: { created: 0 }, classes: { created: 0 } });
       expect(await everything()).toEqual(before);
     });
 
@@ -232,7 +232,7 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       expect(answers.filter((r) => r.status === 409).map((r) => r.body.code).every((code) => ['NOT_A_DRAFT', 'CHECK_AGAIN'].includes(code))).toBe(true);
       expect(await everything()).toMatchObject({ students: 3, staff: 3, classes: 3 });
       const late = answers[2].status === 200 ? a : b;
-      expect((await apply(late.batchId)).counts).toEqual({ students: { created: 0 }, staff: { created: 0 }, classes: { created: 0 } });
+      expect((await apply(late.batchId)).counts).toEqual({ students: { created: 0 }, staff: { created: 0 }, parents: { created: 0 }, classes: { created: 0 } });
       expect(await everything()).toMatchObject({ students: 3, staff: 3, classes: 3 });
       await refused(post(a.batchId, 'check'), 409, 'NOT_A_DRAFT');
     });
@@ -340,7 +340,7 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       const batch = await drop([text('staff.csv', ['Name,Email,Role', 'Sara Khan,khan@example.test,Teacher']), text('classes.csv', ['Subject,Grade,Teacher', 'Math,4,Ms. Khan', 'Art,4,Omar Khan'])]);
       const checked = await check(batch.batchId);
       expect(checked.problems.map((p) => [p.code, p.rowComesIn])).toEqual([['EMAIL_HELD_BY_OTHER', false], ['TEACHER_NOT_FOUND', false]]);
-      expect(checked.counts).toMatchObject({ staff: { create: 0, already: 0, problems: 1 }, classes: { create: 1, problems: 1 } });
+      expect(checked.counts).toMatchObject({ staff: { create: 0, already: 0, problems: 1 }, parents: { create: 0, linked: 0, already: 0, problems: 0 }, classes: { create: 1, problems: 1 } });
     });
 
     it('an address taken between the check and the press stops the whole import', async () => {
@@ -352,7 +352,7 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       await refused(post(batch.batchId, 'apply', before), 409, 'CHECK_AGAIN');
       expect(await count('users', newStaff)).toBe(1);
       const applied = await apply(batch.batchId);
-      expect(applied.counts).toMatchObject({ staff: { created: 2 }, classes: { created: 2 } });
+      expect(applied.counts).toMatchObject({ staff: { created: 2 }, parents: { created: 0 }, classes: { created: 2 } });
       expect((await ok(call('get', `/batches/${batch.batchId}`))).summary.leftOut).toMatchObject({ rows: 2, problems: expect.arrayContaining([expect.objectContaining({ code: 'EMAIL_OTHER_SCHOOL' }), expect.objectContaining({ code: 'TEACHER_NOT_FOUND' })]) });
     });
 
@@ -394,7 +394,7 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       expect(checked.problems.filter((p) => p.row === 2)).toEqual([]); // a certain match has nothing to say
       expect(checked).not.toHaveProperty('fills');
       const applied = await ok(post(batch.batchId, 'apply', { checkToken: checked.checkToken, fillBlanks: true }));
-      expect(applied).toEqual({ counts: { students: { created: 2 }, staff: { created: 0 }, classes: { created: 0 } }, invitesPending: 0 });
+      expect(applied).toEqual({ counts: { students: { created: 2 }, staff: { created: 0 }, parents: { created: 0 }, classes: { created: 0 } }, invitesPending: 0 });
       await untouched(before);
       expect(await rows('SELECT entity_id FROM import_records WHERE entity_id = $1', [before.student_id])).toEqual([]);
       await ok(post(batch.batchId, 'undo'));
@@ -539,7 +539,7 @@ describe('Integration: checking, bringing in and undoing lists', () => {
         { subject: 'Math A', grade: '5', students: ['Dina Exampler', 'Musa Trialson'] }, { subject: 'Math B', grade: '5', students: ['Layla Sampleton', 'Noor Testling'] },
       ]);
       expect(JSON.stringify(await student('Hana Dummerly'))).not.toMatch(/section/i);
-      expect((await ok(post(batch.batchId, 'undo'))).removed).toEqual({ students: 16, staff: 0, classes: 5 });
+      expect((await ok(post(batch.batchId, 'undo'))).removed).toEqual({ students: 16, staff: 0, parents: 0, classes: 5 });
     });
 
     it('classes brought in after the students take nobody they cannot place, and the student list again places them', async () => {
@@ -549,7 +549,7 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       const alone = await drop([classes]);
       expect((await check(alone.batchId)).enrolSummary).toBe('6 students who are here already have no section in your lists, so they were not put in the new sectioned classes.');
       const { applied } = await bringIn([classes, ...fixtures('students-sections.csv')]);
-      expect(applied.counts).toEqual({ students: { created: 0 }, staff: { created: 0 }, classes: { created: 2 } });
+      expect(applied.counts).toEqual({ students: { created: 0 }, staff: { created: 0 }, parents: { created: 0 }, classes: { created: 2 } });
       expect(await rows('SELECT c.subject, count(*)::int AS n FROM classes c JOIN class_students USING (class_id) GROUP BY 1 ORDER BY 1')).toEqual([{ subject: 'Math A', n: 2 }, { subject: 'Math B', n: 3 }]);
     });
   });
@@ -600,8 +600,8 @@ describe('Integration: checking, bringing in and undoing lists', () => {
     it('emails each once, however often it is pressed', async () => {
       const { id } = await bringIn(lists());
       const both = await Promise.all([post(id, 'invites'), post(id, 'invites')]);
-      expect(both.map((r) => r.body.code ?? r.body.data).sort((x) => (typeof x === 'string' ? 1 : -1))).toEqual([{ sent: 3, refused: 0 }, 'BUSY_WITH_BATCH']);
-      expect(await ok(post(id, 'invites'))).toEqual({ sent: 0, refused: 0 });
+      expect(both.map((r) => r.body.code ?? r.body.data).sort((x) => (typeof x === 'string' ? 1 : -1))).toEqual([{ sent: 3, refused: 0, left: 0, full: false }, 'BUSY_WITH_BATCH']);
+      expect(await ok(post(id, 'invites'))).toEqual({ sent: 0, refused: 0, left: 0, full: false });
       expect(mockSend.mock.calls.map(([m]) => m.to).sort()).toEqual(['amina@example.test', 'sara@example.test', 'yusuf@example.test']);
       expect(await count('password_reset_tokens')).toBe(3);
       expect((await ok(call('get', `/batches/${id}`))).invitesPending).toBe(0);
@@ -636,7 +636,7 @@ describe('Integration: checking, bringing in and undoing lists', () => {
         const { id } = await bringIn(lists());
         expect(await used()).toBe(3);
         expect((await authenticatedRequest('post', '/api/admin/users').send({ firstName: 'Late', lastName: 'Comer', email: 'late@example.test', role: 'TEACHER' })).status).toBe(429);
-        expect(await ok(post(id, 'invites'))).toEqual({ sent: 3, refused: 0 });
+        expect(await ok(post(id, 'invites'))).toEqual({ sent: 3, refused: 0, left: 0, full: false });
         expect(await used()).toBe(3);
       });
 
@@ -644,11 +644,11 @@ describe('Integration: checking, bringing in and undoing lists', () => {
         const { id } = await bringIn(lists());
         await yesterday();
         process.env.SELF_SERVE_DAILY_INVITES = '2';
-        expect(await ok(post(id, 'invites'))).toEqual({ sent: 2, refused: 1 });
+        expect(await ok(post(id, 'invites'))).toEqual({ sent: 2, refused: 1, left: 0, full: true });
         expect((await ok(call('get', `/batches/${id}`))).invitesPending).toBe(1);
-        expect(await ok(post(id, 'invites'))).toEqual({ sent: 0, refused: 1 });
+        expect(await ok(post(id, 'invites'))).toEqual({ sent: 0, refused: 1, left: 0, full: true });
         await yesterday();
-        expect(await ok(post(id, 'invites'))).toEqual({ sent: 1, refused: 0 });
+        expect(await ok(post(id, 'invites'))).toEqual({ sent: 1, refused: 0, left: 0, full: false });
         expect(mockSend).toHaveBeenCalledTimes(3);
       });
 
@@ -669,7 +669,7 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       const sending = ok(post(id, 'invites'));
       await new Promise((resolve) => { setTimeout(resolve, 300); }); // the first is out, two are to go
       await refused(post(id, 'undo'), 409, 'BUSY_WITH_BATCH');
-      expect(await sending).toEqual({ sent: 3, refused: 0 });
+      expect(await sending).toEqual({ sent: 3, refused: 0, left: 0, full: false });
       expect(await count('users', newStaff)).toBe(3);
       expect((await ok(post(id, 'undo'))).kept.filter((k) => k.entity === 'user')).toHaveLength(3);
 
@@ -691,11 +691,11 @@ describe('Integration: checking, bringing in and undoing lists', () => {
     it('one that could not be sent can be tried again; someone invited from the Users page is not invited twice', async () => {
       const { id } = await bringIn(lists());
       mockSend.mockResolvedValueOnce({ data: null, error: { name: 'x', message: 'no' } });
-      expect(await ok(post(id, 'invites'))).toEqual({ sent: 2, refused: 1 });
+      expect(await ok(post(id, 'invites'))).toEqual({ sent: 2, refused: 1, left: 0, full: false });
       expect((await ok(call('get', `/batches/${id}`))).invitesPending).toBe(1);
       const left = await one(`SELECT user_id FROM users u WHERE ${newStaff} AND NOT EXISTS (SELECT 1 FROM password_reset_tokens t WHERE t.user_id = u.user_id)`);
       expect((await authenticatedRequest('post', `/api/admin/users/${left.user_id}/resend-invite`)).status).toBe(200);
-      expect(await ok(post(id, 'invites'))).toEqual({ sent: 0, refused: 0 });
+      expect(await ok(post(id, 'invites'))).toEqual({ sent: 0, refused: 0, left: 0, full: false });
     });
 
     it('is for lists that came in', async () => {
@@ -709,7 +709,7 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       await bringIn([text('staff.csv', ['Name,Email,Role', 'Old Teacher,old@example.test,Teacher']), text('students.csv', ['Student Name,Grade', 'Old Student,4']), text('classes.csv', ['Subject,Grade,Teacher', 'Old Class,4,Old Teacher'])]);
       const before = await everything();
       const { id } = await bringIn(lists());
-      const result = { removed: { students: 3, staff: 3, classes: 3 }, kept: [] };
+      const result = { removed: { students: 3, staff: 3, parents: 0, classes: 3 }, kept: [] };
       expect(await ok(post(id, 'undo'))).toEqual({ ...result, status: 'undone' });
       expect(await everything()).toMatchObject({ students: before.students, staff: before.staff, classes: before.classes, guardians: before.guardians });
       expect(await rows('SELECT name FROM students')).toEqual([{ name: 'Old Student' }]);
@@ -720,7 +720,7 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       await refused(post(id, 'invites'), 409, 'NOT_APPLIED');
       // A deleted student is kept the way the product keeps one, and the lists can come in again.
       expect(await one("SELECT deleted_by, homeroom_teacher_id FROM students_all WHERE name = 'Omar Test'")).toEqual({ deleted_by: ADMIN_ID, homeroom_teacher_id: null });
-      expect((await bringIn(lists())).applied.counts).toMatchObject({ students: { created: 3 }, staff: { created: 3 }, classes: { created: 3 } });
+      expect((await bringIn(lists())).applied.counts).toMatchObject({ students: { created: 3 }, staff: { created: 3 }, parents: { created: 0 }, classes: { created: 3 } });
     });
 
     it('keeps whatever has been built on since, and says why', async () => {
@@ -745,7 +745,7 @@ describe('Integration: checking, bringing in and undoing lists', () => {
         { entity: 'user', name: 'Amina Hadley', reason: 'HAS_STUDENTS' }, { entity: 'user', name: 'Sara Example', reason: 'HAS_STUDENTS' }, { entity: 'user', name: 'Lina Used', reason: 'HAS_SIGNED_IN' },
       ]));
       expect(kept).toHaveLength(10);
-      expect(removed).toEqual({ students: 2, staff: 2, classes: 2 });
+      expect(removed).toEqual({ students: 2, staff: 2, parents: 0, classes: 2 });
       expect(await one('SELECT score::int AS score FROM student_assessments')).toEqual({ score: 8 });
       expect((await rows('SELECT name FROM students ORDER BY name')).map((r) => r.name)).toEqual(['Dina Edited', 'Layla Parent', 'Musa Here', 'Omar Test', 'Zayd Moved']);
       expect((await ok(call('get', `/batches/${id}`))).undone.kept).toHaveLength(10);
@@ -756,7 +756,7 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       const amina = (await one("SELECT user_id FROM users WHERE email = 'amina@example.test'")).user_id;
       await pool.query("INSERT INTO assessments (class_id, name) SELECT class_id, 'Quiz' FROM classes WHERE subject = 'Math A'");
       const out = await ok(post(id, 'undo'));
-      expect(out).toEqual({ removed: { students: 3, staff: 2, classes: 2 }, status: 'undone', kept: [
+      expect(out).toEqual({ removed: { students: 3, staff: 2, parents: 0, classes: 2 }, status: 'undone', kept: [
         { entity: 'student', name: 'Omar Test', reason: 'IN_KEPT_CLASS' }, { entity: 'user', name: 'Amina Hadley', reason: 'HAS_STUDENTS' }, { entity: 'class', name: 'Grade 4 Math A', reason: 'HAS_MARKS' },
       ] });
       expect(await rows('SELECT s.name FROM class_students JOIN students s USING (student_id) JOIN classes c USING (class_id)')).toEqual([{ name: 'Omar Test' }]);
@@ -767,7 +767,7 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       const { id } = await bringIn(lists());
       const child = (await student('Adam Sample')).student_id;
       expect((await authenticatedRequest('delete', `/api/students/${child}`)).status).toBeLessThan(300);
-      expect(await ok(post(id, 'undo'))).toEqual({ removed: { students: 2, staff: 3, classes: 3 }, kept: [], status: 'undone' });
+      expect(await ok(post(id, 'undo'))).toEqual({ removed: { students: 2, staff: 3, parents: 0, classes: 3 }, kept: [], status: 'undone' });
     });
 
     it('nor is one who was moved in or out of it first, and then deleted', async () => {
@@ -778,7 +778,7 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       await pool.query('INSERT INTO class_students (class_id, student_id) VALUES ($1, $2)', [science, visitor.student_id]);
       await pool.query("DELETE FROM class_students WHERE student_id = (SELECT student_id FROM students WHERE name = 'Adam Sample')");
       await pool.query("UPDATE students SET deleted_at = NOW(), is_archived = TRUE WHERE name IN ('Visitor Test', 'Adam Sample')");
-      expect(await ok(post(id, 'undo'))).toEqual({ removed: { students: 2, staff: 3, classes: 3 }, kept: [], status: 'undone' });
+      expect(await ok(post(id, 'undo'))).toEqual({ removed: { students: 2, staff: 3, parents: 0, classes: 3 }, kept: [], status: 'undone' });
     });
 
     it('classes brought in later for the same grades do not hold the students, and can be undone after', async () => {
@@ -787,9 +787,9 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       const taught = await bringIn([text('classes.csv', [...CLASSES, 'Gym,4,Ms. Hadley'])]);
       expect(taught.applied.counts.classes.created).toBe(3); // the principal wasn't said to teach when he came in
       expect(await count('class_students')).toBeGreaterThan(0);
-      expect(await ok(post(kids.id, 'undo'))).toEqual({ removed: { students: 3, staff: 0, classes: 0 }, kept: [], status: 'undone' });
-      expect(await ok(post(taught.id, 'undo'))).toEqual({ removed: { students: 0, staff: 0, classes: 3 }, kept: [], status: 'undone' });
-      expect(await ok(post(people.id, 'undo'))).toEqual({ removed: { students: 0, staff: 3, classes: 0 }, kept: [], status: 'undone' });
+      expect(await ok(post(kids.id, 'undo'))).toEqual({ removed: { students: 3, staff: 0, parents: 0, classes: 0 }, kept: [], status: 'undone' });
+      expect(await ok(post(taught.id, 'undo'))).toEqual({ removed: { students: 0, staff: 0, parents: 0, classes: 3 }, kept: [], status: 'undone' });
+      expect(await ok(post(people.id, 'undo'))).toEqual({ removed: { students: 0, staff: 3, parents: 0, classes: 0 }, kept: [], status: 'undone' });
       expect(await everything()).toEqual({ students: 0, staff: 0, classes: 0, enrolled: expect.any(Number), guardians: 0 });
     });
 
@@ -797,18 +797,18 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       await bringIn([text('staff.csv', STAFF)]);
       const taught = await bringIn([text('classes.csv', ['Subject,Grade,Teacher', 'Art,4,Ms. Hadley'])]);
       const kids = await bringIn([text('students.csv', STUDENTS)]);
-      expect(await ok(post(taught.id, 'undo'))).toEqual({ removed: { students: 0, staff: 0, classes: 1 }, kept: [], status: 'undone' });
+      expect(await ok(post(taught.id, 'undo'))).toEqual({ removed: { students: 0, staff: 0, parents: 0, classes: 1 }, kept: [], status: 'undone' });
       const teacher = (await one("SELECT user_id FROM users WHERE email = 'amina@example.test'")).user_id;
       const year = await one('SELECT school_year_id FROM school_years WHERE school = $1 AND is_active', [SCHOOL]);
       const own = await one("INSERT INTO classes (school, grade, subject, teacher_id, teacher_name, school_year_id) VALUES ($1, '5', 'Chess', $2, 'Amina Hadley', $3) RETURNING class_id", [SCHOOL, teacher, year.school_year_id]);
       await pool.query('INSERT INTO class_students (class_id, student_id) VALUES ($1, $2)', [own.class_id, (await student('Adam Sample')).student_id]);
-      expect(await ok(post(kids.id, 'undo'))).toEqual({ removed: { students: 2, staff: 0, classes: 0 }, kept: [{ entity: 'student', name: 'Adam Sample', reason: 'ENROLMENT_CHANGED' }], status: 'undone' });
+      expect(await ok(post(kids.id, 'undo'))).toEqual({ removed: { students: 2, staff: 0, parents: 0, classes: 0 }, kept: [{ entity: 'student', name: 'Adam Sample', reason: 'ENROLMENT_CHANGED' }], status: 'undone' });
     });
 
     it('with nothing to take back, is not used up', async () => {
       const { id } = await bringIn([text('staff.csv', STAFF)]);
       await ok(post(id, 'invites'));
-      const nothing = { removed: { students: 0, staff: 0, classes: 0 }, status: 'applied', kept: ['Amina Hadley', 'Sara Example', 'Yusuf Sample'].map((name) => ({ entity: 'user', name, reason: 'CHANGED' })) };
+      const nothing = { removed: { students: 0, staff: 0, parents: 0, classes: 0 }, status: 'applied', kept: ['Amina Hadley', 'Sara Example', 'Yusuf Sample'].map((name) => ({ entity: 'user', name, reason: 'CHANGED' })) };
       const out = await ok(post(id, 'undo'));
       expect({ ...out, kept: [...out.kept].sort((a, b) => (a.name < b.name ? -1 : 1)) }).toEqual(nothing);
       const shown = await ok(call('get', `/batches/${id}`));
@@ -818,7 +818,7 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       // One of the invitations is withdrawn: now there is something.
       await pool.query("DELETE FROM password_reset_tokens WHERE user_id = (SELECT user_id FROM users WHERE email = 'sara@example.test')");
       await pool.query("UPDATE import_records SET invited_at = NULL WHERE entity_id = (SELECT user_id FROM users WHERE email = 'sara@example.test')");
-      expect(await ok(post(id, 'undo'))).toMatchObject({ removed: { students: 0, staff: 1, classes: 0 }, status: 'undone' });
+      expect(await ok(post(id, 'undo'))).toMatchObject({ removed: { students: 0, staff: 1, parents: 0, classes: 0 }, status: 'undone' });
     });
 
     it.each([['last_modified_at'], ['created_at']])('a record that does not say when it was changed is kept (%s)', async (column) => {
@@ -835,7 +835,7 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       await pool.query('CREATE TABLE made_next_year (thing_id INT, pupil UUID REFERENCES students_all(student_id) ON DELETE CASCADE)');
       try {
         await pool.query('INSERT INTO made_next_year VALUES (1, $1)', [(await student('Hana Test')).student_id]);
-        expect(await ok(post(id, 'undo'))).toEqual({ removed: { students: 2, staff: 0, classes: 0 }, kept: [{ entity: 'student', name: 'Hana Test', reason: 'CHANGED' }], status: 'undone' });
+        expect(await ok(post(id, 'undo'))).toEqual({ removed: { students: 2, staff: 0, parents: 0, classes: 0 }, kept: [{ entity: 'student', name: 'Hana Test', reason: 'CHANGED' }], status: 'undone' });
       } finally { await pool.query('DROP TABLE made_next_year'); }
     });
 
@@ -891,7 +891,7 @@ describe('Integration: checking, bringing in and undoing lists', () => {
     await batches.clearOldRows();
     const kept = JSON.stringify(await rows('SELECT to_jsonb(b) AS b, (SELECT jsonb_agg(to_jsonb(s)) FROM import_sheets s WHERE s.batch_id = b.batch_id) AS s, (SELECT jsonb_agg(to_jsonb(r)) FROM import_records r WHERE r.batch_id = b.batch_id) AS r FROM import_batches b'));
     expect(kept).not.toMatch(/omar|rania|nobody|yusuf|example|416-555/i);
-    expect((await ok(call('get', `/batches/${id}`))).summary).toEqual({ files: ['list.csv'], rows: { students: 3, staff: 3, classes: 3 }, created: { students: 2, staff: 3, classes: 3 }, leftOut: { rows: 0 }, problemCounts: { HOMEROOM_NOT_FOUND: 1 } });
+    expect((await ok(call('get', `/batches/${id}`))).summary).toEqual({ files: ['list.csv'], rows: { students: 3, staff: 3, parents: 0, classes: 3 }, created: { students: 2, staff: 3, parents: 0, classes: 3 }, leftOut: { rows: 0 }, problemCounts: { HOMEROOM_NOT_FOUND: 1 } });
   });
 
   describe('the made-up lists, end to end', () => {
@@ -903,10 +903,10 @@ describe('Integration: checking, bringing in and undoing lists', () => {
       const checked = await check(batch.batchId);
       expect(checked.ready).toBe(true);
       const { counts } = await apply(batch.batchId);
-      for (const kind of ['students', 'staff', 'classes']) expect({ kind, n: counts[kind].created }).toEqual({ kind, n: checked.counts[kind].create });
+      for (const kind of ['students', 'staff', 'parents', 'classes']) expect({ kind, n: counts[kind].created }).toEqual({ kind, n: checked.counts[kind].create });
       for (const [kind, n] of Object.entries(expected)) expect({ kind, n: counts[kind].created }).toEqual({ kind, n });
       const undone = await ok(post(batch.batchId, 'undo'));
-      const removed = Object.fromEntries(['students', 'staff', 'classes'].map((kind) => [kind, counts[kind].created]));
+      const removed = Object.fromEntries(['students', 'staff', 'parents', 'classes'].map((kind) => [kind, counts[kind].created]));
       expect(undone).toEqual({ removed, kept: [], status: Object.values(removed).some(Boolean) ? 'undone' : 'applied' });
     });
 
@@ -926,7 +926,7 @@ describe('Integration: checking, bringing in and undoing lists', () => {
     const { checkToken } = await timed('check', () => check(batch.batchId));
     expect((await timed('apply', () => ok(post(batch.batchId, 'apply', { checkToken })))).counts).toMatchObject({ students: { created: 1000 }, classes: { created: 20 } });
     expect(await count('class_students')).toBe(2500); // each in every class of their grade
-    expect((await timed('undo', () => ok(post(batch.batchId, 'undo')))).removed).toEqual({ students: 1000, staff: 3, classes: 20 });
+    expect((await timed('undo', () => ok(post(batch.batchId, 'undo')))).removed).toEqual({ students: 1000, staff: 3, parents: 0, classes: 20 });
     process.stderr.write(`\n[timing] 1,000 students: ${JSON.stringify(took)} ms\n`);
     expect(took.check + took.apply).toBeLessThan(20_000);
   }, 60_000);

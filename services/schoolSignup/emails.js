@@ -22,6 +22,7 @@ const {
   COLORS, SCHOOLMULE_BRAND, renderEmail, paragraph, finePrint, button, bigCode, facts, escapeHtml,
 } = require('../../templates/emailLayout');
 const { CODE_TTL_MINUTES, TRIAL_DAYS, SIZE_LABELS, maxCodesPerDay, maxSchoolsPerDay } = require('./rules');
+const { HEARD_FROM } = require('./source');
 
 const appUrl = (path) => `${siteUrl()}${path}`;
 /** An address as people say it: "schoolmule.ca/signup/maplegrove". */
@@ -105,7 +106,7 @@ async function sendWelcome({ user, school }) {
 }
 
 /** A school joined. Observe lists the ones past the hour's limit. */
-const noticeOwner = ({ user, school }) => tellOwner({
+const noticeOwner = ({ user, school, source = {} }) => tellOwner({
   kind: `school:${school.code}`,
   pushKind: 'school_signup',
   title: `New school: ${school.name}`,
@@ -117,6 +118,8 @@ const noticeOwner = ({ user, school }) => tellOwner({
     ['Founder', escapeHtml(user.email)],
     ['Students', escapeHtml(SIZE_LABELS[school.sizeBand])],
     ['Grades', escapeHtml((school.gradesOffered || []).join(', '))],
+    ...(source.heardFrom ? [['Heard about us from', escapeHtml(HEARD_FROM[source.heardFrom])]] : []),
+    ...(source.cameFrom ? [['Followed the link', escapeHtml(`from=${source.cameFrom}`)]] : []),
   ]),
   push: `${user.email}, ${SIZE_LABELS[school.sizeBand]} students`,
 });

@@ -17,9 +17,11 @@
 const db = require('../../config/database');
 const { createSchool, checkLinkName, nameIsTaken, NAME_TAKEN, SchoolError } = require('../schools/schools');
 const { cleanSchoolName, selfServeNameProblem } = require('../schools/schoolCode');
+const { DEFAULT_TERM_COUNT, isTermCount } = require('../schools/defaults');
 const { SignupError, accountExists, schoolReady, hasAccount, schoolsToday, UNUSED, isUnused } = require('./signups');
 const { PASSWORD_TOO_SHORT, isLongEnough, hashPassword } = require('../account/passwords');
 const { queue } = require('./queue');
+const { readSource } = require('./source');
 const rules = require('./rules');
 const secondary = require('../secondary/settings');
 const { GRADE_CODES } = require('../../utils/gradeRank');
@@ -49,7 +51,7 @@ const linkGone = async (signup, linkName) => goneBecause(signup, linkTaken((awai
  * What the founder filled in, checked in the order of the page. Every length
  * the inserts depend on is checked here or at /code, before the label is added.
  */
-async function readSchool(signup, { schoolName, linkName, grades, sizeBand }) {
+async function readSchool(signup, { schoolName, linkName, grades, sizeBand, termCount = DEFAULT_TERM_COUNT }) {
   const name = cleanSchoolName(schoolName);
   if (!name) throw badName("Enter your school's name (2 to 120 characters).");
   const problem = selfServeNameProblem(name);
@@ -60,7 +62,8 @@ async function readSchool(signup, { schoolName, linkName, grades, sizeBand }) {
   if (link.reason) throw badInput(LINK_PROBLEMS[link.reason]);
   if (!Array.isArray(grades) || !grades.length || !grades.every((g) => GRADES.includes(g))) throw badInput('Pick at least one grade, JK to 12.');
   if (typeof sizeBand !== 'string' || !Object.hasOwn(rules.SIZE_LABELS, sizeBand)) throw badInput('Pick about how many students you have.');
-  return { name, code: linkName.toUpperCase(), gradesOffered: GRADES.filter((g) => grades.includes(g)), sizeBand };
+  if (!isTermCount(termCount)) throw badInput('Pick how your school year is split.');
+  return { name, code: linkName.toUpperCase(), gradesOffered: GRADES.filter((g) => grades.includes(g)), sizeBand, termCount };
 }
 
 // Somebody may have had the page open since before it asked for a password. It keeps what was typed in the browser.
@@ -105,12 +108,13 @@ const insertFounder = `
 `;
 
 /** Inside the school's transaction: use up the sign-up and make the founder's account. */
-async function addFounder(client, { schoolId, code }, { signup, name, networks, passwordHash }) {
+async function addFounder(client, { schoolId, code }, { signup, name, networks, passwordHash, source }) {
   await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`school-signup:${signup.email}`]);
   await assertRoom(client, networks);
   const { rowCount } = await client.query(
-    `UPDATE school_signups SET completed_at = NOW(), terms_accepted_at = NOW(), school_code = $2 WHERE ${UNUSED}`,
-    [signup.signup_id, code]);
+    `UPDATE school_signups SET completed_at = NOW(), terms_accepted_at = NOW(), school_code = $2, heard_from = $3, came_from = $4
+     WHERE ${UNUSED}`,
+    [signup.signup_id, code, source.heardFrom, source.cameFrom]);
   if (!rowCount) throw schoolReady();
   // Someone else gave their school this name since the check. One school is made at a time, so this one holds.
   if (await nameIsTaken(name, { except: code, client })) throw badName(NAME_TAKEN);
@@ -128,7 +132,7 @@ async function addFounder(client, { schoolId, code }, { signup, name, networks, 
 
 const ACCOUNT_KEYS = new Set(['users_duplicate_email_key', 'users_google_sub_key']);
 
-async function create({ signup, linkName, school, networks, passwordHash }) {
+async function create({ signup, linkName, school, networks, passwordHash, source }) {
   // Asked again: the attempt this one waited for may have used the ticket.
   if (!(await isUnused(signup.signup_id))) throw schoolReady();
   await assertRoom(db, networks);
@@ -141,13 +145,13 @@ async function create({ signup, linkName, school, networks, passwordHash }) {
       code: school.code,
       showOnSignup: false,
       origin: 'self_serve',
-      extras: { trialEndsAt: rules.trialEnd(), sizeBand: school.sizeBand, gradesOffered: school.gradesOffered },
+      extras: { trialEndsAt: rules.trialEnd(), sizeBand: school.sizeBand, gradesOffered: school.gradesOffered, termCount: school.termCount },
       inTransaction: async (client, ids) => {
-        user = await addFounder(client, ids, { signup, name: school.name, networks, passwordHash });
+        user = await addFounder(client, ids, { signup, name: school.name, networks, passwordHash, source });
         await secondary.startWith(client, school.code, school.gradesOffered, user.user_id);
       },
     });
-    return { user, school: made };
+    return { user, school: made, source };
   } catch (error) {
     // Two founders after one name at once: the second is offered another.
     if ((error instanceof SchoolError && error.code === 'CODE_TAKEN') || error.code === 'LINK_TAKEN') throw await linkGone(signup, linkName);
@@ -158,17 +162,17 @@ async function create({ signup, linkName, school, networks, passwordHash }) {
 
 /**
  * Make the school of a proved sign-up (signups.signupFor) and its founder's account.
- * @param {{ signup: object, schoolName: unknown, linkName: unknown, grades: unknown, sizeBand: unknown, password?: unknown, ip: string|null }} input
- *   what the founder sent, unchecked; `ip` is their network as signups counts it
- * @returns {Promise<{ user: object, school: object }>} the users row, and the school as listSchools shows it
+ * @param {{ signup: object, schoolName: unknown, linkName: unknown, grades: unknown, sizeBand: unknown, termCount?: unknown, password?: unknown, heardFrom?: unknown, cameFrom?: unknown, ip: string|null }} input
+ *   what the founder sent, unchecked (a page from before terms were asked about sends no termCount); `ip` is their network as signups counts it
+ * @returns {Promise<{ user: object, school: object, source: object }>} the users row, the school as listSchools shows it, and where it came from (source.js)
  * @throws {SignupError}
  */
-async function createSchoolFromSignup({ signup, schoolName, linkName, grades, sizeBand, password, ip }) {
-  const school = await readSchool(signup, { schoolName, linkName, grades, sizeBand });
+async function createSchoolFromSignup({ signup, schoolName, linkName, grades, sizeBand, termCount, password, heardFrom, cameFrom, ip }) {
+  const school = await readSchool(signup, { schoolName, linkName, grades, sizeBand, termCount });
   const chosen = readPassword(signup, password);
   // Slow on purpose, so it is done here and not while others wait.
   const passwordHash = chosen === null ? null : await hashPassword(chosen);
-  return inTurn(() => create({ signup, linkName, school, networks: [signup.ip, ip], passwordHash }));
+  return inTurn(() => create({ signup, linkName, school, networks: [signup.ip, ip], passwordHash, source: readSource({ heardFrom, cameFrom }) }));
 }
 
 module.exports = { createSchoolFromSignup, readPassword };

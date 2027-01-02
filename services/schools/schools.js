@@ -180,7 +180,7 @@ async function uniqueSlug(client, name, code) {
  * @param {number|null} [input.position]
  * @param {Date} [input.now]
  * @param {'founder'|'self_serve'} [input.origin] made by SchoolMule's founder in Observe, or by the school itself
- * @param {{ trialEndsAt?: Date, sizeBand?: string, gradesOffered?: string[] }} [input.extras]
+ * @param {{ trialEndsAt?: Date, sizeBand?: string, gradesOffered?: string[], termCount?: 2|3|4 }} [input.extras]
  * @param {(client, school: { schoolId: string, code: string }) => Promise<void>} [input.inTransaction]
  *   the caller's own work, once the school, its year and its terms are in. It must use `client`
  *   for every query; when it throws, all of it is undone and the caller gets that same error.
@@ -213,8 +213,8 @@ async function createSchool({
 
   await ensureSchoolEnumValue(code);
   const year = defaultYear(now);
-  const terms = defaultTerms(year, now);
-  const { trialEndsAt = null, sizeBand = null, gradesOffered = null } = extras;
+  const { trialEndsAt = null, sizeBand = null, gradesOffered = null, termCount } = extras;
+  const terms = defaultTerms(year, now, termCount);
   let callerFailed = false;
   let created;
 

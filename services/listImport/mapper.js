@@ -18,8 +18,8 @@ const { SENT_ROWS, SENT_CELL_CHARS, MAX_SENT_CHARS } = require('./rules');
 
 const MAX_ASKED_COLUMNS = 60;
 const MAX_MAPPED_VALUES = 60; // different grades, genders or roles listed for the admin
-const ANSWER_KINDS = ['students', 'staff', 'classes', 'unknown'];
-const IMPORTED_KINDS = ANSWER_KINDS.slice(0, 3);
+const ANSWER_KINDS = ['students', 'staff', 'parents', 'classes', 'unknown'];
+const IMPORTED_KINDS = ANSWER_KINDS.slice(0, 4);
 const NAME_ORDERS = ['first_last', 'last_first'];
 
 // ── The question ───
@@ -34,14 +34,19 @@ const SYSTEM = `You map one sheet of a school's own spreadsheet onto fixed field
 kind:
 - students: one row for each student, usually with a grade and their parents' contact details.
 - staff: one row for each person who works at the school.
+- parents: a list made to reach the parents: one row for each parent or guardian, naming their child or children. A list with one row for each student is students, however much of it is about the parents, unless "expected" says parents.
 - classes: one row for each class or course, with its subject, grade and teacher.
 - unknown: anything else (books, events, marks, attendance, orders, fees), or when you can't tell. Then every field is null.
+"expected", when it is there, is what the person said the list is. Choose that kind when the sheet can be read as one, and another only when it plainly is not.
 
 Fields for students:
 ${fieldList('students')}
 
 Fields for staff:
 ${fieldList('staff')}
+
+Fields for parents:
+${fieldList('parents')}
 
 Fields for classes:
 ${fieldList('classes')}
@@ -51,6 +56,7 @@ Rules for columns:
 - A field goes to one column only, except those that say several columns may go to them.
 - A student's name in one column is name; in two columns, firstName and lastName. For staff, one column is fullName.
 - The first parent or guardian is mother..., the second is father..., unless the headings say which is the mother and which the father.
+- On a parents list, the first parent of a row is parent... and a second one in the same row is second... (Mother and Father, Parent 1 and Parent 2). The child's whole name is childName, and every column with the name of one more child goes there too. A column saying how the parent is related to the child is parentRelation.
 - A phone or email with no owner in its heading belongs to the parent named in the columns before it. With no parent before it, its field is null: a person will say whose it is. Of two phones for one parent, take the cell phone.
 - What a column holds counts for more than its heading. Ten-digit numbers headed "Grade" are health card numbers, not grades.
 - homeroomTeacher is a teacher's name. A column of grades or class codes (4A, 5B, Gr. 4) is the grade even under "Homeroom" or "Class", unless another column holds the grade better.
@@ -80,12 +86,13 @@ const cut = (text) => clip(text, SENT_CELL_CHARS);
 /**
  * What the model is asked about one sheet. `user` is everything about the file
  * that leaves the server: its name, the sheet's name, the headings, how many
- * rows there are and the first SENT_ROWS of them, as typed.
+ * rows there are and the first SENT_ROWS of them, as typed; and `expected`, the
+ * kind of list the person said they were bringing in.
  */
-function buildQuestion({ fileName, sheetName, rows }, { headerRow, columns, rowCount }) {
+function buildQuestion({ fileName, sheetName, rows, expected = null }, { headerRow, columns, rowCount }) {
   const asked = columns.filter((c) => c.filled).slice(0, MAX_ASKED_COLUMNS);
   const sent = {
-    fileName: cut(fileName), sheetName: sheetName ? cut(sheetName) : null, headingRow: headerRow, rowCount,
+    ...(expected ? { expected } : {}), fileName: cut(fileName), sheetName: sheetName ? cut(sheetName) : null, headingRow: headerRow, rowCount,
     columns: asked.map(({ index, heading }) => ({ index, heading: heading === null ? null : cut(heading) })), rows: [],
   };
   let room = MAX_SENT_CHARS - JSON.stringify(sent).length;
@@ -178,9 +185,12 @@ function valueOf(name, raw, valueMaps) {
   return said !== undefined ? said : READERS[name](raw);
 }
 
-const WHOLE_NAME = { students: 'name', staff: 'fullName' };
-/** The one column that holds whole names, or -1. */
-const nameColumn = ({ kind, mapping }) => Number(Object.keys(mapping).find((i) => mapping[i] === WHOLE_NAME[kind]) ?? -1);
+const WHOLE_NAME = { students: ['name'], staff: ['fullName'], parents: ['childName', 'parentName'] };
+/** The column that holds whole names, or -1. On a list of parents that is the children's, which have to be found at the school. */
+function nameColumn({ kind, mapping }) {
+  for (const field of WHOLE_NAME[kind] || []) { const at = Object.keys(mapping).find((i) => mapping[i] === field); if (at !== undefined) return Number(at); }
+  return -1;
+}
 const LAST_THEN_FIRST = /\b(?:last|family|surname|nom)\b.*\b(?:first|given|forename|prenoms?)\b/;
 /**
  * The order names without a comma are written in, or null when no column holds
@@ -215,16 +225,17 @@ function remapSheet({ kind, rows, headerRow, mapping, previous }, columns) {
 
 /**
  * Work out one sheet.
- * @param {{ fileName: string, sheetName: string|null, rows: string[][], described?: object, others?: number[] }} sheet
+ * @param {{ fileName: string, sheetName: string|null, rows: string[][], expected?: string, described?: object, others?: number[] }} sheet
+ *   `expected`: the kind of list the person said they were bringing in
  *   `described` and `others` as readFiles.js found them in the child process (headings.js describeSheet, otherHeadingRows)
  * @param {{ ask?: Function, refused?: string }} how  `ask` is model.js's askModel; `refused` says why nobody may be asked
  * @returns {Promise<{ kind, kindSource: 'ai'|'rules', headerRow, columns, rowCount, skippedAbove, mapping, valueMaps, nameOrder, ai }>}
  */
-async function mapSheet({ fileName, sheetName, rows, described = describeSheet(rows), others = otherHeadingRows(rows, described.headerRow) }, { ask, refused }) {
+async function mapSheet({ fileName, sheetName, rows, expected, described = describeSheet(rows), others = otherHeadingRows(rows, described.headerRow) }, { ask, refused }) {
   let ai = { used: false, reason: refused || 'OFF' };
 
   if (ask && !refused) {
-    const { ok, answer, ...reply } = await ask(buildQuestion({ fileName, sheetName, rows }, described));
+    const { ok, answer, ...reply } = await ask(buildQuestion({ fileName, sheetName, rows, expected }, described));
     const moved = ok && answer && others.includes(answer.headerRow);
     const read = ok ? readAnswer(answer, moved ? await describeGently(rows, answer.headerRow) : described) : null;
     if (read) {
@@ -239,7 +250,7 @@ async function mapSheet({ fileName, sheetName, rows, described = describeSheet(r
     ai = { used: false, ...reply, reason: reply.reason || 'BAD_ANSWER' };
   }
 
-  const kind = suggestKind(described.columns, `${fileName.replace(/\.[^.]*$/, '')} ${sheetName || ''}`);
+  const kind = suggestKind(described.columns, `${fileName.replace(/\.[^.]*$/, '')} ${sheetName || ''}`, expected);
   const { headerRow, rowCount, skippedAbove } = described;
   const mapped = remapSheet({ kind, rows, headerRow }, described.columns);
   return { kind, kindSource: 'rules', headerRow, rowCount, skippedAbove, ...mapped, nameOrder: nameOrderOf({ kind, mapping: mapped.mapping }, described.columns), ai };
