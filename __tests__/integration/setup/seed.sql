@@ -30,6 +30,7 @@ CREATE TABLE schools (
   email_reply_to         TEXT[] NOT NULL DEFAULT '{}',
   principal_name         TEXT,
   board_name             TEXT,
+  report_wording         TEXT NOT NULL DEFAULT 'neutral' CONSTRAINT schools_report_wording_check CHECK (report_wording IN ('neutral', 'islamic')),  -- report_wording_migration.sql
   signup_listed          BOOLEAN NOT NULL DEFAULT FALSE,  -- school_onboarding_2026_12_migration.sql
   signup_position        INTEGER,
   logo_path              TEXT,
@@ -1219,6 +1220,81 @@ CREATE INDEX IF NOT EXISTS idx_planner_schedules_go_live
   ON planner_schedules (go_live_on) WHERE go_live_status = 'pending';
 CREATE UNIQUE INDEX IF NOT EXISTS uniq_planner_go_live_per_school_year
   ON planner_schedules (school, school_year_id) WHERE go_live_status IN ('pending', 'running');
+
+-- ─── Schedule Planner v9 (from schedule_planner_v9_rules_migration.sql) ─
+
+ALTER TABLE planner_courses
+  ADD COLUMN IF NOT EXISTS class_group_ids UUID[],
+  ADD COLUMN IF NOT EXISTS parallel_group VARCHAR(100);
+ALTER TABLE planner_courses ADD CONSTRAINT planner_courses_class_group_ids_owner_first
+  CHECK (class_group_ids IS NULL OR class_group_ids[1] = class_group_id);
+ALTER TABLE planner_courses ADD CONSTRAINT planner_courses_parallel_group_not_blank
+  CHECK (parallel_group IS NULL OR btrim(parallel_group) <> '');
+ALTER TABLE planner_schedule_sessions
+  ADD COLUMN IF NOT EXISTS class_group_ids UUID[],
+  ADD COLUMN IF NOT EXISTS class_group_names TEXT[];
+
+CREATE TABLE IF NOT EXISTS planner_rules (
+  rule_id        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  school         school NOT NULL,
+  school_id      UUID REFERENCES schools(school_id),
+  school_year_id UUID NOT NULL REFERENCES school_years(school_year_id),
+  kind           VARCHAR(32) NOT NULL
+    CHECK (kind IN ('window', 'availability', 'spread', 'consecutive', 'load', 'same_time', 'order', 'avoid_after')),
+  strength       VARCHAR(8) NOT NULL CHECK (strength IN ('must', 'prefer')),
+  weight         SMALLINT CHECK (weight IS NULL OR weight >= 1),
+  target         JSONB NOT NULL DEFAULT '{}'::jsonb,
+  params         JSONB NOT NULL DEFAULT '{}'::jsonb,
+  source         JSONB,
+  text           TEXT,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_planner_rules_school ON planner_rules (school, school_year_id);
+ALTER TABLE planner_rules ENABLE ROW LEVEL SECURITY;
+
+-- Timetable bridge (timetable_bridge_migration.sql): the planner as a setup,
+-- and backups of it before an import replaces it.
+ALTER TABLE planner_teachers
+  ADD COLUMN IF NOT EXISTS role TEXT,
+  ADD COLUMN IF NOT EXISTS max_lessons_per_day INTEGER
+    CHECK (max_lessons_per_day IS NULL OR max_lessons_per_day >= 1),
+  ADD COLUMN IF NOT EXISTS max_lessons_per_week INTEGER
+    CHECK (max_lessons_per_week IS NULL OR max_lessons_per_week >= 1);
+ALTER TABLE planner_fixed_blocks ADD COLUMN IF NOT EXISTS break_key TEXT;
+ALTER TABLE planner_day_templates ADD COLUMN IF NOT EXISTS label TEXT;
+DO $$
+DECLARE c record;
+BEGIN
+  FOR c IN
+    SELECT conname FROM pg_constraint
+    WHERE conrelid = 'planner_courses'::regclass AND contype = 'c'
+      AND (pg_get_constraintdef(oid) LIKE '%sessions_per_week <= 20)%'
+        OR pg_get_constraintdef(oid) LIKE '%max_per_day <= 20)%')
+  LOOP
+    EXECUTE format('ALTER TABLE planner_courses DROP CONSTRAINT %I', c.conname);
+  END LOOP;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'planner_courses_sessions_per_week_range') THEN
+    ALTER TABLE planner_courses ADD CONSTRAINT planner_courses_sessions_per_week_range
+      CHECK (sessions_per_week BETWEEN 1 AND 2000);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'planner_courses_max_per_day_range') THEN
+    ALTER TABLE planner_courses ADD CONSTRAINT planner_courses_max_per_day_range
+      CHECK (max_per_day BETWEEN 1 AND 2000);
+  END IF;
+END $$;
+CREATE TABLE IF NOT EXISTS planner_setup_backups (
+  id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  school         school NOT NULL,
+  school_year_id UUID NOT NULL REFERENCES school_years(school_year_id),
+  setup          JSONB NOT NULL,
+  reason         TEXT NOT NULL,
+  created_by     UUID REFERENCES users(user_id) ON DELETE SET NULL,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_planner_setup_backups_year
+  ON planner_setup_backups (school, school_year_id, created_at DESC);
+ALTER TABLE planner_setup_backups ENABLE ROW LEVEL SECURITY;
 
 -- ─── Assessment Publishing (from assessment_publish_migration.sql) ─────
 
@@ -2993,6 +3069,99 @@ CREATE TABLE IF NOT EXISTS ai_usage_daily (
 );
 CREATE INDEX IF NOT EXISTS ai_usage_daily_school_day ON ai_usage_daily (school, day);
 ALTER TABLE ai_usage_daily ENABLE ROW LEVEL SECURITY;
+
+-- Timetable generator rate limit counters (timetable_limits_migration.sql).
+CREATE TABLE IF NOT EXISTS timetable_limit_counters (
+  key          TEXT        NOT NULL,
+  window_start TIMESTAMPTZ NOT NULL,
+  count        INTEGER     NOT NULL DEFAULT 0,
+  PRIMARY KEY (key, window_start)
+);
+CREATE INDEX IF NOT EXISTS timetable_limit_counters_window_start
+  ON timetable_limit_counters (window_start);
+ALTER TABLE timetable_limit_counters ENABLE ROW LEVEL SECURITY;
+
+-- Timetable generator free workspaces and their email codes
+-- (timetable_workspaces_migration.sql).
+CREATE EXTENSION IF NOT EXISTS citext;
+CREATE TABLE IF NOT EXISTS timetable_workspaces (
+  id                UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  email             CITEXT      NOT NULL UNIQUE,
+  school_name       TEXT,
+  person_name       TEXT,
+  role              TEXT,
+  template          TEXT        NOT NULL DEFAULT 'school',
+  setup             JSONB,
+  marketing_consent BOOLEAN     NOT NULL DEFAULT false,
+  consent_at        TIMESTAMPTZ,
+  runs_used         INTEGER     NOT NULL DEFAULT 0 CHECK (runs_used >= 0),
+  token_hash        TEXT        UNIQUE,
+  token_expires_at  TIMESTAMPTZ,
+  created_ip        INET,
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_active_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  move_requested_at TIMESTAMPTZ,
+  wants_more_at     TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS timetable_workspaces_created_at
+  ON timetable_workspaces (created_at DESC);
+CREATE TABLE IF NOT EXISTS timetable_email_codes (
+  id          UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  email       CITEXT      NOT NULL UNIQUE,
+  code_hash   TEXT        NOT NULL,
+  attempts    INTEGER     NOT NULL DEFAULT 0,
+  expires_at  TIMESTAMPTZ NOT NULL,
+  created_ip  INET,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS timetable_email_codes_expires_at
+  ON timetable_email_codes (expires_at);
+ALTER TABLE timetable_workspaces ENABLE ROW LEVEL SECURITY;
+ALTER TABLE timetable_email_codes ENABLE ROW LEVEL SECURITY;
+
+-- Timetable generator builds and the timetables they made
+-- (timetable_runs_migration.sql).
+CREATE TABLE IF NOT EXISTS timetable_runs (
+  id             UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  workspace_id   UUID        NOT NULL REFERENCES timetable_workspaces(id) ON DELETE CASCADE,
+  status         TEXT        NOT NULL CHECK (status IN ('ok', 'infeasible', 'error', 'busy', 'timeout', 'limit')),
+  counted        BOOLEAN     NOT NULL DEFAULT false,
+  setup_snapshot JSONB,
+  options        JSONB,
+  explanation    JSONB,
+  elapsed_ms     INTEGER,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS timetable_runs_workspace
+  ON timetable_runs (workspace_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS timetable_schedules (
+  id               UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  workspace_id     UUID        NOT NULL REFERENCES timetable_workspaces(id) ON DELETE CASCADE,
+  run_id           UUID        NOT NULL REFERENCES timetable_runs(id) ON DELETE CASCADE,
+  option_index     INTEGER     NOT NULL,
+  title            TEXT        NOT NULL,
+  sessions         JSONB       NOT NULL,
+  share_token_hash TEXT        UNIQUE,
+  -- timetable_share_migration.sql
+  share_version    INTEGER     NOT NULL DEFAULT 0 CHECK (share_version >= 0),
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS timetable_schedules_workspace
+  ON timetable_schedules (workspace_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS timetable_schedules_run
+  ON timetable_schedules (run_id);
+ALTER TABLE timetable_runs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE timetable_schedules ENABLE ROW LEVEL SECURITY;
+
+-- Timetable generator free timetables used, kept after a workspace is deleted
+-- (timetable_email_runs_migration.sql). Keyed by a hash of the email only.
+CREATE TABLE IF NOT EXISTS timetable_email_runs (
+  email_key  TEXT        PRIMARY KEY,
+  runs_used  INTEGER     NOT NULL CHECK (runs_used >= 0),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE timetable_email_runs ENABLE ROW LEVEL SECURITY;
 
 -- School asset history (school_asset_versions_migration.sql). The private
 -- storage bucket is not mirrored here: storage is mocked in tests.

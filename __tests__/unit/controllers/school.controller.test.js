@@ -307,17 +307,31 @@ describe('school sender settings', () => {
     mockQueryResponse([row]); // own-school lookup
     mockQueryResponse([row]);
     await authPut(`/api/schools/${row.school_id}`).send({ name: row.name, principalName: '  Principal Sample ', boardName: 'Private' });
-    expect(db.query.mock.calls.at(-1)[1].slice(8)).toEqual([row.school_id, 'Principal Sample', 'Private']);
+    expect(db.query.mock.calls.at(-1)[1].slice(8)).toEqual([row.school_id, 'Principal Sample', 'Private', null]);
 
     mockQueryResponse([row]);
     mockQueryResponse([row]);
     await authPut(`/api/schools/${row.school_id}`).send({ name: row.name });
-    expect(db.query.mock.calls.at(-1)[1].slice(9)).toEqual([null, null]);
+    expect(db.query.mock.calls.at(-1)[1].slice(9)).toEqual([null, null, null]);
 
     mockQueryResponse([row]);
     mockQueryResponse([row]);
     await authPut(`/api/schools/${row.school_id}`).send({ name: row.name, principalName: null, boardName: '' });
-    expect(db.query.mock.calls.at(-1)[1].slice(9)).toEqual(['', '']);
+    expect(db.query.mock.calls.at(-1)[1].slice(9)).toEqual(['', '', null]);
+  });
+
+  it('PUT saves the report wording, leaves it alone when left out, and refuses any other word', async () => {
+    const row = buildSchoolRow({ report_wording: 'islamic' });
+    mockQueryResponse([row]);
+    mockQueryResponse([row]);
+    const res = await authPut(`/api/schools/${row.school_id}`).send({ name: row.name, reportWording: 'islamic' });
+    expect(res.body.data.reportWording).toBe('islamic');
+    expect(db.query.mock.calls.at(-1)[1].at(-1)).toBe('islamic');
+
+    for (const reportWording of ['catholic', '', null, 1]) {
+      const bad = await authPut(`/api/schools/${row.school_id}`).send({ name: row.name, reportWording });
+      expect(bad.status).toBe(400);
+    }
   });
 
   it('PUT rejects a principal or board that is not text or too long', async () => {

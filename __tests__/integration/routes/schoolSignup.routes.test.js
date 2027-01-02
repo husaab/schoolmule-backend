@@ -15,6 +15,7 @@ jest.mock('../../../services/push/expoClient', () => ({
 
 const request = require('supertest');
 const jwt = require('jsonwebtoken');
+const bcrypt = require('bcrypt');
 const { getApp } = require('../setup/integrationApp');
 const { getTestPool } = require('../setup/setupTestDB');
 const logger = require('../../../logger');
@@ -25,14 +26,16 @@ const { hashCode, signupFor, startWithCode } = require('../../../services/school
 const { signTicket } = require('../../../services/schoolSignup/ticket');
 const db = require('../../../config/database');
 const { createSchoolFromSignup } = require('../../../services/schoolSignup/create');
+const adminUserQueries = require('../../../queries/adminUser.queries');
 const { settled } = require('../../../controllers/schoolSignup.controller');
 
 const BASE = '/api/public/school-signup';
 const FOUNDER = 'founder@example.test';
 const OWNER = 'owner@example.test';
 const NO_SUCH_ID = '7d9f1c1e-0000-4000-8000-000000000001';
+const PASSWORD = 'quiet Lantern 47';
 const SCHOOL = {
-  schoolName: 'Maple Grove Academy', linkName: 'maplegrove', grades: ['2', 'JK', '1'], sizeBand: '50_150', acceptTerms: true,
+  schoolName: 'Maple Grove Academy', linkName: 'maplegrove', grades: ['2', 'JK', '1'], sizeBand: '50_150', acceptTerms: true, password: PASSWORD,
 };
 
 // A second school in one test: every school needs a name of its own.
@@ -87,6 +90,7 @@ describe('Integration: starting a school from the website', () => {
   const codeIn = (payload) => />(\d{6})</.exec(payload.html)[1];
   const refusal = (res) => ({ status: res.status, code: res.body.code });
   const rowsOf = async (sql, params) => (await pool.query(sql, params)).rows;
+  const signIn = (password, email = FOUNDER) => request(app).post('/api/auth/login').set('X-Forwarded-For', network).send({ email, password });
   const signupRow = async (id) => (await rowsOf('SELECT * FROM school_signups WHERE signup_id = $1', [id]))[0];
   const schoolsCalled = async (code) => (await rowsOf('SELECT count(*)::int AS n FROM schools WHERE school_code::text = $1', [code]))[0].n;
   const accountsOf = async (email) => (await rowsOf('SELECT count(*)::int AS n FROM users WHERE lower(email) = lower($1)', [email]))[0].n;
@@ -209,7 +213,7 @@ describe('Integration: starting a school from the website', () => {
       status: 'success',
       data: {
         email: FOUNDER, fullName: 'Test Al Founder', username: 'Test Al Founder', school: 'MAPLEGROVE', schoolName: 'Maple Grove Academy',
-        role: 'ADMIN', roles: ['ADMIN'], isVerified: true, isVerifiedSchool: true, isFullAdmin: true, hasPassword: false,
+        role: 'ADMIN', roles: ['ADMIN'], isVerified: true, isVerifiedSchool: true, isFullAdmin: true, hasPassword: true,
         activeTerm: expect.any(String), activeSchoolYear: { label: expect.any(String) },
       },
     });
@@ -236,12 +240,17 @@ describe('Integration: starting a school from the website', () => {
     expect(users).toHaveLength(1);
     expect(users[0]).toMatchObject({
       user_id: userId, email: FOUNDER, username: 'Test Al Founder', first_name: 'Test Al', last_name: 'Founder', role: 'ADMIN',
-      password: '!', password_set_at: null, is_verified: true, is_verified_school: true, google_sub: null, staff_role_id: null,
+      password_set_at: expect.any(Date), is_verified: true, is_verified_school: true, google_sub: null, staff_role_id: null,
     });
+    expect(await bcrypt.compare(PASSWORD, users[0].password)).toBe(true);
+    expect(bcrypt.getRounds(users[0].password)).toBe(10); // as everywhere else
     expect(await signupRow(signupId)).toMatchObject({ school_code: 'MAPLEGROVE', completed_at: expect.any(Date), terms_accepted_at: expect.any(Date) });
 
     const [welcome] = emailsTo(FOUNDER).slice(1);
     expect(welcome.subject).toBe('Maple Grove Academy is ready');
+    expect(welcome.html).toContain(`sign in with ${FOUNDER} and the password you chose`);
+    expect(welcome.html).not.toMatch(/reset-password|Choose a password/);
+    expect(await rowsOf('SELECT 1 FROM password_reset_tokens')).toHaveLength(0);
     const [notice] = emailsTo(OWNER);
     expect(notice.subject).toBe('New school: Maple Grove Academy');
     for (const fact of [FOUNDER, 'maplegrove', '50 to 150', 'JK, 1, 2']) expect(notice.html).toContain(fact);
@@ -252,9 +261,14 @@ describe('Integration: starting a school from the website', () => {
     expect(audit[0]).toMatchObject({ actor_user_id: userId, entity_type: 'school' });
     expect(audit[0].school).toBe('MAPLEGROVE');
     expect(JSON.stringify(audit[0])).not.toContain(FOUNDER);
+
+    // And the way back in, on any device.
+    const back = await signIn(PASSWORD);
+    expect([back.status, back.body.data]).toEqual([200, expect.objectContaining({ userId, school: 'MAPLEGROVE', role: 'ADMIN', hasPassword: true })]);
+    expect((await signIn(`${PASSWORD} `)).status).toBe(401);
   });
 
-  it('a school whose founder could not be signed in: said plainly, and the welcome email has the way in', async () => {
+  it('a school whose founder could not be signed in: said plainly, and the password they chose is the way in', async () => {
     const ticket = await prove();
     const query = db.query.bind(db);
     const broken = jest.spyOn(db, 'query').mockImplementation((text, ...rest) => (
@@ -267,7 +281,64 @@ describe('Integration: starting a school from the website', () => {
       broken.mockRestore();
     }
     expect(await schoolsCalled('MAPLEGROVE')).toBe(1);
-    expect(emailsTo(FOUNDER).at(-1)).toMatchObject({ subject: 'Maple Grove Academy is ready', html: expect.stringContaining('/reset-password?token=') });
+    expect(emailsTo(FOUNDER).at(-1)).toMatchObject({ subject: 'Maple Grove Academy is ready', html: expect.stringContaining('the password you chose') });
+    expect((await signIn(PASSWORD)).status).toBe(200);
+  });
+
+  describe('the password', () => {
+    // Read only on a page from before the field was there: the page now has a sentence of its own for the code.
+    const NEEDED = { status: 'failed', code: 'PASSWORD_NEEDED', message: 'Choose a password for your account. If there is no place for one, refresh this page: what you typed is kept.' };
+    // The sentence of signing up at a school, and of Forgot password.
+    const WEAK = { status: 'failed', code: 'PASSWORD_WEAK', message: 'Password must be at least 6 characters.' };
+    const without = ({ password, ...rest }) => rest;
+
+    it('is needed with a code: nothing is made without one, or with one that is too short, and the ticket still works', async () => {
+      const ticket = await prove();
+      const before = await labels();
+      let tries = 0;
+      const press = async (body) => { tries += 1; const res = await post('/school', { ticket, ...body }, `192.0.2.${100 + tries}`); return [res.status, res.body]; };
+      expect(await press(without(SCHOOL))).toEqual([400, NEEDED]);
+      for (const password of [null, '', '        ', 12345678, ['long enough'], { a: 1 }]) expect([password, await press({ ...SCHOOL, password })]).toEqual([password, [400, NEEDED]]);
+      for (const password of ['x', '12345', ' a b ']) expect([password, await press({ ...SCHOOL, password })]).toEqual([password, [400, WEAK]]);
+      // It is the last thing looked at: what is wrong above it on the page is said first.
+      expect((await press({ ...SCHOOL, password: 'x', sizeBand: 'huge' }))[1].code).toBe('BAD_INPUT');
+      expect([await labels(), await schoolsCalled('MAPLEGROVE'), await accountsOf(FOUNDER)]).toEqual([before, 0, 0]);
+      expect(emailsTo(OWNER)).toHaveLength(0);
+      expect((await press({ ...SCHOOL, password: '123456' }))[0]).toBe(200);
+      expect((await signIn('123456')).status).toBe(200);
+    });
+
+    it.each([
+      ['spaces at either end', '  two words  ', 'two words'], ['letters of any alphabet', 'كلمة-سر-٤٧', 'كلمة-سر-٤٨'], ['as many characters as they like', 'long '.repeat(60), 'long '], ['what looks like markup', '<b>"\'$1\\', '<b>'],
+    ])('is taken as it was typed: %s', async (_name, password, other) => {
+      expect((await post('/school', { ...SCHOOL, password, ticket: await prove() })).status).toBe(200);
+      expect([(await signIn(password)).status, (await signIn(other)).status]).toEqual([200, 401]);
+    });
+
+    it('longer than a request may be: refused like any such request, and nothing is made', async () => {
+      const ticket = await prove();
+      const res = await post('/school', { ...SCHOOL, password: 'x'.repeat(11_000), ticket });
+      expect(refusal(res)).toEqual({ status: 413, code: 'BAD_INPUT' });
+      expect([await schoolsCalled('MAPLEGROVE'), await accountsOf(FOUNDER)]).toEqual([0, 0]);
+    });
+
+    it('can be asked about beforehand, when the page sends it along, and is never repeated', async () => {
+      const ticket = await prove();
+      const ask = async (body) => { const res = await post('/check', { ticket, name: 'Maple Grove Academy', linkName: 'maplegrove', ...body }); return [res.status, res.body]; };
+      const fine = { status: 'success', data: { linkName: 'maplegrove', available: true, reason: null, suggestion: null } };
+      expect(await ask({})).toEqual([200, fine]); // as before
+      expect(await ask({ password: PASSWORD })).toEqual([200, fine]);
+      expect(await ask({ password: '' })).toEqual([400, NEEDED]);
+      expect(await ask({ password: '12345' })).toEqual([400, WEAK]);
+      expect(await accountsOf(FOUNDER)).toBe(0);
+    });
+
+    it('of two presses, the one that made the school counts', async () => {
+      const ticket = await prove();
+      expect((await post('/school', { ...SCHOOL, ticket })).status).toBe(200);
+      expect(refusal(await post('/school', { ...SCHOOL, password: 'another one 88', ticket }))).toEqual({ status: 409, code: 'SCHOOL_READY_SIGN_IN' });
+      expect([(await signIn(PASSWORD)).status, (await signIn('another one 88')).status]).toEqual([200, 401]);
+    });
   });
 
   it('the founder is signed in without waiting for the emails, however slow the mail is', async () => {
@@ -612,11 +683,37 @@ describe('Integration: starting a school from the website', () => {
       const proved = await post('/google', { code: 'popup-code' });
       expect(proved.body).toEqual({ status: 'success', data: { ticket: expect.any(String), email: FOUNDER, fullName: 'Test Founder' } });
       expect(verifySignInCode).toHaveBeenCalledWith('popup-code');
-      const made = await post('/school', { ...SCHOOL, ticket: proved.body.data.ticket });
+      const { password: _none, ...school } = SCHOOL;
+      const made = await post('/school', { ...school, ticket: proved.body.data.ticket });
       expect(made.body.data).toMatchObject({ role: 'ADMIN', email: FOUNDER, hasPassword: false });
+      const [user] = await rowsOf('SELECT google_sub, password, password_set_at FROM users WHERE email = $1', [FOUNDER]);
+      expect(user).toEqual({ google_sub: 'google-founder-1', password: '!', password_set_at: null });
+      expect(emailsTo(FOUNDER)[0].html).not.toMatch(/reset-password|password/i);
+      expect(emailsTo(FOUNDER)[0].html).toContain(`sign in with Continue with Google as ${FOUNDER}.`);
+    });
+
+    it('a password is theirs to choose: left out or left empty is none, one that is given has to be good', async () => {
+      const ticketOf = async (email, sub) => { google({ email, sub }); return (await post('/google', { code: 'popup-code' })).body.data.ticket; };
+      const ticket = await ticketOf(FOUNDER, 'google-founder-1');
+      const weak = await post('/school', { ...SCHOOL, password: '12345', ticket });
+      expect([weak.status, weak.body]).toEqual([400, { status: 'failed', code: 'PASSWORD_WEAK', message: 'Password must be at least 6 characters.' }]);
+      for (const password of ['       ', 12345678]) expect(refusal(await post('/school', { ...SCHOOL, password, ticket }))).toEqual({ status: 400, code: 'PASSWORD_WEAK' });
+      expect(refusal(await post('/check', { ticket, name: 'Maple Grove Academy', password: '12345' }))).toEqual({ status: 400, code: 'PASSWORD_WEAK' });
+      expect((await post('/check', { ticket, name: 'Maple Grove Academy', password: '' })).status).toBe(200);
+      expect([await schoolsCalled('MAPLEGROVE'), await accountsOf(FOUNDER)]).toEqual([0, 0]);
+
+      const made = await post('/school', { ...SCHOOL, ticket });
+      expect(made.body.data).toMatchObject({ hasPassword: true });
       const [user] = await rowsOf('SELECT google_sub, password_set_at FROM users WHERE email = $1', [FOUNDER]);
-      expect(user).toEqual({ google_sub: 'google-founder-1', password_set_at: null });
-      expect(emailsTo(FOUNDER)[0].html).not.toContain('reset-password');
+      expect(user).toEqual({ google_sub: 'google-founder-1', password_set_at: expect.any(Date) });
+      expect((await signIn(PASSWORD)).status).toBe(200);
+      expect(emailsTo(FOUNDER)[0].html).toContain(`sign in with Continue with Google, or with ${FOUNDER} and the password you chose.`);
+
+      for (const [i, password] of [null, ''].entries()) {
+        const email = `founder${i}@example.test`;
+        const res = await post('/school', { ...another(`googleonly${'ab'[i]}`), password, ticket: await ticketOf(email, `google-${i}`) });
+        expect([res.status, res.body.data.hasPassword]).toEqual([200, false]);
+      }
     });
 
     it('refuses an address Google has not confirmed', async () => {
@@ -972,7 +1069,7 @@ describe('Integration: starting a school from the website', () => {
     });
   });
 
-  it('no answer or log line carries a code or a ticket, except the ticket when it is given', async () => {
+  it('no answer or log line carries a code, a password or a ticket, except the ticket when it is given', async () => {
     const lines = [];
     const spies = ['trace', 'debug', 'info', 'warn', 'error', 'fatal'].map((level) =>
       jest.spyOn(logger, level).mockImplementation((...args) => { lines.push(args.map((a) => (a instanceof Error ? { message: a.message, stack: a.stack, ...a } : a))); }));
@@ -983,8 +1080,21 @@ describe('Integration: starting a school from the website', () => {
       await post('/verify', { signupId: asked.signupId, code: asked.code === '111111' ? '222222' : '111111' });
       ticket = (await post('/verify', asked)).body.data.ticket;
       await post('/verify', asked);
-      await post('/check', { ticket, name: 'Maple Grove' });
+      await post('/check', { ticket, name: 'Maple Grove', password: PASSWORD });
       await post('/school', { ...SCHOOL, linkName: 'admin', ticket });
+      // A fault in the middle: what Postgres says of a row it refused quotes the row.
+      const connect = db.connect.bind(db);
+      const broken = jest.spyOn(db, 'connect').mockImplementation(async (callback) => {
+        if (callback) return connect(callback); // the pool's own query()
+        const client = await connect();
+        const run = client.query.bind(client);
+        client.query = (text, values) => (/INSERT INTO users/.test(text)
+          ? Promise.reject(Object.assign(new Error('violates check constraint'), { code: '23514', detail: `Failing row contains (${values.join(', ')}).` })) : run(text, values));
+        const release = client.release.bind(client);
+        client.release = (...args) => { client.query = run; client.release = release; return release(...args); };
+        return client;
+      });
+      try { expect(refusal(await post('/school', { ...SCHOOL, ticket }))).toEqual({ status: 500, code: 'SERVER_ERROR' }); } finally { broken.mockRestore(); }
       mockSend.mockResolvedValue({ data: null, error: { message: 'refused' } });
       await post('/school', { ...SCHOOL, ticket });
       await post('/school', { ...SCHOOL, ticket });
@@ -994,16 +1104,20 @@ describe('Integration: starting a school from the website', () => {
     }
     const said = JSON.stringify(lines, (key, value) => (value instanceof Error ? { message: value.message, stack: value.stack, ...value } : value));
     expect(said).toContain('failed to send'); // the check below reads real lines
-    expect(said).not.toContain(ticket);
+    expect(said).toContain('violates check constraint');
+    for (const secret of [ticket, PASSWORD, '$2b$10$']) expect(said).not.toContain(secret);
     expect(said).not.toMatch(new RegExp(`(?<![0-9a-f-])${asked.code}(?![0-9a-f-])`));
     for (const { path, body, status } of answers) {
       const text = JSON.stringify(body);
       expect(text).not.toMatch(new RegExp(`(?<![0-9a-f-])${asked.code}(?![0-9a-f-])`));
       if (!(path === '/verify' && status === 200)) expect(text).not.toContain(ticket);
+      for (const secret of [PASSWORD, '$2b$10$']) expect(text).not.toContain(secret);
     }
     const stored = JSON.stringify(await rowsOf('SELECT * FROM school_signups')) + JSON.stringify(await rowsOf('SELECT * FROM audit_log'));
     expect(stored).not.toContain(ticket);
     expect(stored).not.toContain(`"${asked.code}"`);
+    for (const secret of [PASSWORD, '$2b$10$']) expect(stored).not.toContain(secret);
+    expect(JSON.stringify(mockSend.mock.calls)).not.toContain(PASSWORD);
   });
 
   describe('coming back later', () => {
@@ -1015,24 +1129,29 @@ describe('Integration: starting a school from the website', () => {
       schoolName: 'Maple Grove Academy', schoolCode: 'MAPLEGROVE', schoolLogoUrl: null, email: FOUNDER, firstName: 'Test', role: 'ADMIN',
     };
 
-    it('a founder who used a code chooses a password from the welcome email, by a link that is not an invitation', async () => {
+    /** A founder from before a password was chosen on the page: none, and a link to choose one in the welcome email. -> its token */
+    const asBefore = async () => {
       await post('/school', { ...SCHOOL, ticket: await prove() });
-      expect(emailsTo(FOUNDER).at(-1).html).not.toContain('invite=1');
-      const token = passwordLink();
+      const [{ user_id: userId }] = await rowsOf("UPDATE users SET password = '!', password_set_at = NULL WHERE email = $1 RETURNING user_id", [FOUNDER]);
+      return (await rowsOf(adminUserQueries.createInviteToken, [userId]))[0].token;
+    };
+
+    it('a founder from before, without a password, still chooses one by the link in their welcome email', async () => {
+      const token = await asBefore();
+      expect((await signIn(PASSWORD)).status).toBe(401);
       const [{ days }] = await rowsOf('SELECT extract(epoch FROM expires_at - NOW()) / 86400 AS days FROM password_reset_tokens WHERE token = $1', [token]);
       expect(Math.round(days)).toBe(7);
       expect((await check(token)).body.data).toEqual({ passwordRule: 'standard', invite: details });
 
       const set = await request(app).post('/api/auth/reset-password').set('X-Forwarded-For', network).send({ token, newPassword: 'long-enough' });
       expect(set.body.data).toMatchObject({ school: 'MAPLEGROVE', role: 'ADMIN', hasPassword: true });
-      const login = await request(app).post('/api/auth/login').set('X-Forwarded-For', network).send({ email: FOUNDER, password: 'long-enough' });
-      expect(login.status).toBe(200);
+      expect((await signIn('long-enough')).status).toBe(200);
     });
 
     it('a week later, Forgot password still lets them in', async () => {
-      await post('/school', { ...SCHOOL, ticket: await prove() });
+      const token = await asBefore();
       await pool.query("UPDATE password_reset_tokens SET expires_at = NOW() - interval '1 minute'");
-      expect((await check(passwordLink())).status).toBe(400);
+      expect((await check(token)).status).toBe(400);
       const forgot = (email) => request(app).post('/api/auth/request-password-reset').set('X-Forwarded-For', network).send({ email });
       expect((await forgot(FOUNDER)).status).toBe(200);
       expect((await check(passwordLink())).body.data).toEqual({ passwordRule: 'standard', invite: details });

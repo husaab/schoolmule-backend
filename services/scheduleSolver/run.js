@@ -11,6 +11,7 @@ const { Worker } = require('node:worker_threads');
 const os = require('node:os');
 const path = require('path');
 const logger = require('../../logger');
+const { usesNewFeatures } = require('./rules');
 
 const WORKER_PATH = path.join(__dirname, 'worker.js');
 const DEFAULT_BUDGET_MS = 10000;
@@ -20,6 +21,8 @@ const GRACE_MS = 1000;
 const HTTP_GRACE_MS = 5000;
 // Weyl-sequence increment: spreads derived seeds across the 32-bit space.
 const SEED_STRIDE = 0x9e3779b9;
+const BUSY_MESSAGE = 'The scheduler is busy. Try again in a minute.';
+const UNAVAILABLE_MESSAGE = "The new scheduler isn't reachable right now. Try again in a few minutes.";
 
 // Capped low — each worker saturates one core, and the API server needs
 // headroom. SOLVER_PARALLEL=1 restores the old single-worker behavior.
@@ -88,25 +91,37 @@ function serviceBudget(budgetMs) {
   return Math.min(Math.max(budgetMs, floor), 180000);
 }
 
-// POST the identical solver input to the CP-SAT service and return its envelope
-// verbatim — it is built to the same shape generateSchedules() produces.
+// POST the identical solver input to the CP-SAT service and return its
+// envelope (built to the same shape generateSchedules() produces), marked
+// engine: 'cpsat' so the caller knows to check it against the validator.
+// A full queue answers 503 phase 'busy'; that throws SOLVER_BUSY.
 async function solveViaService(input, budgetMs) {
   const base = process.env.SOLVER_URL.replace(/\/+$/, '');
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), budgetMs + HTTP_GRACE_MS);
+  const headers = { 'Content-Type': 'application/json' };
+  if (process.env.SOLVER_TOKEN) headers.Authorization = `Bearer ${process.env.SOLVER_TOKEN}`;
   try {
     const res = await fetch(`${base}/solve`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ ...input, config: { ...input.config, timeBudgetMs: budgetMs } }),
       signal: controller.signal,
     });
+    if (res.status === 503) {
+      const body = await res.json().catch(() => null);
+      if (body && body.phase === 'busy') {
+        const err = new Error('Solver service is busy');
+        err.code = 'SOLVER_BUSY';
+        throw err;
+      }
+    }
     if (!res.ok) throw new Error(`Solver service responded ${res.status}`);
     const body = await res.json();
     if (!body || typeof body.ok !== 'boolean') {
       throw new Error('Solver service returned an unexpected payload');
     }
-    return body;
+    return { ...body, engine: 'cpsat' };
   } finally {
     clearTimeout(timer);
   }
@@ -117,9 +132,27 @@ function runSolverInWorker(input) {
   const budgetMs = Math.min(Math.max(Number(requested) || DEFAULT_BUDGET_MS, 500), 180000);
 
   // The JS portfolio stays the fallback: any transport or service failure drops
-  // straight back to it rather than failing the request.
+  // straight back to it rather than failing the request. The exception is an
+  // input only CP-SAT can build (rules, combined or split lessons): the JS
+  // engine would only refuse it, so say the service is busy or unreachable.
   if (process.env.SOLVER_URL) {
     return solveViaService(input, serviceBudget(budgetMs)).catch((err) => {
+      if (usesNewFeatures(input)) {
+        const busy = err.code === 'SOLVER_BUSY';
+        if (busy) logger.warn('CP-SAT solver service is busy');
+        else logger.error({ err }, 'CP-SAT solver service unavailable for an input only it can build');
+        return {
+          ok: false,
+          phase: busy ? 'busy' : 'unavailable',
+          diagnostics: [
+            busy
+              ? { code: 'SOLVER_BUSY', message: BUSY_MESSAGE }
+              : { code: 'SOLVER_UNAVAILABLE', message: UNAVAILABLE_MESSAGE },
+          ],
+          partial: null,
+          meta: null,
+        };
+      }
       logger.warn({ err }, 'CP-SAT solver service unavailable; falling back to the in-process solver');
       return runJsPortfolio(input, budgetMs);
     });
@@ -176,4 +209,4 @@ function runJsPortfolio(input, budgetMs) {
   });
 }
 
-module.exports = { runSolverInWorker };
+module.exports = { runSolverInWorker, BUSY_MESSAGE, UNAVAILABLE_MESSAGE };

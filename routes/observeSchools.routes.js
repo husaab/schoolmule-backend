@@ -27,6 +27,7 @@ router.delete('/:code/logo', c.removeLogo);
 router.patch('/:code/media-library', c.setMediaLibrary);
 router.post('/:code/credit-authority', c.addCreditAuthority);
 router.patch('/:code/credit-authority/:authorityId', c.changeCreditAuthority);
+router.get('/:code/school-years', c.listSchoolYears);
 router.get('/:code/admins', c.listAdmins);
 router.post('/:code/admins', c.inviteAdmin);
 router.post('/:code/admins/:userId/resend', c.resendAdminInvite);

@@ -8,6 +8,8 @@ const mockDefaults = [
   { key: 'progress-jk', name: 'JK progress report', description: '', docType: 'progress_report', grades: ['JK'] },
   { key: 'progress-sk', name: 'SK progress report', description: '', docType: 'progress_report', grades: ['SK'] },
   { key: 'report-card-jk', name: 'JK report card', description: '', docType: 'report_card', grades: ['JK'] },
+  { key: 'progress-plain', name: 'Progress report', description: '', docType: 'progress_report', grades: ['1', '2'], wording: 'neutral' },
+  { key: 'progress-islamic', name: 'Progress report (Islamic school)', description: '', docType: 'progress_report', grades: ['1', '2'], wording: 'islamic' },
 ];
 jest.mock('../../../../services/reportEngine/render', () => ({
   reportKit: () => ({
@@ -50,11 +52,12 @@ function row(fields = {}) {
 }
 const toTemplate = (templateId, versionId, name, fields = {}) => row({ template_id: templateId, published_version_id: versionId, template_name: name, ...fields });
 
-function fakeClient({ assignments = [], docs = {} } = {}) {
+function fakeClient({ assignments = [], docs = {}, wording = 'islamic' } = {}) {
   return {
     query: jest.fn(async (sql, params) => {
       if (sql === q.listAssignments) return { rows: assignments.filter((a) => a.doc_type === params[1]) };
       if (sql === q.selectPublishedDoc) return { rows: docs[params[0]] ? [{ doc: docs[params[0]] }] : [] };
+      if (sql.startsWith('SELECT report_wording FROM schools')) return { rows: wording ? [{ report_wording: wording }] : [] };
       throw new Error(`unexpected query: ${sql}`);
     }),
   };
@@ -146,7 +149,19 @@ describe('resolveTemplate', () => {
     const client = fakeClient();
     const out = await resolveTemplate({ school: 'PLAYGROUND', docType: 'progress_report', grade: 'JK', term: 'Term 2', client });
     expect(out).toMatchObject({ source: 'default', defaultKey: 'progress-jk', doc: { built: 'progress-jk' } });
-    expect(client.query).toHaveBeenCalledTimes(1);
+    expect(client.query).not.toHaveBeenCalledWith(q.selectPublishedDoc, expect.anything());
+  });
+
+  it("prints the built-in with the school's wording; a school with no row prints the neutral one", async () => {
+    const keyFor = async (client) => (await resolveTemplate({ school: 'PLAYGROUND', docType: 'progress_report', grade: '2', term: 'Term 1', client })).defaultKey;
+    expect(await keyFor(fakeClient({ wording: 'islamic' }))).toBe('progress-islamic');
+    expect(await keyFor(fakeClient({ wording: 'neutral' }))).toBe('progress-plain');
+    expect(await keyFor(fakeClient({ wording: null }))).toBe('progress-plain');
+  });
+
+  it("prints what a school chose, whatever its wording", async () => {
+    const client = fakeClient({ wording: 'neutral', assignments: [row({ default_key: 'progress-islamic', grades: ['2'] })] });
+    expect(await resolveTemplate({ school: 'PLAYGROUND', docType: 'progress_report', grade: '2', term: 'Term 1', client })).toMatchObject({ source: 'assignment', defaultKey: 'progress-islamic' });
   });
 
   it('is null when nothing prints the grade (the caller runs legacy)', async () => {
@@ -164,7 +179,8 @@ describe('coverage', () => {
     expect(at('8', 'Term 2')).toMatchObject({ source: 'assignment', name: 'Upper T2', templateId: T1 });
     expect(at('8', 'Term 1')).toMatchObject({ source: 'legacy', name: 'Legacy layout', templateId: null, defaultKey: null });
     expect(at('JK', 'Term 1')).toMatchObject({ source: 'default', defaultKey: 'progress-jk', name: 'JK progress report' });
-    // One read for the whole matrix.
-    expect(client.query).toHaveBeenCalledTimes(1);
+    expect(at('2', 'Term 1')).toMatchObject({ source: 'default', defaultKey: 'progress-islamic' });
+    // Two reads for the whole matrix: the rules and the wording.
+    expect(client.query).toHaveBeenCalledTimes(2);
   });
 });

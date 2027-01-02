@@ -13,6 +13,9 @@
 //                  and with BILLING on also for one that pays or was let off
 //   schoolSetupOpen    the Get started checklist is open and this person is a
 //                  full admin, who can use it (services/schoolSetup)
+//   schoolReportWording  how its built-in reports are worded, 'neutral' or
+//                  'islamic' (services/schools/reportWording.js); left out when
+//                  it can't be read, and the client keeps what it had
 //   schoolBilling  { state, ownerSet, daysLeft, until, lastDay, ending, firstChargeOn,
 //                  readOnlyFrom, cancelledBeforeStart, chooseAgainFrom } of the
 //                  school's plan, for the banners (services/billing/state.js);
@@ -34,7 +37,7 @@ const { sessionView: highSchoolView } = require('../secondary/creditAuthority');
 
 const selectExtras = (columns) => `
   SELECT u.password_set_at IS NOT NULL AS has_password,
-         s.name, s.logo_path, s.logo_email_path, s.last_updated_at, ${columns},
+         s.name, s.logo_path, s.logo_email_path, s.last_updated_at, s.report_wording, ${columns},
          u.role = 'ADMIN' AND u.staff_role_id IS NULL AS full_admin,
          ${SETUP_OPEN} AND u.role = 'ADMIN' AND u.staff_role_id IS NULL AS setup_open
   FROM users u
@@ -62,6 +65,7 @@ async function sessionExtras(user) {
       schoolSlug,
       schoolTrialEndsAt: (showTrial && row.trial_ends_at?.toISOString()) || null,
       schoolSetupOpen: Boolean(row.setup_open),
+      ...(row.report_wording ? { schoolReportWording: row.report_wording } : {}),
       schoolBilling,
       highSchool: user.school ? await highSchoolView(user.school) : null,
     };

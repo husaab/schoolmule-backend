@@ -12,6 +12,7 @@ const { cleanEmailArray } = require('../utils/emailUtils');
 const { schoolSender, senderAddress } = require('../services/email/senderIdentity');
 const { cleanSchoolName, selfServeNameProblem } = require('../services/schools/schoolCode');
 const nameCache = require('../services/schools/nameCache');
+const { isWording, wordingOf } = require('../services/schools/reportWording');
 const { nameIsTaken, NAME_TAKEN } = require('../services/schools/schools');
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -36,6 +37,8 @@ const toSchoolPayload = (school) => {
     // What report cards print as {{school.principal}} / {{school.board}}.
     principalName: school.principal_name || '',
     boardName: school.board_name || '',
+    // How the built-in reports are worded (services/schools/reportWording.js).
+    reportWording: wordingOf(school),
     emailAddresses: { academics: sender('academics'), messages: sender('messages') },
     createdAt: school.created_at,
     lastUpdatedAt: school.last_updated_at,
@@ -247,7 +250,8 @@ const updateSchool = async (req, res) => {
     academicYearEndDate,
     emailReplyTo,
     principalName,
-    boardName
+    boardName,
+    reportWording
   } = req.body;
 
   if (!id) {
@@ -274,6 +278,10 @@ const updateSchool = async (req, res) => {
   const nameError = principal.error || board.error;
   if (nameError) {
     return res.status(400).json({ status: 'failed', message: nameError });
+  }
+  // Omitted = unchanged: the app's older versions don't send it.
+  if (reportWording !== undefined && !isWording(reportWording)) {
+    return res.status(400).json({ status: 'failed', message: 'Report wording must be neutral or islamic' });
   }
 
   try {
@@ -305,7 +313,8 @@ const updateSchool = async (req, res) => {
       replyTo.list ?? null,
       id,
       principal.value,
-      board.value
+      board.value,
+      reportWording ?? null
     ]);
 
     if (rows.length === 0) {

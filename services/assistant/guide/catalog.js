@@ -81,7 +81,7 @@ const ENTRIES = [
     steps: ["In the sidebar, choose What's New."] },
   // Titled "Help", not the page's "Help and contact": a title word counts most, and "contact" is what people ask about parents and teachers.
   { id: 'support', title: 'Help', button: 'Open Help and contact', words: ['help', 'contact support', 'contact schoolmule', 'report a problem', 'text schoolmule', 'whatsapp', 'guides'], path: '/support', needs: STAFF,
-    steps: ['In the sidebar, choose Help, then Help and contact.', 'Text, WhatsApp or email SchoolMule, or send a message from the page.'] },
+    steps: ['In the sidebar, choose Help.', 'Text, WhatsApp or email SchoolMule, or send a message from the page.'] },
 
   // ── Forms ───────────────────────────────────────────────────
   { id: 'forms', title: 'Form Builder', words: ['forms', 'registration form', 'create a form', 'sign-up form'], path: '/admin-panel/forms', needs: ['forms'],
@@ -115,7 +115,7 @@ const ENTRIES = [
   { id: 'school-settings', title: 'School Settings', words: ['school name', 'principal', 'school board', 'address', 'grading scale', 'student custom fields', 'weekly summary for parents', 'classroom and parent emails', 'class emails'], path: '/admin-panel/school-settings', needs: ['school_setup'],
     steps: ['In the sidebar, open Admin Panel.', 'Under School setup, choose School Settings.', 'Classroom & parent emails there covers student sign-in, class emails and the weekly summary for parents.'] },
   { id: 'list-import', title: 'Bring in your lists', words: ['import a list', 'import a spreadsheet', 'import students', 'import staff', 'import classes', 'upload a student list', 'upload a class list', 'excel file', 'csv file', 'add many students at once', 'undo an import'], path: '/admin-panel/import', needs: FULL_ADMIN,
-    steps: ['In the sidebar, open Admin Panel.', 'Under School setup, choose Bring in your lists.', 'Drop in your spreadsheets of students, staff or classes (.xlsx or .csv) and check what each column goes to.', 'Choose Check to see what would come in, then Bring them in. An import can be undone for 30 days.'] },
+    steps: ['In the sidebar, open Admin Panel.', 'Under School setup, choose Bring in your lists.', 'Drop in your spreadsheets of students, staff or classes (.xlsx or .csv) and check what each column goes to.', 'Choose Check to see what would come in, then Bring them in. An import can be undone for 30 days.', 'For students alone there is a shorter way on the website: Students, then Import students.'] },
   { id: 'plan-and-billing', title: 'Plan and billing', words: ['choose a plan', 'upgrade', 'subscription', 'subscribe', 'pricing', 'what schoolmule costs', 'free trial', 'credit', 'cancel schoolmule', 'read-only'], path: '/admin-panel/billing', needs: FULL_ADMIN,
     steps: ['In the sidebar, open Admin Panel.', 'Under School setup, choose Plan and billing.', 'Pick monthly or yearly, then Choose this plan, and pay by card on the same page. In the free trial, the card is charged when the trial ends.', 'With a plan, the same page has Update card, Pay now when a payment is due, your invoices, Change plan and Cancel plan. A plan you cancelled can be kept with Keep my plan.', 'If your price was agreed with SchoolMule, there is no plan to choose: the page shows what was agreed, and you add your card there.'] },
   { id: 'new-school-year', title: 'New school year', words: ['rollover', 'roll over', 'next year', 'next school year', 'start the new year', 'end of year', 'year end', 'promote students', 'school years'], path: '/admin-panel/school-settings/new-year', needs: ['school_setup'],
@@ -195,7 +195,7 @@ const ENTRIES = [
   { id: 'parent-settings', title: 'Settings', words: ['my account', 'account settings', 'password', 'change password', 'reset password', 'forgot password', 'username', 'change username', 'phone number', 'profile photo', 'avatar', 'delete my account'], path: '/settings', needs: PARENT, own: true,
     steps: ['In the menu, choose Settings.', 'Your photo and avatar are at the top; Change Username, Phone number and Change Password each have their own card.'] },
   { id: 'parent-support', title: 'Help', button: 'Open Help and contact', words: ['help', 'contact support', 'contact schoolmule', 'report a problem'], path: '/support', needs: PARENT,
-    steps: ['In the menu, choose Help, then Help and contact.', 'Email SchoolMule, or send a message from the page. For marks, absences or report cards, write to the school from Messages.'] },
+    steps: ['In the menu, choose Help.', 'Email SchoolMule, or send a message from the page. For marks, absences or report cards, write to the school from Messages.'] },
 ];
 
 module.exports = { ENTRIES, STAFF, FULL_ADMIN, PARENT };

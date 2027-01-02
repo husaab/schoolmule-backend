@@ -53,7 +53,8 @@ const agendaQueries = {
       a.generated_at,
       a.generation_error,
       a.created_at,
-      a.updated_at
+      a.updated_at,
+      (SELECT sc.report_wording FROM schools sc WHERE sc.school_code = a.school) AS report_wording
     FROM agendas a
     WHERE a.agenda_id = $1
   `,

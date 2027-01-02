@@ -19,6 +19,12 @@ const ALL_TABLES = [
   'secondary_records',
   'school_credit_authority',
   'school_secondary_settings',
+  'timetable_limit_counters',
+  'timetable_email_runs',
+  'timetable_schedules',
+  'timetable_runs',
+  'timetable_email_codes',
+  'timetable_workspaces',
   'billing_events',
   'billing_notices',
   'billing_locks',
@@ -156,6 +162,8 @@ const ALL_TABLES = [
   'payment_requests',
   'tax_rates',
   'payment_settings',
+  'planner_setup_backups',
+  'planner_rules',
   'planner_period_rules',
   'planner_schedule_sessions',
   'planner_schedules',
@@ -281,7 +289,7 @@ beforeEach(async () => {
   // Only ALHAADIACADEMY is seeded — PLAYGROUND is used by a few tests
   // specifically to represent a school that does NOT exist/isn't configured.
   await p.query(
-    `INSERT INTO schools (school_code, name) VALUES ('ALHAADIACADEMY', 'Al Haadi Academy')
+    `INSERT INTO schools (school_code, name, report_wording) VALUES ('ALHAADIACADEMY', 'Al Haadi Academy', 'islamic')
      ON CONFLICT (school_code) DO NOTHING`
   );
 });

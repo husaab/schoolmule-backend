@@ -13,15 +13,13 @@
 // words to a stranger from our address. The code is never in a subject:
 // subjects are logged.
 
-const db = require('../../config/database');
 const logger = require('../../logger');
-const adminUserQueries = require('../../queries/adminUser.queries');
 const { getResend, sendOrThrow, sendSafely } = require('../../utils/emailUtils');
 const { siteUrl } = require('../../utils/siteQr');
 const { platformSender } = require('../email/senderIdentity');
 const { tellOwner } = require('../email/ownerNotice');
 const {
-  COLORS, SCHOOLMULE_BRAND, renderEmail, paragraph, finePrint, button, buttonRow, bigCode, facts, escapeHtml,
+  COLORS, SCHOOLMULE_BRAND, renderEmail, paragraph, finePrint, button, bigCode, facts, escapeHtml,
 } = require('../../templates/emailLayout');
 const { CODE_TTL_MINUTES, TRIAL_DAYS, SIZE_LABELS, maxCodesPerDay, maxSchoolsPerDay } = require('./rules');
 
@@ -71,21 +69,18 @@ const NEXT_STEPS = (linkName) => [
   ['Share your sign-up page', `Staff and parents ask to join at ${link(spoken(`/signup/${linkName}`), `/signup/${linkName}`)}, and you approve each one.`],
 ].map(([title, text], i) => paragraph(`<strong>${i + 1}. ${title}</strong><br>${text}`)).join('');
 
-/**
- * The founder's welcome. Someone who used a code has no password yet, and the
- * sign-in page has no codes, so theirs also carries a link to choose one.
- * Never throws; true when it was sent.
- */
+/** How the founder gets back in: with the password they chose, with Google, or with either. */
+function wayBackIn(user) {
+  const email = escapeHtml(user.email);
+  if (!user.google_sub) return `Next time, sign in with ${email} and the password you chose.`;
+  return user.password_set_at ? `Next time, sign in with Continue with Google, or with ${email} and the password you chose.`
+    : `Next time, sign in with Continue with Google as ${email}.`;
+}
+
+/** The founder's welcome. Never throws; true when it was sent. */
 async function sendWelcome({ user, school }) {
   const linkName = school.code.toLowerCase();
   try {
-    const buttons = [{ label: 'Open SchoolMule', url: appUrl('/get-started') }];
-    let nextTime = `Next time, sign in with Continue with Google as ${escapeHtml(user.email)}.`;
-    if (!user.google_sub) {
-      const { rows: [{ token }] } = await db.query(adminUserQueries.createInviteToken, [user.user_id]);
-      buttons.push({ label: 'Choose a password', url: appUrl(`/reset-password?token=${token}`) });
-      nextTime = `Choose a password so you can sign in next time, with ${escapeHtml(user.email)}. That link works for 7 days. After that, use "Forgot password" on the sign-in page to get a new one.`;
-    }
     return await sendSafely(getResend(), {
       ...platformSender('notification'),
       to: user.email,
@@ -98,8 +93,8 @@ async function sendWelcome({ user, school }) {
           paragraph(`Hi ${escapeHtml(user.first_name)},`),
           paragraph(`<strong>${escapeHtml(school.name)}</strong> is on SchoolMule, free for ${TRIAL_DAYS} days. Three things to do next:`),
           NEXT_STEPS(linkName),
-          buttonRow(buttons),
-          finePrint(nextTime),
+          button('Open SchoolMule', appUrl('/get-started')),
+          finePrint(wayBackIn(user)),
         ].join(''),
       }),
     }, 'School welcome email failed to send', { school: school.code });

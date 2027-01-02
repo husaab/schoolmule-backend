@@ -65,7 +65,24 @@ async function refusedSetting(response) {
   }
 }
 
-/** POST the chat request and return OpenAI's response as is. */
+// A message's content is a string, or a list of parts. The timetable reader
+// sends pictures and scanned PDFs this way, next to its text:
+//   { role: 'user', content: [textPart('...'), imagePart(dataUrl), filePart('scan.pdf', dataUrl)] }
+// Messages are passed to the API exactly as given.
+
+/** A text part of a message's content. */
+const textPart = (text) => ({ type: 'text', text: String(text) });
+
+/** A picture, as a data: URL (or https URL). 'high' reads small print in a photo of a timetable. */
+const imagePart = (url, detail = 'high') => ({ type: 'image_url', image_url: { url, detail } });
+
+/** A file (a PDF), as a data: URL with its name. */
+const filePart = (filename, fileData) => ({ type: 'file', file: { filename, file_data: fileData } });
+
+/**
+ * POST the chat request and return OpenAI's response as is.
+ * `options.signal` (an AbortSignal) lets the caller time the request out.
+ */
 async function openaiChat(apiKey, options) {
   let body = chatBody(options);
   for (let attempt = 0; ; attempt += 1) {
@@ -73,6 +90,7 @@ async function openaiChat(apiKey, options) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
       body: JSON.stringify(body),
+      ...(options.signal ? { signal: options.signal } : {}),
     });
     if (response.status !== 400 || attempt >= 2) return response;
     const refused = await refusedSetting(response);
@@ -83,4 +101,4 @@ async function openaiChat(apiKey, options) {
   }
 }
 
-module.exports = { AI_MODEL, chatBody, withoutRefused, openaiChat };
+module.exports = { AI_MODEL, chatBody, withoutRefused, openaiChat, textPart, imagePart, filePart };

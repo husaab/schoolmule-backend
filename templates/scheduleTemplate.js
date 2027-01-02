@@ -16,7 +16,8 @@ function escapeHtml(value) {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 const SESSION_COLORS = [
@@ -37,8 +38,11 @@ function colorFor(name, palette) {
  * Columns are per page: weekdays for class/teacher layouts, class groups for
  * the by-day layout.
  * rangeStartMin/rangeEndMin: vertical time window of the grid
+ * footer: optional words at the foot of every page (the free timetable
+ * generator's "Made with ..."); the in-app export has none.
+ * Every name and title is HTML-escaped.
  */
-function buildScheduleHtml({ schoolName, scheduleName, pages, rangeStartMin, rangeEndMin }) {
+function buildScheduleHtml({ schoolName, scheduleName, pages, rangeStartMin, rangeEndMin, footer }) {
   const span = Math.max(rangeEndMin - rangeStartMin, 1);
   const topPct = (min) => (((min - rangeStartMin) / span) * 100).toFixed(3);
   const heightPct = (from, to) => (((to - from) / span) * 100).toFixed(3);
@@ -91,7 +95,8 @@ function buildScheduleHtml({ schoolName, scheduleName, pages, rangeStartMin, ran
           <div class="grid">
             <div class="ruler"><div class="day-head"></div><div class="ruler-body">${ruler}</div></div>
             ${columns}
-          </div>
+          </div>${footer ? `
+          <div class="page-footer">${escapeHtml(footer)}</div>` : ''}
         </div>`;
     })
     .join('');
@@ -130,6 +135,7 @@ function buildScheduleHtml({ schoolName, scheduleName, pages, rangeStartMin, ran
   /* The teacher (by-class view) or class (by-teacher view). Secondary to the
      course name, so it sits a notch below it in both size and weight. */
   .session-who { font-size: 10px; font-weight: 500; color: #374151; margin-top: 2px; }
+  .page-footer { padding-top: 6px; font-size: 10px; color: #6b7280; text-align: center; }
 </style>
 </head>
 <body>${pageHtml}</body>

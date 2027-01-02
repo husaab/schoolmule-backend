@@ -193,7 +193,7 @@ function assembleGrid({ year, today, settings: rawSettings, families, students, 
     };
   });
 
-  const grant = { label: `${settings.grantLabel} Subsidy (grant)`, ...buildGrantLedger(grantEntries, months, today) };
+  const grant = { label: [settings.grantLabel, 'Subsidy (grant)'].filter(Boolean).join(' '), ...buildGrantLedger(grantEntries, months, today) };
   const schoolSubsidy = { label: 'School-applied subsidy', ...buildGrantLedger(schoolEntries, months, today) };
 
   const unlinkedCustomers = [...unlinkedByCustomer.values()].sort((a, b) => a.displayName.localeCompare(b.displayName));

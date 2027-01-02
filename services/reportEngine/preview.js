@@ -24,8 +24,8 @@ function sampleKeys() {
  */
 async function sampleWithSchool({ sampleKey, docType, school, client = db }) {
   if (!sampleKeys().includes(sampleKey)) throw new ReportSkip(`Unknown sample "${sampleKey}"`, 400);
-  const data = reportKit().sampleReportData(sampleKey, docType);
   const s = await loadSchool(client, school);
+  const data = reportKit().sampleReportData(sampleKey, docType, s.wording);
   const assets = await loadAssets(client, s);
   return { ...data, school: s.info, assets };
 }

@@ -4,6 +4,7 @@
 
 const { validateAndNormalize, SolverInputError } = require('./normalize');
 const { spareCapViolations, repeatDayViolations } = require('./validator');
+const { usesNewFeatures } = require('./rules');
 const { preSolveCheck } = require('./feasibility');
 const { solveOne } = require('./solver');
 const diversity = require('./diversity');
@@ -148,9 +149,23 @@ function unplacedOutput(model, unplacedSIdxs) {
   });
 }
 
+// Rules, combined lessons and split lessons are CP-SAT only: this engine
+// checks them in normalize, then declines to schedule them.
+const NEEDS_CPSAT_MESSAGE =
+  'This timetable has rules, combined classes or split classes, and only the new scheduler can build it.';
+
 function generateSchedules(rawInput) {
   const start = Date.now();
   const model = validateAndNormalize(rawInput); // throws SolverInputError on bad input
+  if (usesNewFeatures(rawInput)) {
+    return {
+      ok: false,
+      phase: 'input',
+      diagnostics: [diag(CODES.NEEDS_CPSAT, NEEDS_CPSAT_MESSAGE)],
+      partial: null,
+      meta: null,
+    };
+  }
   const pre = preSolveCheck(model);
   const baseWarnings = [...model.warnings, ...pre.warnings];
   const { candidateCount, timeBudgetMs, seed } = model.config;
@@ -420,4 +435,4 @@ function generateSchedules(rawInput) {
   };
 }
 
-module.exports = { generateSchedules, SolverInputError };
+module.exports = { generateSchedules, SolverInputError, usesNewFeatures };

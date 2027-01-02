@@ -28,11 +28,11 @@ describe('Honour Roll templates (real Chromium)', () => {
   const kit = reportKit();
   const build = (key) => kit.DEFAULT_TEMPLATES.find((d) => d.key === key).build();
   const withAssets = (data) => ({ ...data, assets: { ...data.assets, principalSignature: SIGNATURE, stamp: STAMP } });
-  const sample = (key, docType) => withAssets(kit.sampleReportData(key, docType));
+  const sample = (key, docType, wording = 'islamic') => withAssets(kit.sampleReportData(key, docType, wording));
 
   /** The sample `worst` student is SK, so it has no subjects here: this puts them on Grade 8's. */
   function longContent(docType, grade = '8') {
-    const data = JSON.parse(JSON.stringify(kit.sampleReportData(grade, docType)));
+    const data = JSON.parse(JSON.stringify(kit.sampleReportData(grade, docType, 'islamic')));
     const [first, last] = LONG_NAME;
     data.student = { ...data.student, name: `${first} ${last}`, firstName: first, lastName: last, daysAbsent: 27 };
     data.subjects = data.subjects.map((s, i) => {
@@ -54,6 +54,7 @@ describe('Honour Roll templates (real Chromium)', () => {
     // assessment legend (scale, learning skills & work habits, behaviour &
     // Islamic conduct) and the subject cards moved to page 2.
     ['progress-standard', 'progress_report', { 1: 6, 4: 7, 8: 7, worst: 2 }, 8],
+    ['progress-standard-neutral', 'progress_report', { 1: 6, 4: 7, 8: 7, worst: 2 }, 8],
   ])('%s', (key, docType, counts, longCount) => {
     it.each(Object.keys(counts))('prints sample %s on the same number of pages, with no warnings', async (s) => {
       const { pageCount, warnings } = await printed(key, sample(s, docType));
@@ -82,6 +83,17 @@ describe('Honour Roll templates (real Chromium)', () => {
       expect(raw).not.toMatch(/\/Subtype\s*\/Type3/);
       expect(raw).toMatch(/\/Subtype\s*\/CIDFontType2/);
     });
+  });
+
+  it('a neutral school prints no faith anywhere on its progress report, an Islamic one as before', async () => {
+    const FAITH = /Islam|Akhlaq|Qur|Arabic|Common Core/i;
+    for (const grade of ['1', '8']) {
+      const neutral = (await printed('progress-standard-neutral', sample(grade, 'progress_report', 'neutral'))).pages.join(' ');
+      expect(neutral).not.toMatch(FAITH);
+      expect(neutral).toMatch(/Courtesy & Manners/);
+    }
+    const islamic = (await printed('progress-standard', sample('1', 'progress_report'))).pages.join(' ');
+    expect(islamic).toMatch(/Islamic Manners \(Akhlaq\)/);
   });
 
   describe('a modified mark on every subject', () => {
