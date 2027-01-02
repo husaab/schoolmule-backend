@@ -227,13 +227,13 @@ const selectAssignableTemplate = `
 
 // ── terms and students ──
 
-// The school's term names for the selected year (all years when $2 is NULL).
-// $1 school, $2 school_year_id | NULL
+// The term names of JK to Grade 8 for the selected year (all years when $2 is
+// NULL): Grades 9 to 12 go by reporting period. $1 school, $2 school_year_id | NULL
 const selectTermNames = `
     SELECT name FROM (
       SELECT DISTINCT ON (lower(btrim(name))) btrim(name) AS name, start_date
       FROM terms
-      WHERE school = $1 AND ($2::uuid IS NULL OR school_year_id = $2)
+      WHERE school = $1 AND NOT high_school AND ($2::uuid IS NULL OR school_year_id = $2)
       ORDER BY lower(btrim(name)), start_date
     ) x
     ORDER BY start_date, name

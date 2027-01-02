@@ -33,6 +33,13 @@ describe('a school with one set of terms', () => {
     expect((await hs.admin('get', '/api/high-school/terms/left-behind').expect(200)).body.data.terms).toEqual([]);
   });
 
+  it('report designs are picked by the terms of JK to Grade 8 alone; Grades 9 to 12 go by reporting period', async () => {
+    const terms = async () => (await hs.admin('get', '/api/report-templates/coverage?docType=report_card').expect(200)).body.terms;
+    expect(await terms()).toEqual(['Semester 1', 'Semester 2']);
+    await split();
+    expect(await terms()).toEqual(['Semester 1', 'Semester 2']);
+  });
+
   it('can add terms of its own only once high school is on', async () => {
     await hs.pool.query('UPDATE school_secondary_settings SET enabled = false');
     expect((await addTerm('Fall', '2026-09-01', '2027-01-20', { highSchool: true }).expect(400)).body.message).toMatch(/Turn on high school/);
