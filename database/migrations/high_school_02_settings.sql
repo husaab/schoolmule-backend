@@ -20,6 +20,8 @@ CREATE TABLE IF NOT EXISTS school_secondary_settings (
   ministry_school_number  TEXT,
   board_name              TEXT,
   board_number            TEXT,
+  -- When a family sees a final mark and its credit: its report card was emailed, the mark is locked, or never.
+  families_see            TEXT NOT NULL DEFAULT 'emailed' CHECK (families_see IN ('emailed', 'locked', 'never')),
   -- The school asked SchoolMule to confirm it can grant credits.
   credit_requested_at     TIMESTAMPTZ,
   credit_requested_by     UUID REFERENCES users(user_id) ON DELETE SET NULL,

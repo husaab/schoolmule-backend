@@ -8,6 +8,8 @@ const {
   getStudentGrades,
   getStudentAttendance,
   getStudentFeedback,
+  getHighSchoolRecord,
+  getSentReportCards,
   getCalendar,
   getRecentPublications,
   markPublicationsSeen,
@@ -59,6 +61,8 @@ router.delete('/meetings/:eventId/bookings/:bookingId', meetings.parentCancel);
 router.get('/students/:studentId/grades', verifyParentOwnsStudent, getStudentGrades);
 router.get('/students/:studentId/attendance', verifyParentOwnsStudent, getStudentAttendance);
 router.get('/students/:studentId/feedback', verifyParentOwnsStudent, getStudentFeedback);
+router.get('/students/:studentId/high-school', verifyParentOwnsStudent, getHighSchoolRecord);
+router.get('/students/:studentId/report-cards', verifyParentOwnsStudent, getSentReportCards);
 router.get('/students/:studentId/weekly-summary', verifyParentOwnsStudent, getWeeklySummary);
 
 // Classes: "Needs you" + a card per child, and the read-only lens into one

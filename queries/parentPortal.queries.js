@@ -163,6 +163,20 @@ const parentPortalQueries = {
       AND ${SENT_DURING_YEAR('pr')}
     ORDER BY pr.generated_at DESC
   `,
+
+  /**
+   * Every report card of a child that was emailed to the family, newest first.
+   * Grades 9 to 12 list them this way: theirs are named by reporting period,
+   * not by term. One student row is one school year. Params: student_id, school
+   */
+  selectSentReportCardsByStudent: `
+    SELECT rc.term, rc.file_path, rc.generated_at
+    FROM report_cards rc
+    WHERE rc.student_id = $1 AND rc.school = $2
+      AND rc.email_sent
+      AND rc.email_sent_at >= rc.generated_at
+    ORDER BY rc.generated_at DESC
+  `,
 };
 
 module.exports = parentPortalQueries;

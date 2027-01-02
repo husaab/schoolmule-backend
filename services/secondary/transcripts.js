@@ -13,6 +13,7 @@ const { loadSchool } = require('../reportEngine/data/common');
 const authority = require('./creditAuthority');
 const { SecondaryError, settingsOf } = require('./settings');
 const { readRecord, recordOf } = require('./record');
+const { ENDS_COURSE } = require('./periods');
 const { lookalikes } = require('./sameStudent');
 const { contentsOf, problemsOf, stampOf } = require('./transcript');
 
@@ -40,7 +41,7 @@ async function waitingFor(client, recordId) {
     `SELECT DISTINCT COALESCE(a.code, a.title) AS code
        FROM course_attempts a JOIN classes c ON c.class_id = a.class_id
        JOIN reporting_periods p ON p.school_year_id = c.school_year_id
-        AND CASE WHEN c.course_span = 'full_year' THEN p.full_year_role = 'final' ELSE p.term_id = c.term_id AND p.semester_role = 'final' END
+        AND ${ENDS_COURSE('p', 'c')}
       WHERE a.record_id = $1 AND a.status = 'enrolled' AND a.is_ministry AND p.ends_on < $2 ORDER BY 1`, [recordId, authority.today()]);
   return rows.map((r) => r.code);
 }

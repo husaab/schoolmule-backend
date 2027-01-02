@@ -27,7 +27,7 @@ async function view(school) {
 const getSettings = answer('load the high school settings', (req) => view(req.user.school));
 
 const LABELS = {
-  enabled: 'High school', topGrade: 'Highest grade', ministrySchoolNumber: 'Ministry school number', boardName: 'School board', boardNumber: 'Board number',
+  enabled: 'High school', topGrade: 'Highest grade', ministrySchoolNumber: 'Ministry school number', boardName: 'School board', boardNumber: 'Board number', familiesSee: 'Families see final marks',
 };
 
 // PUT /api/high-school/settings { enabled, topGrade, ministrySchoolNumber?, boardName?, boardNumber? }

@@ -56,6 +56,7 @@ router.get("/classes/:classId/stream", controller.requireEnrolledClass, controll
 router.get("/classes/:classId/people", controller.requireEnrolledClass, controller.getClassPeople);
 router.get("/classes/:classId/classwork", controller.requireEnrolledClass, controller.getClasswork);
 router.get("/grades", controller.getGrades);
+router.get("/high-school", controller.getHighSchool);
 
 // Classwork: the To-do, an item, and the student's own work on it. Every
 // item and file is looked up through the student's own row (404 otherwise);

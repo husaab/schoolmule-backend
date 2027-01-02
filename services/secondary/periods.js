@@ -146,4 +146,7 @@ const roleFor = (period, cls) => {
   return cls.term_id === period.termId ? period.semesterRole : 'none';
 };
 
-module.exports = { listPeriods, getPeriod, createPeriod, updatePeriod, deletePeriod, makePeriods, suggest, roleFor };
+/** The same as SQL: period `p` gives class `c` its final mark. */
+const ENDS_COURSE = (p, c) => `CASE WHEN ${c}.course_span = 'full_year' THEN ${p}.full_year_role = 'final' ELSE ${p}.term_id = ${c}.term_id AND ${p}.semester_role = 'final' END`;
+
+module.exports = { ENDS_COURSE, listPeriods, getPeriod, createPeriod, updatePeriod, deletePeriod, makePeriods, suggest, roleFor };

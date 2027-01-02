@@ -21,6 +21,7 @@ const {
 } = require('../services/classroom/childClassroom');
 const { buildChildGrades, newGradesFor, isTermParamValid } = require('../services/classroom/childGrades');
 const work = require('../services/classroom/studentWork');
+const { familyRecord } = require('../services/secondary/family');
 
 const ok = (res, data, status = 200) => res.status(status).json({ status: 'success', data });
 const failed = (res, status, message) => res.status(status).json({ status: 'failed', message });
@@ -251,6 +252,17 @@ const getGrades = async (req, res) => {
   }
 };
 
+// GET /api/student/high-school
+// The student's courses, credits and progress toward the diploma, as the
+// family sees them; null below Grade 9 or where the school doesn't show them.
+const getHighSchool = async (req, res) => {
+  try {
+    return ok(res, await familyRecord(req.user.school, req.student.studentId));
+  } catch (error) {
+    return fail(res, error, 'Error loading your credits', { userId: req.user.userId });
+  }
+};
+
 // ── Classwork: the To-do, an item, and the student's own work ─────────────
 
 const TODO_TABS = ['assigned', 'missing', 'done'];
@@ -371,6 +383,6 @@ const unsubmit = async (req, res) => {
 
 module.exports = {
   getMe, listAnnouncements, requireStudentAnnouncement, markAnnouncementRead, announcementAttachmentUrl,
-  getHome, listClasses, requireEnrolledClass, getClass, getClasswork, getClassStream, getClassPeople, getGrades,
+  getHome, listClasses, requireEnrolledClass, getClass, getClasswork, getClassStream, getClassPeople, getGrades, getHighSchool,
   getTodo, getItem, saveText, requireUploadableItem, uploadFiles, deleteFile, fileUrl, turnIn, unsubmit,
 };

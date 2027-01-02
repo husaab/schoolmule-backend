@@ -9,6 +9,7 @@ const db = require('../../config/database');
 const { inTransaction } = require('../../utils/transaction');
 const { readCalendarDate } = require('../../utils/calendarDate');
 const { isSecondary } = require('../../utils/gradeRank');
+const { periodsOf } = require('./creditAuthority');
 const { SecondaryError, settingsOf } = require('./settings');
 const { SUBJECT_AREAS, cleanCode, describe: readCode } = require('./ministry');
 const { progress, slotsFor, substitutionProblem, METHODS, MAX_SUBSTITUTIONS } = require('./diploma');
@@ -62,9 +63,12 @@ async function readRecord(client, school, studentId) {
   const { rows: hours } = await client.query('SELECT entry_id, done_on::text, hours::float AS hours, activity, organization FROM community_hours WHERE record_id = $1 ORDER BY done_on DESC, created_at DESC', [recordId]);
   const { rows: requirementRows } = await client.query('SELECT requirement, how, met_on::text, mark, note FROM secondary_requirements WHERE record_id = $1', [recordId]);
   const attempts = attemptRows.map(toAttempt);
+  const grantsCredits = attempts.some((a) => a.creditEarned > 0) || (await periodsOf(school, client)).length > 0;
   const requirements = Object.fromEntries(requirementRows.map((q) => [q.requirement, { how: q.how, metOn: q.met_on, mark: q.mark, note: q.note }]));
   return {
     studentId, name, grade,
+    // False for a school that never could grant Ontario credits: there is no diploma to count toward.
+    grantsCredits,
     record: {
       legalLastName: r.legal_last_name, legalFirstNames: r.legal_first_names, grade9Year: r.grade9_year, enteredOn: r.entered_on, leftOn: r.left_on,
       hoursRequired: r.community_hours_required, diplomaOn: r.diploma_on, certificateOn: r.certificate_on, notes: r.notes,

@@ -20,6 +20,7 @@ const analyticsQueries = require('../queries/analytics.queries');
 const { markTaughtByViewer } = require('../utils/parentPortalView');
 const { resolveTerm } = require('../services/classroom/resolveTerm');
 const { standardsText, wordingOf } = require('../services/schools/reportWording');
+const highSchool = require('../services/secondary/family');
 
 // ────────────────────────────────────────────────────────────────────
 // Helpers
@@ -285,6 +286,7 @@ const getStudentAttendance = async (req, res) => {
     const totalDays = rows.length;
     // Present = PRESENT or LATE, matching the analytics attendance convention.
     const pct = totalDays ? stats.round1(((presentDays + lateDays) / totalDays) * 100) : null;
+    const byCourse = await highSchool.attendanceByCourse(studentId, from, to);
 
     return res.status(200).json({
       status: 'success',
@@ -294,6 +296,8 @@ const getStudentAttendance = async (req, res) => {
         to,
         summary: { presentDays, lateDays, absentDays, totalDays, pct },
         days: rows.map((r) => ({ date: r.attendance_date, status: r.status, reason: r.reason ?? null, excused: r.excused ?? null })),
+        // Grades 9 to 12 only: what each class's own roll says.
+        ...(byCourse.length && { byCourse }),
       },
     });
   } catch (error) {
@@ -315,10 +319,11 @@ const getStudentFeedback = async (req, res) => {
   const yearId = req.schoolYear?.schoolYearId ?? null;
 
   try {
-    const [progressFb, reportCardFb, progressReports] = await Promise.all([
+    const [progressFb, reportCardFb, progressReports, courseComments] = await Promise.all([
       db.query(parentPortalQueries.selectReleasedProgressFeedbackByStudent, [studentId, yearId]),
       db.query(parentPortalQueries.selectReleasedReportCardFeedbackByStudent, [studentId, yearId]),
       db.query(parentPortalQueries.selectSentProgressReportsByStudent, [studentId, yearId]),
+      highSchool.sentComments(studentId, yearId),
     ]);
 
     return res.status(200).json({
@@ -326,7 +331,7 @@ const getStudentFeedback = async (req, res) => {
       data: {
         studentId,
         progressFeedback: progressFb.rows.map(mapProgressFeedback),
-        reportCardFeedback: reportCardFb.rows.map((row) => ({
+        reportCardFeedback: [...courseComments, ...reportCardFb.rows.map((row) => ({
           classId: row.class_id,
           subject: row.subject,
           classGrade: row.class_grade,
@@ -335,7 +340,7 @@ const getStudentFeedback = async (req, res) => {
           workHabits: row.work_habits,
           behavior: row.behavior,
           comment: row.comment,
-        })),
+        }))],
         progressReports: progressReports.rows.map((row) => ({
           term: row.term,
           filePath: row.file_path,
@@ -346,6 +351,32 @@ const getStudentFeedback = async (req, res) => {
   } catch (error) {
     logger.error('Error fetching parent portal feedback:', error);
     return res.status(500).json({ status: 'failed', message: 'Error fetching feedback' });
+  }
+};
+
+// ────────────────────────────────────────────────────────────────────
+// GET /api/parent-portal/students/:studentId/high-school
+// Courses, credits and progress toward the diploma; null for a child with
+// none, or where the school keeps them to itself (services/secondary/family.js).
+// ────────────────────────────────────────────────────────────────────
+const getHighSchoolRecord = async (req, res) => {
+  try {
+    return res.status(200).json({ status: 'success', data: await highSchool.familyRecord(req.user.school, req.params.studentId) });
+  } catch (error) {
+    logger.error({ err: error }, 'Error fetching the high school record for a family');
+    return res.status(500).json({ status: 'failed', message: 'Error loading the high school record' });
+  }
+};
+
+// GET /api/parent-portal/students/:studentId/report-cards
+// Every report card sent to the family, for a child in Grades 9 to 12.
+const getSentReportCards = async (req, res) => {
+  try {
+    const { rows } = await db.query(parentPortalQueries.selectSentReportCardsByStudent, [req.params.studentId, req.user.school]);
+    return res.status(200).json({ status: 'success', data: rows.map((r) => ({ term: r.term, filePath: r.file_path, generatedAt: r.generated_at })) });
+  } catch (error) {
+    logger.error({ err: error }, 'Error fetching the report cards sent to a family');
+    return res.status(500).json({ status: 'failed', message: 'Error loading the report cards' });
   }
 };
 
@@ -550,6 +581,8 @@ module.exports = {
   getStudentGrades,
   getStudentAttendance,
   getStudentFeedback,
+  getHighSchoolRecord,
+  getSentReportCards,
   getCalendar,
   getRecentPublications,
   markPublicationsSeen,
