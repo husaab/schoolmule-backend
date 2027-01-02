@@ -113,9 +113,15 @@ describe('Report templates API', () => {
       updatedAt: '2026-10-30T12:00:00Z', hasUnpublishedChanges: false,
       published: { versionId: VERSION_ID, versionNo: 2, publishedAt: '2026-10-29T00:00:00Z' }, assignedCount: 1,
     }]);
-    expect(res.body.defaults.map((d) => d.key)).toEqual(kit.DEFAULT_TEMPLATES.map((d) => d.key));
+    expect(res.body.defaults.map((d) => d.key)).toEqual(kit.DEFAULT_TEMPLATES.filter((d) => d.wording !== 'islamic').map((d) => d.key));
     expect(res.body.defaults[0]).toEqual({ key: DEFAULT.key, name: DEFAULT.name, description: DEFAULT.description, docType: DEFAULT.docType, grades: DEFAULT.grades });
     expect(callsTo(q.listTemplates)[0][1]).toEqual(['ALHAADIACADEMY']);
+  });
+
+  it('still lists a design made for the other wording while a rule of the school prints it', async () => {
+    routeDb(new Map([[q.listAssignments, (params) => (params[1] === 'progress_report' ? [{ default_key: 'progress-standard' }] : [])]]));
+    const res = await authenticatedRequest('get', BASE);
+    expect(res.body.defaults.map((d) => d.key)).toEqual(kit.DEFAULT_TEMPLATES.map((d) => d.key));
   });
 
   describe('create', () => {

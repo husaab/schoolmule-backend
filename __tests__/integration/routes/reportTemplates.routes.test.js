@@ -26,7 +26,7 @@ const MIGRATION = path.resolve(__dirname, '../../../database/migrations/report_t
 const kit = reportKit();
 // Whichever built-in prints JK progress reports in this bundle: the tests
 // follow the bundle rather than a fixed key.
-const builtInFor = (docType, grade) => kit.DEFAULT_TEMPLATES.find((t) => t.docType === docType && t.grades.includes(grade)) || null;
+const builtInFor = (docType, grade) => kit.DEFAULT_TEMPLATES.find((t) => t.docType === docType && t.grades.includes(grade) && t.wording !== 'neutral') || null;
 const JK_PROGRESS = builtInFor('progress_report', 'JK');
 /** What coverage says prints (docType, grade) with no assignment: the bundle's built-in, else legacy. */
 const unassigned = (docType, grade) => {
@@ -136,7 +136,11 @@ describe('templates CRUD', () => {
     const list = await admin('get', BASE);
     expect(list.status).toBe(200);
     expect(list.body.templates.map((t) => t.templateId)).toEqual([id]);
-    expect(list.body.defaults.map((d) => d.key)).toEqual(kit.DEFAULT_TEMPLATES.map((d) => d.key));
+    // Only the designs made for the school's own wording.
+    const keysFor = (wording) => kit.DEFAULT_TEMPLATES.filter((d) => !d.wording || d.wording === wording).map((d) => d.key);
+    expect(list.body.defaults.map((d) => d.key)).toEqual(keysFor('islamic'));
+    await getTestPool().query("UPDATE schools SET report_wording = 'neutral'");
+    expect((await admin('get', BASE)).body.defaults.map((d) => d.key)).toEqual(keysFor('neutral'));
 
     const blank = await admin('post', BASE).send({ name: 'Blank card', docType: 'report_card' });
     expect(blank.status).toBe(201);

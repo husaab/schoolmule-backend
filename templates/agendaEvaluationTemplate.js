@@ -40,10 +40,17 @@ const EVALUATION_CSS = `
   .ev-table tbody tr:last-child td { border-bottom: 1px solid #333; }
 `;
 
-const DEFAULT_SUBJECTS = [
-  'Math', 'English', 'Science', 'Social Studies', 'Arabic',
-  'Quran', 'Islamic Studies', 'Computer Studies', 'French',
-];
+/** When the agenda has no list of its own, by the school's wording (services/schools/reportWording.js). */
+const DEFAULT_SUBJECTS = {
+  islamic: [
+    'Math', 'English', 'Science', 'Social Studies', 'Arabic',
+    'Quran', 'Islamic Studies', 'Computer Studies', 'French',
+  ],
+  neutral: [
+    'Math', 'English', 'Science', 'Social Studies', 'French',
+    'Computer Studies', 'Physical Education', 'Music', 'Visual Arts',
+  ],
+};
 
 const ROWS_PER_SUBJECT = 3;
 
@@ -51,11 +58,12 @@ const ROWS_PER_SUBJECT = 3;
  * Render the monthly evaluation report page.
  * @param {Object} params
  * @param {string[]} [params.subjects]
+ * @param {'neutral'|'islamic'} params.wording  whose subjects to list when `subjects` is empty
  * @param {string} params.footerText
  * @param {number} params.pageNumber
  */
-function getEvaluationPageHTML({ subjects, footerText, pageNumber }) {
-  const list = Array.isArray(subjects) && subjects.length > 0 ? subjects : DEFAULT_SUBJECTS;
+function getEvaluationPageHTML({ subjects, wording, footerText, pageNumber }) {
+  const list = Array.isArray(subjects) && subjects.length > 0 ? subjects : DEFAULT_SUBJECTS[wording === 'islamic' ? 'islamic' : 'neutral'];
 
   const rows = list.map((subject) => {
     const subjectRows = [];

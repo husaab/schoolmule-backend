@@ -276,7 +276,7 @@ beforeEach(async () => {
   // Only ALHAADIACADEMY is seeded — PLAYGROUND is used by a few tests
   // specifically to represent a school that does NOT exist/isn't configured.
   await p.query(
-    `INSERT INTO schools (school_code, name) VALUES ('ALHAADIACADEMY', 'Al Haadi Academy')
+    `INSERT INTO schools (school_code, name, report_wording) VALUES ('ALHAADIACADEMY', 'Al Haadi Academy', 'islamic')
      ON CONFLICT (school_code) DO NOTHING`
   );
 });

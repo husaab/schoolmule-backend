@@ -17,8 +17,8 @@ psql_e2e <<'SQL'
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 -- The test schema trails production by a column the seed writes.
 ALTER TABLE class_students ADD COLUMN IF NOT EXISTS enrolled_at timestamptz DEFAULT now();
-INSERT INTO schools (school_code, name, slug, address, phone, email, timezone)
-VALUES ('PLAYGROUND', 'Playground Academy', 'playground', '123 Example Road, Toronto, ON M1M 1M1', '416-555-0100', 'office@playground.test', 'America/Toronto')
+INSERT INTO schools (school_code, name, slug, address, phone, email, timezone, report_wording)
+VALUES ('PLAYGROUND', 'Playground Academy', 'playground', '123 Example Road, Toronto, ON M1M 1M1', '416-555-0100', 'office@playground.test', 'America/Toronto', 'islamic')
 ON CONFLICT (school_code) DO NOTHING;
 INSERT INTO school_years (school, school_id, label, start_date, end_date, is_active)
 SELECT 'PLAYGROUND', school_id, '2026-2027', '2026-09-01', '2027-06-30', false FROM schools WHERE school_code = 'PLAYGROUND'

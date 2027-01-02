@@ -54,6 +54,7 @@ describe('SK progress report', () => {
       subjects,
       ratingMap: { 'Mathematics#0': 'G', 'Arabic and Quran#2': 'NI', 'French#1': 'E' },
       comments: { mathematics: 'Counts well.\nNext: <b>teens</b>.', bogus: 'never printed' },
+      wording: 'islamic',
       reportDate: '2026-11-14',
       schoolYearLabel: '2026-2027',
       ...overrides,
@@ -73,6 +74,16 @@ describe('SK progress report', () => {
     // The paired section keeps each subject's ratings in its own column.
     expect(html).toMatch(/Surahs<\/td><td class="rating narrow">NI<\/td>/);
     expect(html).toMatch(/Participation<\/td><td class="rating">E<\/td>/);
+  });
+
+  it('leaves the Islamic rows out at a school with the neutral wording, unless something is written in one', () => {
+    const plain = { wording: 'neutral', subjects: subjects.filter((x) => x.name !== 'Arabic and Quran'), ratingMap: {} };
+    const { html } = render(plain);
+    for (const label of ['Language Arts', 'Creativity', 'French']) expect(html).toContain(`>${label}`);
+    for (const label of ['Quran', 'Arabic', 'Islamic Studies']) expect(html).not.toContain(`>${label}`);
+    const written = render({ ...plain, comments: { arabic: 'Knows ten letters.', quran: '  ' } }).html;
+    expect(written).toContain('Knows ten letters.');
+    expect(written).not.toContain('>Quran');
   });
 
   it('prints every Strengths/Next Steps row, escaped, filled or not', () => {

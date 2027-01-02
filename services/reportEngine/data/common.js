@@ -12,6 +12,7 @@ const studentQueries = require('../../../queries/student.queries');
 const schoolAssetsQueries = require('../../../queries/schoolAssets.queries');
 const q = require('../../../queries/reportEngineData.queries');
 const { schoolWebsite } = require('../../../templates/printKit');
+const { DEFAULT_WORDING, wordingOf } = require('../../schools/reportWording');
 const { ReportSkip } = require('./errors');
 const {
   DEFAULT_TIMEZONE,
@@ -51,7 +52,7 @@ async function loadDaysAbsent(client, studentId) {
 /**
  * The schools row for the student's school. A missing row (or table) falls
  * back to the school code as its name, like every legacy generator.
- * @returns {{ code, schoolId, timezone, info: ReportData['school'] }}
+ * @returns {{ code, schoolId, timezone, wording, info: ReportData['school'] }}
  */
 async function loadSchool(client, schoolCode) {
   const info = {
@@ -69,12 +70,14 @@ async function loadSchool(client, schoolCode) {
   };
   let schoolId = null;
   let timezone = DEFAULT_TIMEZONE;
+  let wording = DEFAULT_WORDING;
   try {
     const { rows } = await client.query(q.selectSchoolByCode, [normalizeSchoolCode(schoolCode)]);
     if (rows.length > 0) {
       const row = rows[0];
       schoolId = row.school_id || null;
       timezone = row.timezone || DEFAULT_TIMEZONE;
+      wording = wordingOf(row);
       info.name = text(row.name);
       info.address = text(row.address);
       info.phone = text(row.phone);
@@ -86,7 +89,7 @@ async function loadSchool(client, schoolCode) {
   } catch (err) {
     logger.warn({ err }, 'reportEngine: could not read the schools row, using the school code');
   }
-  return { code: info.code, schoolId, timezone, info };
+  return { code: info.code, schoolId, timezone, wording, info };
 }
 
 async function signAsset(path) {

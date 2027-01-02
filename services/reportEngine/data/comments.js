@@ -3,8 +3,8 @@
 // The JK/SK progress report's comment rows, exactly as the legacy progress
 // templates print them (templates/kindergartenProgressComments.js, the one
 // row list both read):
-//   SK  the nine "Strengths/Next Steps for Improvement" rows
-//       (sk_progress_report_comments by section_type)
+//   SK  the "Strengths/Next Steps for Improvement" rows the school's wording
+//       has (sk_progress_report_comments by section_type)
 //   JK  the Teacher's Comments: academic achievement, socio-emotional
 //       development (jk_progress_report_comments)
 // Every row is present, in print order, with its stored text trimmed ('' when
@@ -13,15 +13,16 @@
 
 const jkQueries = require('../../../queries/jk.queries');
 const skQueries = require('../../../queries/sk.queries');
-const { JK_PROGRESS_COMMENT_ROWS, SK_PROGRESS_COMMENT_ROWS } = require('../../../templates/kindergartenProgressComments');
+const { JK_PROGRESS_COMMENT_ROWS, skProgressRows } = require('../../../templates/kindergartenProgressComments');
 const { gradeText, text } = require('./format');
 
 const KINDS = {
-  JK: { sql: jkQueries.getProgressReportCommentsForStudent, rows: JK_PROGRESS_COMMENT_ROWS },
-  SK: { sql: skQueries.getProgressReportCommentsForStudent, rows: SK_PROGRESS_COMMENT_ROWS },
+  JK: { sql: jkQueries.getProgressReportCommentsForStudent, rows: () => JK_PROGRESS_COMMENT_ROWS },
+  SK: { sql: skQueries.getProgressReportCommentsForStudent, rows: skProgressRows },
 };
 
-async function buildComments(client, student, docType, term) {
+/** @param {'neutral'|'islamic'} wording the school's (services/schools/reportWording.js) */
+async function buildComments(client, student, docType, term, wording) {
   if (docType !== 'progress_report') return [];
   const kind = KINDS[gradeText(student.grade)];
   if (!kind) return [];
@@ -29,7 +30,7 @@ async function buildComments(client, student, docType, term) {
   const { rows } = await client.query(kind.sql, [student.student_id, term]);
   const stored = {};
   for (const row of rows) stored[row.section_type] = row.comment;
-  return kind.rows.map((row) => ({
+  return kind.rows(wording, stored).map((row) => ({
     key: row.key,
     label: row.label,
     caption: row.caption || '',

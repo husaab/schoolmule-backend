@@ -12,7 +12,8 @@
 //      is passed over while it has none or the template is archived; an
 //      assignment to a built-in key is passed over when that key isn't in
 //      this engine bundle (or is the other document type).
-//   2. The first DEFAULT_TEMPLATES entry of the docType listing the grade.
+//   2. The first DEFAULT_TEMPLATES entry of the docType listing the grade that
+//      fits the school's wording (services/schools/reportWording.js).
 //   3. null.
 //
 // The built-in list is read from the bundle at runtime: never assume which
@@ -22,6 +23,7 @@ const db = require('../../../config/database');
 const q = require('../../../queries/reportTemplates.queries');
 const { reportKit } = require('../render');
 const { gradeText } = require('../data/format');
+const { loadWording } = require('../../schools/reportWording');
 
 const GRADES = Object.freeze(['JK', 'SK', '1', '2', '3', '4', '5', '6', '7', '8']);
 const LEGACY_NAME = 'Legacy layout';
@@ -38,10 +40,10 @@ function defaultByKey(key) {
   return defaults().find((t) => t.key === key) || null;
 }
 
-/** The built-in that prints (docType, grade) when no assignment does, or null. */
-function defaultFor(docType, grade) {
+/** The built-in that prints (docType, grade) at a school with this wording when no assignment does, or null. */
+function defaultFor(docType, grade, wording) {
   const g = gradeText(grade);
-  return defaults().find((t) => t.docType === docType && Array.isArray(t.grades) && t.grades.includes(g)) || null;
+  return defaults().find((t) => t.docType === docType && Array.isArray(t.grades) && t.grades.includes(g) && (!t.wording || t.wording === wording)) || null;
 }
 
 function appliesTo(a, grade, term) {
@@ -96,7 +98,7 @@ function targetOf(a, docType) {
  * Pure: the winner for one (docType, grade, term) among a school's
  * assignment rows, without its doc. null = legacy.
  */
-function pickTarget(assignments, { docType, grade, term }) {
+function pickTarget(assignments, { docType, grade, term, wording }) {
   const g = gradeText(grade);
   const t = termKey(term);
   const candidates = (assignments || [])
@@ -106,7 +108,7 @@ function pickTarget(assignments, { docType, grade, term }) {
     const target = targetOf(a, docType);
     if (target) return target;
   }
-  const def = defaultFor(docType, g);
+  const def = defaultFor(docType, g, wording);
   if (!def) return null;
   return { source: 'default', templateId: null, versionId: null, defaultKey: def.key, name: def.name, assignmentId: null };
 }
@@ -117,7 +119,7 @@ function pickTarget(assignments, { docType, grade, term }) {
  */
 async function resolveTemplate({ school, docType, grade, term, client = db }) {
   const { rows } = await client.query(q.listAssignments, [school, docType]);
-  const target = pickTarget(rows, { docType, grade, term });
+  const target = pickTarget(rows, { docType, grade, term, wording: await loadWording(client, school) });
   if (!target) return null;
   let doc;
   if (target.versionId) {
@@ -137,10 +139,11 @@ async function resolveTemplate({ school, docType, grade, term, client = db }) {
  */
 async function coverage({ school, docType, terms, client = db }) {
   const { rows } = await client.query(q.listAssignments, [school, docType]);
+  const wording = await loadWording(client, school);
   const cells = [];
   for (const grade of GRADES) {
     for (const term of terms || []) {
-      const target = pickTarget(rows, { docType, grade, term });
+      const target = pickTarget(rows, { docType, grade, term, wording });
       cells.push(target
         ? { grade, term, ...target }
         : { grade, term, source: 'legacy', name: LEGACY_NAME, templateId: null, versionId: null, defaultKey: null, assignmentId: null });

@@ -21,6 +21,7 @@ const { pickDefaultTerm } = require('../utils/defaultTerm');
 const { toCamel } = require('./student.controller');
 const { readCustomFields } = require('../services/customFields/values');
 const { withPhotoUrls } = require('../services/profile/photos');
+const { standardsText, wordingOf } = require('../services/schools/reportWording');
 const q = require('../queries/studentOverview.queries');
 const parentPortalQueries = require('../queries/parentPortal.queries');
 const progressReportQueries = require('../queries/progressReports.queries');
@@ -168,7 +169,7 @@ const getStudentOverview = async (req, res) => {
             subject: r.subject,
             teacherName: r.teacher_name,
             term: r.term,
-            coreStandards: r.core_standards,
+            coreStandards: standardsText(r.core_standards, wordingOf(r)),
             workHabit: r.work_habit,
             behavior: r.behavior,
             comment: r.comment,

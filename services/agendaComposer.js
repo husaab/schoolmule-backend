@@ -265,6 +265,7 @@ function renderGeneratedPage(bundle, item) {
     case 'evaluation':
       return getEvaluationPageHTML({
         subjects: Array.isArray(agenda.evaluation_subjects) ? agenda.evaluation_subjects : [],
+        wording: agenda.report_wording,
         footerText,
         pageNumber: item.pageNumber,
       });

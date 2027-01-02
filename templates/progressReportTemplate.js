@@ -5,9 +5,11 @@
 
 const { formatCommentHTML } = require('../utils/commentFormatter');
 const { escapeHtml } = require('./agendaBaseTemplate');
+const { standardsText } = require('../services/schools/reportWording');
 
 const getProgressReportHTML = (data) => {
-  const { schoolInfo, student, term, progressData, generatedDate, schoolAssets } = data;
+  const { schoolInfo, student, term, progressData, generatedDate, schoolAssets, wording } = data;
+  const islamic = wording === 'islamic';
 
   return `
 <!DOCTYPE html>
@@ -458,13 +460,15 @@ const getProgressReportHTML = (data) => {
             <tr><th>Initiative</th><td>Shows curiosity, takes initiative, and embraces challenges.</td></tr>
             <tr><th>Self-Regulation</th><td>Sets goals, reflects, seeks help, and perseveres.</td></tr>
         </table>
-        <div class="legend-title rating-legend-title">Student Behaviour &amp; Islamic Conduct</div>
+        <div class="legend-title rating-legend-title">Student Behaviour &amp; ${islamic ? 'Islamic Conduct' : 'Conduct'}</div>
         <table class="rating-legend">
             <tr><th class="rating-legend-head">Behaviour Category</th><th class="rating-legend-head">Key Expectations</th></tr>
             <tr><th>Respect &amp; Kindness</th><td>Speaks politely, shows kindness, and respects teachers and peers.</td></tr>
             <tr><th>Honesty &amp; Integrity</th><td>Tells the truth, acts fairly, and takes responsibility for mistakes.</td></tr>
             <tr><th>Self-Discipline</th><td>Follows school rules, controls emotions, and makes positive choices.</td></tr>
-            <tr><th>Islamic Manners (Akhlaq)</th><td>Demonstrates humility, patience, forgiveness, and good manners.</td></tr>
+            ${islamic
+              ? '<tr><th>Islamic Manners (Akhlaq)</th><td>Demonstrates humility, patience, forgiveness, and good manners.</td></tr>'
+              : '<tr><th>Courtesy &amp; Manners</th><td>Demonstrates patience, courtesy, and good manners.</td></tr>'}
             <tr><th>Respect for Others</th><td>Respects personal boundaries, differences, and others’ belongings.</td></tr>
             <tr><th>Positive Conduct</th><td>Uses appropriate language, avoids disruptions, and promotes a peaceful environment.</td></tr>
         </table>
@@ -516,8 +520,8 @@ const getProgressReportHTML = (data) => {
                     
                     ${subject.coreStandards ? `
                     <div class="standards-section">
-                        <div class="standards-label">Core Standards Progress:</div>
-                        <div class="standards-value">${escapeHtml(subject.coreStandards)}</div>
+                        <div class="standards-label">${islamic ? 'Core Standards Progress:' : 'Curriculum Expectations:'}</div>
+                        <div class="standards-value">${escapeHtml(standardsText(subject.coreStandards, wording))}</div>
                     </div>
                     ` : ''}
                     

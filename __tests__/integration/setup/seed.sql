@@ -30,6 +30,7 @@ CREATE TABLE schools (
   email_reply_to         TEXT[] NOT NULL DEFAULT '{}',
   principal_name         TEXT,
   board_name             TEXT,
+  report_wording         TEXT NOT NULL DEFAULT 'neutral' CONSTRAINT schools_report_wording_check CHECK (report_wording IN ('neutral', 'islamic')),  -- report_wording_migration.sql
   signup_listed          BOOLEAN NOT NULL DEFAULT FALSE,  -- school_onboarding_2026_12_migration.sql
   signup_position        INTEGER,
   logo_path              TEXT,

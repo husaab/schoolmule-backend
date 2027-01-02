@@ -25,6 +25,13 @@ describe('sessionExtras', () => {
     expect(db.query).toHaveBeenCalledTimes(1);
   });
 
+  it("says how the school's reports are worded, and nothing about it when it can't be read", async () => {
+    db.query.mockResolvedValueOnce({ rows: [{ ...ROW, report_wording: 'islamic' }] });
+    expect(await sessionExtras(FOUNDER)).toMatchObject({ schoolReportWording: 'islamic' });
+    db.query.mockRejectedValueOnce(new Error('down'));
+    expect(await sessionExtras(FOUNDER)).not.toHaveProperty('schoolReportWording');
+  });
+
   it('a school without a trial or a checklist', async () => {
     db.query.mockResolvedValueOnce({ rows: [{ ...ROW, has_password: true, trial_ends_at: null, setup_open: false }] });
     expect(await sessionExtras({ ...FOUNDER, school: 'ALHAADIACADEMY' })).toMatchObject({

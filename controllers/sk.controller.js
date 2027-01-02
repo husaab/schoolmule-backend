@@ -15,6 +15,7 @@ const { loadProgressReportContext, loadReportCardStaff, parseReportDate } = requ
 const { withReportEngine, reportEngineSession, kindergartenResult } = require('../services/reportEngine/generate');
 const { ReportSkip } = require('../services/reportEngine/data/errors');
 const { studentReportPath } = require('../services/reportStorage');
+const { wordingOf } = require('../services/schools/reportWording');
 const { getAlHaadiReportCardSKHTML } = require('../templates/alHaadiReportCardSKTemplate');
 
 // ============================================================
@@ -54,7 +55,7 @@ async function fetchSchoolData(schoolCode) {
   try {
     const code = schoolCode.replace(/\s+/g, '').toUpperCase();
     const { rows: schoolRows } = await db.query(
-      `SELECT school_id, name, address, phone, email, timezone FROM schools WHERE school_code = $1`,
+      `SELECT school_id, name, address, phone, email, timezone, report_wording FROM schools WHERE school_code = $1`,
       [code]
     );
     if (schoolRows.length > 0) {
@@ -497,6 +498,7 @@ const legacyGenerateSingleSKProgressReport = async (studentId, term, opts = {}) 
     subjects,
     ratingMap,
     comments,
+    wording: wordingOf(schoolInfo),
     reportDate: context.reportDate,
     schoolYearLabel: context.schoolYearLabel,
   });
