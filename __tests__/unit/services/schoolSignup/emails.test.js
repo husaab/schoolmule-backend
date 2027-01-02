@@ -9,7 +9,8 @@ const { sendCode, sendAccountExists, sendWelcome, noticeOwner, noticeCap } = req
 const school = {
   code: 'MAPLEGROVE', name: 'Maple Grove Academy', sizeBand: '50_150', gradesOffered: ['JK', 'SK', '1', '2'],
 };
-const founder = { user_id: 'u1', email: 'founder@example.test', first_name: 'Test', last_name: 'Founder', google_sub: null };
+const founder = { user_id: 'u1', email: 'founder@example.test', first_name: 'Test', last_name: 'Founder', google_sub: null, password_set_at: new Date() };
+const withGoogle = { ...founder, google_sub: 'g-1', password_set_at: null };
 const sent = () => mockSend.mock.calls[0][0];
 
 describe('sign-up emails', () => {
@@ -53,14 +54,15 @@ describe('sign-up emails', () => {
   });
 
   describe('welcome', () => {
-    it('to a founder who used a code: what to do next, and a link to choose a password', async () => {
-      db.query.mockResolvedValueOnce({ rows: [{ token: 'one-time-token' }] });
+    it('to a founder who used a code: what to do next, and that they sign in with the password they chose', async () => {
       await sendWelcome({ user: founder, school });
       const { to, subject, html } = sent();
       expect(to).toBe('founder@example.test');
       expect(subject).toBe('Maple Grove Academy is ready');
       expect(html).toContain('https://schoolmule.test/get-started');
-      expect(html).toContain('https://schoolmule.test/reset-password?token=one-time-token"');
+      expect(html).toContain('Next time, sign in with founder@example.test and the password you chose.');
+      expect(html).not.toMatch(/reset-password|Choose a password|Forgot password/);
+      expect(db.query).not.toHaveBeenCalled();
       expect(html).toContain('href="https://schoolmule.test/signup/maplegrove"');
       expect(html).toContain('>schoolmule.test/signup/maplegrove</a>');
       for (const step of ['Add your students', 'Invite your staff', 'Share your sign-up page']) expect(html).toContain(step);
@@ -71,31 +73,34 @@ describe('sign-up emails', () => {
       for (const [url, start] of [[undefined, 'https://schoolmule.ca/'], ['https://schoolmule.test/', 'https://schoolmule.test/']]) {
         if (url === undefined) delete process.env.FRONTEND_URL; else process.env.FRONTEND_URL = url;
         mockSend.mockClear();
-        await sendWelcome({ user: { ...founder, google_sub: 'g-1' }, school });
+        await sendWelcome({ user: withGoogle, school });
         expect(sent().html).toContain(`href="${start}get-started"`);
         expect(sent().html).toContain(`>${start.slice(8)}signup/maplegrove</a>`);
         expect(sent().html).not.toMatch(/href="(?!https:)/);
       }
     });
 
-    it('to a founder who used Google: no password link', async () => {
-      await sendWelcome({ user: { ...founder, google_sub: 'g-1' }, school });
-      expect(db.query).not.toHaveBeenCalled();
-      expect(sent().html).not.toContain('reset-password');
-      expect(sent().html).toContain('Continue with Google');
+    it('to a founder who used Google: that, and not a word about a password they have not', async () => {
+      await sendWelcome({ user: withGoogle, school });
+      expect(sent().html).toContain('Next time, sign in with Continue with Google as founder@example.test.');
+      expect(sent().html).not.toMatch(/password/i);
+    });
+
+    it('to one who used Google and chose a password too: both', async () => {
+      await sendWelcome({ user: { ...withGoogle, password_set_at: new Date() }, school });
+      expect(sent().html).toContain('Next time, sign in with Continue with Google, or with founder@example.test and the password you chose.');
     });
 
     it('prints a name as text, whatever is in it', async () => {
-      await sendWelcome({ user: { ...founder, google_sub: 'g-1', first_name: '<b>Test' }, school: { ...school, name: '<img src=x> Academy' } });
+      await sendWelcome({ user: { ...withGoogle, first_name: '<b>Test' }, school: { ...school, name: '<img src=x> Academy' } });
       expect(sent().html).not.toContain('<img src=x>');
       expect(sent().html).not.toContain('<b>Test');
     });
 
     it('never throws', async () => {
       mockSend.mockRejectedValue(new Error('mail is down'));
-      db.query.mockRejectedValueOnce(new Error('database is down'));
       await expect(sendWelcome({ user: founder, school })).resolves.toBe(false);
-      await expect(sendWelcome({ user: { ...founder, google_sub: 'g-1' }, school })).resolves.toBe(false);
+      await expect(sendWelcome({ user: withGoogle, school })).resolves.toBe(false);
     });
   });
 

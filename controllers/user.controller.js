@@ -7,6 +7,7 @@ const { checkTouch } = require("../services/access/escalation");
 const { invalidateUser } = require("../services/access/accessStore");
 const { keepingAnAdmin, refusedLastAdmin } = require("../services/schools/lastAdmin");
 const { addressTaken } = require("../services/account/addressTaken");
+const { PASSWORD_MIN, isLongEnough } = require("../services/account/passwords");
 const { isPlatformOwner } = require("../middleware/requirePlatformOwner");
 
 // email_token is a secret (it verifies the account) and is never sent out.
@@ -209,7 +210,6 @@ const updateUser = async (req, res) => {
 // of signing in, so a session left open on a shared device can't be used to
 // put a password on someone else's account. Students never reach this route
 // (the student fence), and a "view as" preview can't write (verifyUser).
-const PASSWORD_MIN = 6;
 const FRESH_SIGN_IN_SECONDS = 60 * 60;
 
 const updatePassword = async (req, res) => {
@@ -219,7 +219,7 @@ const updatePassword = async (req, res) => {
   if (id !== req.user?.userId) {
     return res.status(403).json({ status: "failed", message: "You can only change your own password" });
   }
-  if (typeof newPassword !== "string" || newPassword.length < PASSWORD_MIN) {
+  if (!isLongEnough(newPassword)) {
     return res.status(400).json({ status: "failed", code: "PASSWORD_TOO_SHORT", message: `Your password must be at least ${PASSWORD_MIN} characters.` });
   }
 
