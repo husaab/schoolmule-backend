@@ -107,3 +107,32 @@ it('sees a certificate at 14 credits and a scholar at 480 of 600', () => {
   expect(at(all('ENL1W', 'ENG2D', 'MTH1W', 'SNC1W', 'CGC1W', 'PPL1O', 'AVI1O', 'BAF3M', 'HSB4U', 'CLU3M', 'SBI3U', 'SCH3U', 'SPH3U', 'ICS3U')).certificateReady).toBe(true);
   expect(at(['ENG4U', 'MHF4U', 'MCV4U', 'SBI4U', 'SCH4U', 'SPH4U'].map((c) => took(c, { mark: 85 }))).scholarTotal).toBe(510);
 });
+
+describe('over time', () => {
+  // A small generator, so a failure can be repeated.
+  const random = (seed) => () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const CODES = [...NEW, ...OPTIONAL, 'FSF2D', 'COW3M', 'ADA2O', 'TGJ2O', 'GLE1O', 'NAC1O', 'BBI2O', 'MFM2P'];
+
+  it('a requirement that was met never comes undone as more is earned, under either set of rules', () => {
+    for (let seed = 1; seed <= 60; seed += 1) {
+      const next = random(seed);
+      const taken = Array.from({ length: 26 }, (_, i) => took(CODES[Math.floor(next() * CODES.length)], { completedOn: `20${10 + i}-06-20`, mark: 50 + Math.floor(next() * 50) }));
+      for (const grade9Year of [2022, 2024]) {
+        let last = null;
+        for (let n = 1; n <= taken.length; n += 1) {
+          // The order they are read in doesn't matter: the days do.
+          const now = at([...taken.slice(0, n)].reverse(), { grade9Year }).compulsory.slots;
+          if (last) now.forEach((s, i) => expect(s.earned).toBeGreaterThanOrEqual(last[i].earned));
+          last = now;
+        }
+      }
+    }
+  });
+
+  it('a third science goes where there was still room', () => {
+    const old = [took('SNC1W', { completedOn: '2025-06-20' }), took('SNC2D', { completedOn: '2026-06-20' })];
+    const p = at([took('SBI3U', { completedOn: '2027-01-31' }), ...old]);
+    expect(slot(p, 'science').courses).toEqual(old.map((a) => a.attemptId));
+    expect(slot(p, 'stem').earned).toBe(1);
+  });
+});

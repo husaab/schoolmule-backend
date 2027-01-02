@@ -90,20 +90,24 @@ function substitutionProblem(course) {
   return null;
 }
 
-/** Credits that count: one per course code, the best of its tries. */
+/** Credits that count, as they were earned: one per course code, the best of its tries from the day of the first. */
 function counting(attempts) {
   const best = new Map();
-  const rest = [];
   for (const a of attempts) {
     if (!(a.creditEarned > 0) || a.source === 'equivalent') continue;
-    if (!a.code) { rest.push(a); continue; }
-    const other = best.get(a.code);
-    if (!other || (a.mark ?? 0) > (other.mark ?? 0)) best.set(a.code, a);
+    const key = a.code || a;
+    const other = best.get(key);
+    const on = a.completedOn ?? '';
+    best.set(key, { course: other && (other.course.mark ?? 0) >= (a.mark ?? 0) ? other.course : a, since: other && other.since < on ? other.since : on });
   }
-  return [...best.values(), ...rest];
+  return [...best.values()].sort((x, y) => (x.since < y.since ? -1 : Number(x.since > y.since))).map((c) => c.course);
 }
 
-/** Fills the slots with half credits, as many as can be. -> per slot, the courses in it and `credits`: how much of each, by attempt */
+/**
+ * Fills the slots with half credits, as many as can be, in the order of `courses`.
+ * A later course may move an earlier one to another slot but never empties a
+ * seat, so a requirement that was met stays met from one report card to the next.
+ */
 function fill(slots, courses) {
   const seats = slots.flatMap((slot) => Array.from({ length: slot.units }, () => ({ slot, unit: null })));
   // A half credit past a limit is kept out of the requirements the limit is about, whatever moves later.
@@ -115,22 +119,19 @@ function fill(slots, courses) {
   }));
   const fits = ({ course, barred }, { slot }) => (course.countsAs ? course.countsAs === slot.id : slot.takes(course) && !barred(slot));
   const place = (unit, tried) => {
+    const free = seats.find((s) => !s.unit && fits(unit, s));
+    if (free) { free.unit = unit; return true; }
     for (const seat of seats) {
       if (tried.has(seat) || !fits(unit, seat)) continue;
       tried.add(seat);
-      if (!seat.unit || place(seat.unit, tried)) { seat.unit = unit; return true; }
+      if (place(seat.unit, tried)) { seat.unit = unit; return true; }
     }
     return false;
   };
-  // What the office decided first, then the courses that fit the fewest requirements.
-  const choices = (u) => seats.filter((s) => fits(u, s)).length;
-  units.sort((x, y) => Number(Boolean(y.course.countsAs)) - Number(Boolean(x.course.countsAs)) || choices(x) - choices(y));
   for (const unit of units) place(unit, new Set());
   return slots.map((slot) => {
     const inIt = seats.filter((s) => s.slot === slot && s.unit);
-    const credits = {};
-    for (const { unit: { course } } of inIt) credits[course.attemptId] = (credits[course.attemptId] ?? 0) + 0.5;
-    return { id: slot.id, label: slot.label, needed: slot.units / 2, earned: inIt.length / 2, courses: [...new Set(inIt.map((s) => s.unit.course))], credits };
+    return { id: slot.id, label: slot.label, needed: slot.units / 2, earned: inIt.length / 2, courses: [...new Set(inIt.map((s) => s.unit.course))] };
   });
 }
 
@@ -144,7 +145,7 @@ const METHODS = {
 /**
  * @param {object} p
  * @param {number|null} p.grade9Year
- * @param {Array} p.attempts  { attemptId, code, title, grade, courseType, subjectArea, source, status, mark, creditEarned, online, compulsoryCredits, countsAs, substitution }
+ * @param {Array} p.attempts  { attemptId, code, title, grade, courseType, subjectArea, source, status, mark, creditEarned, online, completedOn, compulsoryCredits, countsAs, substitution }
  * @param {number} p.hours  community involvement done
  * @param {number} [p.hoursNeeded]
  * @param {object} p.requirements  { literacy?, financial_literacy?, online? }, each { how, metOn, mark }

@@ -53,48 +53,51 @@ const shown = (n) => (n > 0 ? String(n) : '');
 
 /**
  * What the student has toward the diploma at the end of a period. "Earned this
- * report" is the part of it that the courses ending on this card gave.
+ * report" is what the courses ending on this card added to it, so it is nothing
+ * for a course the student already had the credit for.
  * @param {object} record     services/secondary/record.js readRecord
  * @param {object} period
  * @param {Set<string>} here  the attempts that end with this report
  */
 function graduationOf(record, period, here) {
   const by = (d) => !d || d <= period.endsOn;
-  const attempts = record.attempts.filter((a) => a.creditEarned > 0 && by(a.completedOn));
+  // This card's courses come after anything else earned the same day.
+  const attempts = record.attempts.filter((a) => a.creditEarned > 0 && by(a.completedOn)).map((a) => (here.has(a.attemptId) ? { ...a, completedOn: `${period.endsOn}~` } : a));
   const hours = record.hours.filter((h) => by(h.doneOn));
   const requirements = Object.fromEntries(Object.entries(record.requirements).filter(([, r]) => by(r.metOn)));
   const year = record.record.grade9Year;
-  const p = progress({ grade9Year: year, attempts, hours: sum(hours, (h) => h.hours), hoursNeeded: record.record.hoursRequired, requirements });
+  const progressOf = (list) => {
+    const p = progress({ grade9Year: year, attempts: list, hours: sum(hours, (h) => h.hours), hoursNeeded: record.record.hoursRequired, requirements });
+    const compulsory = p.rules ? p.rules.compulsory - p.compulsory.left : 0;
+    return { ...p, slots: new Map(p.compulsory.slots.map((s) => [s.id, s])), done: { compulsory, optional: p.credits.earned - compulsory, total: p.credits.earned, online: sum(list.filter((a) => a.online), (a) => a.creditEarned) } };
+  };
+  const p = progressOf(attempts);
+  const before = progressOf(attempts.filter((a) => !here.has(a.attemptId)));
   if (!p.rules) return null;
 
-  const slots = new Map(p.compulsory.slots.map((s) => [s.id, s]));
-  const fromHere = (s) => sum(Object.entries(s.credits), ([attempt, n]) => (here.has(attempt) ? n : 0));
+  const earnedOf = (at, ids) => sum(ids, (id) => at.slots.get(id).earned);
   const rows = ROWS[p.rules.from].map(([key, label, ids, note]) => {
-    const list = ids.map((id) => slots.get(id));
-    return { key, label, ...(note && { note }), needed: String(sum(list, (s) => s.needed)), earned: shown(sum(list, fromHere)), toDate: shown(sum(list, (s) => s.earned)) };
+    const toDate = earnedOf(p, ids);
+    return { key, label, ...(note && { note }), needed: String(sum(ids, (id) => p.slots.get(id).needed)), earned: shown(toDate - earnedOf(before, ids)), toDate: shown(toDate) };
   });
   const granted = p.compulsory.granted;
   if (granted) rows.push({ key: 'granted', label: 'Compulsory credits granted as equivalent', needed: '', earned: '', toDate: String(granted) });
 
-  const all = [...slots.values()];
-  const compulsory = { needed: p.rules.compulsory, earned: sum(all, fromHere), toDate: p.rules.compulsory - p.compulsory.left };
-  const counted = new Set(p.repeated);
-  const earnedHere = sum(attempts.filter((a) => here.has(a.attemptId) && !counted.has(a.attemptId)), (a) => a.creditEarned);
   const total = (key, label, needed, earned, toDate) => ({ key, label, bold: true, needed: String(needed), earned: String(earned), toDate: String(toDate) });
+  const credits = (key, label, needed) => total(key, label, needed, p.done[key] - before.done[key], p.done[key]);
   const other = Object.fromEntries(p.other.map((o) => [o.id, o]));
   const excused = { online: ['opted_out'], financial_literacy: ['not_required'] };
   const notApplicable = (id) => !other[id] || excused[id].includes(requirements[id]?.how);
-  const onlineHere = sum(attempts.filter((a) => a.online && here.has(a.attemptId)), (a) => a.creditEarned);
 
   return {
     rules: p.rules.label,
     rows: [
-      total('compulsory', 'Compulsory Credits', compulsory.needed, compulsory.earned, compulsory.toDate),
+      credits('compulsory', 'Compulsory Credits', p.rules.compulsory),
       ...rows,
-      total('optional', 'Optional Credits', CREDITS - compulsory.needed, earnedHere - compulsory.earned, p.credits.earned - compulsory.toDate),
-      total('total', 'Total Credits Required for Graduation', CREDITS, earnedHere, p.credits.earned),
+      credits('optional', 'Optional Credits', CREDITS - p.rules.compulsory),
+      credits('total', 'Total Credits Required for Graduation', CREDITS),
       total('hours', 'Community Involvement', `${other.hours.needed} hours`, sum(hours.filter((h) => h.doneOn >= period.startsOn), (h) => h.hours), other.hours.done),
-      { ...total('online', 'Online Learning Graduation Requirement', notApplicable('online') ? '' : 2, notApplicable('online') ? '' : shown(onlineHere), notApplicable('online') ? '' : other.online.how ?? shown(other.online.done)), notApplicable: notApplicable('online') },
+      { ...total('online', 'Online Learning Graduation Requirement', notApplicable('online') ? '' : 2, notApplicable('online') ? '' : shown(p.done.online - before.done.online), notApplicable('online') ? '' : other.online.how ?? shown(other.online.done)), notApplicable: notApplicable('online') },
       { ...total('literacy', 'Ontario Secondary School Literacy Graduation Requirement', '', '', ''), done: other.literacy.met },
       { ...total('financial_literacy', 'Ontario Financial Literacy Graduation Requirement', '', '', ''), done: Boolean(other.financial_literacy?.met) && !notApplicable('financial_literacy'), notApplicable: notApplicable('financial_literacy') },
     ],
@@ -116,7 +119,11 @@ async function assembleHighSchool({ student, docType, term, reportDate, client, 
   if (!courses.length) throw say(`No courses are reported for ${student.name} in ${period.name}.`);
 
   const ending = courses.filter((c) => c.reports.some((r) => r.current && r.final));
-  const graduation = credits && ending.length ? graduationOf(await readRecord(client, student.school, student.student_id), period, new Set(ending.map((c) => c.id))) : null;
+  let graduation = null;
+  if (credits && ending.length) {
+    graduation = graduationOf(await readRecord(client, student.school, student.student_id), period, new Set(ending.map((c) => c.id)));
+    if (!graduation) throw say(`The year ${student.name} started Grade 9 decides their diploma requirements. Enter it on the High school tab of their profile.`);
+  }
   const school = await loadSchool(client, student.school);
   const { rows: [homeroom] } = student.homeroom_teacher_id ? await client.query(`SELECT ${PERSON_NAME('u')} AS name FROM users u WHERE u.user_id = $1`, [student.homeroom_teacher_id]) : { rows: [] };
   const grade = gradeText(student.grade);
