@@ -295,13 +295,13 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
  * has no section to go by, and which new classes take students who are here
  * already. null when there is nothing to say.
  */
-function summaryOf({ joins, unplaced }, made, term) {
+function summaryOf({ joins, unplaced }, made, term, highSchoolTerm) {
   const lines = [];
   if (joins.length) {
     const most = Math.max(...joins);
     const none = joins.filter((n) => n === 0).length;
     lines.push(most
-      ? `New students join ${joins.every((n) => n === most) ? '' : 'up to '}${plural(most, 'class', 'classes')} each in ${term.name}${none ? `; ${none} of ${joins.length} ${none === 1 ? 'has' : 'have'} none to join yet` : ''}.`
+      ? `New students join ${joins.every((n) => n === most) ? '' : 'up to '}${plural(most, 'class', 'classes')} each in ${highSchoolTerm ? 'the terms that are on now' : term.name}${none ? `; ${none} of ${joins.length} ${none === 1 ? 'has' : 'have'} none to join yet` : ''}.`
       : 'There are no classes for the new students to join yet.');
   }
   if (unplaced.fresh) lines.push(`${plural(unplaced.fresh, 'student has', 'students have')} no section in your list, so they were not put in sectioned classes.`);
@@ -331,13 +331,14 @@ const placeOf = ({ tier, code }) => (tier < 2 ? tier : MAKE_SURE.has(code) ? 2 :
  *                            account of this school, { otherRole: true } another account of it (a parent, one waiting for
  *                            approval, an archived one), {} another school's. Not in it: free.
  * @param {object|null} p.term  the year's current term
+ * @param {object|null} p.highSchoolTerm  the high school's own, where it has one
  * @param {string[]} [p.offered]  the grades this school has (JK to 8, more with high school on)
  * @param {number|null} [p.staffRoom]  how many staff accounts a school on trial may still make today; null: no limit
  * @returns {{ counts, problems, problemCounts, leftOut, ready, newStudents, newStaff, admins, classPlan, enrolSummary, staff: { create }, students: { create, already }, classes: { create }, enrol: { existing } }}
  *   `problems` is all of them, in the order to show; `admins` who would get an administrator account; new students are
  *   named by their place in students.create; `already` has a studentId only where the match is certain
  */
-function planImport({ sheets, students, people, classes, holders, term, offered = ELEMENTARY_GRADES, staffRoom = null, now = new Date() }) {
+function planImport({ sheets, students, people, classes, holders, term, highSchoolTerm = null, offered = ELEMENTARY_GRADES, staffRoom = null, now = new Date() }) {
   const counts = Object.fromEntries(KINDS.map((kind) => [kind, { create: 0, already: 0, problems: 0 }]));
   const problems = [];
   const order = new Map(sheets.map((s, i) => [s.sheetId, i]));
@@ -556,7 +557,7 @@ function planImport({ sheets, students, people, classes, holders, term, offered 
       const { first, last, email } = teacher.planned ?? teacher;
       return { sheetId, row, name: subject, grade, section, teacher: { name: `${first ?? ''} ${last ?? ''}`.trim(), email } };
     }),
-    enrolSummary: summaryOf(enrol, term ? classPlan.create : [], term),
+    enrolSummary: summaryOf(enrol, term ? classPlan.create : [], term, highSchoolTerm),
     staff, students: studentPlan, classes: classPlan, enrol: { existing: enrol.existing },
   };
 }

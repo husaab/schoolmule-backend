@@ -3,10 +3,24 @@
 const db = require('../config/database');
 const termQueries = require('../queries/term.queries');
 const logger = require('../logger');
+const { settingsOf } = require('../services/secondary/settings');
 
 async function resolveSchoolId(school) {
   const { rows } = await db.query('SELECT school_id FROM schools WHERE school_code = $1', [school]);
   return rows[0]?.school_id || null;
+}
+
+/** After a term was turned on: the one that was on before goes off. */
+const turnOffOthers = (school, termId) => db.query(termQueries.deactivateTermsBeside, [school, termId]);
+
+/** The database's own rules about terms (high_school_05_terms.sql), in its words. */
+const refused = (res, error) => (error.code === 'SM409' ? res.status(409).json({ status: 'failed', message: error.message }) : null);
+
+/** A term only for Grades 9 to 12 needs a school that teaches them. -> true when answered */
+async function noHighSchool(res, school, highSchool) {
+  if (!highSchool || (await settingsOf(school)).enabled) return false;
+  res.status(400).json({ status: 'failed', message: 'Turn on high school in School Settings first.' });
+  return true;
 }
 
 /**
@@ -21,6 +35,8 @@ const mapTermToResponse = (term) => ({
   endDate: term.end_date,
   academicYear: term.academic_year,
   isActive: term.is_active,
+  // Only for Grades 9 to 12; the other terms are then for the other grades.
+  highSchool: Boolean(term.high_school),
   createdAt: term.created_at,
   updatedAt: term.updated_at,
   schoolName: term.school_name
@@ -133,9 +149,11 @@ const getActiveTermBySchool = async (req, res) => {
       });
     }
 
+    // Where the high school has terms of its own, the one that is on comes along.
+    const highSchool = rows.slice(1).find((t) => t.high_school);
     return res.status(200).json({
       status: 'success',
-      data: mapTermToResponse(rows[0])
+      data: { ...mapTermToResponse(rows[0]), ...(highSchool && { highSchoolTerm: mapTermToResponse(highSchool) }) }
     });
   } catch (error) {
     logger.error('Error fetching active term:', error);
@@ -228,7 +246,8 @@ const createTerm = async (req, res) => {
     startDate,
     endDate,
     academicYear,
-    isActive
+    isActive,
+    highSchool
   } = req.body;
   const school = req.user.school;
 
@@ -262,10 +281,7 @@ const createTerm = async (req, res) => {
   }
 
   try {
-    // If setting this term as active, deactivate all other terms for this school first
-    if (isActive) {
-      await db.query(termQueries.deactivateAllTermsForSchool, [school]);
-    }
+    if (await noHighSchool(res, school, highSchool)) return undefined;
 
     const resolvedSchoolId = schoolId || await resolveSchoolId(school);
 
@@ -277,8 +293,10 @@ const createTerm = async (req, res) => {
       endDate,
       academicYear,
       isActive || false,
-      req.schoolYear.schoolYearId
+      req.schoolYear.schoolYearId,
+      Boolean(highSchool)
     ]);
+    if (isActive) await turnOffOthers(school, rows[0].term_id);
 
     return res.status(201).json({
       status: 'success',
@@ -292,6 +310,7 @@ const createTerm = async (req, res) => {
       });
     }
     
+    if (refused(res, error)) return undefined;
     logger.error('Error creating term:', error);
     return res.status(500).json({
       status: 'failed',
@@ -311,7 +330,8 @@ const updateTerm = async (req, res) => {
     startDate,
     endDate,
     academicYear,
-    isActive
+    isActive,
+    highSchool
   } = req.body;
 
   if (!id) {
@@ -329,13 +349,7 @@ const updateTerm = async (req, res) => {
   }
 
   try {
-    // If setting this term as active, first get the school and deactivate other terms
-    if (isActive) {
-      const { rows: currentTerm } = await db.query(termQueries.selectTermById, [id]);
-      if (currentTerm.length > 0 && String(currentTerm[0].school) === String(req.user.school)) {
-        await db.query(termQueries.deactivateAllTermsForSchool, [currentTerm[0].school]);
-      }
-    }
+    if (await noHighSchool(res, req.user.school, highSchool)) return undefined;
 
     const { rows } = await db.query(termQueries.updateTerm, [
       name,
@@ -344,7 +358,8 @@ const updateTerm = async (req, res) => {
       academicYear,
       isActive || false,
       id,
-      req.user.school
+      req.user.school,
+      typeof highSchool === 'boolean' ? highSchool : null
     ]);
 
     if (rows.length === 0) {
@@ -353,6 +368,7 @@ const updateTerm = async (req, res) => {
         message: 'Term not found'
       });
     }
+    if (isActive) await turnOffOthers(req.user.school, id);
 
     return res.status(200).json({
       status: 'success',
@@ -366,6 +382,7 @@ const updateTerm = async (req, res) => {
       });
     }
     
+    if (refused(res, error)) return undefined;
     logger.error('Error updating term:', error);
     return res.status(500).json({
       status: 'failed',
@@ -376,7 +393,7 @@ const updateTerm = async (req, res) => {
 
 /**
  * PUT /api/terms/:id/activate
- * Set term as active (deactivates all other terms for the same school)
+ * Set term as active (the one of its kind that was active no longer is)
  */
 const activateTerm = async (req, res) => {
   const { id } = req.params;
@@ -402,11 +419,8 @@ const activateTerm = async (req, res) => {
 
     const school = termRows[0].school;
 
-    // Deactivate all terms for this school
-    await db.query(termQueries.deactivateAllTermsForSchool, [school]);
-
-    // Activate this term
     const { rows } = await db.query(termQueries.setTermActive, [id, school]);
+    await turnOffOthers(school, id);
 
     return res.status(200).json({
       status: 'success',
@@ -458,10 +472,8 @@ const updateTermStatus = async (req, res) => {
     const school = termRows[0].school;
 
     if (isActive) {
-      // If activating, deactivate all other terms for this school first
-      await db.query(termQueries.deactivateAllTermsForSchool, [school]);
-      // Then activate this term
       const { rows } = await db.query(termQueries.setTermActive, [id, school]);
+      await turnOffOthers(school, id);
       return res.status(200).json({
         status: 'success',
         data: mapTermToResponse(rows[0])

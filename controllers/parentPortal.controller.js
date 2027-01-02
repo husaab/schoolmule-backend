@@ -18,7 +18,7 @@ const aiWeeklySummary = require('../services/aiWeeklySummary.service');
 const { academicYearToRange } = require('../utils/agendaCalendar');
 const analyticsQueries = require('../queries/analytics.queries');
 const { markTaughtByViewer } = require('../utils/parentPortalView');
-const { resolveTerm } = require('../services/classroom/resolveTerm');
+const { resolveTerm, resolveTermGroups } = require('../services/classroom/resolveTerm');
 const { standardsText, wordingOf } = require('../services/schools/reportWording');
 const highSchool = require('../services/secondary/family');
 
@@ -97,26 +97,31 @@ const getSummary = async (req, res) => {
 
   try {
     const eng = engine.normalizeEngine(req.query.engine);
-    const { termId } = await resolveTerm(req);
-
     const { rows: linkRows } = await db.query(parentStudentQueries.selectStudentsByParentId, [
       userId,
       req.schoolYear?.schoolYearId ?? null,
     ]);
     const children = linkRows.filter((r) => r.school === school);
 
-    let matrix = null;
-    let attendance = new Map();
-    if (termId) {
-      [matrix, attendance] = await Promise.all([
-        engine.buildAnalyticsMatrix(school, termId, eng, parentView(children.map((c) => c.student_id))),
-        engine.getAttendanceMap(school, termId),
+    const groups = await resolveTermGroups(req, children);
+    const termId = groups[0]?.termId ?? (await resolveTerm(req)).termId;
+    const marks = new Map(); // student_id -> their row in their term's matrix
+    const attendance = new Map();
+    await Promise.all(groups.map(async (group) => {
+      const ids = group.children.map((c) => c.student_id);
+      const [matrix, days] = await Promise.all([
+        engine.buildAnalyticsMatrix(school, group.termId, eng, parentView(ids)),
+        engine.getAttendanceMap(school, group.termId),
       ]);
-    }
+      for (const id of ids) {
+        marks.set(id, matrix.students.get(id));
+        attendance.set(id, days.get(id));
+      }
+    }));
 
     const childSummaries = await Promise.all(
       children.map(async (row) => {
-        const cross = matrix ? matrix.students.get(row.student_id) : null;
+        const cross = marks.get(row.student_id) || null;
         const att = attendance.get(row.student_id) || null;
         // Only comments the school has released (the report was emailed to the family).
         const { rows: fbRows } = await db.query(
@@ -186,7 +191,7 @@ const getStudentGrades = async (req, res) => {
 
   try {
     const eng = engine.normalizeEngine(req.query.engine);
-    const { termId } = await resolveTerm(req);
+    const { termId } = await resolveTerm(req, studentId);
     if (!termId) {
       return res.status(200).json({ status: 'success', data: emptyGrades(studentId, null, eng) });
     }
@@ -251,7 +256,7 @@ const getStudentAttendance = async (req, res) => {
   try {
     let { from, to } = req.query;
     if (!from || !to) {
-      const { row } = await resolveTerm(req);
+      const { row } = await resolveTerm(req, studentId);
       if (!row) {
         return res.status(200).json({
           status: 'success',
@@ -432,8 +437,6 @@ const getRecentPublications = async (req, res) => {
 
   try {
     const eng = engine.normalizeEngine(req.query.engine);
-    const { termId } = await resolveTerm(req);
-
     const [{ rows: linkRows }, { rows: seenRows }] = await Promise.all([
       db.query(parentStudentQueries.selectStudentsByParentId, [
         userId,
@@ -443,15 +446,21 @@ const getRecentPublications = async (req, res) => {
     ]);
 
     const children = linkRows.filter((r) => r.school === school);
-    if (!termId || children.length === 0) {
+    const groups = children.length ? await resolveTermGroups(req, children) : [];
+    if (groups.length === 0) {
       return res.status(200).json({ status: 'success', data: { items: [], newCount: 0 } });
     }
 
     const lastSeenByStudent = new Map(seenRows.map((r) => [r.student_id, r.last_seen_at]));
-    const matrix = await engine.buildAnalyticsMatrix(school, termId, eng, parentView(children.map((c) => c.student_id)));
+    const matrixOf = new Map();
+    await Promise.all(groups.map(async (group) => {
+      const matrix = await engine.buildAnalyticsMatrix(school, group.termId, eng, parentView(group.children.map((c) => c.student_id)));
+      for (const c of group.children) matrixOf.set(c.student_id, matrix);
+    }));
 
     const items = [];
     for (const child of children) {
+      const matrix = matrixOf.get(child.student_id);
       const breakdown = engine.getStudentClassBreakdown(matrix, child.student_id);
       if (!breakdown) continue;
 
@@ -548,7 +557,7 @@ const getWeeklySummary = async (req, res) => {
 
   try {
     const eng = engine.normalizeEngine(req.query.engine);
-    const { termId } = await resolveTerm(req);
+    const { termId } = await resolveTerm(req, studentId);
 
     const summary = await aiWeeklySummary.getOrGenerateWeeklySummary({
       school,

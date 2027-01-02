@@ -149,7 +149,7 @@ const assessmentPublishQueries = {
       SELECT term_id, name FROM terms
       WHERE school = cl.school AND is_active = TRUE
         AND (cl.school_year_id IS NULL OR school_year_id = cl.school_year_id)
-      ORDER BY start_date DESC LIMIT 1
+      ORDER BY high_school, start_date DESC LIMIT 1
     ) AS t ON TRUE
     WHERE cl.class_id = $1
   `,

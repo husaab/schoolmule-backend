@@ -99,8 +99,9 @@ const activateSchoolYear = async (req, res, next) => {
     await client.query(termQueries.deactivateAllTermsForSchool, [req.user.school]);
     const termResult = await client.query(termQueries.activateEarliestTermForYear, [req.params.id]);
     await client.query('COMMIT');
-    const activatedTerm = termResult.rows[0]
-      ? { termId: termResult.rows[0].term_id, name: termResult.rows[0].name }
+    const first = termResult.rows.find((t) => !t.high_school) ?? termResult.rows[0];
+    const activatedTerm = first
+      ? { termId: first.term_id, name: first.name }
       : null;
     return res.status(200).json({ status: 'success', data: { ...mapYear(rows[0]), activatedTerm } });
   } catch (error) {

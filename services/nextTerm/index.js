@@ -14,6 +14,7 @@ const db = require('../../config/database');
 const termQueries = require('../../queries/term.queries');
 const q = require('../../queries/nextTerm.queries');
 const { buildPlan } = require('./plan');
+const { termsForGrade } = require('../../utils/terms');
 
 const dayOf = (d) => (d instanceof Date ? d.toISOString().slice(0, 10) : String(d ?? '').slice(0, 10));
 const termView = (t) => (t ? {
@@ -21,11 +22,13 @@ const termView = (t) => (t ? {
 } : null);
 
 /**
- * The two terms to compare. `terms` are one school year's, by start date.
- * With no `toTermId`, the one after the active term.
+ * The two terms to compare. `all` are one school year's, by start date.
+ * With no `toTermId`, the one after the active term. A high school's own terms
+ * are left out: its courses start over with other students.
  * @returns {{ from, to, reason }} reason: why there is nothing to compare, else null
  */
-function pickTerms(terms, toTermId) {
+function pickTerms(all, toTermId) {
+  const terms = termsForGrade(all, null);
   if (toTermId) {
     const at = terms.findIndex((t) => t.term_id === toTermId);
     if (at < 0) return { from: null, to: null, reason: 'not_found' };

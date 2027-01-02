@@ -7,6 +7,7 @@
 const db = require('../../config/database');
 const { readCalendarDate } = require('../../utils/calendarDate');
 const { inTransaction } = require('../../utils/transaction');
+const { termsForGrade } = require('../../utils/terms');
 const { SecondaryError } = require('./settings');
 
 const ROLES = ['none', 'interim', 'final'];
@@ -33,8 +34,9 @@ async function getPeriod(school, periodId, client = db) {
   return { ...toPeriod(row), schoolYearId: row.school_year_id };
 }
 
-const termsOf = async (client, school, schoolYearId) => (await client.query(
-  'SELECT term_id, name, start_date::date::text AS starts_on, end_date::date::text AS ends_on FROM terms WHERE school = $1 AND school_year_id = $2 ORDER BY start_date', [school, schoolYearId])).rows;
+// The high school's own terms, where the year has them.
+const termsOf = async (client, school, schoolYearId) => termsForGrade((await client.query(
+  'SELECT term_id, name, high_school, start_date::date::text AS starts_on, end_date::date::text AS ends_on FROM terms WHERE school = $1 AND school_year_id = $2 ORDER BY start_date', [school, schoolYearId])).rows, '9');
 
 const day = (raw, what) => {
   const read = raw ? readCalendarDate(raw) : { ok: false };

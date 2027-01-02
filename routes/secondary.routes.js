@@ -5,6 +5,7 @@ const express = require('express');
 const courses = require('../controllers/secondary/courses.controller');
 const marks = require('../controllers/secondary/marks.controller');
 const records = require('../controllers/secondary/records.controller');
+const terms = require('../controllers/secondary/terms.controller');
 const requireClassOwnership = require('../middleware/requireClassOwnership');
 const { requirePermission, requireStaffAccess } = require('../middleware/access');
 
@@ -29,6 +30,10 @@ router.get('/reporting-periods/:periodId/classes', requireStaffAccess, marks.cla
 
 // Who is ready for a report card: the same people as the Report Cards page.
 router.get('/reporting-periods/:periodId/report-cards', requirePermission('report_cards'), marks.reportCards);
+
+// Terms of its own: what the school's other terms still hold, and moving it over.
+router.get('/terms/left-behind', requirePermission('school_setup'), terms.leftBehind);
+router.post('/terms/move-over', requirePermission('school_setup'), terms.moveOver);
 
 // A class's marks: its teachers and the office. Only the office locks or corrects.
 const marksOf = requireClassOwnership.or(marks.OFFICE);

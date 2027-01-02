@@ -247,7 +247,7 @@ async function createSchool({
       await client.query('UPDATE school_years SET is_active = true WHERE school_year_id = $1', [yearRow.school_year_id]);
       for (const t of terms) {
         await client.query(termQueries.insertTerm, [
-          code, school.school_id, t.name, t.startDate, t.endDate, year.label, t.isActive, yearRow.school_year_id,
+          code, school.school_id, t.name, t.startDate, t.endDate, year.label, t.isActive, yearRow.school_year_id, false,
         ]);
       }
       // A family's form response needs the 'new' status to exist.

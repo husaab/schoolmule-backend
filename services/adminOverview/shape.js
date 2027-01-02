@@ -9,6 +9,7 @@ const { phaseOf } = require('../meetings/time');
 const bellTime = require('../bells/time');
 const { bellsForDate } = require('../bells/resolve');
 const { healthOf, ALERT_STATES } = require('../bells/health');
+const { termsForGrade } = require('../../utils/terms');
 
 const TZ = 'America/Toronto';
 
@@ -59,9 +60,11 @@ const shapeMessages = (row) => ({
 /**
  * The term covering `today` (the latest-starting one, should two overlap),
  * and, only between terms, the next one to start. rows: yearTerms rows with
- * text dates, so YYYY-MM-DD strings compare as dates.
+ * text dates, so YYYY-MM-DD strings compare as dates. A high school's own terms
+ * count only when the year has no others.
  */
-const pickTerms = (rows, today) => {
+const pickTerms = (all, today) => {
+  const rows = termsForGrade(all, null);
   const covering = rows.filter((t) => t.start_date <= today && today <= t.end_date);
   const current = covering.reduce((best, t) => (!best || t.start_date > best.start_date ? t : best), null);
   if (current) {

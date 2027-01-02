@@ -115,7 +115,7 @@ const reportCommentsQueries = {
     SELECT term_id, name, is_active
     FROM terms
     WHERE school = $1 AND ($2::uuid IS NULL OR school_year_id = $2)
-    ORDER BY is_active DESC NULLS LAST, start_date DESC
+    ORDER BY is_active DESC NULLS LAST, high_school, start_date DESC
     LIMIT 1
   `,
 

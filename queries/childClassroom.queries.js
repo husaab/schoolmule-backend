@@ -109,6 +109,11 @@ const childClassroomQueries = {
     ORDER BY c.subject, c.class_id
   `,
 
+  // $1 student_id
+  selectTermIdsOfStudent: `
+    SELECT DISTINCT c.term_id FROM class_students cs JOIN classes c ON c.class_id = cs.class_id WHERE cs.student_id = $1 AND c.term_id IS NOT NULL
+  `,
+
   // The parent's children for the selected year (one row per child), youngest
   // grade first. $1 parent_id, $2 school, $3 school_year_id|null
   selectParentChildren: `

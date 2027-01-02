@@ -92,9 +92,10 @@ const rolloverQueries = {
     ON CONFLICT DO NOTHING
   `,
 
+  // $1 school, $2 school_id, $3 name, $4 start, $5 end, $6 year's label, $7 school_year_id, $8 only for Grades 9 to 12
   insertTermForYear: `
-    INSERT INTO terms (school, school_id, name, start_date, end_date, academic_year, is_active, school_year_id, updated_at)
-    VALUES ($1, $2, $3, $4, $5, $6, FALSE, $7, NOW())
+    INSERT INTO terms (school, school_id, name, start_date, end_date, academic_year, is_active, school_year_id, high_school, updated_at)
+    VALUES ($1, $2, $3, $4, $5, $6, FALSE, $7, $8, NOW())
     RETURNING term_id, name
   `,
 

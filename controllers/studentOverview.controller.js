@@ -18,6 +18,7 @@ const engine = require('../services/analyticsEngine');
 const { buildStudentTermDetail } = require('../services/studentTermDetail');
 const stats = require('../utils/statsUtils');
 const { pickDefaultTerm } = require('../utils/defaultTerm');
+const { termsForGrade, termsForStudent } = require('../utils/terms');
 const { toCamel } = require('./student.controller');
 const { readCustomFields } = require('../services/customFields/values');
 const { withPhotoUrls } = require('../services/profile/photos');
@@ -110,7 +111,7 @@ const getStudentOverview = async (req, res) => {
     const studentId = student.student_id;
 
     const rowsOf = (sql, params) => db.query(sql, params).then((r) => r.rows);
-    const [terms, enrollments, days, guardians, reportCards, progressReports, reportCardFb, progressFb] =
+    const [yearTerms, enrollments, days, guardians, reportCards, progressReports, reportCardFb, progressFb] =
       await Promise.all([
         rowsOf(q.selectTerms, [school, student.school_year_id ?? null]),
         rowsOf(q.selectEnrollments, [studentId, school]),
@@ -121,6 +122,8 @@ const getStudentOverview = async (req, res) => {
         rowsOf(parentPortalQueries.selectReportCardFeedbackByStudent, [studentId]),
         rowsOf(progressReportQueries.getStudentProgressReportFeedback, [studentId]),
       ]);
+
+    const terms = termsForStudent(yearTerms, student.grade, enrollments.map((c) => c.term_id));
 
     // One cached matrix per term; skipped when the student can't be in them,
     // and without analytics (RBAC: term averages are grade data).
@@ -140,7 +143,7 @@ const getStudentOverview = async (req, res) => {
           customFields: readCustomFields(student.custom_fields),
         },
         gradingMode: isCompetency(student) ? 'competency' : 'numeric',
-        defaultTermId: pickDefaultTerm(terms)?.term_id ?? null,
+        defaultTermId: pickDefaultTerm(termsForGrade(terms, student.grade))?.term_id ?? null,
         terms: terms.map((t, i) => summarizeTerm(t, matrices[i], studentId, days)),
         enrollments: enrollments.map((c) => ({
           classId: c.class_id,
@@ -201,7 +204,7 @@ const getStudentGrades = async (req, res) => {
 
     const { rows: terms } = await db.query(q.selectTerms, [school, student.school_year_id ?? null]);
     const requested = req.query.termId;
-    const term = requested ? terms.find((t) => t.term_id === requested) : pickDefaultTerm(terms);
+    const term = requested ? terms.find((t) => t.term_id === requested) : pickDefaultTerm(termsForGrade(terms, student.grade));
     if (requested && !term) {
       return res.status(400).json({ status: 'failed', message: 'That term is not in this student\'s school year' });
     }

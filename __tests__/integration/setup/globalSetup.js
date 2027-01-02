@@ -3,7 +3,7 @@ const path = require('path');
 const { Pool } = require('pg');
 const fs = require('fs');
 
-const MIGRATIONS = ['high_school_03_courses.sql', 'high_school_04_record.sql'];
+const MIGRATIONS = ['high_school_03_courses.sql', 'high_school_04_record.sql', 'high_school_05_terms.sql'];
 
 module.exports = async function globalSetup() {
   // In CI (GitHub Actions), PostgreSQL is provided as a service — skip Docker

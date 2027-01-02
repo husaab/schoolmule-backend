@@ -13,6 +13,7 @@ const adminUserQueries = require('../../queries/adminUser.queries');
 const bulkQueries = require('../../queries/bulk.queries');
 const { insertStudent } = require('../students/insertStudent');
 const { insertClass } = require('../classes/insertClass');
+const { isSecondary } = require('../../utils/gradeRank');
 const { courseNamed, linkCourse } = require('../secondary/classCourse');
 const { addressTaken } = require('../account/addressTaken');
 const { takeInvite } = require('../invites/inviteCap');
@@ -63,8 +64,9 @@ async function makeClasses(client, plan, newStudents, { school, schoolYearId }) 
   for (const { classId, newStudents: places } of plan.enrol.existing) await enrol(classId, made(places));
   const ids = [];
   for (const cls of plan.classes.create) {
+    const term = (isSecondary(cls.grade) && plan.highSchoolTerm) || plan.term;
     const row = await insertClass(client, {
-      school, schoolYearId, grade: cls.grade, subject: cls.subject, teacherId: idOf(cls.teacher), teacherName: nameOf(cls.teacher), termId: plan.term.term_id, termName: plan.term.name,
+      school, schoolYearId, grade: cls.grade, subject: cls.subject, teacherId: idOf(cls.teacher), teacherName: nameOf(cls.teacher), termId: term.term_id, termName: term.name,
     });
     const course = await courseNamed(client, { school, grade: cls.grade, subject: cls.subject });
     if (course) await linkCourse(client, row.class_id, course, 'semester');

@@ -8,7 +8,7 @@
 const { defineTool } = require('../registry');
 const { ToolError } = require('../../errors');
 const { dayLabel } = require('../shape/format');
-const { currentTermOrNull } = require('./term');
+const { currentTermOrNull, termsNow } = require('./term');
 
 const STAFF = ['ADMIN', 'TEACHER'];
 const REF = { type: 'string', description: 'A ref from an earlier tool result, such as "c1".' };
@@ -72,7 +72,7 @@ defineTool({
     // the one in this term is marked, since that is the one people mean.
     const terms = new Set(found.map(({ c }) => c.termName || null));
     const term = terms.size > 1 ? await currentTermOrNull(ctx) : null;
-    const isThisTerm = (c) => Boolean(term && c.termId === term.id);
+    const isThisTerm = (c) => termsNow(term).some((t) => t.id === c.termId);
     // The person's own classes first, so a long list still leads with them; this term's before another's.
     found.sort((a, b) => Number(b.mine) - Number(a.mine) || classLabel(a.c).localeCompare(classLabel(b.c)) || Number(isThisTerm(b.c)) - Number(isThisTerm(a.c)));
     const classes = found.map(({ c, mine }) => ({
@@ -85,7 +85,7 @@ defineTool({
     const n = classes.length;
     let note = null;
     if (term && n > 1) {
-      note = `These are from more than one term. ${term.name} is this term: when two classes have the same name, the one with thisTerm true is the one they mean, unless they named a term. Don't ask which term.`;
+      note = `These are from more than one term. ${termsNow(term).length > 1 ? `${term.name} is this term, and ${term.highSchool.name} for Grades 9 to 12` : `${term.name} is this term`}: when two classes have the same name, the one with thisTerm true is the one they mean, unless they named a term. Don't ask which term.`;
     }
     if (n === 0) {
       note = args.scope === 'mine' && !grade && !subject

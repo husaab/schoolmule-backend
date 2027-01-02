@@ -52,10 +52,11 @@ async function linkCourse(client, classId, course, span) {
   await applyRecipe(client, classId, course.recipe, { code: course.code });
 }
 
-/** A class that runs all year is in the term that is on now; the database moves it from there. */
+/** A class that runs all year is in the term that is on now (the high school's own, where it has them); the database moves it from there. */
 const followTerm = (client, classId) => client.query(
   `UPDATE classes c SET term_id = t.term_id, term_name = t.name FROM terms t
     WHERE c.class_id = $1 AND c.course_span = 'full_year' AND t.school = c.school AND t.school_year_id = c.school_year_id AND t.is_active
+      AND t.high_school = EXISTS (SELECT 1 FROM terms o WHERE o.school = c.school AND o.school_year_id = c.school_year_id AND o.high_school)
     RETURNING c.*`, [classId]);
 
 /** Takes the course away: its categories stay as ordinary ones, with their marks. */

@@ -253,7 +253,7 @@ const selectAllTermNames = `
 const selectActiveTermName = `
     SELECT name FROM terms
     WHERE school = $1 AND is_active = TRUE AND ($2::uuid IS NULL OR school_year_id = $2)
-    ORDER BY start_date DESC LIMIT 1
+    ORDER BY high_school, start_date DESC LIMIT 1
   `;
 
 // Current students for previews: the selected year, not archived.

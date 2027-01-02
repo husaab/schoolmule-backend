@@ -11,7 +11,14 @@ const { defineTool } = require('../registry');
 const { ToolError } = require('../../errors');
 const { teaches, gradeKey } = require('./classes');
 const { atRisk } = require('../shape/atRisk');
-const { currentTerm, currentTermOrNull } = require('./term');
+const { currentTerm, currentTermOrNull, termsNow, termForGrade, termNames } = require('./term');
+
+/** The analytics snapshot's students for this term: one grade's, or everyone's, each in the term that is on for them. */
+async function studentsNow(ctx, term, grade) {
+  const terms = grade ? [termForGrade(term, gradeKey(grade))] : termsNow(term);
+  const answers = await Promise.all(terms.map((t) => ctx.read('analyticsSnapshot', { query: { termId: t.id } })));
+  return { termName: termNames(terms), students: answers.flatMap(({ data }) => (data && data.students) || []) };
+}
 
 const STAFF = ['ADMIN', 'TEACHER'];
 const REF = { type: 'string', description: 'A ref from an earlier tool result, such as "c1".' };
@@ -157,8 +164,20 @@ defineTool({
   views: STAFF,
   handler: async (args, ctx) => {
     const student = ctx.refs.resolve(args.student, 'student');
-    const term = await currentTerm(ctx);
-    const { data } = await ctx.read('analyticsStudent', { params: { studentId: student.id }, query: { termId: term.id } });
+    const now = await currentTerm(ctx);
+    let term = now;
+    let data = null;
+    // The term they have classes in, where the high school has its own.
+    for (const t of termsNow(now)) {
+      const answer = await ctx.read('analyticsStudent', { params: { studentId: student.id }, query: { termId: t.id } }).catch((err) => {
+        if (now.highSchool && err instanceof ToolError && err.code === 'NOT_FOUND') return {};
+        throw err;
+      });
+      if (!answer.data) continue;
+      ({ data } = answer);
+      term = t;
+      if ((data.classes || []).length) break;
+    }
     if (!data) throw new ToolError('NOT_FOUND', `${student.label} has no grades in ${term.name}.`);
     const classes = (data.classes || []).map((c) => ({
       class: `${c.subject}`,
@@ -209,14 +228,14 @@ defineTool({
   views: STAFF,
   handler: async (args, ctx) => {
     const term = await currentTerm(ctx);
-    const [{ data }, taught] = await Promise.all([
-      ctx.read('analyticsSnapshot', { query: { termId: term.id } }),
+    const [{ students, termName }, taught] = await Promise.all([
+      studentsNow(ctx, term, args.grade),
       args.scope === 'mine' ? studentsTaughtBy(ctx) : null,
     ]);
     // Someone who teaches no classes has no "my students": they get the school, and are told so.
     const mine = taught && taught.classes > 0 ? taught.students : null;
     const flagged = [];
-    for (const s of (data && data.students) || []) {
+    for (const s of students) {
       if (mine && !mine.has(s.studentId)) continue;
       if (args.grade && gradeKey(s.gradeLevel) !== gradeKey(args.grade)) continue;
       const risk = atRisk({ gradePercent: s.overallAvg, attendancePercent: s.attendancePct, missingWorkCount: s.missingCount });
@@ -231,9 +250,9 @@ defineTool({
     flagged.sort((a, b) => b.score - a.score || (a.overall ?? 101) - (b.overall ?? 101) || a.name.localeCompare(b.name));
     const list = flagged.slice(0, 30).map((s) => ({ ref: ctx.refs.mint('student', s.id, s.name), name: s.name, grade: s.grade, level: s.level, overall: s.overall, missing: s.missing, attendance: s.attendance, weakestSubject: s.weakest, why: s.reasons }));
     return {
-      summary: list.length === 0 ? `Nobody flagged in ${term.name}` : `${flagged.length} ${mine ? 'of your ' : ''}${flagged.length === 1 ? 'student' : 'students'} to look at`,
+      summary: list.length === 0 ? `Nobody flagged in ${termName}` : `${flagged.length} ${mine ? 'of your ' : ''}${flagged.length === 1 ? 'student' : 'students'} to look at`,
       forModel: {
-        term: term.name,
+        term: termName,
         scope: mine ? `the ${mine.size} students in the ${taught.classes} ${taught.classes === 1 ? 'class' : 'classes'} this person teaches${taught.of > taught.classes ? ` (the first ${taught.classes} of their ${taught.of} classes were read)` : ''}` : 'every student this person can see',
         ...(taught && !mine && { note: 'This person teaches no classes, so this is the whole school. Say so.' }),
         rule: 'Scored as the dashboard and Analytics do: a low overall grade (under 75%), missing work (1 or more) and low attendance (under 85%) add up; high or moderate is shown, most in need first. overall and missing count every class the student takes, not only this person\'s: say "across all their classes". These are prompts to look, not judgements: give the reasons, do not label anyone.',
@@ -243,7 +262,7 @@ defineTool({
       card: list.length
         ? {
             type: 'table',
-            title: `${mine ? 'Your students' : 'Students'} to look at · ${term.name}`,
+            title: `${mine ? 'Your students' : 'Students'} to look at · ${termName}`,
             subtitle: 'From grades, attendance and missing work, as the dashboard counts them',
             tier: 'read',
             columns: [
@@ -296,7 +315,9 @@ defineTool({
       }
       // A class belongs to one term: rank this term's classes when there are any.
       const term = await currentTermOrNull(ctx);
-      if (term && matching.some((c) => c.termId === term.id)) matching = matching.filter((c) => c.termId === term.id);
+      const now = termsNow(term);
+      const on = (c) => now.some((t) => t.id === c.termId);
+      if (matching.some(on)) matching = matching.filter(on);
       partial = matching.length > MAX_CLASSES_READ;
       const rows = [];
       for (const c of matching.slice(0, MAX_CLASSES_READ)) {
@@ -319,15 +340,15 @@ defineTool({
         if (!had || (args.order === 'lowest' ? r.score < had.score : r.score > had.score)) best.set(r.id, r);
       }
       ranked = [...best.values()];
-      basis = `term grade so far in ${args.subject}${term ? `, ${term.name}` : ''}`;
+      basis = `term grade so far in ${args.subject}${term ? `, ${termNames(now.length > 1 && grade ? [termForGrade(term, grade)] : now)}` : ''}`;
       scope = `${args.subject}${grade ? ` · Grade ${grade}` : ' · every grade'}`;
     } else {
       const term = await currentTerm(ctx);
-      const { data } = await ctx.read('analyticsSnapshot', { query: { termId: term.id } });
-      ranked = ((data && data.students) || [])
+      const { students, termName } = await studentsNow(ctx, term, grade);
+      ranked = students
         .filter((s) => s.overallAvg !== null && s.overallAvg !== undefined && (!grade || gradeKey(s.gradeLevel) === grade))
         .map((s) => ({ id: s.studentId, name: s.studentName, score: Number(s.overallAvg), where: s.gradeLevel ? `Grade ${s.gradeLevel}` : null, classes: s.classCount }));
-      basis = `overall average across their classes, ${term.name}`;
+      basis = `overall average across their classes, ${termName}`;
       scope = grade ? `Grade ${grade}` : 'Whole school';
     }
     if (ranked.length === 0) {
@@ -410,8 +431,9 @@ defineTool({
   },
   views: STAFF,
   handler: async (args, ctx) => {
-    const term = await currentTerm(ctx);
     const grade = args.grade ? gradeKey(args.grade) : null;
+    const now = await currentTerm(ctx);
+    const term = termForGrade(now, grade);
     const { data } = await ctx.read('analyticsOverview', { query: { termId: term.id } });
     const bySubject = (data && data.bySubject) || [];
     const names = bySubject.map((s) => s.subject);
@@ -457,6 +479,7 @@ defineTool({
         subjects,
         leftOut,
         ...(notFound.length > 0 && { notFound, notFoundNote: 'No subject has these names, so nothing was left out for them. Say so if it matters.' }),
+        ...(!grade && now.highSchool && { note: `This leaves out Grades 9 to 12: their term is ${now.highSchool.name}. Say so, and ask again with one of those grades for theirs.` }),
         howToSay: 'Say which subjects lead and trail, with their averages and that it is this term so far. A subject with few students graded can move a lot.',
       },
       card: {

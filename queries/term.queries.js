@@ -16,6 +16,7 @@ const termQueries = {
       t.academic_year,
       t.school_year_id,
       t.is_active,
+      t.high_school,
       t.created_at,
       t.updated_at,
       s.name as school_name
@@ -41,6 +42,7 @@ const termQueries = {
       t.end_date,
       t.academic_year,
       t.is_active,
+      t.high_school,
       t.created_at,
       t.updated_at,
       s.name as school_name
@@ -80,6 +82,7 @@ const termQueries = {
       t.end_date,
       t.academic_year,
       t.is_active,
+      t.high_school,
       t.created_at,
       t.updated_at,
       s.name as school_name
@@ -90,7 +93,8 @@ const termQueries = {
   `,
 
   /**
-   * Get active term for a school
+   * Get active term for a school; its high school's own, where it has one,
+   * comes after.
    * Params: school (public.school enum)
    */
   selectActiveTermBySchool: `
@@ -103,6 +107,7 @@ const termQueries = {
       t.end_date,
       t.academic_year,
       t.is_active,
+      t.high_school,
       t.created_at,
       t.updated_at,
       s.name as school_name
@@ -110,6 +115,7 @@ const termQueries = {
     LEFT JOIN schools s ON t.school_id = s.school_id
     WHERE t.school = $1 
       AND t.is_active = TRUE
+    ORDER BY t.high_school, t.start_date DESC
   `,
 
   /**
@@ -126,6 +132,7 @@ const termQueries = {
       t.end_date,
       t.academic_year,
       t.is_active,
+      t.high_school,
       t.created_at,
       t.updated_at,
       s.name as school_name
@@ -133,6 +140,7 @@ const termQueries = {
     LEFT JOIN schools s ON t.school_id = s.school_id
     WHERE t.school = $1 
       AND $2::date BETWEEN t.start_date AND t.end_date
+    ORDER BY t.high_school, t.start_date DESC
   `,
 
   /**
@@ -150,6 +158,7 @@ const termQueries = {
       t.end_date,
       t.academic_year,
       t.is_active,
+      t.high_school,
       t.created_at,
       t.updated_at,
       s.name as school_name
@@ -160,7 +169,7 @@ const termQueries = {
 
   /**
    * Create new term
-   * Params: school, school_id, name, start_date, end_date, academic_year, is_active, school_year_id
+   * Params: school, school_id, name, start_date, end_date, academic_year, is_active, school_year_id, high_school
    */
   insertTerm: `
     INSERT INTO terms (
@@ -172,15 +181,16 @@ const termQueries = {
       academic_year,
       is_active,
       school_year_id,
+      high_school,
       updated_at
     )
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
     RETURNING *
   `,
 
   /**
    * Update term
-   * Params: name, start_date, end_date, academic_year, is_active, term_id
+   * Params: name, start_date, end_date, academic_year, is_active, term_id, school, high_school (null: as it was)
    */
   updateTerm: `
     UPDATE terms 
@@ -190,6 +200,7 @@ const termQueries = {
       end_date = $3,
       academic_year = $4,
       is_active = $5,
+      high_school = COALESCE($8, high_school),
       updated_at = NOW()
     WHERE term_id = $6 AND school = $7
     RETURNING *
@@ -219,6 +230,22 @@ const termQueries = {
   `,
 
   /**
+   * One term is on, so the others go off. The high school's own terms and the
+   * rest each have one; a term of another year never stays on.
+   * Params: school, term_id of the one that is on
+   */
+  deactivateTermsBeside: `
+    UPDATE terms t
+    SET
+      is_active = FALSE,
+      updated_at = NOW()
+    FROM terms kept
+    WHERE kept.term_id = $2 AND t.school = $1 AND t.is_active AND t.term_id <> kept.term_id
+      AND (t.high_school = kept.high_school OR t.school_year_id IS DISTINCT FROM kept.school_year_id)
+    RETURNING t.term_id
+  `,
+
+  /**
    * Set term as active (will deactivate others first)
    * Params: term_id (UUID)
    */
@@ -245,7 +272,8 @@ const termQueries = {
   `,
 
   /**
-   * Activate the earliest term (by start_date) belonging to a school year.
+   * Activate the earliest term (by start_date) belonging to a school year,
+   * and the earliest of its high school's own.
    * Used when activating a school year, so the year always comes up with
    * a current term instead of leaving every term inactive.
    * Params: school_year_id (UUID)
@@ -255,10 +283,10 @@ const termQueries = {
     SET
       is_active = TRUE,
       updated_at = NOW()
-    WHERE term_id = (
-      SELECT term_id FROM terms WHERE school_year_id = $1 ORDER BY start_date ASC LIMIT 1
+    WHERE term_id IN (
+      SELECT DISTINCT ON (high_school) term_id FROM terms WHERE school_year_id = $1 ORDER BY high_school, start_date ASC
     )
-    RETURNING term_id, name
+    RETURNING term_id, name, high_school
   `,
 
   /**
@@ -275,6 +303,7 @@ const termQueries = {
       t.end_date,
       t.academic_year,
       t.is_active,
+      t.high_school,
       t.created_at,
       t.updated_at,
       s.name as school_name

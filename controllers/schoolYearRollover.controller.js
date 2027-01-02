@@ -27,7 +27,7 @@ const previewRollover = async (req, res, next) => {
     const students = await db.query(rolloverQueries.selectSourceStudents, [req.user.school, sourceYearId]);
     const classes = await db.query(rolloverQueries.selectSourceClasses, [req.user.school, sourceYearId]);
     const terms = await db.query(
-      'SELECT name, start_date, end_date FROM terms WHERE school_year_id = $1 ORDER BY start_date', [sourceYearId]);
+      'SELECT name, start_date, end_date, high_school FROM terms WHERE school_year_id = $1 ORDER BY start_date', [sourceYearId]);
 
     // A student in the school's top grade graduates: Grade 8, unless it has
     // high school grades.
@@ -58,7 +58,7 @@ const previewRollover = async (req, res, next) => {
         })),
         terms: terms.rows.map((t) => ({
           name: t.name, startDate: t.start_date, endDate: t.end_date,
-          proposedStartDate: plusYear(t.start_date), proposedEndDate: plusYear(t.end_date),
+          proposedStartDate: plusYear(t.start_date), proposedEndDate: plusYear(t.end_date), highSchool: t.high_school,
         })),
       },
     });
@@ -90,10 +90,13 @@ const executeRollover = async (req, res, next) => {
 
     // 1. Terms — needed first so duplicated classes can attach by term name.
     const termIdByName = {};
+    const { rows: sourceTerms } = sourceYearId
+      ? await client.query('SELECT name FROM terms WHERE school_year_id = $1 AND high_school', [sourceYearId]) : { rows: [] };
+    const ofHighSchool = (t) => t.highSchool ?? sourceTerms.some((s) => s.name === t.name);
     for (const t of terms) {
       const { rows } = await client.query(rolloverQueries.insertTermForYear, [
         req.user.school, targetYear.school_id, t.name, t.startDate, t.endDate,
-        targetYear.label, targetYearId,
+        targetYear.label, targetYearId, ofHighSchool(t),
       ]);
       termIdByName[rows[0].name] = rows[0].term_id;
       summary.termsCreated += 1;
@@ -147,7 +150,8 @@ const executeRollover = async (req, res, next) => {
     // 3. Classes — duplicated with empty rosters and no assessments.
     if (classes.mode === 'duplicate') {
       const exclude = new Set(classes.excludeClassIds || []);
-      const firstTermName = [...terms].sort((a, b) => String(a.startDate).localeCompare(String(b.startDate)))[0]?.name ?? null;
+      const byStart = [...terms].sort((a, b) => String(a.startDate).localeCompare(String(b.startDate)));
+      const firstTermName = (byStart.find(ofHighSchool) ?? byStart[0])?.name ?? null;
       const source = await client.query(rolloverQueries.selectSourceClasses, [req.user.school, sourceYearId]);
       for (const c of source.rows) {
         if (exclude.has(c.class_id)) continue;

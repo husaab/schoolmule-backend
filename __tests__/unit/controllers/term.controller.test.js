@@ -254,10 +254,10 @@ describe('Term Controller', () => {
 
     it('should deactivate other terms when isActive is true', async () => {
       const row = buildTermRow({ is_active: true });
-      // deactivateAllTermsForSchool
-      mockQueryResponse([]);
       // insertTerm
       mockQueryResponse([row]);
+      // deactivateTermsBeside
+      mockQueryResponse([]);
       const res = await authPost('/api/terms').send({
         schoolId: row.school_id,
         name: 'Term 1 2025-2026',
@@ -348,12 +348,10 @@ describe('Term Controller', () => {
 
     it('should deactivate others and update when setting active', async () => {
       const row = buildTermRow({ is_active: true });
-      // selectTermById (to get school)
-      mockQueryResponse([row]);
-      // deactivateAllTermsForSchool
-      mockQueryResponse([]);
       // updateTerm
       mockQueryResponse([row]);
+      // deactivateTermsBeside
+      mockQueryResponse([]);
       const res = await authPut(`/api/terms/${row.term_id}`).send({
         name: 'Active Term',
         startDate: '2025-09-01',
@@ -405,10 +403,10 @@ describe('Term Controller', () => {
       const row = buildTermRow({ is_active: true });
       // selectTermById
       mockQueryResponse([row]);
-      // deactivateAllTermsForSchool
-      mockQueryResponse([]);
       // setTermActive
       mockQueryResponse([row]);
+      // deactivateTermsBeside
+      mockQueryResponse([]);
       const res = await authPut(`/api/terms/${row.term_id}/activate`);
       expect(res.status).toBe(200);
       expect(res.body.status).toBe('success');
@@ -435,10 +433,10 @@ describe('Term Controller', () => {
       const row = buildTermRow({ is_active: true });
       // selectTermById
       mockQueryResponse([row]);
-      // deactivateAllTermsForSchool
-      mockQueryResponse([]);
       // setTermActive
       mockQueryResponse([row]);
+      // deactivateTermsBeside
+      mockQueryResponse([]);
       const res = await authPut(`/api/terms/${row.term_id}/status`).send({ isActive: true });
       expect(res.status).toBe(200);
       expect(res.body.status).toBe('success');

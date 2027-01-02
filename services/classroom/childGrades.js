@@ -13,6 +13,7 @@ const engine = require('../analyticsEngine');
 const q = require('../../queries/childClassroom.queries');
 const classworkQueries = require('../../queries/classwork.queries');
 const termQueries = require('../../queries/term.queries');
+const { splitTerms, termsForStudent } = require('../../utils/terms');
 const { resolveTerm } = require('./resolveTerm');
 const { identityOf } = require('./classView');
 const { missingCountsByClass } = require('./studentWork');
@@ -122,14 +123,18 @@ async function buildChildGrades({ studentId, school, req }) {
   const [{ rows: profileRows }, { rows: termRows }, { termId }] = await Promise.all([
     db.query(q.selectChildProfile, [studentId]),
     db.query(termQueries.selectTermsBySchool, [school, yearId]),
-    resolveTerm(req),
+    resolveTerm(req, studentId),
   ]);
   const student = profileRows[0];
+  // Their grade's terms, and any other they have a class in.
+  const ownTerms = splitTerms(termRows)
+    ? termsForStudent(termRows, student?.grade, (await db.query(q.selectTermIdsOfStudent, [studentId])).rows.map((r) => r.term_id))
+    : termRows;
   const base = {
     studentId,
     usesMarks: !NO_MARKS.has(student?.grade),
     termId: termId ?? null,
-    terms: termRows.map((t) => ({ termId: t.term_id, name: t.name, isActive: Boolean(t.is_active) })),
+    terms: ownTerms.map((t) => ({ termId: t.term_id, name: t.name, isActive: Boolean(t.is_active) })),
     classes: [],
   };
   if (!student || student.school !== school || !base.usesMarks || !termId) return base;

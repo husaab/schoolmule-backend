@@ -28,6 +28,8 @@ const selectStaff = `SELECT user_id AS id, first_name AS first, last_name AS las
 // Not the archived ones, which nobody joins any more. Older classes carry only their term's name, which every year has: those of this year. $1 school, $2 term_id, $3 its name, $4 school_year_id
 const selectTermClasses = `SELECT c.class_id, c.subject, c.grade::text AS grade, c.teacher_id FROM classes c
   WHERE c.school::text = $1 AND ${inCurrentTerm('c', '$2', '$3')} AND (c.term_id IS NOT NULL OR c.school_year_id = $4) AND c.archived_at IS NULL ORDER BY c.class_id`;
+// The high school's own current term, where it has one. $1 school, $2 school_year_id
+const selectHighSchoolTerm = 'SELECT term_id, name FROM terms WHERE school::text = $1 AND school_year_id = $2 AND is_active AND high_school ORDER BY start_date DESC LIMIT 1';
 
 const two = (n) => String(n).padStart(2, '0');
 /** A DATE as pg hands it over (that day, local midnight) -> 'YYYY-MM-DD' */
@@ -49,13 +51,14 @@ async function planBatch(batch, client) {
   const { rows: students } = await client.query(selectStudents, [school, schoolYearId]);
   const { rows: people } = await client.query(selectStaff, [school]);
   const { rows: [term = null] } = await client.query(selectCurrentTerm, [school, schoolYearId]);
+  const { rows: [highSchoolTerm = null] } = await client.query(selectHighSchoolTerm, [school, schoolYearId]);
   const { rows: classes } = term ? await client.query(selectTermClasses, [school, term.term_id, term.name, schoolYearId]) : { rows: [] };
   const held = emails.length ? await addressHolders(emails, client) : new Map();
   const holders = new Map([...held].map(([email, holder]) => [email, holderFor(school)(holder)]));
 
   const staffRoom = emails.length ? await invitesLeft(school, client) : null;
 
-  return { ...planImport({ sheets, students: students.map((s) => ({ ...s, date_of_birth: isoDay(s.date_of_birth) })), people, classes, holders, term, offered: gradesOf(await settingsOf(school, client)), staffRoom }), term };
+  return { ...planImport({ sheets, students: students.map((s) => ({ ...s, date_of_birth: isoDay(s.date_of_birth) })), people, classes, holders, term, highSchoolTerm, offered: gradesOf(await settingsOf(school, client)), staffRoom }), term, highSchoolTerm };
 }
 
 const sorted = (map) => Object.entries(map || {}).sort(([a], [b]) => (a < b ? -1 : 1));
@@ -63,6 +66,7 @@ const sorted = (map) => Object.entries(map || {}).sort(([a], [b]) => (a < b ? -1
 const tokenOf = (sheets, plan) => crypto.createHash('sha256').update(JSON.stringify([
   sheets.map((s) => [s.sheetId, s.kind, s.headerRow, sorted(s.mapping), sorted(s.valueMaps).map(([name, map]) => [name, sorted(map)]), s.nameOrder]),
   plan.counts, plan.problems, plan.newStudents, plan.newStaff, plan.admins, plan.classPlan, plan.enrolSummary, plan.term?.term_id ?? null,
+  ...(plan.highSchoolTerm ? [plan.highSchoolTerm.term_id] : []),
 ])).digest('hex');
 
 const digest = (value) => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16);

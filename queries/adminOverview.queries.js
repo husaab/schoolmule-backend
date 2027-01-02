@@ -89,7 +89,7 @@ module.exports = {
   //  The selected year's terms (terms repeat their names every year, so never
   //  by name). $1 school, $2 school_year_id
   yearTerms: `
-    SELECT term_id, name, start_date::text AS start_date, end_date::text AS end_date
+    SELECT term_id, name, start_date::text AS start_date, end_date::text AS end_date, high_school
     FROM terms
     WHERE school = $1 AND school_year_id = $2
     ORDER BY start_date, name`,

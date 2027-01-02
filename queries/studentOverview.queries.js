@@ -31,6 +31,7 @@ const studentOverviewQueries = {
       to_char(start_date, 'YYYY-MM-DD') AS start_date,
       to_char(end_date, 'YYYY-MM-DD')   AS end_date,
       is_active,
+      high_school,
       school_year_id
     FROM terms
     WHERE school = $1 AND ($2::uuid IS NULL OR school_year_id = $2)
