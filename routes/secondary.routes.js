@@ -43,6 +43,7 @@ router.put('/classes/:classId/marks/:periodId', marksOf, marks.saveEntries);
 router.post('/classes/:classId/marks/:periodId/submit', marksOf, marks.submit);
 router.post('/classes/:classId/marks/:periodId/reopen', marksOf, marks.reopen);
 router.post('/classes/:classId/marks/:periodId/lock', office, marks.lock);
+router.post('/classes/:classId/marks/:periodId/late', office, marks.addLate);
 router.patch('/results/:resultId', office, marks.correct);
 
 // A student's credits and diploma progress: the office.

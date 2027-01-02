@@ -12,7 +12,7 @@ const { isSecondary } = require('../../utils/gradeRank');
 const { periodsOf } = require('./creditAuthority');
 const { SecondaryError, settingsOf } = require('./settings');
 const { SUBJECT_AREAS, cleanCode, describe: readCode } = require('./ministry');
-const { progress, slotsFor, substitutionProblem, METHODS, MAX_SUBSTITUTIONS } = require('./diploma');
+const { progress, slotsFor, slotsTaking, substitutionProblem, METHODS, MAX_SUBSTITUTIONS } = require('./diploma');
 const { NOTES, showsEveryTry } = require('./transcript');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -62,7 +62,8 @@ async function readRecord(client, school, studentId) {
   const { rows: attemptRows } = await client.query(`${ATTEMPTS} WHERE a.record_id = $1 ORDER BY COALESCE(a.completed_on, a.ended_on, a.started_on), a.code`, [recordId]);
   const { rows: hours } = await client.query('SELECT entry_id, done_on::text, hours::float AS hours, activity, organization FROM community_hours WHERE record_id = $1 ORDER BY done_on DESC, created_at DESC', [recordId]);
   const { rows: requirementRows } = await client.query('SELECT requirement, how, met_on::text, mark, note FROM secondary_requirements WHERE record_id = $1', [recordId]);
-  const attempts = attemptRows.map(toAttempt);
+  // `fits`: the requirements each course meets without a substitution.
+  const attempts = attemptRows.map(toAttempt).map((a) => ({ ...a, fits: slotsTaking(r.grade9_year, a) }));
   const grantsCredits = attempts.some((a) => a.creditEarned > 0) || (await periodsOf(school, client)).length > 0;
   const requirements = Object.fromEntries(requirementRows.map((q) => [q.requirement, { how: q.how, metOn: q.met_on, mark: q.mark, note: q.note }]));
   return {
@@ -138,6 +139,7 @@ const setCountsAs = (school, studentId, attemptId, body, userId) => change(schoo
   const substitution = Boolean(countsAs) && body.substitution === true;
   if (countsAs && !slotsFor(r.grade9_year).some((s) => s.id === countsAs)) throw bad('Choose a requirement from the list.');
   if (countsAs && !(a.creditEarned > 0)) throw new SecondaryError(409, 'NO_CREDIT', "This course hasn't earned a credit.");
+  if (countsAs && !substitution && !slotsTaking(r.grade9_year, a).includes(countsAs)) throw new SecondaryError(409, 'DOES_NOT_FIT', `${a.code ?? a.title} doesn't meet that requirement by itself. Count it there as a substitution, if the principal allows one.`);
   if (substitution) {
     const problem = substitutionProblem(a);
     if (problem) throw new SecondaryError(409, 'NO_SUBSTITUTION', problem);

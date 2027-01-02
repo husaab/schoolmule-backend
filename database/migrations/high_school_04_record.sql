@@ -291,8 +291,9 @@ CREATE TRIGGER trg_transcript_issues_same BEFORE UPDATE OF school, issued_to, re
 
 -- ── Whose record ──
 -- The record a yearly student row belongs to: its own, one from another of the
--- student's years, the one row in the school with the same education number, or
--- a new one.
+-- student's years, the only one here with the same education number, name and
+-- birth date, or a new one. A number alone proves nothing: it may be mistyped,
+-- and two records can be joined later (sameStudent.js) but never taken apart.
 CREATE OR REPLACE FUNCTION secondary_record_of(p_student UUID) RETURNS UUID LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
 DECLARE
   known UUID;
@@ -303,7 +304,7 @@ BEGIN
   SELECT record_id INTO known FROM secondary_record_students WHERE student_id = p_student;
   IF known IS NOT NULL THEN RETURN known; END IF;
 
-  SELECT st.school, st.grade::text AS grade, NULLIF(regexp_replace(COALESCE(st.oen, ''), '\D', '', 'g'), '') AS oen, y.start_date
+  SELECT st.school, st.grade::text AS grade, NULLIF(regexp_replace(COALESCE(st.oen, ''), '\D', '', 'g'), '') AS oen, lower(btrim(st.name)) AS name, st.date_of_birth, y.start_date
     INTO s FROM students_all st LEFT JOIN school_years y ON y.school_year_id = st.school_year_id WHERE st.student_id = p_student;
   IF NOT FOUND THEN RETURN NULL; END IF;
   -- Two classes filled at once must not make two records for one student.
@@ -322,7 +323,7 @@ BEGIN
   IF known IS NULL AND length(s.oen) = 9 THEN
     SELECT count(DISTINCT r.record_id), min(r.record_id::text)::uuid INTO matches, known
       FROM students_all o JOIN secondary_record_students r ON r.student_id = o.student_id
-     WHERE o.school = s.school AND regexp_replace(COALESCE(o.oen, ''), '\D', '', 'g') = s.oen;
+     WHERE o.school = s.school AND regexp_replace(COALESCE(o.oen, ''), '\D', '', 'g') = s.oen AND lower(btrim(o.name)) = s.name AND o.date_of_birth = s.date_of_birth;
     IF matches <> 1 THEN known := NULL; END IF;
   END IF;
 
@@ -348,7 +349,9 @@ BEGIN
     FROM classes c JOIN courses k ON k.course_id = c.course_id
    WHERE c.class_id = p_class
   ON CONFLICT (class_id, student_id) WHERE class_id IS NOT NULL DO UPDATE
-    SET status = 'enrolled', ended_on = NULL, reason = NULL, decided_by = NULL, decided_at = NULL, updated_at = NOW()
+    SET status = 'enrolled', ended_on = NULL, mark = NULL, reason = NULL, decided_by = NULL, decided_at = NULL, updated_at = NOW(),
+        course_id = EXCLUDED.course_id, code = EXCLUDED.code, title = EXCLUDED.title, grade = EXCLUDED.grade, course_type = EXCLUDED.course_type, subject_area = EXCLUDED.subject_area,
+        is_ministry = EXCLUDED.is_ministry, credit_value = EXCLUDED.credit_value, online = EXCLUDED.online, span = EXCLUDED.span
     WHERE course_attempts.status IN ('left', 'void', 'withdrawn') AND course_attempts.locked_at IS NULL;
 END $$;
 
@@ -382,12 +385,13 @@ CREATE TRIGGER trg_class_student_leaves_course AFTER DELETE ON class_students FO
 CREATE OR REPLACE FUNCTION class_changes_course() RETURNS TRIGGER LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
 BEGIN
   IF OLD.course_id IS NOT NULL THEN
-    IF EXISTS (SELECT 1 FROM course_mark_sheets WHERE class_id = NEW.class_id AND status = 'locked') THEN
-      RAISE EXCEPTION 'This class has locked marks, so its course can''t change.' USING ERRCODE = 'SM409';
+    IF EXISTS (SELECT 1 FROM course_mark_sheets WHERE class_id = NEW.class_id AND status <> 'open') THEN
+      RAISE EXCEPTION 'This class has marks with the office or locked, so its course can''t change.' USING ERRCODE = 'SM409';
     END IF;
     DELETE FROM course_results r USING course_mark_sheets m WHERE m.sheet_id = r.sheet_id AND m.class_id = NEW.class_id;
     DELETE FROM course_mark_sheets WHERE class_id = NEW.class_id;
-    DELETE FROM course_attempts WHERE class_id = NEW.class_id;
+    -- A withdrawal the office recorded belongs to the course it was from.
+    DELETE FROM course_attempts WHERE class_id = NEW.class_id AND status <> 'withdrawn';
   END IF;
   IF NEW.course_id IS NOT NULL THEN
     PERFORM start_course_attempt(NEW.class_id, cs.student_id) FROM class_students cs WHERE cs.class_id = NEW.class_id;
@@ -398,11 +402,11 @@ DROP TRIGGER IF EXISTS trg_class_changes_course ON classes;
 CREATE TRIGGER trg_class_changes_course AFTER UPDATE OF course_id ON classes
   FOR EACH ROW WHEN (OLD.course_id IS DISTINCT FROM NEW.course_id) EXECUTE FUNCTION class_changes_course();
 
--- A class with locked marks is archived, not deleted.
+-- A class whose marks were handed in is archived, not deleted.
 CREATE OR REPLACE FUNCTION class_with_locked_marks_stays() RETURNS TRIGGER LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
 BEGIN
-  IF EXISTS (SELECT 1 FROM course_mark_sheets WHERE class_id = OLD.class_id AND status = 'locked') THEN
-    RAISE EXCEPTION 'This class has locked report card marks, so it can''t be deleted. Archive it instead.' USING ERRCODE = 'SM409';
+  IF EXISTS (SELECT 1 FROM course_mark_sheets WHERE class_id = OLD.class_id AND status <> 'open') THEN
+    RAISE EXCEPTION 'This class has report card marks with the office or locked, so it can''t be deleted. Archive it instead.' USING ERRCODE = 'SM409';
   END IF;
   RETURN OLD;
 END $$;

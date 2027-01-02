@@ -90,10 +90,16 @@ async function changeCourse(client, classId, { courseId, courseSpan }) {
   await linkCourse(client, classId, course, span);
 }
 
+/** A semester class whose marks are locked stays in the term that reported them. */
+async function assertMayMoveTo(client, classId, termId) {
+  const { rows } = await client.query("SELECT 1 FROM classes WHERE class_id = $1 AND course_span = 'semester' AND term_id IS DISTINCT FROM $2::uuid", [classId, termId]);
+  if (rows.length && (await hasLockedMarks(client, classId))) throw new SecondaryError(409, 'MARKS_LOCKED', "This class has locked marks, so it stays in the term they were reported in.");
+}
+
 /** A class's locked report card marks keep it, and its course, where they are. */
 async function hasLockedMarks(client, classId) {
   const { rows } = await client.query("SELECT 1 FROM course_mark_sheets WHERE class_id = $1 AND status = 'locked' LIMIT 1", [classId]);
   return rows.length > 0;
 }
 
-module.exports = { courseForClass, courseNamed, readSpan, linkCourse, changeCourse, followTerm, hasLockedMarks };
+module.exports = { courseForClass, courseNamed, readSpan, linkCourse, changeCourse, followTerm, hasLockedMarks, assertMayMoveTo };

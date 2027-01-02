@@ -128,7 +128,7 @@ describe('Integration: high school marks', () => {
     expect((await admin('get', url())).body.data.students.find((s) => s.studentId === a)).toMatchObject({ mark: 82, calculated: 81 });
     expect((await fill({ [a]: 50 })).body.code).toBe('MARKS_LOCKED');
     const gone = await admin('delete', `/api/classes/${classId}`);
-    expect([gone.status, gone.body.message]).toEqual([409, "This class has locked report card marks, so it can't be deleted. Archive it instead."]);
+    expect([gone.status, gone.body.message]).toEqual([409, "This class has report card marks with the office or locked, so it can't be deleted. Archive it instead."]);
   });
 
   it('corrects a locked mark only with a reason, and keeps what it was', async () => {

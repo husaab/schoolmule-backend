@@ -11,6 +11,7 @@ const logger = require("../logger");
 const queries = require("../queries/staffRole.queries");
 const perms = require("../config/permissions");
 const { invalidateAll } = require("../services/access/accessStore");
+const { sessionView: highSchoolView } = require("../services/secondary/creditAuthority");
 
 const MAX_NAME = 60;
 const MAX_DESCRIPTION = 300;
@@ -58,7 +59,12 @@ const readRole = (body, { partial }) => {
 const DUPLICATE = { status: "failed", message: "A role with this name already exists" };
 
 // GET /api/admin/roles/catalog
-const getCatalog = (req, res) => res.status(200).json({ status: "success", data: perms.catalogForApi() });
+const getCatalog = async (req, res) => {
+  const data = perms.catalogForApi();
+  // Nothing to tick for records a school without Grades 9 to 12 doesn't have.
+  const permissions = (await highSchoolView(req.user.school)) ? data.permissions : data.permissions.filter((p) => p.key !== "high_school_records");
+  return res.status(200).json({ status: "success", data: { ...data, permissions } });
+};
 
 // GET /api/admin/roles
 const listRoles = async (req, res) => {

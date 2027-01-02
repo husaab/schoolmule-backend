@@ -85,6 +85,10 @@ async function updatePeriod(school, periodId, body) {
     throw new SecondaryError(409, 'REPORTS_PRINTED', 'Report cards are already made under this name, so it stays.');
   const moved = next[0] !== before.termId || next[5] !== before.semesterRole || next[6] !== before.fullYearRole || next[2] !== before.startsOn || next[3] !== before.endsOn;
   if (moved && before.locked) throw new SecondaryError(409, 'MARKS_LOCKED', 'Marks are locked in this period, so the days it covers and what it is for stay as they are.');
+  if (moved) {
+    const { rows: [{ n }] } = await db.query("SELECT COUNT(*)::int AS n FROM course_mark_sheets WHERE period_id = $1 AND status = 'submitted'", [periodId]);
+    if (n) throw new SecondaryError(409, 'MARKS_SUBMITTED', `${n === 1 ? 'One class has' : `${n} classes have`} submitted marks for this period as it is. Return ${n === 1 ? 'it' : 'them'} to the teacher first, then change its days or what it is for.`);
+  }
   try {
     await db.query(
       `UPDATE reporting_periods SET term_id = $2, name = $3, starts_on = $4, ends_on = $5, issued_on = $6, semester_role = $7, full_year_role = $8, updated_at = NOW()

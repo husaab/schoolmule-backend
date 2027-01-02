@@ -86,6 +86,29 @@ describe('which requirement a course fills', () => {
     expect(slot(p, 'arts').earned).toBe(1);
     expect(p.substitutions).toEqual({ used: 1, allowed: 3 });
   });
+  it('puts a course where it doesn\'t belong only as a substitution, and never past a limit', () => {
+    expect(slot(at([took('HSB4U', { countsAs: 'arts' })]), 'arts').earned).toBe(0);
+    const [a, b] = ['FSF2D', 'FSF3U'].map((code) => took(code, { countsAs: 'group_1' }));
+    const extras = (p) => ['group_1', 'group_2', 'group_3'].reduce((t, id) => t + slot(p, id).earned, 0);
+    expect(extras(at([took('FSF1D', { countsAs: 'group_2' }), a, b], { grade9Year: 2022 }))).toBeLessThanOrEqual(2);
+  });
+  it('still counts a course toward the certificate once the office placed it in the diploma', () => {
+    const six = ['ENL1W', 'ENG2D', 'MTH1W', 'SNC1W', 'CGC1W', 'PPL1O', 'AVI1O'];
+    const more = ['SBI3U', 'SCH3U', 'SPH3U', 'BAF3M', 'HSB4U', 'CLU3M', 'PPL2O'];
+    expect(at(all(...six, ...more)).certificateReady).toBe(true);
+    expect(at([took('ENL1W', { countsAs: 'english_9' }), took('MTH1W', { countsAs: 'math_9' }), ...all('ENG2D', 'SNC1W', 'CGC1W', 'PPL1O', 'AVI1O', ...more)]).certificateReady).toBe(true);
+  });
+  it('adds the halves of one course up to its credit, and no further', () => {
+    const half = (mark, more = {}) => took('MCR3U', { mark, creditEarned: 0.5, ...more });
+    expect(at([half(70), half(80)]).credits.earned).toBe(1);
+    const three = [half(60), half(70), half(80)];
+    expect(at(three)).toMatchObject({ credits: { earned: 1 }, repeated: [three[0].attemptId] });
+    const whole = took('MCR3U', { mark: 65 });
+    const first = half(90);
+    expect(at([first, whole])).toMatchObject({ credits: { earned: 1 }, repeated: [first.attemptId] });
+    // Civics is half a credit by itself: taken twice, it still counts once.
+    expect(at([took('CHV2O', { mark: 60 }), took('CHV2O', { mark: 70 })]).credits.earned).toBe(0.5);
+  });
   it("gives a failed course or a school's own course nothing", () => {
     expect(at([took('ENL1W', { creditEarned: 0, mark: 42, status: 'failed' })]).credits.earned).toBe(0);
   });

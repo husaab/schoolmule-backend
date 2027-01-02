@@ -19,7 +19,7 @@ const { withPhotoUrls } = require("../services/profile/photos");
 const { isTeachingStaffOfSchool } = require("../services/access/teaching");
 const { insertClass, enrollGrade } = require("../services/classes/insertClass");
 const { assertGrade, SecondaryError } = require("../services/secondary/settings");
-const { courseForClass, readSpan, linkCourse, changeCourse, followTerm } = require("../services/secondary/classCourse");
+const { courseForClass, readSpan, linkCourse, changeCourse, followTerm, assertMayMoveTo } = require("../services/secondary/classCourse");
 const { applyRecipe, answeredRule } = require("../services/secondary/recipe");
 
 // RBAC. Class lists (names, grades, teachers) show the whole school to every
@@ -409,6 +409,7 @@ const updateClass = async (req, res) => {
       await changeCourse(client, id, { courseId, courseSpan });
       if (courseId) vals[1] = null;
     }
+    if (termId) await assertMayMoveTo(client, id, termId);
     const { rows, rowCount } = await client.query(
       classQueries.updateClassById,
       vals

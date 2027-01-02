@@ -366,7 +366,7 @@ const getStudentFeedback = async (req, res) => {
 // ────────────────────────────────────────────────────────────────────
 const getHighSchoolRecord = async (req, res) => {
   try {
-    return res.status(200).json({ status: 'success', data: await highSchool.familyRecord(req.user.school, req.params.studentId) });
+    return res.status(200).json({ status: 'success', data: await highSchool.familyRecord(req.user.school, req.params.studentId, { parentId: req.user.userId }) });
   } catch (error) {
     logger.error({ err: error }, 'Error fetching the high school record for a family');
     return res.status(500).json({ status: 'failed', message: 'Error loading the high school record' });

@@ -92,9 +92,12 @@ const resultsOf = async (client, sheetId) => new Map((await client.query('SELECT
 const wholeMark = (calculated) => (calculated === null ? null : Math.min(100, Math.round(calculated)));
 
 /** `w` is the gradebook and the rolls now, `r` what is stored. They are followed while the sheet is open, and kept as submitted after. */
-function toRow(w, r, open) {
-  const kept = r && !open;
+function toRow(w, r, status) {
+  // Joined after the sheet was locked: the office can still add their marks (addLate).
+  const late = status === 'locked' && !r?.locked_at;
+  const kept = r && status !== 'open' && !late;
   return {
+    late,
     attemptId: w.attemptId, studentId: w.studentId, name: w.name, grade: w.grade, resultId: r?.result_id ?? null,
     calculated: kept ? (r.calculated_mark === null ? null : Number(r.calculated_mark)) : w.calculated === null ? null : Math.round(w.calculated * 10) / 10,
     mark: kept || r?.mark_typed ? r.mark : wholeMark(w.calculated), markCode: r?.mark_code ?? null, typed: r?.mark_typed ?? false,
@@ -132,7 +135,7 @@ async function view(client, school, classId, periodId) {
   const period = await getPeriod(school, periodId, client);
   const sheet = await sheetRow(client, school, cls, period);
   const saved = await resultsOf(client, sheet.sheet_id);
-  const rows = (await worked(client, cls, period, sheet.sheet_id)).map((w) => toRow(w, saved.get(w.attemptId), sheet.status === 'open'));
+  const rows = (await worked(client, cls, period, sheet.sheet_id)).map((w) => toRow(w, saved.get(w.attemptId), sheet.status));
   return {
     cls, period, sheet, rows,
     data: {
@@ -192,18 +195,19 @@ const saveEntries = (school, classId, periodId, entries, { userId, office }) => 
 
 const incomplete = (problems) => Object.assign(new SecondaryError(409, 'INCOMPLETE', `${problems.length} ${problems.length === 1 ? 'thing is' : 'things are'} missing.`), { data: { problems } });
 
+/** Keeps what the gradebook and the rolls say now beside what the teacher entered. */
+const keepRow = (client, sheetId, r, userId) => upsert(client, sheetId, r.attemptId, {
+  mark: r.mark, mark_code: r.markCode, calculated_mark: r.calculated, updated_by: userId,
+  classes_missed: r.attendance.missed, classes_total: r.attendance.total, times_late: r.attendance.late,
+});
+
 /** Hands the sheet in, and keeps what the gradebook and the rolls said that day. */
 const submit = (school, classId, periodId, userId) => inTransaction(async (client) => {
   const { sheet, rows, data } = await view(client, school, classId, periodId);
   if (sheet.status !== 'open') throw new SecondaryError(409, 'ALREADY_SUBMITTED', 'These marks are already submitted.');
   if (!data.students.length) throw new SecondaryError(409, 'NO_STUDENTS', 'This class has no students.');
   if (data.problems.length) throw incomplete(data.problems);
-  for (const r of rows) {
-    await upsert(client, sheet.sheet_id, r.attemptId, {
-      mark: r.mark, mark_code: r.markCode, calculated_mark: r.calculated, updated_by: userId,
-      classes_missed: r.attendance.missed, classes_total: r.attendance.total, times_late: r.attendance.late,
-    });
-  }
+  for (const r of rows) await keepRow(client, sheet.sheet_id, r, userId);
   await client.query("UPDATE course_mark_sheets SET status = 'submitted', submitted_by = $2, submitted_at = NOW(), returned_note = NULL, updated_at = NOW() WHERE sheet_id = $1", [sheet.sheet_id, userId]);
   return (await view(client, school, classId, periodId)).data;
 });
@@ -219,28 +223,67 @@ const reopen = (school, classId, periodId, { userId, note = null }) => inTransac
 
 const outcome = (mark, cls, canGrant) => ({ status: mark >= PASS ? 'completed' : 'failed', credit: mark >= PASS && cls.is_ministry && canGrant ? cls.credit_value : 0 });
 
+/** Nobody joins or leaves the class until this transaction is over. */
+const holdClassList = (client, classId) => client.query('SELECT 1 FROM course_attempts WHERE class_id = $1 ORDER BY attempt_id FOR UPDATE', [classId]);
+
+/** Whether a mark of this period earns a credit. Refused outright when it should and the school couldn't grant one that day. */
+async function mayGrant(client, school, cls, period, role) {
+  const canGrant = authority.covers(await authority.periodsOf(school, client), period.endsOn);
+  if (role === 'final' && cls.is_ministry && !canGrant) throw new SecondaryError(409, 'NO_CREDIT_AUTHORITY', `${cls.code} earns an Ontario credit, and the school had no confirmed right to grant one on ${period.endsOn}. Ask for it in School Settings first.`);
+  return canGrant;
+}
+
+/** Locks these students' results, and with a final writes each one's permanent course record. */
+async function lockRows(client, { cls, period, sheet }, rows, { median, canGrant }) {
+  await client.query('UPDATE course_results SET median = $2, locked_at = NOW(), updated_at = NOW() WHERE sheet_id = $1 AND attempt_id = ANY($3)', [sheet.sheet_id, median, rows.map((r) => r.attemptId)]);
+  if (sheet.role !== 'final') return;
+  for (const r of rows) {
+    // An “I” in Grade 9 or 10 is a course not finished: no credit, and no mark to show.
+    const { status, credit } = r.mark === null ? { status: 'failed', credit: 0 } : outcome(r.mark, cls, canGrant);
+    await client.query(
+      `UPDATE course_attempts a SET status = $2, mark = $3, credit_earned = $4, completed_on = $5, ended_on = $5, locked_at = NOW(), updated_at = NOW(),
+              code = k.code, title = k.title, grade = k.grade, course_type = k.course_type, subject_area = k.subject_area, is_ministry = k.is_ministry, credit_value = k.credit_value, online = k.online
+         FROM courses k WHERE k.course_id = a.course_id AND a.attempt_id = $1`, [r.attemptId, status, r.mark, credit, period.endsOn]);
+  }
+}
+
 const lock = (school, classId, periodId, userId) => inTransaction(async (client) => {
+  await holdClassList(client, classId);
   const { cls, period, sheet, rows, data } = await view(client, school, classId, periodId);
   if (sheet.status === 'locked') throw new SecondaryError(409, 'MARKS_LOCKED', 'These marks are already locked.');
   if (sheet.status !== 'submitted') throw new SecondaryError(409, 'NOT_SUBMITTED', "The teacher hasn't submitted these marks yet.");
   if (data.problems.length) throw incomplete(data.problems);
-  const final = sheet.role === 'final';
-  const canGrant = authority.covers(await authority.periodsOf(school, client), period.endsOn);
-  if (final && cls.is_ministry && !canGrant) throw new SecondaryError(409, 'NO_CREDIT_AUTHORITY', `${cls.code} earns an Ontario credit, and the school had no confirmed right to grant one on ${period.endsOn}. Ask for it in School Settings first.`);
+  if (sheet.role !== roleFor(period, cls)) throw new SecondaryError(409, 'PERIOD_CHANGED', `What ${period.name} is for has changed since these marks were submitted. Return them to the teacher, who can check and submit them again.`);
+  const canGrant = await mayGrant(client, school, cls, period, sheet.role);
 
   const median = medianOf(rows.filter((r) => r.mark !== null).map((r) => r.mark));
-  await client.query('UPDATE course_results SET median = $2, locked_at = NOW(), updated_at = NOW() WHERE sheet_id = $1', [sheet.sheet_id, median]);
+  await lockRows(client, { cls, period, sheet }, rows, { median, canGrant });
   await client.query("UPDATE course_mark_sheets SET status = 'locked', locked_by = $2, locked_at = NOW(), median = $3, updated_at = NOW() WHERE sheet_id = $1", [sheet.sheet_id, userId, median]);
-  if (final) {
-    for (const r of rows) {
-      // An “I” in Grade 9 or 10 is a course not finished: no credit, and no mark to show.
-      const { status, credit } = r.mark === null ? { status: 'failed', credit: 0 } : outcome(r.mark, cls, canGrant);
-      await client.query(
-        `UPDATE course_attempts a SET status = $2, mark = $3, credit_earned = $4, completed_on = $5, ended_on = $5, locked_at = NOW(), updated_at = NOW(),
-                code = k.code, title = k.title, grade = k.grade, course_type = k.course_type, subject_area = k.subject_area, is_ministry = k.is_ministry, credit_value = k.credit_value, online = k.online
-           FROM courses k WHERE k.course_id = a.course_id AND a.attempt_id = $1`, [r.attemptId, status, r.mark, credit, period.endsOn]);
-    }
-  }
+  return (await view(client, school, classId, periodId)).data;
+});
+
+/**
+ * The office adds one student to a sheet that is already locked: someone who
+ * joined the class late, or was left off its list. Theirs is locked at once;
+ * nobody else's marks, and not the median their reports show, change.
+ */
+const addLate = (school, classId, periodId, body, userId) => inTransaction(async (client) => {
+  await holdClassList(client, classId);
+  const here = async () => {
+    const sheet = await view(client, school, classId, periodId);
+    return { ...sheet, row: sheet.rows.find((r) => r.attemptId === body?.attemptId) };
+  };
+  const { cls, period, sheet, row } = await here();
+  if (sheet.status !== 'locked') throw new SecondaryError(409, 'NOT_LOCKED', "These marks aren't locked yet, so the teacher can still add this student's.");
+  if (!row) throw new SecondaryError(409, 'NOT_IN_CLASS', "This student isn't in the class any more. Reload the page.");
+  if (!row.late) throw new SecondaryError(409, 'MARKS_LOCKED', "This student's marks are already locked. Correct them instead.");
+  const canGrant = await mayGrant(client, school, cls, period, sheet.role);
+  await upsert(client, sheet.sheet_id, row.attemptId, { ...readEntry(body), updated_by: userId });
+  const { row: entered } = await here();
+  const problems = problemsOf([entered], sheet.role, cls);
+  if (problems.length) throw new SecondaryError(409, 'INCOMPLETE', `${entered.name.split(' ')[0]} ${problems.map((p) => p.message).join(', and ')}.`);
+  await keepRow(client, sheet.sheet_id, entered, userId);
+  await lockRows(client, { cls, period, sheet }, [entered], { median: sheet.median, canGrant });
   return (await view(client, school, classId, periodId)).data;
 });
 
@@ -261,7 +304,8 @@ const correct = (school, resultId, body, userId) => inTransaction(async (client)
   const columns = Object.keys(change);
   await client.query(`UPDATE course_results SET ${columns.map((c, i) => `${c} = $${i + 2}`).join(', ')}, updated_by = $${columns.length + 2}, updated_at = NOW() WHERE result_id = $1`, [resultId, ...Object.values(change), userId]);
   if (r.role === 'final' && 'mark' in change) {
-    const { rows: [a] } = await client.query('SELECT is_ministry, credit_value::float AS credit_value, completed_on::text AS completed_on FROM course_attempts WHERE attempt_id = $1 FOR UPDATE', [r.attempt_id]);
+    const { rows: [a] } = await client.query('SELECT locked_at, is_ministry, credit_value::float AS credit_value, completed_on::text AS completed_on FROM course_attempts WHERE attempt_id = $1 FOR UPDATE', [r.attempt_id]);
+    if (!a.locked_at) throw new SecondaryError(409, 'NOT_LOCKED', "This student's course isn't finished, so there is no final mark to correct.");
     const canGrant = authority.covers(await authority.periodsOf(school, client), a.completed_on);
     const { status, credit } = outcome(change.mark, a, canGrant);
     await client.query('UPDATE course_attempts SET mark = $2, status = $3, credit_earned = $4, updated_at = NOW() WHERE attempt_id = $1', [r.attempt_id, change.mark, status, credit]);
@@ -299,4 +343,4 @@ async function classesIn(school, periodId, { teacherId = null } = {}) {
   };
 }
 
-module.exports = { SKILLS, LEVELS, medianOf, getSheet, saveEntries, submit, reopen, lock, correct, classesIn };
+module.exports = { SKILLS, LEVELS, medianOf, getSheet, saveEntries, submit, reopen, lock, addLate, correct, classesIn };

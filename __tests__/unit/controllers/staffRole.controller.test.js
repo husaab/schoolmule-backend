@@ -34,7 +34,9 @@ describe('Roles API (/api/admin/roles)', () => {
   it('returns the catalog', async () => {
     const res = await authenticatedRequest('get', '/api/admin/roles/catalog');
     expect(res.status).toBe(200);
-    expect(res.body.data.permissions).toHaveLength(21);
+    // Every permission but the high school records, which this school has none of.
+    expect(res.body.data.permissions).toHaveLength(20);
+    expect(res.body.data.permissions.map((p) => p.key)).not.toContain('high_school_records');
     expect(res.body.data.presets[0].name).toBe('Office Staff');
   });
 

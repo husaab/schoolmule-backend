@@ -12,6 +12,8 @@
 // office has said what it counts as. The principal decides what is granted:
 // this only shows where the student stands.
 
+const { describe } = require('./ministry');
+
 const CREDITS = 30;
 const PASS = 50;
 const senior = (c) => c.grade === '11' || c.grade === '12';
@@ -90,17 +92,27 @@ function substitutionProblem(course) {
   return null;
 }
 
-/** Credits that count, as they were earned: one per course code, the best of its tries from the day of the first. */
+/**
+ * Credits that count, as they were earned. A course gives its credit once: the
+ * best of its tries, from the day of the first. One taken in two halves, under
+ * the same code, adds up to its credit and no further.
+ */
 function counting(attempts) {
-  const best = new Map();
+  const tries = new Map();
   for (const a of attempts) {
     if (!(a.creditEarned > 0) || a.source === 'equivalent') continue;
     const key = a.code || a;
-    const other = best.get(key);
-    const on = a.completedOn ?? '';
-    best.set(key, { course: other && (other.course.mark ?? 0) >= (a.mark ?? 0) ? other.course : a, since: other && other.since < on ? other.since : on });
+    tries.set(key, [...(tries.get(key) ?? []), { course: a, since: a.completedOn ?? '' }]);
   }
-  return [...best.values()].sort((x, y) => (x.since < y.since ? -1 : Number(x.since > y.since))).map((c) => c.course);
+  const kept = [...tries.values()].flatMap((all) => {
+    const best = [...all].sort((x, y) => (y.course.mark ?? 0) - (x.course.mark ?? 0));
+    const worth = describe(all[0].course.code)?.creditValue ?? 0;
+    const whole = best.find((t) => t.course.creditEarned >= worth);
+    if (whole) return [{ course: whole.course, since: all.reduce((first, t) => (t.since < first ? t.since : first), whole.since) }];
+    let left = worth;
+    return best.filter((t) => { if (t.course.creditEarned > left) return false; left -= t.course.creditEarned; return true; });
+  });
+  return kept.sort((x, y) => (x.since < y.since ? -1 : Number(x.since > y.since))).map((c) => c.course);
 }
 
 /**
@@ -110,14 +122,18 @@ function counting(attempts) {
  */
 function fill(slots, courses) {
   const seats = slots.flatMap((slot) => Array.from({ length: slot.units }, () => ({ slot, unit: null })));
+  // What the office asked for, where these requirements have it (the certificate's are others).
+  const asked = (course) => slots.find((s) => s.id === course.countsAs)?.id ?? null;
+  const substituted = (course) => Boolean(course.substitution && asked(course));
   // A half credit past a limit is kept out of the requirements the limit is about, whatever moves later.
   const used = new Map();
   const units = courses.flatMap((course) => Array.from({ length: Math.round(course.creditEarned * 2) }, () => {
-    const limit = course.countsAs ? null : LIMITS.find((l) => l.test(course));
+    const limit = substituted(course) ? null : LIMITS.find((l) => l.test(course));
     used.set(limit, (used.get(limit) ?? 0) + 1);
     return { course, barred: limit && used.get(limit) > limit.units ? limit.slot : () => false };
   }));
-  const fits = ({ course, barred }, { slot }) => (course.countsAs ? course.countsAs === slot.id : slot.takes(course) && !barred(slot));
+  // Only a substitution puts a course where it doesn't belong by itself.
+  const fits = ({ course, barred }, { slot }) => (!asked(course) || asked(course) === slot.id) && (substituted(course) || (slot.takes(course) && !barred(slot)));
   const place = (unit, tried) => {
     const free = seats.find((s) => !s.unit && fits(unit, s));
     if (free) { free.unit = unit; return true; }
@@ -202,6 +218,9 @@ function boxesOf({ other }, requirements = {}) {
   return { hours: box('hours'), literacy: box('literacy'), online: box('online'), financial_literacy: box('financial_literacy') };
 }
 
+/** The requirements a course can meet without a substitution. */
+const slotsTaking = (grade9Year, course) => (rulesFor(grade9Year)?.slots ?? []).filter((s) => s.takes(course)).map((s) => s.id);
+
 const slotsFor = (grade9Year) => (rulesFor(grade9Year)?.slots ?? []).map(({ id, label }) => ({ id, label }));
 
-module.exports = { CREDITS, MAX_SUBSTITUTIONS, METHODS, progress, boxesOf, rulesFor, slotsFor, substitutionProblem };
+module.exports = { CREDITS, MAX_SUBSTITUTIONS, METHODS, progress, boxesOf, rulesFor, slotsFor, slotsTaking, substitutionProblem };

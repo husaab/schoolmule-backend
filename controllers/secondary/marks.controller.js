@@ -45,8 +45,8 @@ const deletePeriod = answer('delete the reporting period', async (req) => {
   return { deleted: true };
 });
 
-// GET /reporting-periods/:periodId/classes: the office sees every class, a teacher their own
-const classes = answer('load the classes', (req) => sheets.classesIn(req.user.school, req.params.periodId, { teacherId: isOffice(req) ? null : req.user.userId }));
+// GET /reporting-periods/:periodId/classes: the office, and whoever sets the periods, see every class and how far it is; a teacher their own
+const classes = answer('load the classes', (req) => sheets.classesIn(req.user.school, req.params.periodId, { teacherId: can(req, 'school_setup') ? null : req.user.userId }));
 
 const at = (req) => [req.user.school, req.params.classId, req.params.periodId];
 const named = (sheet) => `${sheet.class.code} (${sheet.class.teacherName}), ${sheet.period.name}`;
@@ -78,6 +78,13 @@ const lock = answer('lock the marks', async (req) => {
   return sheet;
 });
 
+// POST /classes/:classId/marks/:periodId/late { attemptId, mark?, markCode?, skills, comment?, esl?, iep? }: someone not on a locked sheet
+const addLate = answer('add the marks', async (req) => {
+  const sheet = await sheets.addLate(...at(req), req.body ?? {}, req.user.userId);
+  await note(req, 'marks_add_late', 'course_attempt', req.body.attemptId, `Added one student's marks to a locked sheet: ${named(sheet)}`);
+  return sheet;
+});
+
 // PATCH /results/:resultId { reason, mark?, skills?, comment? }
 const correct = answer('correct the mark', async (req) => {
   const { classId, periodId, attemptId } = await sheets.correct(req.user.school, req.params.resultId, req.body, req.user.userId);
@@ -88,4 +95,4 @@ const correct = answer('correct the mark', async (req) => {
 /** GET /high-school/reporting-periods/:periodId/report-cards: whose marks are all locked, for the Report Cards page. */
 const reportCards = answer('load the report cards', async (req) => ({ students: await marksStatus(req.user.school, req.params.periodId) }));
 
-module.exports = { reportCards, OFFICE, listPeriods, createPeriod, makePeriods, updatePeriod, deletePeriod, classes, getSheet, saveEntries, submit, reopen, lock, correct };
+module.exports = { reportCards, OFFICE, listPeriods, createPeriod, makePeriods, updatePeriod, deletePeriod, classes, getSheet, saveEntries, submit, reopen, lock, addLate, correct };

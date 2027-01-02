@@ -17,7 +17,8 @@ const link = (studentId) => hs.pool.query(
   "INSERT INTO parent_students (student_id, parent_id, parent_name, parent_email, relation, school) VALUES ($1, $2, 'Test Parent', 'parent@example.test', 'Mother', $3)", [studentId, PARENT, SCHOOL]);
 const send = (studentId, term) => hs.pool.query(
   `INSERT INTO report_cards (student_id, term, student_name, grade, file_path, school, generated_at, email_sent, email_sent_at)
-   VALUES ($1, $2, 'Sam Example', '11', $3, $4, NOW() - interval '1 hour', true, NOW())`, [studentId, term, `x/${studentId}/${term}.pdf`, SCHOOL]);
+   VALUES ($1, $2, 'Sam Example', '11', $3, $4, NOW(), true, NOW())
+   ON CONFLICT (student_id, term) DO UPDATE SET generated_at = NOW(), email_sent_at = NOW()`, [studentId, term, `x/${studentId}/${term}.pdf`, SCHOOL]);
 
 beforeAll(() => { getApp(); });
 beforeEach(async () => {
@@ -56,6 +57,40 @@ describe('credits and progress', () => {
     await hs.pool.query("INSERT INTO school_years (school, school_id, label, start_date, end_date, is_active) SELECT school, school_id, '2099-2100', '2099-09-01', '2100-06-30', true FROM school_years WHERE school_year_id = $1", [hs.yearId]);
     const { familyRecord } = require('../../../services/secondary/family');
     expect((await familyRecord(SCHOOL, student)).attempts[0]).toMatchObject({ mark: 72, markToCome: false });
+  });
+
+  it('waits again for a mark corrected since, until the new report card was sent', async () => {
+    await send(student, 'Semester 1 Final');
+    const { result_id: id } = await hs.one('SELECT r.result_id FROM course_results r JOIN course_mark_sheets m ON m.sheet_id = r.sheet_id WHERE m.role = $1', ['final']);
+    await hs.admin('patch', `/api/high-school/results/${id}`, { mark: 91, reason: 'The exam was added up wrong' }).expect(200);
+    expect((await family()).attempts[0]).toMatchObject({ mark: null, creditEarned: 0, markToCome: true });
+    await send(student, 'Semester 1 Final');
+    expect((await family()).attempts[0]).toMatchObject({ mark: 91, creditEarned: 1, markToCome: false });
+  });
+
+  it('holds back the mark of a withdrawal the same way', async () => {
+    const other = await hs.course('MCR3U');
+    await hs.enroll(other, student);
+    const { attempt_id: id } = await hs.attempt(other, student);
+    await hs.pool.query("UPDATE course_attempts SET status = 'left', ended_on = '2026-11-01' WHERE attempt_id = $1", [id]);
+    await hs.admin('put', `/api/high-school/students/${student}/record/courses/${id}/leaving`, { as: 'withdrawn', mark: 38 }).expect(200);
+    const seen = async () => (await family()).attempts.find((a) => a.code === 'MCR3U');
+    expect(await seen()).toMatchObject({ status: 'withdrawn', mark: null, markToCome: false });
+    await send(student, 'Semester 1 Final');
+    expect(await seen()).toMatchObject({ status: 'withdrawn', mark: 38 });
+  });
+
+  it('is not shown to someone linked only to an earlier year of the child', async () => {
+    await settings({ familiesSee: 'locked' });
+    await hs.pool.query("INSERT INTO school_years (school, school_id, label, start_date, end_date, is_active) SELECT school, school_id, '2019-2020', '2019-09-01', '2020-06-30', false FROM school_years WHERE school_year_id = $1", [hs.yearId]);
+    const { student_id: earlier } = await hs.one(
+      `INSERT INTO students_all (name, school, grade, school_year_id) SELECT name, school, '10', (SELECT school_year_id FROM school_years WHERE label = '2019-2020' AND school = $2) FROM students_all WHERE student_id = $1 RETURNING student_id`, [student, SCHOOL]);
+    await hs.pool.query('UPDATE students_all SET previous_student_id = $1 WHERE student_id = $2', [earlier, student]);
+    await hs.pool.query('SELECT secondary_record_of($1)', [earlier]);
+    await link(earlier);
+    expect((await family(earlier)).attempts).toHaveLength(1);
+    await hs.pool.query('DELETE FROM parent_students WHERE student_id = $1', [student]);
+    expect(await family(earlier)).toBeNull();
   });
 
   it('follows the school’s choice: as soon as it is locked, or never', async () => {
