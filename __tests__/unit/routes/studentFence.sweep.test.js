@@ -82,6 +82,29 @@ const UNFENCED_ROUTES = [
   'GET /api/registration/google/callback',                        // Google OAuth redirect (signed state)
   'GET /api/finance/qbo/callback',                                // Intuit OAuth redirect (signed state)
   'GET /api/schedule/public/:schoolSlug/:shareToken',             // shared schedule link
+  'GET /api/timetable/templates',                                 // the free timetable generator: the four templates' words, no data
+  'POST /api/timetable/read',                                     // the free timetable generator: read a description, rate limited per address
+  'POST /api/timetable/revise',                                   // the free timetable generator: change a setup in words, rate limited
+  'POST /api/timetable/check',                                    // the free timetable generator: check a setup, rate limited
+  'POST /api/timetable/auth/request-code',                        // the free timetable generator: email a 6-digit code, rate limited per address and email
+  'POST /api/timetable/auth/verify',                              // check that code: open or make a free workspace, rate limited per address
+  'GET /api/timetable/workspace',                                 // requireWorkspace: the caller's own workspace token, never a user's
+  'PUT /api/timetable/workspace/setup',                           // requireWorkspace
+  'DELETE /api/timetable/workspace',                              // requireWorkspace
+  'POST /api/timetable/workspace/move-request',                   // requireWorkspace
+  'POST /api/timetable/workspace/want-more',                      // requireWorkspace
+  'POST /api/timetable/workspace/build',                          // requireWorkspace: builds the workspace's own setup
+  'POST /api/timetable/workspace/check-swap',                     // requireWorkspace: the run must be the workspace's own
+  'GET /api/timetable/workspace/schedules',                       // requireWorkspace: the workspace's own timetables
+  'GET /api/timetable/workspace/schedules/:id',                   // requireWorkspace: scoped to the workspace, else 404
+  'PATCH /api/timetable/workspace/schedules/:id',                 // requireWorkspace: scoped to the workspace, else 404
+  'PUT /api/timetable/workspace/schedules/:id',                   // requireWorkspace: scoped to the workspace, else 404
+  'DELETE /api/timetable/workspace/schedules/:id',                // requireWorkspace: scoped to the workspace, else 404
+  'GET /api/timetable/workspace/schedules/:id/export',            // requireWorkspace: the workspace's own timetable as PDF or Excel
+  'POST /api/timetable/workspace/schedules/:id/share',            // requireWorkspace: a read-only link to the workspace's own timetable
+  'DELETE /api/timetable/workspace/schedules/:id/share',          // requireWorkspace: ends that link
+  'GET /api/timetable/share/:token',                              // a share link: an unguessable token (only its hash is stored), names and lessons only
+  'GET /api/timetable/share/:token/export',                       // a share link's PDF or Excel, rate limited per address and per owning workspace
 ];
 
 // server.js mounts on an /api path that are not routers.

@@ -78,6 +78,8 @@ const WEBSITE_SEGMENTS = [
   'forbidden', 'forgot-password', 'get-started', 'gradebook', 'login', 'media-library', 'messages', 'my-attendance', 'my-meetings', 'my-schedule', 'observe', 'parent', 'pay', 'pricing', 'privacy',
   'product', 'qr', 'report-cards', 'reports', 'reset-password', 'school-approval', 'school-schedule', 'settings', 'signup', 'staff-attendance', 'start', 'student', 'student-invite', 'student-views',
   'students', 'support', 'terms', 'verify-email', 'verify-email-token', 'whats-new',
+  // The free timetable generator: its page, and its shared timetables at /timetable/<link>.
+  'timetable', 'timetable-generator',
   'book-a-demo', 'features', 'islamic-schools',
   'avatars', 'badges', 'bells', 'certificate-fonts', 'class-banners', 'class-icons', 'email', 'images', 'logo', 'marketing', 'report-assets', 'report-fonts', 'schools', 'videos',
 ];

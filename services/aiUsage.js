@@ -47,6 +47,9 @@ const FEATURES = Object.freeze([
   'assistant',
   'assistant_voice',
   'certificate_design',
+  // The Schedule Planner's timetable reader: reading a description, and "Change anything".
+  'timetable_read',
+  'timetable_revise',
   'list_import',
 ]);
 const isFeature = (feature) => FEATURES.includes(feature);

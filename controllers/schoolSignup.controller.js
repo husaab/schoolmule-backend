@@ -1,7 +1,8 @@
 // Starting a school from the website (/start): prove an email address with a
 // 6-digit code or Google, then make the school and its first admin. Public,
-// mounted before verifyUser at /api/public/school-signup. A code or ticket
-// arrives and leaves in the body only, and is never logged.
+// mounted before verifyUser at /api/public/school-signup. A code, a password or
+// a ticket arrives in the body only, and is never logged; only a ticket is ever
+// answered.
 //
 // Answers { status: 'success', data } or { status: 'failed', code, message },
 // with `data` beside a few refusals. Never 401: that would sign out whoever
@@ -18,7 +19,8 @@ const rules = require('../services/schoolSignup/rules');
 const signups = require('../services/schoolSignup/signups');
 const emails = require('../services/schoolSignup/emails');
 const { signTicket } = require('../services/schoolSignup/ticket');
-const { createSchoolFromSignup } = require('../services/schoolSignup/create');
+const { createSchoolFromSignup, readPassword } = require('../services/schoolSignup/create');
+const { bareError } = require('../utils/bareError');
 const { openSession } = require('./auth.controller');
 
 const { SignupError } = signups;
@@ -69,7 +71,8 @@ const answer = (what, fn) => async (req, res) => {
   } catch (err) {
     if (err.platformLimit) afterwards(tellAboutLimits);
     if (err instanceof SignupError || err instanceof SchoolError) return send(res, err.status, err.code, err.message, err.data);
-    logger.error({ err }, `School sign-up: could not ${what}`);
+    // Bare: what Postgres adds to an error can quote the account it refused.
+    logger.error({ err: bareError(err) }, `School sign-up: could not ${what}`);
     return send(res, 500, 'SERVER_ERROR', 'Something went wrong. Please try again.');
   }
 };
@@ -140,27 +143,30 @@ const continueWithGoogle = answer('continue with Google', async (req) => {
   }));
 });
 
-// POST /check { ticket, name, linkName? }: the link name typed, else the one the school's name suggests.
-// A name another school has is refused here already, before the rest of the form is filled in.
+// POST /check { ticket, name, linkName?, password? }: the link name typed, else the one the school's name suggests.
+// A name another school has is refused here already, before the rest of the form is filled in; so is a password that
+// won't do, when one is sent along (an empty one counts as sent).
 const checkName = answer('check a link name', async (req) => {
-  const { ticket, name, linkName: typed } = req.body ?? {};
-  await signups.signupFor(ticket);
+  const { ticket, name, linkName: typed, password } = req.body ?? {};
+  const signup = await signups.signupFor(ticket);
   const schoolName = cleanSchoolName(name);
   if (schoolName && (await nameIsTaken(schoolName))) throw new SignupError(400, 'BAD_NAME', NAME_TAKEN);
+  if (password !== undefined) readPassword(signup, password);
   const wanted = typed ?? (typeof name === 'string' ? linkNameFromName(name) : '');
   const linkName = typeof wanted === 'string' ? wanted.trim() : '';
   return { linkName, ...(await checkLinkName(db, linkName)) };
 });
 
-// POST /school { ticket, schoolName, linkName, grades, sizeBand, acceptTerms: true }
-// Answers what a sign-in does: the founder is signed in to their new school.
+// POST /school { ticket, schoolName, linkName, grades, sizeBand, acceptTerms: true, password }
+// `password` is needed after a code, and may be left out after Google. Answers what a sign-in does: the founder is
+// signed in to their new school.
 const createSchool = answer('create the school', async (req) => {
   if (!rules.signupOpen()) throw closed();
-  const { ticket, schoolName, linkName, grades, sizeBand, acceptTerms } = req.body ?? {};
+  const { ticket, schoolName, linkName, grades, sizeBand, acceptTerms, password } = req.body ?? {};
   const signup = await signups.signupFor(ticket);
   if (acceptTerms !== true) throw badInput('Agree to the Terms and Privacy Policy to create your school.');
 
-  const { user, school } = await createSchoolFromSignup({ signup, schoolName, linkName, grades, sizeBand, ip: visitor(req).network });
+  const { user, school } = await createSchoolFromSignup({ signup, schoolName, linkName, grades, sizeBand, password, ip: visitor(req).network });
   await audit.record({
     school: school.code,
     action: 'school.self_signup',
@@ -174,11 +180,11 @@ const createSchool = answer('create the school', async (req) => {
     const session = await openSession(req, user, { email: user.email, via: 'school_signup', message: 'School created' });
     return session.data;
   } catch (err) {
-    // The school is there and the welcome email has the way in: "try again" would only find the ticket used.
+    // The school is there, and its founder knows how to sign in: "try again" would only find the ticket used.
     logger.error({ err, school: school.code }, 'School sign-up: the founder could not be signed in');
     throw signups.schoolReady();
   } finally {
-    // Either way: when the session failed, the welcome email is how they get in.
+    // Either way: when the session failed, the welcome email says how they get in.
     afterwards(async () => {
       await Promise.all([emails.sendWelcome({ user, school }), emails.noticeOwner({ user, school })]);
       await tellAboutLimits();

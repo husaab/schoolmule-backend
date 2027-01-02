@@ -138,6 +138,32 @@ describe('Muley: schedules', () => {
     expect(answerOf(fake, 'none').teachers).toEqual(['Ms. Olga Other', 'Ms. Tess Teacher']);
   });
 
+  it('says a lesson for two classes once, naming both, and under each class for a grade', async () => {
+    const { rows: [year] } = await pool.query(`SELECT school_year_id FROM school_years WHERE school = 'ALHAADIACADEMY' AND is_active`);
+    const g3 = '3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f';
+    const g4 = '4d5e6f7a-8b9c-4d0e-9f1a-2b3c4d5e6f7a';
+    // Thursday: Tess has Gym with Grades 3 and 4 together.
+    await pool.query(
+      `INSERT INTO planner_schedule_sessions
+         (schedule_id, school, class_group_name, course_name, teacher_user_id, teacher_name, room_name, day_of_week, start_min, end_min, school_year_id, class_group_ids, class_group_names)
+       VALUES ($1, 'ALHAADIACADEMY', 'Grade 3', 'Gym', $2, 'Ms. Tess Teacher', 'Gym', 4, 510, 550, $3, $4::uuid[], $5::text[])`,
+      [scheduleId, TEACHER.userId, year.school_year_id, [g3, g4], ['Grade 3', 'Grade 4']]
+    );
+    const fake = script([
+      [toolCall('get_schedule', { day: 'thursday', teacher: null, group: null }, 'own')],
+      [toolCall('get_schedule', { day: 'thursday', teacher: 'Tess', group: null }, 'tess')],
+      [toolCall('get_schedule', { day: 'thursday', teacher: null, group: 'grade 4' }, 'g4')],
+      [toolCall('get_schedule', { day: 'thursday', teacher: 'Tess', group: 'grade 4' }, 'tess-g4')],
+      [text('Gym with both grades.')],
+    ]);
+    await turn('what do I have on thursday');
+    const gym = { time: '8:30 AM – 9:10 AM', subject: 'Gym', room: 'Gym' };
+    expect(answerOf(fake, 'own').classes).toEqual([{ ...gym, group: 'Grade 3 and Grade 4' }]);
+    expect(answerOf(fake, 'tess').classes).toEqual([{ ...gym, group: 'Grade 3 and Grade 4' }]);
+    expect(answerOf(fake, 'g4').classes).toEqual([{ ...gym, group: 'Grade 4', teacher: 'Ms. Tess Teacher' }]);
+    expect(answerOf(fake, 'tess-g4').classes).toEqual([{ ...gym, group: 'Grade 4' }]);
+  });
+
   it('says the school is closed instead of reading out the timetable', async () => {
     const tuesday = nextDate('tuesday');
     await pool.query(

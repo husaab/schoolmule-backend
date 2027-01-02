@@ -503,4 +503,5 @@ module.exports = {
   NAME_TAKEN,
   nameIsTaken,
   setSchoolStatus,
+  uniqueSlug,
 };

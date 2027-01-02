@@ -4,12 +4,15 @@
 // it: the person's own day or week (/my-schedule), or another teacher's or a
 // grade's (/school-schedule, which every staff member may read). A day the
 // school calendar marks closed is said instead of the timetable. Names and
-// times only: never an id.
+// times only: never an id. A lesson for several classes at once is one row
+// naming them all ("Grade 1 and Grade 2"), except in a grade's own timetable,
+// where it is that grade's.
 
 const { defineTool } = require('../registry');
 const { ToolError } = require('../../errors');
 const { gradeKey } = require('./classes');
 const { dayLabel, rangeLabel } = require('../shape/format');
+const { listText } = require('../../../timetable/templates');
 
 const STAFF = ['ADMIN', 'TEACHER'];
 const WEEKDAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
@@ -61,6 +64,21 @@ async function closuresOn(ctx, dates) {
   } catch {
     return new Map();
   }
+}
+
+// The school's timetable lists a combined lesson under each of its classes:
+// one row per lesson instead, named for all of them.
+function oneRowPerLesson(sessions) {
+  const seen = new Set();
+  const out = [];
+  for (const s of sessions) {
+    const key = s.lessonId || s.sessionId;
+    if (key && seen.has(key)) continue;
+    if (key) seen.add(key);
+    const names = Array.isArray(s.classGroupNames) && s.classGroupNames.length ? s.classGroupNames : [s.classGroupName];
+    out.push({ ...s, classGroupName: listText(names.filter(Boolean)) || s.classGroupName });
+  }
+  return out;
 }
 
 const nameWords = (value) => String(value || '').toLowerCase().replace(/[.,]/g, ' ').split(/\s+/).filter((w) => w && !SALUTATIONS.has(w));
@@ -119,6 +137,9 @@ defineTool({
       groupIds = new Set(sessions.map((s) => s.classGroupId).filter(Boolean));
       whose = args.teacher ? `${whose} · ${named.join(', ')}` : named.join(', ');
     }
+
+    // After the group filter: a grade's timetable keeps the grade's own row.
+    if (!args.group) sessions = oneRowPerLesson(sessions);
 
     const showTeacher = !own && !args.teacher;
     const classesOn = (dow) => sessions

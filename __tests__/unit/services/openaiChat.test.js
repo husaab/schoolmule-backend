@@ -1,4 +1,4 @@
-const { AI_MODEL, chatBody, withoutRefused, openaiChat } = require('../../../services/openaiChat');
+const { AI_MODEL, chatBody, withoutRefused, openaiChat, textPart, imagePart, filePart } = require('../../../services/openaiChat');
 
 const messages = [{ role: 'user', content: 'Hello' }];
 const answer = (status, body) =>
@@ -97,6 +97,33 @@ describe('openaiChat', () => {
 
       expect(response.status).toBe(400);
       expect(global.fetch).toHaveBeenCalledTimes(3);
+    });
+
+    it('sends pictures and files as content parts, untouched, and keeps the JSON format', async () => {
+      global.fetch = jest.fn().mockResolvedValue(answer(200, { choices: [] }));
+      const content = [
+        textPart('Read this week.'),
+        imagePart('data:image/jpeg;base64,AAAA'),
+        filePart('scan.pdf', 'data:application/pdf;base64,BBBB'),
+      ];
+      expect(content).toEqual([
+        { type: 'text', text: 'Read this week.' },
+        { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,AAAA', detail: 'high' } },
+        { type: 'file', file: { filename: 'scan.pdf', file_data: 'data:application/pdf;base64,BBBB' } },
+      ]);
+      const parts = [{ role: 'system', content: 'Rules' }, { role: 'user', content }];
+      await openaiChat('sk-test', { messages: parts, maxTokens: 50, temperature: 0.1, responseFormat: { type: 'json_object' } });
+      const [body] = sentBodies();
+      expect(body.messages).toEqual(parts);
+      expect(body.response_format).toEqual({ type: 'json_object' });
+    });
+
+    it('passes an abort signal through, so a caller can time the request out', async () => {
+      global.fetch = jest.fn().mockResolvedValue(answer(200, { choices: [] }));
+      const controller = new AbortController();
+      await openaiChat('sk-test', { messages, maxTokens: 50, signal: controller.signal });
+      expect(global.fetch.mock.calls[0][1].signal).toBe(controller.signal);
+      expect(sentBodies()[0]).not.toHaveProperty('signal');
     });
 
     it('is not retried for a 400 about something else, or for any other failure', async () => {

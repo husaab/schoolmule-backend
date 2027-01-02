@@ -183,22 +183,116 @@ const insertCourse = `
   INSERT INTO planner_courses
     (school, school_id, class_group_id, name, sessions_per_week, duration_minutes,
      max_per_day, assigned_teacher_id, candidate_teacher_ids, required_room_id, school_year_id,
-     max_repeat_days)
-  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12)
+     max_repeat_days, class_group_ids, parallel_group)
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13::uuid[], $14)
   RETURNING *
 `;
 
+// $11 is the owning class, $12 every class the course is for (the owner
+// first), $13 its split group.
 const updateCourse = `
   UPDATE planner_courses
   SET name = $1, sessions_per_week = $2, duration_minutes = $3, max_per_day = $4,
       assigned_teacher_id = $5, candidate_teacher_ids = $6::jsonb,
-      required_room_id = $7, max_repeat_days = $8, updated_at = NOW()
+      required_room_id = $7, max_repeat_days = $8,
+      class_group_id = $11, class_group_ids = $12::uuid[], parallel_group = $13,
+      updated_at = NOW()
   WHERE course_id = $9 AND school = $10
   RETURNING *
 `;
 
 const deleteCourse = `
   DELETE FROM planner_courses WHERE course_id = $1 AND school = $2 RETURNING *
+`;
+
+// Which of these classes are in the school year ($2; NULL matches a course
+// saved before school years).
+const selectClassGroupIdsInYear = `
+  SELECT class_group_id FROM planner_class_groups
+  WHERE school = $1 AND school_year_id IS NOT DISTINCT FROM $2 AND class_group_id = ANY($3::uuid[])
+`;
+
+// The other courses in a split group, the name's case and spaces ignored,
+// oldest first, with their class's name. $4 leaves out the course being edited.
+const selectSplitGroupMembers = `
+  SELECT c.course_id, c.name, c.sessions_per_week, c.duration_minutes, c.parallel_group,
+         g.name AS class_group_name
+  FROM planner_courses c
+  LEFT JOIN planner_class_groups g ON g.class_group_id = c.class_group_id
+  WHERE c.school = $1 AND c.school_year_id IS NOT DISTINCT FROM $2
+    AND c.parallel_group IS NOT NULL
+    AND lower(btrim(c.parallel_group)) = lower(btrim($3))
+    AND ($4::uuid IS NULL OR c.course_id <> $4)
+  ORDER BY c.created_at, c.course_id
+`;
+
+// A deleted class comes off every other course it was combined into.
+const removeClassGroupFromCourses = `
+  UPDATE planner_courses
+  SET class_group_ids = array_remove(class_group_ids, $2::uuid), updated_at = NOW()
+  WHERE school = $1 AND $2::uuid = ANY(class_group_ids)
+`;
+
+const selectCourseIdsOfClassGroup = `
+  SELECT course_id FROM planner_courses WHERE class_group_id = $1 AND school = $2
+`;
+
+// ─── Must and Prefer rules (planner_rules) ───────────────────────────────
+
+const selectPlannerRules = `
+  SELECT * FROM planner_rules
+  WHERE school = $1 AND ($2::uuid IS NULL OR school_year_id = $2)
+  ORDER BY created_at, rule_id
+`;
+
+const selectPlannerRuleById = `
+  SELECT * FROM planner_rules WHERE rule_id = $1 AND school = $2 AND school_year_id = $3
+`;
+
+const insertPlannerRule = `
+  INSERT INTO planner_rules
+    (school, school_id, school_year_id, kind, strength, weight, target, params, source, text)
+  VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, NULL, $9)
+  RETURNING *
+`;
+
+// An edit keeps the rule's source: where it came from doesn't change.
+const updatePlannerRule = `
+  UPDATE planner_rules
+  SET kind = $1, strength = $2, weight = $3, target = $4::jsonb, params = $5::jsonb,
+      text = $6, updated_at = NOW()
+  WHERE rule_id = $7 AND school = $8 AND school_year_id = $9
+  RETURNING *
+`;
+
+const deletePlannerRule = `
+  DELETE FROM planner_rules WHERE rule_id = $1 AND school = $2 AND school_year_id = $3 RETURNING *
+`;
+
+// The rules that name any of these ids, locked for the delete that takes them
+// off: $2 teachers, $3 classes, $4 courses (also an order rule's first
+// lessons), $5 rooms.
+const selectPlannerRulesNaming = `
+  SELECT * FROM planner_rules
+  WHERE school = $1
+    AND (target->'teacherIds' ?| $2::text[]
+      OR target->'classGroupIds' ?| $3::text[]
+      OR target->'courseIds' ?| $4::text[]
+      OR params->'beforeActivityIds' ?| $4::text[]
+      OR target->'roomIds' ?| $5::text[])
+  FOR UPDATE
+`;
+
+// After a delete: the ids come off. The stored words named what went, so the
+// sentence is worded afresh.
+const updatePlannerRuleTargets = `
+  UPDATE planner_rules
+  SET target = $2::jsonb, params = $3::jsonb, text = NULL, updated_at = NOW()
+  WHERE rule_id = $1
+`;
+
+const deletePlannerRulesById = `
+  DELETE FROM planner_rules WHERE rule_id = ANY($1::uuid[])
 `;
 
 // ─── Day templates ───────────────────────────────────────────────────────
@@ -209,13 +303,16 @@ const selectDayTemplatesBySchool = `
   ORDER BY day_of_week
 `;
 
+// Replacing the days: what is deleted says each day's name, which the new
+// row carries on unless a new one is given (timetable_bridge_migration.sql).
 const deleteDayTemplatesBySchool = `
   DELETE FROM planner_day_templates WHERE school = $1 AND school_year_id = $2
+  RETURNING day_of_week, label
 `;
 
 const insertDayTemplate = `
-  INSERT INTO planner_day_templates (school, school_id, day_of_week, fillable_ranges, school_year_id)
-  VALUES ($1, $2, $3, $4::jsonb, $5)
+  INSERT INTO planner_day_templates (school, school_id, day_of_week, fillable_ranges, school_year_id, label)
+  VALUES ($1, $2, $3, $4::jsonb, $5, $6)
   RETURNING *
 `;
 
@@ -387,12 +484,38 @@ const deleteSessionsForSchedule = `
   DELETE FROM planner_schedule_sessions WHERE schedule_id = $1
 `;
 
+// $15 / $16: a combined lesson's classes and their names (owner first), NULL otherwise.
 const insertScheduleSession = `
   INSERT INTO planner_schedule_sessions
     (schedule_id, school, school_id, class_group_id, class_group_name, course_name,
      planner_teacher_id, teacher_user_id, teacher_name, room_name,
-     day_of_week, start_min, end_min, school_year_id)
-  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+     day_of_week, start_min, end_min, school_year_id, class_group_ids, class_group_names)
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::uuid[], $16::text[])
+`;
+
+// The class views (the whole school's schedule, the share link) list a
+// combined lesson once per class: the row's class is each of its classes in
+// turn. The first keeps the lesson's own session_id, the others get
+// "<session_id>:<class_group_id>", so each card has its own id; lesson_id is
+// the lesson behind them. A lesson for one class is one row, as before.
+const SESSION_PER_CLASS_COLUMNS = `
+  CASE WHEN g.position = 1 THEN pss.session_id::text ELSE pss.session_id::text || ':' || g.class_group_id::text END AS session_id,
+  pss.session_id AS lesson_id,
+  pss.schedule_id, pss.school, pss.school_id,
+  g.class_group_id, g.class_group_name,
+  pss.class_group_ids, pss.class_group_names,
+  pss.course_name, pss.planner_teacher_id, pss.teacher_user_id, pss.teacher_name, pss.room_name,
+  pss.day_of_week, pss.start_min, pss.end_min, pss.school_year_id
+`;
+const SESSION_PER_CLASS = `
+  CROSS JOIN LATERAL (
+    SELECT pss.class_group_id, pss.class_group_name::text, 1::bigint
+    WHERE COALESCE(cardinality(pss.class_group_ids), 0) < 2
+    UNION ALL
+    SELECT u.id, COALESCE(u.name, pss.class_group_name), u.position
+    FROM unnest(pss.class_group_ids, pss.class_group_names) WITH ORDINALITY AS u(id, name, position)
+    WHERE cardinality(pss.class_group_ids) >= 2
+  ) AS g(class_group_id, class_group_name, position)
 `;
 
 const selectMySessions = `
@@ -404,7 +527,7 @@ const selectMySessions = `
   ORDER BY pss.day_of_week, pss.start_min
 `;
 
-// Every session of the published schedule — the admin's whole-school view.
+// Every session of the published schedule, one row per lesson (bells).
 const selectSchoolSessions = `
   SELECT pss.*
   FROM planner_schedule_sessions pss
@@ -414,6 +537,17 @@ const selectSchoolSessions = `
   ORDER BY pss.day_of_week, pss.start_min, pss.teacher_name
 `;
 
+// The whole school's schedule, a combined lesson once per class (see SESSION_PER_CLASS).
+const selectSchoolSessionsByClass = `
+  SELECT ${SESSION_PER_CLASS_COLUMNS}
+  FROM planner_schedule_sessions pss
+  JOIN planner_schedules ps ON ps.schedule_id = pss.schedule_id
+  ${SESSION_PER_CLASS}
+  WHERE ps.school = $1 AND ps.status = 'published'
+    AND ($2::uuid IS NULL OR pss.school_year_id = $2)
+  ORDER BY pss.day_of_week, pss.start_min, pss.teacher_name, g.position
+`;
+
 const selectPublicSchedule = `
   SELECT ps.schedule_id, ps.name AS schedule_name, ps.published_at, s.name AS school_name
   FROM planner_schedules ps
@@ -421,10 +555,13 @@ const selectPublicSchedule = `
   WHERE s.slug = $1 AND ps.share_token = $2 AND ps.status = 'published'
 `;
 
+// The share link: grouped by class, a combined lesson under each of its classes.
 const selectSessionsForSchedule = `
-  SELECT * FROM planner_schedule_sessions
-  WHERE schedule_id = $1
-  ORDER BY class_group_name, day_of_week, start_min
+  SELECT ${SESSION_PER_CLASS_COLUMNS}
+  FROM planner_schedule_sessions pss
+  ${SESSION_PER_CLASS}
+  WHERE pss.schedule_id = $1
+  ORDER BY g.class_group_name, pss.day_of_week, pss.start_min
 `;
 
 // ─── Published fixed-block snapshots (v6) ────────────────────────────────
@@ -498,6 +635,18 @@ module.exports = {
   insertCourse,
   updateCourse,
   deleteCourse,
+  selectClassGroupIdsInYear,
+  selectSplitGroupMembers,
+  removeClassGroupFromCourses,
+  selectCourseIdsOfClassGroup,
+  selectPlannerRules,
+  selectPlannerRuleById,
+  insertPlannerRule,
+  updatePlannerRule,
+  deletePlannerRule,
+  selectPlannerRulesNaming,
+  updatePlannerRuleTargets,
+  deletePlannerRulesById,
   selectDayTemplatesBySchool,
   deleteDayTemplatesBySchool,
   insertDayTemplate,
@@ -532,6 +681,7 @@ module.exports = {
   insertScheduleSession,
   selectMySessions,
   selectSchoolSessions,
+  selectSchoolSessionsByClass,
   selectPublicSchedule,
   selectSessionsForSchedule,
   deleteFixedBlocksForSchedule,

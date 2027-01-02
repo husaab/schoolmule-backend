@@ -22,6 +22,7 @@ DELETE FROM announcements WHERE school = 'PLAYGROUND' AND (school_year_id IN (SE
 DELETE FROM planner_schedules WHERE school_year_id IN (SELECT * FROM y);
 DELETE FROM planner_period_rules WHERE school_year_id IN (SELECT * FROM y)
    OR teacher_id IN (SELECT planner_teacher_id FROM planner_teachers WHERE school_year_id IN (SELECT * FROM y));
+DELETE FROM planner_rules WHERE school_year_id IN (SELECT * FROM y);
 DELETE FROM planner_courses WHERE school_year_id IN (SELECT * FROM y);
 DELETE FROM planner_class_groups WHERE school_year_id IN (SELECT * FROM y);
 DELETE FROM planner_fixed_blocks WHERE school_year_id IN (SELECT * FROM y);

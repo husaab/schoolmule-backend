@@ -2,6 +2,16 @@
 // as PDF, PNG or Word. PDF and PNG share the HTML template so an image looks
 // exactly like the printed page; Word is an editable table per page instead,
 // since a minute-proportional layout can't survive being edited in Word.
+//
+//   scheduleDoc({ sessions, names, view, filter, title, ... }) -> doc
+//       the pages, from lessons and names alone (no schedule id, no query):
+//       the in-app planner's export and the free timetable generator's.
+//   renderSchedulePdf(same args) -> Buffer
+//
+// Every page Chromium prints runs with JavaScript off and no requests but
+// data: and about: (utils/pdfGenerator openPage, strict), and every name in it is
+// HTML-escaped (templates/scheduleTemplate), since the names are typed by
+// people outside the school's staff, too.
 
 const {
   AlignmentType,
@@ -20,13 +30,183 @@ const {
   WidthType,
 } = require('docx');
 const JSZip = require('jszip');
-const { buildScheduleHtml, SESSION_COLORS, colorFor, toHHMM } = require('../templates/scheduleTemplate');
+const { buildScheduleHtml, DAY_LABELS, SESSION_COLORS, colorFor, toHHMM } = require('../templates/scheduleTemplate');
 const { createPDFBuffer, launchPDFBrowser, openPage } = require('../utils/pdfGenerator');
 
 const EXPORT_FORMATS = ['pdf', 'png', 'docx'];
 
 /** Safe for a filename or zip entry. */
 const slug = (value) => String(value || 'schedule').replace(/[^\w.-]+/g, '_');
+
+// ─── Pages from lessons ──────────────────────────────────────────────────
+
+class ScheduleExportError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.name = 'ScheduleExportError';
+    this.status = status;
+  }
+}
+
+// What the in-app export has always printed for an id it can't name.
+const IN_APP_UNKNOWN = { person: 'Unknown teacher', group: 'Unknown class' };
+
+/** [{ id, name }] (in order), a Map or { id: name }, as { byId, order }. */
+function nameList(raw) {
+  if (raw instanceof Map) return { byId: new Map(raw), order: [...raw.keys()] };
+  if (Array.isArray(raw)) {
+    const items = raw.filter((x) => x && typeof x.id === 'string');
+    return { byId: new Map(items.map((x) => [x.id, x.name])), order: items.map((x) => x.id) };
+  }
+  if (raw && typeof raw === 'object') return { byId: new Map(Object.entries(raw)), order: Object.keys(raw) };
+  return { byId: new Map(), order: [] };
+}
+
+const listText = (items) => (items.length <= 1 ? items[0] || '' : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`);
+
+/**
+ * The pages of a schedule export, from its lessons and names.
+ *
+ * sessions: [{ courseId, courseName, classGroupId, classGroupIds?, teacherId, roomId, day, startMin, endMin }]
+ * names: {
+ *   groups, people, places: [{ id, name }] in the order to list them (or a Map / { id: name }),
+ *   activities?: [{ id, name, groupIds }]: lesson names, and the classes of a combined lesson,
+ *   days?: [{ iso, label }]: the columns, in order (else the days that have lessons, by weekday name),
+ *   unknown?: { person, group }: the name for an id the lists don't have (null: leave it out;
+ *     a teacher page is never made for it). Defaults to the in-app "Unknown teacher" / "Unknown class".
+ * }
+ * view: 'class' (default) | 'teacher' | 'room' | 'day'
+ * filter: { classGroupId?, teacherId?, roomId? }: one page only; none found is a 404
+ * order: 'name' (default, pages by title) | 'list' (pages in the lists' order)
+ * range: { startMin, endMin } of the grid (default: the lessons')
+ * emptyTitle: the one page's title when there is nothing to show (default: no pages)
+ * footer: words at the foot of every page
+ */
+function scheduleDoc({
+  sessions = [], names = {}, view = 'class', filter = {}, title = '', schoolName = '',
+  range = null, order = 'name', emptyTitle = null, footer,
+} = {}) {
+  const groups = nameList(names.groups);
+  const people = nameList(names.people);
+  const places = nameList(names.places);
+  const activities = new Map((Array.isArray(names.activities) ? names.activities : [])
+    .filter((a) => a && typeof a.id === 'string')
+    .map((a) => [a.id, a]));
+  const unknown = { ...IN_APP_UNKNOWN, ...(names.unknown || {}) };
+  const want = filter || {};
+
+  const groupName = (id) => groups.byId.get(id) || unknown.group;
+  const personName = (id) => people.byId.get(id) || unknown.person;
+  const placeName = (id) => (id ? places.byId.get(id) || null : null);
+  const lessonName = (s) => (activities.get(s.courseId) && activities.get(s.courseId).name) || s.courseName;
+  /** A combined lesson's classes, else its one class. */
+  const groupsOf = (s) => {
+    if (Array.isArray(s.classGroupIds) && s.classGroupIds.length) return s.classGroupIds;
+    const a = activities.get(s.courseId);
+    if (a && Array.isArray(a.groupIds) && a.groupIds.includes(s.classGroupId)) return a.groupIds;
+    return [s.classGroupId];
+  };
+  const groupsText = (ids) => listText(ids.map(groupName).filter(Boolean));
+
+  // The columns: the days given (and any other day a lesson is on), else the days with lessons.
+  const lessonDays = [...new Set(sessions.map((s) => s.day))].sort((a, b) => a - b);
+  const given = Array.isArray(names.days) ? names.days.filter((d) => d && Number.isInteger(d.iso)) : [];
+  const weekday = (iso) => DAY_LABELS[iso - 1] || `Day ${iso}`;
+  const days = given.length
+    ? [
+        ...given.map((d) => ({ iso: d.iso, label: d.label })),
+        ...lessonDays.filter((iso) => !given.some((d) => d.iso === iso)).map((iso) => ({ iso, label: weekday(iso) })),
+      ].sort((a, b) => a.iso - b.iso)
+    : lessonDays.map((iso) => ({ iso, label: weekday(iso) }));
+
+  const cell = (s, secondary, room) => ({
+    startMin: s.startMin,
+    endMin: s.endMin,
+    primaryLabel: lessonName(s),
+    secondaryLabel: secondary,
+    roomName: room === undefined ? placeName(s.roomId) : room,
+  });
+  const dayColumns = (subset, secondaryOf, roomOf) =>
+    days.map((d) => ({
+      label: d.label,
+      sessions: subset.filter((s) => s.day === d.iso).map((s) => cell(s, secondaryOf(s), roomOf ? roomOf(s) : undefined)),
+    }));
+  /** The ids in use, in list order (unlisted ones after) or as first met. */
+  const inOrder = (present, list) =>
+    order === 'list' ? [...list.order.filter((id) => present.includes(id)), ...present.filter((id) => !list.byId.has(id))] : present;
+  const byTitle = (pages) => (order === 'list' ? pages : pages.sort((a, b) => a.title.localeCompare(b.title)));
+
+  let pages;
+  if (view === 'teacher') {
+    let ids = inOrder([...new Set(sessions.map((s) => s.teacherId))], people);
+    if (want.teacherId) ids = ids.filter((id) => id === want.teacherId);
+    pages = byTitle(ids
+      .filter((id) => personName(id))
+      .map((id) => ({
+        title: personName(id),
+        columns: dayColumns(sessions.filter((s) => s.teacherId === id), (s) => groupsText(groupsOf(s))),
+      })));
+    if (want.teacherId && pages.length === 0) throw new ScheduleExportError(404, 'Teacher not in this schedule');
+  } else if (view === 'room') {
+    let ids = inOrder([...new Set(sessions.map((s) => s.roomId).filter(Boolean))], places);
+    if (want.roomId) ids = ids.filter((id) => id === want.roomId);
+    pages = byTitle(ids
+      .filter((id) => placeName(id))
+      .map((id) => ({
+        title: placeName(id),
+        columns: dayColumns(
+          sessions.filter((s) => s.roomId === id),
+          (s) => [groupsText(groupsOf(s)), personName(s.teacherId)].filter(Boolean).join(' · '),
+          () => null,
+        ),
+      })));
+    if (want.roomId && pages.length === 0) throw new ScheduleExportError(404, 'Room not in this schedule');
+  } else if (view === 'day') {
+    // One page per day; columns are the class groups in list order — the
+    // printable master grid.
+    const present = new Set(sessions.flatMap(groupsOf));
+    const orderedGroups = groups.order.filter((id) => present.has(id));
+    pages = days.map((d) => ({
+      title: d.label,
+      columns: orderedGroups.map((gid) => ({
+        label: groupName(gid),
+        sessions: sessions
+          .filter((s) => s.day === d.iso && groupsOf(s).includes(gid))
+          .map((s) => cell(s, personName(s.teacherId))),
+      })),
+    }));
+  } else {
+    let ids = inOrder([...new Set(sessions.flatMap(groupsOf))], groups);
+    if (want.classGroupId) ids = ids.filter((id) => id === want.classGroupId);
+    if (want.classGroupId && ids.length === 0) throw new ScheduleExportError(404, 'Class group not in this schedule');
+    pages = byTitle(ids
+      .filter((id) => groupName(id))
+      .map((id) => ({
+        title: groupName(id),
+        columns: dayColumns(
+          sessions.filter((s) => groupsOf(s).includes(id)),
+          (s) => {
+            const others = groupsOf(s).filter((g) => g !== id).map(groupName).filter(Boolean);
+            return [personName(s.teacherId), others.length ? `with ${listText(others)}` : ''].filter(Boolean).join(' · ');
+          },
+        ),
+      })));
+  }
+  if (pages.length === 0 && emptyTitle) pages = [{ title: emptyTitle, columns: dayColumns([], () => '') }];
+
+  const finite = (v) => typeof v === 'number' && Number.isFinite(v);
+  const lessonStart = sessions.length ? Math.min(...sessions.map((s) => s.startMin)) : 8 * 60;
+  const lessonEnd = sessions.length ? Math.max(...sessions.map((s) => s.endMin)) : 16 * 60;
+  const doc = {
+    schoolName: schoolName || '',
+    scheduleName: title || '',
+    pages,
+    rangeStartMin: range && finite(range.startMin) ? range.startMin : lessonStart,
+    rangeEndMin: range && finite(range.endMin) ? range.endMin : lessonEnd,
+  };
+  if (footer) doc.footer = footer;
+  return doc;
+}
 
 // ─── PDF ─────────────────────────────────────────────────────────────────
 
@@ -36,7 +216,13 @@ const renderPdf = (doc) =>
     landscape: true,
     preferCSSPageSize: true,
     margin: { top: 0, bottom: 0, left: 0, right: 0 },
+    lockDown: true,
   });
+
+/** A schedule's PDF from its lessons and names alone (scheduleDoc's arguments). */
+const renderSchedulePdf = (args) => renderPdf(scheduleDoc(args));
+
+const pdfFile = (buffer, baseName) => ({ buffer, contentType: 'application/pdf', filename: `${slug(baseName)}.pdf`, inline: true });
 
 // ─── PNG ─────────────────────────────────────────────────────────────────
 
@@ -56,7 +242,7 @@ const renderPngs = async (doc) => {
         '</style>',
         'body { padding: 0.35in; background: #fff; }\n</style>'
       );
-      const tab = await openPage(browser);
+      const tab = await openPage(browser, { strict: true });
       try {
         await tab.setViewport(PAGE_VIEWPORT);
         await tab.setContent(html, { waitUntil: 'networkidle0' });
@@ -220,7 +406,14 @@ const renderScheduleExport = async (doc, format, baseName) => {
       inline: false,
     };
   }
-  return { buffer: await renderPdf(doc), contentType: 'application/pdf', filename: `${base}.pdf`, inline: true };
+  return pdfFile(await renderPdf(doc), baseName);
+};
+
+/** Writes a rendered file to the response. */
+const sendFile = (res, file) => {
+  res.set('Content-Type', file.contentType);
+  res.set('Content-Disposition', `${file.inline ? 'inline' : 'attachment'}; filename="${file.filename}"`);
+  return res.send(file.buffer);
 };
 
 /** Writes an export to the response; 400s on an unknown format. */
@@ -228,10 +421,16 @@ const sendScheduleExport = async (res, doc, format = 'pdf', baseName) => {
   if (!EXPORT_FORMATS.includes(format)) {
     return res.status(400).json({ status: 'failed', message: `format must be one of ${EXPORT_FORMATS.join(', ')}` });
   }
-  const file = await renderScheduleExport(doc, format, baseName);
-  res.set('Content-Type', file.contentType);
-  res.set('Content-Disposition', `${file.inline ? 'inline' : 'attachment'}; filename="${file.filename}"`);
-  return res.send(file.buffer);
+  return sendFile(res, await renderScheduleExport(doc, format, baseName));
 };
 
-module.exports = { EXPORT_FORMATS, renderScheduleExport, sendScheduleExport };
+module.exports = {
+  EXPORT_FORMATS,
+  ScheduleExportError,
+  scheduleDoc,
+  renderSchedulePdf,
+  renderScheduleExport,
+  sendScheduleExport,
+  sendFile,
+  pdfFile,
+};

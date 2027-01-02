@@ -281,10 +281,14 @@ describe('teacher assignment validation', () => {
     expect(Array.from(model.sessions[0].teacherCands)).toEqual([0, 1]);
   });
 
-  it('rejects a course with both teacherId and a candidate pool', () => {
+  it('rejects a course with both teacherId and a candidate pool, in the words the solver uses too', () => {
     const input = baseInput();
     input.courses[0].teacherCandidateIds = ['t-1'];
     expect(() => validateAndNormalize(input)).toThrow(SolverInputError);
+    // schedule-solver contract.py says exactly the same (the cross-language tests compare them).
+    expect(() => validateAndNormalize(input)).toThrow(
+      `Course "${input.courses[0].name}" has both an assigned teacher and a candidate pool. Set exactly one.`
+    );
   });
 
   it('rejects a course with neither teacherId nor a candidate pool', () => {
