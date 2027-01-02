@@ -21,7 +21,20 @@
 BEGIN;
 
 -- Case-insensitive email. Every address is also trimmed and lowercased in code.
-CREATE EXTENSION IF NOT EXISTS citext;
+-- On Supabase extensions live in schema `extensions`, which is on the
+-- backend's search_path; elsewhere (the Docker test database) in the default
+-- schema. Nothing happens when citext is already installed, wherever it is.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'citext') THEN
+    NULL;
+  ELSIF EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'extensions') THEN
+    CREATE EXTENSION IF NOT EXISTS citext WITH SCHEMA extensions;
+  ELSE
+    CREATE EXTENSION IF NOT EXISTS citext;
+  END IF;
+END
+$$;
 
 CREATE TABLE IF NOT EXISTS timetable_workspaces (
   id                UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
