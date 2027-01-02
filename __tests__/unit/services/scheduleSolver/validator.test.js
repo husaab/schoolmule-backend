@@ -588,3 +588,47 @@ describe('validateCandidate — spare rules vs a short-day class group', () => {
     expect(codes(3)).toHaveLength(0);
   });
 });
+
+// normalize snaps an off-grid length up (DURATION_SNAPPED) and both engines
+// place that length, so the validator expects the snapped length too.
+describe('validateCandidate — lengths off the snap grid', () => {
+  const { generateSchedules } = require('../../../../services/scheduleSolver');
+  const { baseInput } = require('./fixtures');
+
+  function snap15(courseOverrides = {}) {
+    const raw = baseInput({ config: { snapMinutes: 15, defaultCourseDurationMinutes: 40 } });
+    raw.courses[0] = { ...raw.courses[0], durationMinutes: null, ...courseOverrides };
+    return raw;
+  }
+  const lengths = (raw, minutes) => ({
+    sessions: [
+      session({ courseId: 'c-1', startMin: 480, endMin: 480 + minutes }),
+      session({ courseId: 'c-1', sessionIndex: 1, startMin: 525, endMin: 525 + minutes }),
+    ],
+  });
+
+  it('snap 15 with a 40-minute default: a 45-minute session is valid', () => {
+    expect(validateCandidate(snap15(), lengths(snap15(), 45))).toEqual([]);
+    expect(validateCandidate(snap15({ durationMinutes: 40 }), lengths(snap15(), 45))).toEqual([]);
+  });
+
+  it('snap 15 with a 40-minute default: a 40-minute session is WRONG_DURATION', () => {
+    const found = codes(validateCandidate(snap15(), lengths(snap15(), 40)));
+    expect(found).toEqual(['WRONG_DURATION', 'WRONG_DURATION']);
+  });
+
+  it('every candidate the JS engine builds for a snap-15 school validates clean', () => {
+    const raw = snap15();
+    raw.config = { ...raw.config, seed: 2, candidateCount: 2, timeBudgetMs: 2000 };
+    const result = generateSchedules(raw);
+    expect(result.ok).toBe(true);
+    for (const cand of result.candidates) expect(validateCandidate(raw, cand)).toEqual([]);
+  });
+
+  it('an on-grid length is unchanged: 40 minutes at snap 5 must run 40', () => {
+    const cand = goodCandidate();
+    expect(validateCandidate(input(), cand)).toEqual([]);
+    cand.sessions[0].endMin = 525; // 45 min
+    expect(codes(validateCandidate(input(), cand))).toEqual(['WRONG_DURATION']);
+  });
+});

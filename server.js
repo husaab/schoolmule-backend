@@ -55,6 +55,7 @@ const shopPublicRoutes = require("./routes/shopPublic.routes")
 // expired hooks, the unpaid-order sweep), so the payments worker has it from the start.
 require("./services/shop/ledgerSource")
 const schedulePublicRoutes = require("./routes/schedulePublic.routes")
+const timetablePublicRoutes = require("./routes/timetablePublic.routes")
 const studentViewRoutes = require("./routes/studentView.routes")
 const analyticsRoutes = require("./routes/analytics.routes")
 const schoolCalendarRoutes = require("./routes/schoolCalendar.routes")
@@ -123,7 +124,8 @@ const corsOptions = {
   origin: allowedOrigins.length === 1 ? allowedOrigins[0] : allowedOrigins,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
   // Idempotency-Key: Muley's Save and Undo send one, so a press retried after a dropped connection is done once.
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-School-Year', 'Idempotency-Key', 'X-Muley-Client'],
+  // X-Workspace-Token: the free timetable generator's own workspace token (never a session).
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-School-Year', 'Idempotency-Key', 'X-Muley-Client', 'X-Workspace-Token'],
   // Lets the browser read download filenames (CSV/PDF exports) across origins,
   // and which students a QR-card print skipped.
   // The report designer's server preview says its page count and warnings.
@@ -154,9 +156,23 @@ app.use("/api/registration/public", express.json({ limit: "1mb" }));
 app.use("/api/media-library", express.json({ limit: "1mb" }));
 // Prepare next term names every student and class it was asked to add.
 app.use("/api/terms/next-term/apply", express.json({ limit: "2mb" }));
+// The timetable reader's routes and the planner's swap check and setup save
+// read their own bodies (uploads, setups and weeks up to 1 MB) after their
+// rate limit, and after sign-in in the planner. Every route with its own
+// parser bigger than 100 KB must be listed here, or this one refuses it first.
+// School sign-up parses its own, smaller body (10 KB), so it is listed too.
+// Routes match without regard to case or a trailing slash, and so does this.
+const OWN_BODY_PREFIXES = ["/api/report-templates", "/api/timetable/", "/api/public/school-signup"];
+const OWN_BODY_PATHS = new Set([
+  "/api/schedule-planner/read",
+  "/api/schedule-planner/revise",
+  "/api/schedule-planner/check-swap",
+  "/api/schedule-planner/apply-setup",
+]);
+const routePath = (path) => path.toLowerCase().replace(/\/+$/, "");
+const ownBody = (path) => OWN_BODY_PATHS.has(routePath(path)) || OWN_BODY_PREFIXES.some((p) => path.toLowerCase().startsWith(p));
 const defaultJson = express.json();
-const PARSE_THEIR_OWN = ["/api/report-templates", "/api/public/school-signup"];
-const jsonBodies = (req, res, next) => (PARSE_THEIR_OWN.some((path) => req.path.startsWith(path)) ? next() : defaultJson(req, res, next));
+const jsonBodies = (req, res, next) => (ownBody(req.path) ? next() : defaultJson(req, res, next));
 app.use(jsonBodies);
 
 // 1000 requests a minute per signed-in user (anonymous: per network), on
@@ -182,6 +198,9 @@ app.use("/api/registration/google", googleSheetsPublicRoutes);
 // Intuit OAuth callback: no JWT on the redirect, school comes from the signed state.
 app.use("/api/finance/qbo", financePublicRoutes);
 app.use("/api/schedule/public", schedulePublicRoutes);
+// The free timetable generator: no sign-in, rate limited per address. Its
+// free workspaces use their own X-Workspace-Token (allowedHeaders above).
+app.use("/api/timetable", timetablePublicRoutes);
 // A bell device (the tablet by the school's speakers): its own token, no user.
 app.use("/api/bells/device", bellsDeviceRoutes);
 // Stripe's webhook: no JWT, the request is proven by its signature.

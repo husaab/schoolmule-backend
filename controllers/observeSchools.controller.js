@@ -2,7 +2,9 @@
 // /signup directory, its uploaded logo and its administrators. Owner-only
 // (mounted behind requirePlatformOwner). Each change is written to that
 // school's audit_log; audit rows never carry an email address.
+const db = require('../config/database');
 const logger = require('../logger');
+const bridgeQ = require('../queries/plannerBridge.queries');
 const audit = require('../services/audit/auditLog');
 const schools = require('../services/schools/schools');
 const logos = require('../services/schools/logo');
@@ -312,6 +314,20 @@ const revokeAdminInvite = async (req, res) => {
   }
 };
 
+// GET /api/observe/schools/:code/school-years -> [{ schoolYearId, label, isActive }], newest first
+const listSchoolYears = async (req, res) => {
+  try {
+    await schools.getSchool(req.params.code);
+    const { rows } = await db.query(bridgeQ.selectSchoolYears, [req.params.code]);
+    return res.json({
+      status: 'success',
+      data: rows.map((r) => ({ schoolYearId: r.school_year_id, label: r.label, isActive: r.is_active })),
+    });
+  } catch (err) {
+    return fail(res, err, 'load the school years');
+  }
+};
+
 // GET /api/public/schools (no sign-in): the /signup directory.
 const listDirectory = async (req, res) => {
   try {
@@ -344,6 +360,7 @@ module.exports = {
   setLogo,
   removeLogo,
   listAdmins,
+  listSchoolYears,
   inviteAdmin,
   resendAdminInvite,
   revokeAdminInvite,

@@ -6,8 +6,22 @@ const db = require('../config/database');
 const q = require('../queries/schedulePlanner.queries');
 const calendarQ = require('../queries/schoolCalendar.queries');
 const logger = require('../logger');
-const { runSolverInWorker } = require('../services/scheduleSolver/run');
-const { sendScheduleExport } = require('../services/scheduleExport');
+const { runSolverInWorker, BUSY_MESSAGE, UNAVAILABLE_MESSAGE } = require('../services/scheduleSolver/run');
+const { screenCandidates } = require('../services/scheduleSolver/validator');
+const { usesNewFeatures } = require('../services/scheduleSolver/rules');
+const { nameOptions, preferencesFor } = require('../services/timetable/options');
+const plannerRules = require('../services/schedulePlanner/rules');
+const { loadPlannerRows, inputFromRows } = require('../services/schedulePlanner/solverInput');
+const bridge = require('../services/timetable/plannerBridge');
+const { validateSetup } = require('../services/timetable/setupSchema');
+const { usableCore, describeCore } = require('../services/timetable/causes');
+const { naming } = require('../services/timetable/naming');
+const { listText } = require('../services/timetable/templates');
+const { checkSwapInput, SwapError } = require('../services/timetable/swap');
+const { APP_FIX_DEADLINE_MS, MAX_PEOPLE_PER_ACTIVITY } = require('../config/timetableLimits');
+const {
+  sendScheduleExport, scheduleDoc, renderSchedulePdf, sendFile, pdfFile, ScheduleExportError,
+} = require('../services/scheduleExport');
 const { DAY_LABELS } = require('../templates/scheduleTemplate');
 const { publishScheduleTx, PublishError } = require('../services/schedulePlanner/publishTx');
 const { bellTimesOf } = require('../services/schedulePlanner/bellTimes');
@@ -69,6 +83,9 @@ const mapCourse = (row) => ({
   assignedTeacherId: row.assigned_teacher_id,
   candidateTeacherIds: row.candidate_teacher_ids,
   requiredRoomId: row.required_room_id,
+  // Every class the course is for, its own class first; a split group's name or null.
+  classGroupIds: plannerRules.courseGroupIds(row),
+  parallelGroup: row.parallel_group ?? null,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
 });
@@ -77,7 +94,18 @@ const mapDayTemplate = (row) => ({
   dayTemplateId: row.day_template_id,
   dayOfWeek: row.day_of_week,
   fillableRanges: row.fillable_ranges,
+  // The day's own name ("Day 1"); null is its weekday.
+  label: row.label ?? null,
 });
+
+const MAX_DAY_LABEL = 255;
+// A day's name as sent: undefined keeps the one it has, null or "" clears it.
+const readDayLabel = (raw) => {
+  if (raw === undefined) return { keep: true };
+  if (raw === null) return { label: null };
+  if (typeof raw !== 'string' || raw.trim().length > MAX_DAY_LABEL) return { problem: `A day's name is text, at most ${MAX_DAY_LABEL} characters.` };
+  return { label: raw.trim() || null };
+};
 
 const mapFixedBlock = (row) => ({
   fixedBlockId: row.fixed_block_id,
@@ -115,6 +143,51 @@ const handleError = (res, error, action) => {
 // caps): null/undefined means "rule not applied", otherwise a non-negative int.
 const isOptionalNonNegativeInt = (v) =>
   v === undefined || v === null || (Number.isInteger(v) && v >= 0);
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const isUuid = (v) => typeof v === 'string' && UUID_RE.test(v);
+
+// A delete that also takes the deleted ids off the rules that name them
+// (services/schedulePlanner/rules pruneRule), in one transaction. `run`
+// deletes and answers the deleted row and the ids that went, or null.
+async function deleteTakingOffRules(res, { run, notFound, map, action }) {
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    const done = await run(client);
+    if (!done) {
+      await client.query('ROLLBACK');
+      return fail(res, 404, notFound);
+    }
+    await pruneRulesFor(client, done.school, done.removed);
+    await client.query('COMMIT');
+    return ok(res, map(done.row));
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    return handleError(res, error, action);
+  } finally {
+    client.release();
+  }
+}
+
+// Rules naming a deleted teacher, class, course or room lose that id; a rule
+// left about no one, or that would widen to more lessons, goes.
+async function pruneRulesFor(client, school, removed) {
+  const ids = (key) => removed[key] || [];
+  const { rows } = await client.query(q.selectPlannerRulesNaming, [
+    school, ids('teacherIds'), ids('classGroupIds'), ids('courseIds'), ids('roomIds'),
+  ]);
+  const gone = [];
+  for (const row of rows) {
+    const result = plannerRules.pruneRule(row, removed);
+    if (!result) continue;
+    if (result.remove) gone.push(row.rule_id);
+    else {
+      await client.query(q.updatePlannerRuleTargets, [row.rule_id, JSON.stringify(result.target), JSON.stringify(result.params)]);
+    }
+  }
+  if (gone.length) await client.query(q.deletePlannerRulesById, [gone]);
+}
 
 const isValidWindow = (w) =>
   Number.isInteger(w.startMin) &&
@@ -271,13 +344,17 @@ const updateTeacher = async (req, res) => {
 };
 
 const deleteTeacher = async (req, res) => {
-  try {
-    const { rows } = await db.query(q.deleteTeacher, [req.params.teacherId, req.user.school]);
-    if (rows.length === 0) return fail(res, 404, 'Teacher not found');
-    return ok(res, mapTeacher(rows[0]));
-  } catch (error) {
-    return handleError(res, error, 'deleting planner teacher');
-  }
+  const { teacherId } = req.params;
+  if (!isUuid(teacherId)) return fail(res, 404, 'Teacher not found');
+  return deleteTakingOffRules(res, {
+    run: async (client) => {
+      const { rows } = await client.query(q.deleteTeacher, [teacherId, req.user.school]);
+      return rows.length ? { row: rows[0], school: req.user.school, removed: { teacherIds: [teacherId] } } : null;
+    },
+    notFound: 'Teacher not found',
+    map: mapTeacher,
+    action: 'deleting planner teacher',
+  });
 };
 
 // ─── Rooms ───────────────────────────────────────────────────────────────
@@ -324,13 +401,17 @@ const updateRoom = async (req, res) => {
 };
 
 const deleteRoom = async (req, res) => {
-  try {
-    const { rows } = await db.query(q.deleteRoom, [req.params.roomId, req.user.school]);
-    if (rows.length === 0) return fail(res, 404, 'Room not found');
-    return ok(res, mapRoom(rows[0]));
-  } catch (error) {
-    return handleError(res, error, 'deleting planner room');
-  }
+  const { roomId } = req.params;
+  if (!isUuid(roomId)) return fail(res, 404, 'Room not found');
+  return deleteTakingOffRules(res, {
+    run: async (client) => {
+      const { rows } = await client.query(q.deleteRoom, [roomId, req.user.school]);
+      return rows.length ? { row: rows[0], school: req.user.school, removed: { roomIds: [roomId] } } : null;
+    },
+    notFound: 'Room not found',
+    map: mapRoom,
+    action: 'deleting planner room',
+  });
 };
 
 // ─── Class groups ────────────────────────────────────────────────────────
@@ -377,25 +458,100 @@ const updateClassGroup = async (req, res) => {
   }
 };
 
+// The class's own courses go with it (ON DELETE CASCADE); it also comes off
+// the courses of other classes it was combined into, and off rules, as do
+// its courses.
 const deleteClassGroup = async (req, res) => {
-  try {
-    const { rows } = await db.query(q.deleteClassGroup, [req.params.classGroupId, req.user.school]);
-    if (rows.length === 0) return fail(res, 404, 'Class group not found');
-    return ok(res, mapClassGroup(rows[0]));
-  } catch (error) {
-    return handleError(res, error, 'deleting class group');
-  }
+  const { classGroupId } = req.params;
+  if (!isUuid(classGroupId)) return fail(res, 404, 'Class group not found');
+  const school = req.user.school;
+  return deleteTakingOffRules(res, {
+    run: async (client) => {
+      const { rows: owned } = await client.query(q.selectCourseIdsOfClassGroup, [classGroupId, school]);
+      const { rows } = await client.query(q.deleteClassGroup, [classGroupId, school]);
+      if (rows.length === 0) return null;
+      await client.query(q.removeClassGroupFromCourses, [school, classGroupId]);
+      return {
+        row: rows[0],
+        school,
+        removed: { classGroupIds: [classGroupId], courseIds: owned.map((r) => r.course_id) },
+      };
+    },
+    notFound: 'Class group not found',
+    map: mapClassGroup,
+    action: 'deleting class group',
+  });
 };
 
 // ─── Courses ─────────────────────────────────────────────────────────────
 
-const validateCourseTeachers = (assignedTeacherId, candidateTeacherIds) => {
+// storedPool: the course's pool before an edit ([] for a new course).
+const validateCourseTeachers = (assignedTeacherId, candidateTeacherIds, storedPool = []) => {
   const hasAssigned = assignedTeacherId != null;
   const hasPool = Array.isArray(candidateTeacherIds) && candidateTeacherIds.length > 0;
   if (hasAssigned && hasPool) return 'Set either an assigned teacher or a candidate pool, not both';
   if (!hasAssigned && !hasPool) return 'A course needs an assigned teacher or a candidate pool';
+  // The same cap as a setup's (a bigger pool makes a model the scheduler won't
+  // build). A course made before the cap may keep a bigger pool through an
+  // edit (the web sends the whole pool with every one), but no pool grows past it.
+  const storedSize = Array.isArray(storedPool) ? storedPool.length : 0;
+  if (hasPool && candidateTeacherIds.length > MAX_PEOPLE_PER_ACTIVITY && candidateTeacherIds.length > storedSize) {
+    return `A course can have up to ${MAX_PEOPLE_PER_ACTIVITY} teachers to choose from.`;
+  }
   return null;
 };
+
+const NOT_YOUR_CLASS = 'A lesson can only be for classes in your list.';
+const MAX_COURSE_GROUPS = 100;
+const MAX_SPLIT_NAME = 100;
+
+// classGroupIds as the web sends them, [owner, ...others]: { ids } with
+// `owner` (when given) first and no repeats, or { problem }.
+function readCourseGroups(raw, owner = null) {
+  if (!Array.isArray(raw) || raw.length === 0) return { problem: 'Pick at least one class for this lesson.' };
+  if (raw.length > MAX_COURSE_GROUPS) return { problem: `A lesson can be for up to ${MAX_COURSE_GROUPS} classes.` };
+  if (!raw.every(isUuid)) return { problem: NOT_YOUR_CLASS };
+  return { ids: [...new Set(owner ? [owner, ...raw] : raw)] };
+}
+
+// Every one of these classes is this school's, in this school year.
+async function courseGroupsProblem(school, yearId, ids) {
+  const { rows } = await db.query(q.selectClassGroupIdsInYear, [school, yearId, ids]);
+  return rows.length === ids.length ? null : NOT_YOUR_CLASS;
+}
+
+// parallelGroup as sent: { value } (undefined = not sent, null = none), or { problem }.
+function readParallelGroup(raw) {
+  if (raw === undefined || raw === null) return { value: raw };
+  if (typeof raw !== 'string') return { problem: 'The name for lessons at the same time must be words.' };
+  const name = raw.trim();
+  if (!name) return { value: null };
+  if (name.length > MAX_SPLIT_NAME) {
+    return { problem: `The name for lessons at the same time can be at most ${MAX_SPLIT_NAME} characters.` };
+  }
+  return { value: name };
+}
+
+// A split group the course joins: the group's own spelling when it has
+// members already, and why the course can't join (the web's splitGroupProblem).
+async function checkSplitGroup(school, yearId, name, { courseId = null, sessionsPerWeek, durationMinutes }) {
+  const { rows: members } = await db.query(q.selectSplitGroupMembers, [school, yearId, name, courseId]);
+  if (members.length === 0) return { name };
+  const { rows: settings } = await db.query(q.selectSettings, [school, yearId]);
+  const defaultMinutes = settings[0]?.default_duration_minutes ?? DEFAULT_SETTINGS.defaultDurationMinutes;
+  const minutes = durationMinutes ?? defaultMinutes;
+  for (const other of members) {
+    const otherMinutes = other.duration_minutes ?? defaultMinutes;
+    if (other.sessions_per_week !== sessionsPerWeek || otherMinutes !== minutes) {
+      return {
+        problem:
+          'Lessons at the same time need the same lessons a week and the same length. ' +
+          `${other.name} for ${other.class_group_name || 'another class'} is ${other.sessions_per_week} a week, ${otherMinutes} minutes each.`,
+      };
+    }
+  }
+  return { name: members[0].parallel_group.trim() };
+}
 
 const createCourse = async (req, res) => {
   const { classGroupId } = req.params;
@@ -411,9 +567,27 @@ const createCourse = async (req, res) => {
   }
   const teacherError = validateCourseTeachers(assignedTeacherId, candidateTeacherIds);
   if (teacherError) return fail(res, 400, teacherError);
+  if (!isUuid(classGroupId)) return fail(res, 404, 'Class group not found');
+  // The class in the address owns the course and leads its list of classes.
+  const groups = req.body.classGroupIds === undefined ? { ids: [classGroupId] } : readCourseGroups(req.body.classGroupIds, classGroupId);
+  if (groups.problem) return fail(res, 400, groups.problem);
+  const split = readParallelGroup(req.body.parallelGroup);
+  if (split.problem) return fail(res, 400, split.problem);
   try {
-    const { rows: groupRows } = await db.query(q.selectClassGroupById, [classGroupId, req.user.school]);
+    const school = req.user.school;
+    const yearId = req.schoolYear.schoolYearId;
+    const { rows: groupRows } = await db.query(q.selectClassGroupById, [classGroupId, school]);
     if (groupRows.length === 0) return fail(res, 404, 'Class group not found');
+    if (req.body.classGroupIds !== undefined) {
+      const problem = await courseGroupsProblem(school, yearId, groups.ids);
+      if (problem) return fail(res, 400, problem);
+    }
+    let parallelGroup = split.value ?? null;
+    if (parallelGroup) {
+      const joined = await checkSplitGroup(school, yearId, parallelGroup, { sessionsPerWeek, durationMinutes: durationMinutes ?? null });
+      if (joined.problem) return fail(res, 400, joined.problem);
+      parallelGroup = joined.name;
+    }
     const schoolId = await resolveSchoolId(req.user.school);
     const { rows } = await db.query(q.insertCourse, [
       req.user.school,
@@ -428,6 +602,8 @@ const createCourse = async (req, res) => {
       requiredRoomId || null,
       req.schoolYear.schoolYearId,
       maxRepeatDays ?? null,
+      groups.ids,
+      parallelGroup,
     ]);
     return ok(res, mapCourse(rows[0]), 201);
   } catch (error) {
@@ -438,6 +614,7 @@ const createCourse = async (req, res) => {
 const updateCourse = async (req, res) => {
   const { courseId } = req.params;
   const body = req.body;
+  if (!isUuid(courseId)) return fail(res, 404, 'Course not found');
   try {
     if (body.maxRepeatDays !== undefined && !isOptionalNonNegativeInt(body.maxRepeatDays)) {
       return fail(res, 400, 'maxRepeatDays must be a non-negative integer or null');
@@ -449,12 +626,37 @@ const updateCourse = async (req, res) => {
       body.assignedTeacherId !== undefined ? body.assignedTeacherId : existing.assigned_teacher_id;
     const candidateTeacherIds =
       body.candidateTeacherIds !== undefined ? body.candidateTeacherIds : existing.candidate_teacher_ids;
-    const teacherError = validateCourseTeachers(assignedTeacherId, candidateTeacherIds);
+    const teacherError = validateCourseTeachers(assignedTeacherId, candidateTeacherIds, existing.candidate_teacher_ids);
     if (teacherError) return fail(res, 400, teacherError);
+
+    // A new list of classes may move the course to another owner: its first class.
+    let classGroupIds = existing.class_group_ids;
+    let ownerId = existing.class_group_id;
+    if (body.classGroupIds !== undefined) {
+      const groups = readCourseGroups(body.classGroupIds);
+      if (groups.problem) return fail(res, 400, groups.problem);
+      const problem = await courseGroupsProblem(req.user.school, existing.school_year_id, groups.ids);
+      if (problem) return fail(res, 400, problem);
+      classGroupIds = groups.ids;
+      ownerId = groups.ids[0];
+    }
+    const split = readParallelGroup(body.parallelGroup);
+    if (split.problem) return fail(res, 400, split.problem);
+    const sessionsPerWeek = body.sessionsPerWeek ?? existing.sessions_per_week;
+    const durationMinutes = body.durationMinutes !== undefined ? body.durationMinutes : existing.duration_minutes;
+    let parallelGroup = split.value === undefined ? existing.parallel_group : split.value;
+    if (parallelGroup) {
+      const joined = await checkSplitGroup(req.user.school, existing.school_year_id, parallelGroup, {
+        courseId, sessionsPerWeek, durationMinutes,
+      });
+      if (joined.problem) return fail(res, 400, joined.problem);
+      parallelGroup = joined.name;
+    }
+
     const { rows } = await db.query(q.updateCourse, [
       body.name ?? existing.name,
-      body.sessionsPerWeek ?? existing.sessions_per_week,
-      body.durationMinutes !== undefined ? body.durationMinutes : existing.duration_minutes,
+      sessionsPerWeek,
+      durationMinutes,
       body.maxPerDay ?? existing.max_per_day,
       assignedTeacherId || null,
       JSON.stringify(candidateTeacherIds ?? []),
@@ -462,6 +664,9 @@ const updateCourse = async (req, res) => {
       body.maxRepeatDays !== undefined ? body.maxRepeatDays : existing.max_repeat_days,
       courseId,
       req.user.school,
+      ownerId,
+      classGroupIds,
+      parallelGroup ?? null,
     ]);
     return ok(res, mapCourse(rows[0]));
   } catch (error) {
@@ -470,13 +675,17 @@ const updateCourse = async (req, res) => {
 };
 
 const deleteCourse = async (req, res) => {
-  try {
-    const { rows } = await db.query(q.deleteCourse, [req.params.courseId, req.user.school]);
-    if (rows.length === 0) return fail(res, 404, 'Course not found');
-    return ok(res, mapCourse(rows[0]));
-  } catch (error) {
-    return handleError(res, error, 'deleting course requirement');
-  }
+  const { courseId } = req.params;
+  if (!isUuid(courseId)) return fail(res, 404, 'Course not found');
+  return deleteTakingOffRules(res, {
+    run: async (client) => {
+      const { rows } = await client.query(q.deleteCourse, [courseId, req.user.school]);
+      return rows.length ? { row: rows[0], school: req.user.school, removed: { courseIds: [courseId] } } : null;
+    },
+    notFound: 'Course not found',
+    map: mapCourse,
+    action: 'deleting course requirement',
+  });
 };
 
 // ─── Day templates ───────────────────────────────────────────────────────
@@ -500,20 +709,26 @@ const replaceDayTemplates = async (req, res) => {
     if (!Array.isArray(day.fillableRanges) || !day.fillableRanges.every((r) => isValidWindow({ ...r, day: day.dayOfWeek }))) {
       return fail(res, 400, 'Each fillable range needs startMin and endMin (endMin > startMin)');
     }
+    const { problem } = readDayLabel(day.label);
+    if (problem) return fail(res, 400, problem);
   }
   const client = await db.connect();
   try {
     const schoolId = await resolveSchoolId(req.user.school);
     await client.query('BEGIN');
-    await client.query(q.deleteDayTemplatesBySchool, [req.user.school, req.schoolYear.schoolYearId]);
+    // A day keeps its name unless the request gives it one.
+    const { rows: removed } = await client.query(q.deleteDayTemplatesBySchool, [req.user.school, req.schoolYear.schoolYearId]);
+    const labels = new Map((removed || []).map((r) => [Number(r.day_of_week), r.label ?? null]));
     const rows = [];
     for (const day of days) {
+      const sent = readDayLabel(day.label);
       const { rows: inserted } = await client.query(q.insertDayTemplate, [
         req.user.school,
         schoolId,
         day.dayOfWeek,
         JSON.stringify(day.fillableRanges),
         req.schoolYear.schoolYearId,
+        sent.keep ? labels.get(day.dayOfWeek) ?? null : sent.label,
       ]);
       rows.push(inserted[0]);
     }
@@ -738,6 +953,102 @@ const deletePeriodRule = async (req, res) => {
   }
 };
 
+// ─── Must and Prefer rules ───────────────────────────────────────────────
+// { ruleId, kind, strength, weight, target: { teacherIds, classGroupIds,
+// courseIds, roomIds }, params, source, text }, scoped to the school and
+// the school year. Checked the way validateSetup checks a rule.
+
+const RULE_NOT_FOUND = 'Rule not found';
+const RULE_FIELDS = ['kind', 'strength', 'weight', 'target', 'params', 'text'];
+
+// The ids of this school year a rule may name.
+async function ruleIdsInYear(school, yearId) {
+  const [teachers, groups, courses, rooms] = await Promise.all([
+    db.query(q.selectTeachersBySchool, [school, yearId]),
+    db.query(q.selectClassGroupsBySchool, [school, yearId]),
+    db.query(q.selectCoursesBySchool, [school, yearId]),
+    db.query(q.selectRoomsBySchool, [school, yearId]),
+  ]);
+  return {
+    teacherIds: new Set(teachers.rows.map((r) => r.planner_teacher_id)),
+    classGroupIds: new Set(groups.rows.map((r) => r.class_group_id)),
+    courseIds: new Set(courses.rows.map((r) => r.course_id)),
+    roomIds: new Set(rooms.rows.map((r) => r.room_id)),
+  };
+}
+
+// The body as a stored rule, or the plain reason it can't be one.
+async function checkedRule(school, yearId, body) {
+  const { rule, problem } = plannerRules.readRule(body);
+  if (problem) return { problem };
+  const refused = plannerRules.ruleProblem(rule, await ruleIdsInYear(school, yearId));
+  return refused ? { problem: refused } : { rule };
+}
+
+const listRules = async (req, res) => {
+  try {
+    const { rows } = await db.query(q.selectPlannerRules, [req.user.school, req.schoolYear?.schoolYearId || null]);
+    return ok(res, rows.map(plannerRules.mapRule));
+  } catch (error) {
+    return handleError(res, error, 'fetching planner rules');
+  }
+};
+
+const createRule = async (req, res) => {
+  try {
+    const school = req.user.school;
+    const yearId = req.schoolYear.schoolYearId;
+    const { rule, problem } = await checkedRule(school, yearId, req.body);
+    if (problem) return fail(res, 400, problem);
+    const schoolId = await resolveSchoolId(school);
+    const { rows } = await db.query(q.insertPlannerRule, [
+      school, schoolId, yearId, rule.kind, rule.strength, rule.weight,
+      JSON.stringify(rule.target), JSON.stringify(rule.params), rule.text,
+    ]);
+    return ok(res, plannerRules.mapRule(rows[0]), 201);
+  } catch (error) {
+    return handleError(res, error, 'creating planner rule');
+  }
+};
+
+// PATCH: the web sends the whole rule; a field left out keeps its value.
+const updateRule = async (req, res) => {
+  const { ruleId } = req.params;
+  if (!isUuid(ruleId)) return fail(res, 404, RULE_NOT_FOUND);
+  try {
+    const school = req.user.school;
+    const yearId = req.schoolYear.schoolYearId;
+    const { rows: existingRows } = await db.query(q.selectPlannerRuleById, [ruleId, school, yearId]);
+    if (existingRows.length === 0) return fail(res, 404, RULE_NOT_FOUND);
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : null;
+    if (!body) return fail(res, 400, "That rule can't be read.");
+    const merged = { ...plannerRules.mapRule(existingRows[0]) };
+    for (const key of RULE_FIELDS) if (body[key] !== undefined) merged[key] = body[key];
+    const { rule, problem } = await checkedRule(school, yearId, merged);
+    if (problem) return fail(res, 400, problem);
+    const { rows } = await db.query(q.updatePlannerRule, [
+      rule.kind, rule.strength, rule.weight, JSON.stringify(rule.target), JSON.stringify(rule.params), rule.text,
+      ruleId, school, yearId,
+    ]);
+    if (rows.length === 0) return fail(res, 404, RULE_NOT_FOUND);
+    return ok(res, plannerRules.mapRule(rows[0]));
+  } catch (error) {
+    return handleError(res, error, 'updating planner rule');
+  }
+};
+
+const deleteRule = async (req, res) => {
+  const { ruleId } = req.params;
+  if (!isUuid(ruleId)) return fail(res, 404, RULE_NOT_FOUND);
+  try {
+    const { rows } = await db.query(q.deletePlannerRule, [ruleId, req.user.school, req.schoolYear.schoolYearId]);
+    if (rows.length === 0) return fail(res, 404, RULE_NOT_FOUND);
+    return ok(res, plannerRules.mapRule(rows[0]));
+  } catch (error) {
+    return handleError(res, error, 'deleting planner rule');
+  }
+};
+
 // ─── Generate ────────────────────────────────────────────────────────────
 
 // pg hands DATE columns back as local-midnight Dates; the API sends "YYYY-MM-DD".
@@ -773,98 +1084,78 @@ const mapSchedule = (row) => ({
   bellTimes: row.bell_times ?? null,
 });
 
-// Loads the school's planner config and builds the solver input JSON.
+// Loads the school's planner config and builds the solver input JSON
+// (services/schedulePlanner/solverInput.js).
 async function assembleSolverInput(school, body = {}, yearId = null) {
-  const [settingsQ, teachersQ, roomsQ, groupsQ, coursesQ, daysQ, blocksQ, rulesQ] = await Promise.all([
-    db.query(q.selectSettings, [school, yearId]),
-    db.query(q.selectTeachersBySchool, [school, yearId]),
-    db.query(q.selectRoomsBySchool, [school, yearId]),
-    db.query(q.selectClassGroupsBySchool, [school, yearId]),
-    db.query(q.selectCoursesBySchool, [school, yearId]),
-    db.query(q.selectDayTemplatesBySchool, [school, yearId]),
-    db.query(q.selectFixedBlocksBySchool, [school, yearId]),
-    db.query(q.selectPeriodRulesBySchool, [school, yearId]),
-  ]);
-  const settings = settingsQ.rows.length ? mapSettings(settingsQ.rows[0]) : DEFAULT_SETTINGS;
-  // JSONB id arrays are not FK-enforced — drop references to deleted rows
-  // so a stale pool/block entry can't fail the whole generate call.
-  const knownGroupIds = new Set(groupsQ.rows.map((r) => r.class_group_id));
-  const knownTeacherIds = new Set(teachersQ.rows.map((r) => r.planner_teacher_id));
-  return {
-    config: {
-      snapMinutes: settings.snapMinutes,
-      defaultCourseDurationMinutes: settings.defaultDurationMinutes,
-      candidateCount: body.numCandidates ?? 20,
-      timeBudgetMs: body.timeBudgetMs ?? 10000,
-      seed: body.seed,
-    },
-    days: daysQ.rows
-      .filter((r) => Array.isArray(r.fillable_ranges) && r.fillable_ranges.length > 0)
-      .map((r) => ({ day: r.day_of_week, fillableRanges: r.fillable_ranges })),
-    fixedBlocks: blocksQ.rows
-      .map((r) => ({
-        label: r.label,
-        day: r.day_of_week,
-        startMin: r.start_min,
-        endMin: r.end_min,
-        classGroupIds: (r.class_group_ids || []).filter((id) => knownGroupIds.has(id)),
-        wasScoped: (r.class_group_ids || []).length > 0,
-      }))
-      // A scoped block whose groups were all deleted must not silently
-      // become school-wide — drop it instead.
-      .filter((b) => !b.wasScoped || b.classGroupIds.length > 0)
-      .map(({ wasScoped, ...block }) => block), // eslint-disable-line no-unused-vars
-    teachers: teachersQ.rows.map((r) => ({
-      teacherId: r.planner_teacher_id,
-      name: r.display_name,
-      fullTime: r.is_full_time,
-      maxMinutesPerWeek: r.max_weekly_minutes,
-      dailySpareMinutes: r.daily_spare_minutes,
-      maxDaysPerWeek: r.max_days_per_week,
-      maxSparesPerDay: r.max_spares_per_day,
-      avoidAdjacentSpares: r.avoid_adjacent_spares === true,
-      allowedDays: r.allowed_days,
-      excludedWindows: r.excluded_windows,
-    })),
-    rooms: roomsQ.rows.map((r) => ({ roomId: r.room_id, name: r.name })),
-    classGroups: groupsQ.rows.map((r) => ({ classGroupId: r.class_group_id, name: r.name })),
-    courses: coursesQ.rows.map((r) => ({
-      courseId: r.course_id,
-      classGroupId: r.class_group_id,
-      name: r.name,
-      sessionsPerWeek: r.sessions_per_week,
-      durationMinutes: r.duration_minutes,
-      teacherId: r.assigned_teacher_id,
-      teacherCandidateIds: (() => {
-        const pool = (Array.isArray(r.candidate_teacher_ids) ? r.candidate_teacher_ids : []).filter(
-          (id) => knownTeacherIds.has(id)
-        );
-        return pool.length > 0 ? pool : null;
-      })(),
-      roomId: r.required_room_id,
-      maxPerDay: r.max_per_day,
-      maxRepeatDays: r.max_repeat_days,
-    })),
-    pins: Array.isArray(body.pinnedSessions) ? body.pinnedSessions : [],
-    // Drop rules whose teacher/class no longer exists (JSONB-era safety net)
-    periodRules: rulesQ.rows
-      .filter(
-        (r) =>
-          knownTeacherIds.has(r.teacher_id) &&
-          (r.kind !== 'teach' || knownGroupIds.has(r.class_group_id))
-      )
-      .map((r) => ({
-        teacherId: r.teacher_id,
-        classGroupId: r.class_group_id,
-        kind: r.kind,
-        startMin: r.start_min,
-        endMin: r.end_min,
-        minPerWeek: r.min_per_week,
-      })),
-  };
+  return inputFromRows(await loadPlannerRows(db, school, yearId), body);
+}
+
+const ORACLE_MISMATCH_MESSAGE =
+  "The scheduler's answer didn't pass our checks, so it isn't shown. Try again, and tell us if it happens again.";
+
+const NEEDS_CPSAT_MESSAGE = "This timetable needs the new scheduler. It isn't switched on yet.";
+
+// The scheduler won't build a model this big (MODEL_TOO_LARGE). "Start times
+// snap to" is the planner's own name for the time step (Day templates).
+const MODEL_TOO_LARGE_MESSAGE =
+  'This timetable is too big to build at once. Try fewer lessons or shorter days, or set Start times snap to a larger number of minutes.';
+
+// Rules, combined lessons and split lessons only the new scheduler (CP-SAT)
+// builds; with it switched off, the old one would only refuse them.
+const sendNeedsCpsat = (res) => res.status(422).json({ status: 'failed', code: 'NEEDS_CPSAT', message: NEEDS_CPSAT_MESSAGE });
+
+// Each option gets a title for what it is best at, and how many preferences
+// it keeps (services/timetable/options; evaluatePreferences is the authority),
+// each missed one in the rule's own words.
+function namedOptions(input, candidates) {
+  const setup = { template: 'school', rules: (input.rules || []).map((r) => ({ id: r.ruleId, text: r.text })) };
+  try {
+    const names = nameOptions(candidates, null, { input, setup });
+    return candidates.map((c, i) => ({
+      ...c,
+      title: names[i] ? names[i].title : `Option ${i + 1}`,
+      metrics: { ...(c.metrics || {}), preferences: preferencesFor(input, null, setup, c.sessions || []) },
+    }));
+  } catch (err) {
+    logger.error({ err }, 'Naming the schedule options failed');
+    return candidates.map((c, i) => ({
+      ...c,
+      title: `Option ${i + 1}`,
+      metrics: { ...(c.metrics || {}), preferences: c.metrics?.preferences || { kept: 0, total: 0, missed: [] } },
+    }));
+  }
+}
+
+// Every CP-SAT candidate must pass the validator. Candidates that don't are
+// dropped and logged; if none is left, the request fails with 422.
+function sendCheckedServiceAnswer(res, input, result) {
+  const { kept, dropped } = screenCandidates(input, result.candidates);
+  if (dropped.length === 0) return ok(res, { candidates: namedOptions(input, result.candidates), meta: result.meta });
+
+  const codes = [...new Set(dropped.flatMap((d) => d.codes))].sort();
+  logger.error(
+    { code: 'SOLVER_ORACLE_MISMATCH', codes, dropped, kept: kept.length },
+    'CP-SAT candidates failed the validator and were dropped'
+  );
+  if (kept.length === 0) {
+    return res.status(422).json({
+      status: 'failed',
+      message: ORACLE_MISMATCH_MESSAGE,
+      data: {
+        phase: 'internal',
+        diagnostics: [{ code: 'SOLVER_ORACLE_MISMATCH', message: ORACLE_MISMATCH_MESSAGE, details: { codes } }],
+        partial: null,
+        meta: result.meta,
+      },
+    });
+  }
+  return ok(res, { candidates: namedOptions(input, kept), meta: { ...result.meta, returned: kept.length } });
 }
 
 const generateSchedule = async (req, res) => {
+  // The reply is due before the proxy gives up: fix checks start only while
+  // they can finish by APP_FIX_DEADLINE_MS after this.
+  const started = Date.now();
   try {
     const body = req.body || {};
     // "Generate variations": seed the solver's warm start from a saved
@@ -876,7 +1167,8 @@ const generateSchedule = async (req, res) => {
       baseSessions = rows[0].sessions;
     }
 
-    const input = await assembleSolverInput(req.user.school, body, req.schoolYear?.schoolYearId || null);
+    const rows = await loadPlannerRows(db, req.user.school, req.schoolYear?.schoolYearId || null);
+    const input = inputFromRows(rows, body);
     if (baseSessions) input.baseSessions = baseSessions;
     if (input.days.length === 0) {
       return fail(res, 400, 'Set up day templates (school hours) before generating');
@@ -887,14 +1179,35 @@ const generateSchedule = async (req, res) => {
     if (input.courses.length === 0) {
       return fail(res, 400, 'Add at least one course requirement before generating');
     }
+    if (usesNewFeatures(input) && !process.env.SOLVER_URL) return sendNeedsCpsat(res);
 
     const result = await runSolverInWorker(input);
+    if (result.phase === 'busy') {
+      res.set('Retry-After', '60');
+      return fail(res, 503, BUSY_MESSAGE);
+    }
+    if (result.phase === 'unavailable') {
+      res.set('Retry-After', '180');
+      return fail(res, 503, UNAVAILABLE_MESSAGE);
+    }
+    if (result.ok && result.engine === 'cpsat') {
+      return sendCheckedServiceAnswer(res, input, result);
+    }
     if (result.ok) {
-      return ok(res, { candidates: result.candidates, meta: result.meta });
+      return ok(res, { candidates: namedOptions(input, result.candidates), meta: result.meta });
+    }
+    if (result.phase === 'input' && (result.diagnostics || []).some((d) => d.code === 'NEEDS_CPSAT')) {
+      return sendNeedsCpsat(res);
+    }
+    if (result.phase === 'input' && (result.diagnostics || []).some((d) => d.code === 'MODEL_TOO_LARGE')) {
+      return res.status(400).json({ status: 'failed', code: 'MODEL_TOO_LARGE', message: MODEL_TOO_LARGE_MESSAGE });
     }
     if (result.phase === 'input') {
       return fail(res, 400, result.diagnostics[0]?.message || 'Invalid planner configuration');
     }
+    // CP-SAT says why, as a small set of restrictions: worded with the
+    // planner's names, with fixes checked against the planner as a setup.
+    const explanation = await explainFailure(input, result, rows, { deadline: started + APP_FIX_DEADLINE_MS });
     return res.status(422).json({
       status: 'failed',
       message: result.diagnostics[0]?.message || 'No valid schedule exists for these constraints',
@@ -903,11 +1216,92 @@ const generateSchedule = async (req, res) => {
         diagnostics: result.diagnostics,
         partial: result.partial,
         meta: result.meta,
+        ...(explanation ? { explanation } : {}),
       },
     });
   } catch (error) {
     logger.error({ err: error }, 'Error generating schedules');
     return fail(res, 500, 'Error generating schedules');
+  }
+};
+
+// { causes, fixes, base } when CP-SAT ran and named a core that could be
+// worded; null otherwise (no explanation, an empty core, or an explain error).
+// base is the planner as a setup now (what GET /setup reads), and each fix
+// is a patch on it that was built and checked first (plannerBridge.plannerFixes).
+// When the planner can't be read as a setup there is no base and no fix.
+async function explainFailure(input, result, rows, { deadline } = {}) {
+  if (result.engine !== 'cpsat') return null;
+  const core = usableCore(result.explanation);
+  if (!core) return null;
+  let causes;
+  try {
+    causes = describeCore(core, { input, n: naming({ input }) });
+  } catch (err) {
+    logger.warn({ err }, 'Wording why nothing fits failed');
+    return null;
+  }
+  if (!causes.length) return null;
+  const explanation = { causes, fixes: [] };
+  if (!rows) return explanation;
+  try {
+    const found = await bridge.plannerFixes(rows, input, core, { deadline });
+    if (found) {
+      explanation.fixes = found.fixes;
+      explanation.base = found.base;
+    }
+  } catch (err) {
+    logger.warn({ err }, 'Finding fixes for the planner failed');
+  }
+  return explanation;
+}
+
+// ─── The planner as a setup ("Describe your school in words") ─────────
+
+// GET /setup -> { setup }: the planner as a TimetableSetup, with the planner's own ids.
+const getSetup = async (req, res) => {
+  const yearId = req.schoolYear?.schoolYearId;
+  if (!yearId) return fail(res, 400, 'No school year configured for your school');
+  try {
+    return ok(res, { setup: await bridge.plannerToSetup(req.user.school, yearId) });
+  } catch (error) {
+    return handleError(res, error, 'reading the planner');
+  }
+};
+
+// POST /apply-setup { setup } -> { created, updated, removed, keptByAccount }:
+// the setup replaces the year's planner setup, in one transaction
+// (plannerBridge). keptByAccount: [{ id, name, was }], the teachers kept only
+// because the new name is surely their linked account's.
+const applySetup = async (req, res) => {
+  const yearId = req.schoolYear?.schoolYearId;
+  if (!yearId) return fail(res, 400, 'No school year configured for your school');
+  const setup = req.body && req.body.setup;
+  if (!setup || typeof setup !== 'object' || Array.isArray(setup)) return fail(res, 400, 'Send the setup to save.');
+  const check = validateSetup(setup);
+  if (!check.ok) {
+    return res.status(400).json({ status: 'failed', message: check.errors[0].message, errors: check.errors });
+  }
+  try {
+    return ok(res, await bridge.applySetupToPlanner(req.user.school, yearId, setup));
+  } catch (error) {
+    if (error instanceof bridge.BridgeError) return fail(res, error.status, error.message);
+    return handleError(res, error, 'saving the setup');
+  }
+};
+
+// POST /check-swap {sessions, a, b}: a hand swap of two lessons, checked
+// against the planner as it is now. Same answer as the free generator's:
+// { tone: 'ok' | 'warn' | 'error', message, sessions }.
+const checkSwap = async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const input = await assembleSolverInput(req.user.school, {}, req.schoolYear?.schoolYearId || null);
+    return ok(res, checkSwapInput(input, body.sessions, body.a, body.b, naming({ input })));
+  } catch (error) {
+    if (error instanceof SwapError) return fail(res, error.status, error.message);
+    logger.error({ err: error }, 'Error checking a schedule swap');
+    return fail(res, 500, 'Error checking the swap');
   }
 };
 
@@ -979,11 +1373,28 @@ const updateSchedule = async (req, res) => {
   }
 };
 
+// Every class a published lesson is for, and their names: the stored list
+// for a combined lesson, else the row's own class.
+const lessonClassIds = (row) => (Array.isArray(row.class_group_ids) && row.class_group_ids.length > 1
+  ? row.class_group_ids
+  : [row.class_group_id].filter(Boolean));
+const lessonClassNames = (row) => (Array.isArray(row.class_group_names) && row.class_group_names.length > 1
+  ? row.class_group_names
+  : [row.class_group_name]);
+// "Grade 1 and Grade 2" for a combined lesson, else its class.
+const lessonClassesText = (row) => listText(lessonClassNames(row));
+
+// In a class view (selectSchoolSessionsByClass, the share link) a combined
+// lesson is one row per class: sessionId is that card's, lessonId the
+// lesson's. Elsewhere the two are the same.
 const mapMaterializedSession = (row) => ({
-  sessionId: row.session_id,
+  sessionId: String(row.session_id),
+  lessonId: String(row.lesson_id ?? row.session_id),
   scheduleId: row.schedule_id,
   classGroupId: row.class_group_id,
   classGroupName: row.class_group_name,
+  classGroupIds: lessonClassIds(row),
+  classGroupNames: lessonClassNames(row),
   courseName: row.course_name,
   plannerTeacherId: row.planner_teacher_id,
   teacherUserId: row.teacher_user_id,
@@ -1154,10 +1565,6 @@ const getSchedulePdf = async (req, res) => {
       db.query(q.selectDayTemplatesBySchool, [school, yearId]),
       db.query('SELECT name FROM schools WHERE school_code = $1', [school]),
     ]);
-    const teacherById = new Map(teachersQ.rows.map((r) => [r.planner_teacher_id, r]));
-    const groupById = new Map(groupsQ.rows.map((r) => [r.class_group_id, r]));
-    const roomById = new Map(roomsQ.rows.map((r) => [r.room_id, r]));
-
     // Vertical time window: from day templates when set, else from sessions.
     const allRanges = daysQ.rows.flatMap((r) => r.fillable_ranges || []);
     const rangeStartMin = allRanges.length
@@ -1166,87 +1573,33 @@ const getSchedulePdf = async (req, res) => {
     const rangeEndMin = allRanges.length
       ? Math.max(...allRanges.map((r) => r.endMin))
       : Math.max(...sessions.map((s) => s.endMin));
-    const days = [...new Set(sessions.map((s) => s.day))].sort((a, b) => a - b);
 
-    const teacherName = (id) => teacherById.get(id)?.display_name || 'Unknown teacher';
-    const groupName = (id) => groupById.get(id)?.name || 'Unknown class';
-    const roomName = (id) => (id ? roomById.get(id)?.name || null : null);
-
-    // secondary: what to print under the course name (teacher on class/day
-    // pages, class on teacher pages).
-    const cell = (s, secondary) => ({
-      startMin: s.startMin,
-      endMin: s.endMin,
-      primaryLabel: s.courseName,
-      secondaryLabel: secondary,
-      roomName: roomName(s.roomId),
-    });
-    const dayColumns = (subset, secondaryOf) =>
-      days.map((day) => ({
-        label: DAY_LABELS[day - 1],
-        sessions: subset.filter((s) => s.day === day).map((s) => cell(s, secondaryOf(s))),
-      }));
-
-    let pages;
-    if (view === 'teacher') {
-      const byTeacher = new Map();
-      for (const s of sessions) {
-        if (!byTeacher.has(s.teacherId)) byTeacher.set(s.teacherId, []);
-        byTeacher.get(s.teacherId).push(s);
-      }
-      pages = [...byTeacher.entries()]
-        .filter(([id]) => !teacherId || id === teacherId)
-        .map(([id, own]) => ({
-          title: teacherName(id),
-          columns: dayColumns(own, (s) => groupName(s.classGroupId)),
-        }))
-        .sort((a, b) => a.title.localeCompare(b.title));
-      if (pages.length === 0) return fail(res, 404, 'Teacher not in this schedule');
-    } else if (view === 'day') {
-      // One page per weekday; columns are the class groups in grade order —
-      // the printable master grid.
-      const present = new Set(sessions.map((s) => s.classGroupId));
-      const orderedGroups = groupsQ.rows
-        .filter((g) => present.has(g.class_group_id))
-        .map((g) => g.class_group_id);
-      pages = days.map((day) => ({
-        title: DAY_LABELS[day - 1],
-        columns: orderedGroups.map((gid) => ({
-          label: groupName(gid),
-          sessions: sessions
-            .filter((s) => s.day === day && s.classGroupId === gid)
-            .map((s) => cell(s, teacherName(s.teacherId))),
-        })),
-      }));
-    } else {
-      const groupsInSchedule = [...new Set(sessions.map((s) => s.classGroupId))].filter(
-        (id) => !classGroupId || id === classGroupId
-      );
-      if (groupsInSchedule.length === 0) return fail(res, 404, 'Class group not in this schedule');
-      pages = groupsInSchedule
-        .map((id) => ({
-          title: groupName(id),
-          columns: dayColumns(
-            sessions.filter((s) => s.classGroupId === id),
-            (s) => teacherName(s.teacherId)
-          ),
-        }))
-        .sort((a, b) => a.title.localeCompare(b.title));
-    }
-
-    return await sendScheduleExport(
-      res,
-      {
-        schoolName: schoolQ.rows[0]?.name || school,
-        scheduleName: schedule.name,
-        pages,
-        rangeStartMin,
-        rangeEndMin,
+    // The pages come from the lessons and these names alone
+    // (services/scheduleExport scheduleDoc), the same as the free
+    // timetable generator's downloads. Classes keep their grade order for
+    // the by-day view; class and teacher pages are sorted by name.
+    const args = {
+      sessions,
+      names: {
+        groups: groupsQ.rows.map((r) => ({ id: r.class_group_id, name: r.name })),
+        people: teachersQ.rows.map((r) => ({ id: r.planner_teacher_id, name: r.display_name })),
+        places: roomsQ.rows.map((r) => ({ id: r.room_id, name: r.name })),
+        // A lesson lands on the classes the schedule saved for it
+        // (classGroupIds), never on those its course has today: a course
+        // combined later doesn't move an older schedule's lessons.
       },
-      format,
-      schedule.name
-    );
+      view: view === 'teacher' || view === 'day' ? view : 'class',
+      filter: { classGroupId, teacherId },
+      title: schedule.name,
+      schoolName: schoolQ.rows[0]?.name || school,
+      range: { startMin: rangeStartMin, endMin: rangeEndMin },
+    };
+    if (format === undefined || format === 'pdf') {
+      return sendFile(res, pdfFile(await renderSchedulePdf(args), schedule.name));
+    }
+    return await sendScheduleExport(res, scheduleDoc(args), format, schedule.name);
   } catch (error) {
+    if (error instanceof ScheduleExportError) return fail(res, error.status, error.message);
     return handleError(res, error, 'exporting schedule');
   }
 };
@@ -1326,7 +1679,8 @@ const sendPublishedSchedule = async (req, res, { mine }) => {
     const [sessionsQ, blocksQ, daysQ, publishedQ, closures] = await Promise.all([
       mine
         ? db.query(q.selectMySessions, [req.user.userId, school, yearId])
-        : db.query(q.selectSchoolSessions, [school, yearId]),
+        // The class views show a combined lesson on each of its classes.
+        : db.query(q.selectSchoolSessionsByClass, [school, yearId]),
       db.query(q.selectMyFixedBlocks, [school, yearId]),
       db.query(q.selectDayTemplatesBySchool, [school, yearId]),
       db.query(q.selectPublishedSchedule, [school, yearId]),
@@ -1373,7 +1727,7 @@ const teacherPdfPage = (sessions) => {
           startMin: s.start_min,
           endMin: s.end_min,
           primaryLabel: s.course_name,
-          secondaryLabel: s.class_group_name,
+          secondaryLabel: lessonClassesText(s),
           roomName: s.room_name,
         })),
     })),
@@ -1520,7 +1874,7 @@ const getMyScheduleIcs = async (req, res) => {
         `DTSTART:${icsLocal(first, s.start_min)}`,
         `DTEND:${icsLocal(first, s.end_min)}`,
         `RRULE:FREQ=WEEKLY;BYDAY=${ICS_DAYS[s.day_of_week - 1]};UNTIL=${icsLocal(yearEnd, 1439)}`,
-        `SUMMARY:${icsEscape(`${s.course_name} · ${s.class_group_name}`)}`
+        `SUMMARY:${icsEscape(`${s.course_name} · ${lessonClassesText(s)}`)}`
       );
       if (exdates.length) lines.push(`EXDATE:${exdates.join(',')}`);
       if (s.room_name) lines.push(`LOCATION:${icsEscape(s.room_name)}`);
@@ -1575,7 +1929,14 @@ module.exports = {
   createPeriodRule,
   updatePeriodRule,
   deletePeriodRule,
+  listRules,
+  createRule,
+  updateRule,
+  deleteRule,
   generateSchedule,
+  getSetup,
+  applySetup,
+  checkSwap,
   listSchedules,
   getSchedule,
   createSchedule,

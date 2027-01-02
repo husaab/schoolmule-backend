@@ -27,6 +27,39 @@ function courseMinutes(course) {
   return course.sessionsPerWeek * course.durMin;
 }
 
+// Minutes a class group must hold. A combined course counts in every group it
+// lists. Split lessons (one parallelGroup) run side by side, so the members
+// in a group count once for it, as their longest member.
+function groupMinutes(model, g) {
+  let need = 0;
+  const split = new Map();
+  for (const course of model.courses) {
+    if (!course.classIdxs.includes(g)) continue;
+    if (course.parallelGroup === null) {
+      need += courseMinutes(course);
+    } else {
+      split.set(course.parallelGroup, Math.max(split.get(course.parallelGroup) || 0, courseMinutes(course)));
+    }
+  }
+  for (const minutes of split.values()) need += minutes;
+  return need;
+}
+
+// The class group two overlapping pinned sessions both need, or -1. Split
+// lessons pinned side by side share their group without a clash.
+function sharedPinGroup(model, a, b) {
+  const ca = model.courses[a.courseIdx];
+  const cb = model.courses[b.courseIdx];
+  const splitPartners =
+    ca.parallelGroup !== null &&
+    ca.parallelGroup === cb.parallelGroup &&
+    a.courseIdx !== b.courseIdx &&
+    a.pin.slot === b.pin.slot;
+  if (splitPartners) return -1;
+  const shared = ca.classIdxs.find((g) => cb.classIdxs.includes(g));
+  return shared === undefined ? -1 : shared;
+}
+
 function preSolveCheck(model) {
   const errors = [];
   const warnings = [];
@@ -82,9 +115,7 @@ function preSolveCheck(model) {
 
   // Class-group demand vs fillable time.
   model.classGroups.forEach((group, g) => {
-    const need = model.courses
-      .filter((c) => c.classIdx === g)
-      .reduce((sum, c) => sum + courseMinutes(c), 0);
+    const need = groupMinutes(model, g);
     const free = freeMinutes(model, model.classBase[g]);
     if (need > free) {
       errors.push(
@@ -227,7 +258,8 @@ function preSolveCheck(model) {
       if (!overlap) continue;
       const sharedTeacher = a.pin.teacherIdx === b.pin.teacherIdx;
       const sharedRoom = a.pin.roomIdx >= 0 && a.pin.roomIdx === b.pin.roomIdx;
-      const sharedClass = a.classIdx === b.classIdx;
+      const sharedGroup = sharedPinGroup(model, a, b);
+      const sharedClass = sharedGroup >= 0;
       if (sharedTeacher || sharedRoom || sharedClass) {
         const nameA = model.courses[a.courseIdx].name;
         const nameB = model.courses[b.courseIdx].name;
@@ -235,7 +267,7 @@ function preSolveCheck(model) {
           ? `both use ${model.teachers[a.pin.teacherIdx].name}`
           : sharedRoom
             ? `both use ${model.rooms[a.pin.roomIdx].name}`
-            : `both belong to ${model.classGroups[a.classIdx].name}`;
+            : `both belong to ${model.classGroups[sharedGroup].name}`;
         errors.push(
           diag(CODES.PIN_CONFLICT, `Pinned ${nameA} overlaps pinned ${nameB} — ${what}.`, {
             courseIds: [model.courses[a.courseIdx].id, model.courses[b.courseIdx].id],

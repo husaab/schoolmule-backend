@@ -21,8 +21,14 @@ const parse = (address, base) => {
 /** Where our storage is, or null when it isn't set. */
 const storageUrl = () => parse('/storage/v1/', process.env.SUPABASE_URL);
 
-const mayLoad = (url) => {
-  if (url.startsWith('data:') || url.startsWith('about:')) return true;
+const INLINE = /^(data|about):/i;
+
+// strict: a page built from names someone outside the school typed (a
+// timetable's classes, teachers and rooms) needs no image from our storage
+// either, so it loads inlined data alone.
+const mayLoad = (url, { strict = false } = {}) => {
+  if (INLINE.test(url)) return true;
+  if (strict) return false;
   const storage = storageUrl();
   return storage !== null && url.startsWith(storage.href);
 };
@@ -37,13 +43,16 @@ function launch() {
   });
 }
 
-/** A page of `browser` that runs no scripts and loads only what mayLoad allows. Nothing opens a page to print any other way. */
-async function openPage(browser) {
+/**
+ * A page of `browser` that runs no scripts and loads only what mayLoad allows
+ * (with `strict`, inlined data alone). Nothing opens a page to print any other way.
+ */
+async function openPage(browser, { strict = false } = {}) {
   const page = await browser.newPage();
   await page.setJavaScriptEnabled(false);
   await page.setRequestInterception(true);
   page.on('request', (req) => {
-    const allowed = mayLoad(req.url());
+    const allowed = mayLoad(req.url(), { strict });
     // The host only: the rest of an address can hold a token.
     if (!allowed) logger.warn({ host: parse(req.url())?.host }, 'A page being printed asked for something outside our storage; refused');
     (allowed ? req.continue() : req.abort()).catch(() => {}); // the page may be gone by now
@@ -126,6 +135,8 @@ async function createPDFBuffer(html, options = {}) {
     headerTemplate = null,
     footerTemplate = null,
     firstPage = null,
+    // true: no requests but data: and about:, not even our storage (openPage's strict).
+    lockDown: strict = false,
   } = options;
 
   // Without a shared browser this launches (and closes) its own —
@@ -136,7 +147,7 @@ async function createPDFBuffer(html, options = {}) {
 
   let page;
   try {
-    page = await openPage(browser);
+    page = await openPage(browser, { strict });
     await fill(page, html);
 
     const base = { format, landscape, printBackground: true, margin, preferCSSPageSize };

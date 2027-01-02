@@ -2,6 +2,7 @@
 // and schedule draft CRUD.
 
 const { authenticatedRequest } = require('../setup/integrationApp');
+const logger = require('../../../logger');
 
 const asAdmin = (method, url) => authenticatedRequest(method, url);
 
@@ -18,13 +19,14 @@ async function setupSmallSchool() {
   });
   const classGroupId = groupRes.body.data.classGroupId;
 
-  await asAdmin('post', `/api/schedule-planner/class-groups/${classGroupId}/courses`).send({
+  const courseRes = await asAdmin('post', `/api/schedule-planner/class-groups/${classGroupId}/courses`).send({
     name: 'Math',
     sessionsPerWeek: 2,
     durationMinutes: 40,
     maxPerDay: 1,
     assignedTeacherId: teacherId,
   });
+  const courseId = courseRes.body.data.courseId;
 
   await asAdmin('put', '/api/schedule-planner/day-templates').send({
     days: [
@@ -33,7 +35,7 @@ async function setupSmallSchool() {
     ],
   });
 
-  return { teacherId, classGroupId };
+  return { teacherId, classGroupId, courseId };
 }
 
 describe('Integration: POST /api/schedule-planner/generate', () => {
@@ -231,7 +233,9 @@ describe('Integration: schedule draft CRUD', () => {
 
 // The CP-SAT service is mocked at the transport boundary: these assert that the
 // route forwards the request and passes the service's envelope through to the
-// same 200/422 shapes the in-process solver produces.
+// same 200/422 shapes the in-process solver produces. /generate runs every
+// CP-SAT candidate through the validator, so a mocked answer must really fit
+// the seeded school.
 describe('Integration: POST /generate routed to the CP-SAT solver service', () => {
   const originalUrl = process.env.SOLVER_URL;
   let fetchSpy;
@@ -246,22 +250,25 @@ describe('Integration: POST /generate routed to the CP-SAT solver service', () =
     if (fetchSpy) fetchSpy.mockRestore();
   });
 
+  // Math twice a week, at most once a day: Monday and Tuesday at 08:00.
+  const mathSessions = ({ courseId, classGroupId, teacherId }) =>
+    [1, 2].map((day, sessionIndex) => ({
+      courseId,
+      sessionIndex,
+      classGroupId,
+      courseName: 'Math',
+      day,
+      startMin: 480,
+      endMin: 520,
+      teacherId,
+      roomId: null,
+      pinned: false,
+    }));
+
   it('returns 200 with the service candidates and forwards the assembled input', async () => {
-    const { teacherId, classGroupId } = await setupSmallSchool();
-    const sessions = [
-      {
-        courseId: 'c-1',
-        sessionIndex: 0,
-        classGroupId,
-        courseName: 'Math',
-        day: 1,
-        startMin: 480,
-        endMin: 520,
-        teacherId,
-        roomId: null,
-        pinned: false,
-      },
-    ];
+    const school = await setupSmallSchool();
+    const { teacherId } = school;
+    const sessions = mathSessions(school);
     fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue({
       ok: true,
       json: async () => ({
@@ -288,6 +295,32 @@ describe('Integration: POST /generate routed to the CP-SAT solver service', () =
     expect(sent.courses).toHaveLength(1);
     expect(sent.courses[0].teacherId).toBe(teacherId);
     expect(sent.days.map((d) => d.day).sort()).toEqual([1, 2]);
+  });
+
+  it('drops a service answer that breaks the setup and answers 422 SOLVER_ORACLE_MISMATCH', async () => {
+    const school = await setupSmallSchool();
+    const [monday] = mathSessions(school); // one Math lesson where two are required
+    fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        candidates: [{ candidateIndex: 0, sessions: [{ ...monday, courseId: 'not-a-course' }], metrics: {} }],
+        meta: { requested: 1, returned: 1, elapsedMs: 5, timedOut: false, seed: 1, nodes: 1, warnings: [] },
+      }),
+    });
+
+    const errorSpy = jest.spyOn(logger, 'error').mockImplementation(() => {});
+
+    const res = await asAdmin('post', '/api/schedule-planner/generate').send({ numCandidates: 1, seed: 1 });
+
+    expect(res.status).toBe(422);
+    expect(res.body.data.diagnostics[0].code).toBe('SOLVER_ORACLE_MISMATCH');
+    expect(res.body.data.diagnostics[0].details.codes).toEqual(['UNKNOWN_COURSE', 'WRONG_SESSION_COUNT']);
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'SOLVER_ORACLE_MISMATCH' }),
+      expect.any(String)
+    );
+    errorSpy.mockRestore();
   });
 
   it('maps a service infeasible envelope to the existing 422 diagnostics shape', async () => {

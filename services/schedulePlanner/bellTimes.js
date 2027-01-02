@@ -46,9 +46,13 @@ async function applyBellTimes(client, { school, schoolId, yearId, bellTimes }) {
       school, schoolId, JSON.stringify(b.classGroupIds || []), b.label, b.dayOfWeek, b.startMin, b.endMin, yearId,
     ]);
   }
-  await client.query(q.deleteDayTemplatesBySchool, [school, yearId]);
+  // Each day keeps its name (bell times carry hours, not names).
+  const removed = await client.query(q.deleteDayTemplatesBySchool, [school, yearId]);
+  const labels = new Map(((removed && removed.rows) || []).map((r) => [Number(r.day_of_week), r.label ?? null]));
   for (const d of bellTimes.dayTemplates || []) {
-    await client.query(q.insertDayTemplate, [school, schoolId, d.dayOfWeek, JSON.stringify(d.fillableRanges || []), yearId]);
+    await client.query(q.insertDayTemplate, [
+      school, schoolId, d.dayOfWeek, JSON.stringify(d.fillableRanges || []), yearId, labels.get(Number(d.dayOfWeek)) ?? null,
+    ]);
   }
 }
 

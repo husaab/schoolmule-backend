@@ -3,6 +3,7 @@
 // All times are minutes-from-midnight ints; days are ISO weekday ints (1 = Monday).
 
 const grid = require('./timeGrid');
+const { KINDS: RULE_KIND_LIST, TARGET_FIELDS } = require('./rules');
 
 class SolverInputError extends Error {
   constructor(code, message, details = null) {
@@ -213,12 +214,30 @@ function validateAndNormalize(rawInput) {
     if (classIdx === undefined) {
       fail('UNKNOWN_CLASS_GROUP', `Course "${c.name}" references unknown class group "${c.classGroupId}".`);
     }
+    // Combined lesson: one session for every listed group, led by classGroupId.
+    if (c.classGroupIds != null) {
+      const ids = c.classGroupIds;
+      if (!Array.isArray(ids) || ids.length === 0 || ids[0] !== c.classGroupId) {
+        fail(
+          'INVALID_CLASS_GROUPS',
+          `Course "${c.name}" lists its classes in classGroupIds, and the first one must be its classGroupId "${c.classGroupId}".`
+        );
+      }
+      if (new Set(ids).size !== ids.length) {
+        fail('INVALID_CLASS_GROUPS', `Course "${c.name}" lists the same class more than once.`);
+      }
+      for (const id of ids) {
+        if (!classGroupIndex.has(id)) {
+          fail('UNKNOWN_CLASS_GROUP', `Course "${c.name}" references unknown class group "${id}".`);
+        }
+      }
+    }
     const hasAssigned = c.teacherId != null;
     const hasPool = Array.isArray(c.teacherCandidateIds) && c.teacherCandidateIds.length > 0;
     if (hasAssigned && hasPool) {
       fail(
         'AMBIGUOUS_TEACHER',
-        `Course "${c.name}" has both an assigned teacher and a candidate pool — set exactly one.`
+        `Course "${c.name}" has both an assigned teacher and a candidate pool. Set exactly one.`
       );
     }
     if (!hasAssigned && !hasPool) {
@@ -265,10 +284,17 @@ function validateAndNormalize(rawInput) {
         `Course "${c.name}" maxRepeatDays must be a non-negative integer.`
       );
     }
+    if (c.parallelGroup != null && (typeof c.parallelGroup !== 'string' || c.parallelGroup === '')) {
+      fail('INVALID_PARALLEL_GROUP', `Course "${c.name}" has a parallelGroup that is not a name.`);
+    }
     return {
       id: c.courseId,
       name: c.name,
       classIdx,
+      // Every group the course occupies (a combined lesson lists several);
+      // only the CP-SAT path schedules more than one.
+      classIdxs: c.classGroupIds != null ? c.classGroupIds.map((id) => classGroupIndex.get(id)) : [classIdx],
+      parallelGroup: c.parallelGroup != null ? c.parallelGroup : null,
       sessionsPerWeek: c.sessionsPerWeek,
       durMin,
       durSlots: durMin / snap,
@@ -279,18 +305,20 @@ function validateAndNormalize(rawInput) {
     };
   });
   const courseIndex = indexById(normCourses, 'id', 'course');
+  checkParallelGroups(courses, config.defaultDur);
 
-  // startDomain: bit set = legal start slot. Shared per (classIdx, durSlots).
+  // startDomain: bit set = legal start slot, free in every group the course
+  // occupies. Shared per (groups, durSlots).
   const domainCache = new Map();
-  const startDomainFor = (classIdx, durSlots) => {
-    const key = `${classIdx}:${durSlots}`;
+  const startDomainFor = (classIdxs, durSlots) => {
+    const key = `${classIdxs.join(',')}:${durSlots}`;
     let dom = domainCache.get(key);
     if (dom) return dom;
     dom = new Uint32Array(totalWords);
     for (let d = 0; d < numDays; d++) {
       const last = slotsPerDay[d] - durSlots;
       for (let s = 0; s <= last; s++) {
-        if (grid.rangeIsFree(classBase[classIdx], d * W, s, durSlots)) {
+        if (classIdxs.every((g) => grid.rangeIsFree(classBase[g], d * W, s, durSlots))) {
           grid.setRange(dom, d * W, s, 1);
         }
       }
@@ -311,7 +339,7 @@ function validateAndNormalize(rawInput) {
         durMin: course.durMin,
         teacherCands: course.teacherCands,
         roomIdx: course.roomIdx,
-        startDomain: startDomainFor(course.classIdx, course.durSlots),
+        startDomain: startDomainFor(course.classIdxs, course.durSlots),
         pin: null,
       });
     }
@@ -402,6 +430,13 @@ function validateAndNormalize(rawInput) {
     };
   });
 
+  const rules = validateRules(rawInput.rules, {
+    courseIds: courseIndex,
+    teacherIds: teacherIndex,
+    classGroupIds: classGroupIndex,
+    roomIds: roomIndex,
+  });
+
   return {
     config,
     numDays,
@@ -422,8 +457,181 @@ function validateAndNormalize(rawInput) {
     courses: normCourses,
     sessions,
     periodRules,
+    rules,
     warnings,
   };
+}
+
+// Split lessons run side by side, session for session, so every member of a
+// parallelGroup needs the same sessionsPerWeek and the same length (the
+// default length counts as its value, before snapping).
+function checkParallelGroups(courses, defaultDur) {
+  const first = new Map();
+  for (const c of courses) {
+    if (c.parallelGroup == null) continue;
+    const dur = Number.isFinite(c.durationMinutes) ? c.durationMinutes : defaultDur;
+    const lead = first.get(c.parallelGroup);
+    if (!lead) {
+      first.set(c.parallelGroup, { c, dur });
+    } else if (lead.c.sessionsPerWeek !== c.sessionsPerWeek || lead.dur !== dur) {
+      fail(
+        'INVALID_PARALLEL_GROUP',
+        `Split lessons "${c.parallelGroup}": "${lead.c.name}" and "${c.name}" need the same number of lessons a week and the same length.`
+      );
+    }
+  }
+}
+
+// ── rules ──────────────────────────────────────────────────────────────
+// The solver's rules list (see rules.js for what each kind means). Checks
+// run in this order, and contract.py keeps the same order and codes:
+// list and objects, ids (MISSING_ID, DUPLICATE_ID), then per rule: kind,
+// strength, weight, target (shape, ids, fit for the kind), params.
+
+const RULE_KINDS = new Set(RULE_KIND_LIST);
+const ACTIVITY_KINDS = new Set(['window', 'spread', 'same_time', 'order']);
+const PARAM_KEYS = {
+  window: ['mode', 'windows'],
+  availability: ['mode', 'windows'],
+  spread: ['maxPerDay', 'maxDaysWithRepeats', 'notConsecutiveDays'],
+  consecutive: ['maxInRow', 'breakMinutes'],
+  load: ['maxPerDay', 'maxPerWeek', 'maxDaysPerWeek'],
+  same_time: [],
+  order: ['beforeActivityIds'],
+};
+
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isIntAtLeast = (v, min) => Number.isInteger(v) && v >= min;
+
+function ruleFail(rule, message) {
+  fail('INVALID_RULE', `Rule "${rule.ruleId}" ${message}`);
+}
+
+function validateRules(rawRules, known) {
+  if (rawRules == null) return [];
+  if (!Array.isArray(rawRules)) fail('INVALID_RULE', 'Rules must be a list.');
+  for (const rule of rawRules) {
+    if (!isPlainObject(rule)) fail('INVALID_RULE', 'Every rule must be an object.');
+    if (typeof rule.ruleId !== 'string' || rule.ruleId === '') fail('MISSING_ID', 'A rule is missing its ruleId.');
+  }
+  indexById(rawRules, 'ruleId', 'rule');
+  for (const rule of rawRules) {
+    if (!RULE_KINDS.has(rule.kind)) ruleFail(rule, `has an unknown kind "${rule.kind}".`);
+    if (rule.strength !== 'must' && rule.strength !== 'prefer') {
+      ruleFail(rule, 'has a strength that is not "must" or "prefer".');
+    }
+    if (rule.weight != null && !isIntAtLeast(rule.weight, 1)) {
+      ruleFail(rule, 'has a weight that is not a whole number of at least 1.');
+    }
+    validateRuleTarget(rule, known);
+    validateRuleParams(rule, known);
+  }
+  return rawRules;
+}
+
+function validateRuleTarget(rule, known) {
+  const target = rule.target;
+  if (!isPlainObject(target)) ruleFail(rule, 'needs a target.');
+  for (const key of Object.keys(target)) {
+    if (!TARGET_FIELDS.includes(key)) ruleFail(rule, `has an unknown target field "${key}".`);
+  }
+  const used = {};
+  for (const field of TARGET_FIELDS) {
+    const ids = target[field];
+    if (ids == null) continue;
+    if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string')) {
+      ruleFail(rule, `has a target ${field} that is not a list of ids.`);
+    }
+    for (const id of ids) {
+      if (!known[field].has(id)) {
+        fail('UNKNOWN_RULE_TARGET', `Rule "${rule.ruleId}" targets unknown ${field} id "${id}".`);
+      }
+    }
+    used[field] = ids.length > 0;
+  }
+  if (ACTIVITY_KINDS.has(rule.kind)) {
+    if (!TARGET_FIELDS.some((f) => used[f])) ruleFail(rule, 'targets nothing.');
+    return;
+  }
+  // availability, consecutive and load judge people, groups and places.
+  if (used.courseIds) ruleFail(rule, `is a ${rule.kind} rule, so it targets people, groups or places, not activities.`);
+  if (rule.kind === 'load' && used.roomIds) ruleFail(rule, 'is a load rule, so it targets people or groups.');
+  if (!used.teacherIds && !used.classGroupIds && !used.roomIds) ruleFail(rule, 'targets nothing.');
+}
+
+function validateRuleParams(rule, known) {
+  const params = rule.params == null ? {} : rule.params;
+  if (!isPlainObject(params)) ruleFail(rule, 'has params that are not an object.');
+  if (rule.kind === 'load' && params.maxSparesPerDay !== undefined) {
+    ruleFail(rule, "sets maxSparesPerDay, which belongs on the teacher's maxSparesPerDay field.");
+  }
+  for (const key of Object.keys(params)) {
+    if (!PARAM_KEYS[rule.kind].includes(key)) ruleFail(rule, `has an unknown param "${key}".`);
+  }
+  const optionalInt = (key, min, max = Infinity) => {
+    const v = params[key];
+    if (v == null) return false;
+    if (!isIntAtLeast(v, min) || v > max) ruleFail(rule, `has an invalid ${key}.`);
+    return true;
+  };
+
+  switch (rule.kind) {
+    case 'window':
+    case 'availability': {
+      if (params.mode !== 'only' && params.mode !== 'never') ruleFail(rule, 'has a mode that is not "only" or "never".');
+      if (!Array.isArray(params.windows) || params.windows.length === 0) ruleFail(rule, 'needs at least one window.');
+      for (const w of params.windows) {
+        if (!isPlainObject(w) || Object.keys(w).some((k) => !['day', 'startMin', 'endMin'].includes(k))) {
+          ruleFail(rule, 'has a window that is not { day?, startMin, endMin }.');
+        }
+        if (w.day != null && (!Number.isInteger(w.day) || w.day < 1 || w.day > 7)) {
+          ruleFail(rule, 'has a window whose day is not 1-7.');
+        }
+        if (!Number.isInteger(w.startMin) || !Number.isInteger(w.endMin) || w.endMin <= w.startMin) {
+          ruleFail(rule, 'has a window with an invalid time range.');
+        }
+      }
+      break;
+    }
+    case 'spread': {
+      const perDay = optionalInt('maxPerDay', 1);
+      const repeats = optionalInt('maxDaysWithRepeats', 0);
+      if (params.notConsecutiveDays != null && typeof params.notConsecutiveDays !== 'boolean') {
+        ruleFail(rule, 'has a notConsecutiveDays that is not true or false.');
+      }
+      if (!perDay && !repeats && params.notConsecutiveDays !== true) ruleFail(rule, 'sets no limit.');
+      break;
+    }
+    case 'consecutive': {
+      if (!optionalInt('maxInRow', 1)) ruleFail(rule, 'needs maxInRow.');
+      optionalInt('breakMinutes', 1);
+      break;
+    }
+    case 'load': {
+      const perDay = optionalInt('maxPerDay', 1);
+      const perWeek = optionalInt('maxPerWeek', 1);
+      const days = optionalInt('maxDaysPerWeek', 1, 7);
+      if (!perDay && !perWeek && !days) ruleFail(rule, 'sets no limit.');
+      break;
+    }
+    case 'order': {
+      const before = params.beforeActivityIds;
+      if (!Array.isArray(before) || before.length === 0 || before.some((id) => typeof id !== 'string')) {
+        ruleFail(rule, 'needs beforeActivityIds, a list of activity ids.');
+      }
+      for (const id of before) {
+        if (!known.courseIds.has(id)) {
+          fail('UNKNOWN_RULE_TARGET', `Rule "${rule.ruleId}" orders after unknown course "${id}".`);
+        }
+      }
+      if ((rule.target.courseIds || []).some((id) => before.includes(id))) {
+        ruleFail(rule, 'lists an activity both as its target and in beforeActivityIds.');
+      }
+      break;
+    }
+    default:
+      break;
+  }
 }
 
 module.exports = { validateAndNormalize, SolverInputError };
