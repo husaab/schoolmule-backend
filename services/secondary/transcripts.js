@@ -32,7 +32,7 @@ async function studentOf(client, recordId) {
 }
 async function schoolOf(client, school) {
   const [settings, { info }] = [await settingsOf(school, client), await loadSchool(client, school)];
-  return { name: info.name, number: settings.ministrySchoolNumber ?? '', boardName: settings.boardName ?? info.board, boardNumber: settings.boardNumber ?? '', principal: info.principal };
+  return { name: info.name, number: settings.ministrySchoolNumber ?? '', boardName: info.board, boardNumber: settings.boardNumber ?? '', principal: info.principal };
 }
 
 /** Courses that are over but whose final marks aren't locked: they can't be on it yet. */

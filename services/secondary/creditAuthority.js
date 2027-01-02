@@ -128,8 +128,8 @@ async function changePeriod(school, authorityId, body, ownerId) {
 async function forObserve() {
   try {
     const { rows: settings } = await db.query(
-      `SELECT school::text AS school, enabled, top_grade, ministry_school_number, board_name, credit_requested_at
-         FROM school_secondary_settings`);
+      `SELECT h.school::text AS school, h.enabled, h.top_grade, h.ministry_school_number, s.board_name, h.credit_requested_at
+         FROM school_secondary_settings h LEFT JOIN schools s ON s.school_code = h.school`);
     const { rows: periods } = await db.query(`${SELECT} ORDER BY granted_on DESC`);
     return new Map(settings.map((s) => [s.school, {
       enabled: s.enabled,

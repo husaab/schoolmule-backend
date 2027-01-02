@@ -12,7 +12,7 @@ const { ELEMENTARY_GRADES, SECONDARY_GRADES, GRADE_CODES, isSecondary, gradeRank
 
 const UNDEFINED_TABLE = '42P01';
 const OFF = Object.freeze({
-  enabled: false, topGrade: null, ministrySchoolNumber: null, boardName: null, boardNumber: null, familiesSee: 'emailed',
+  enabled: false, topGrade: null, ministrySchoolNumber: null, boardNumber: null, familiesSee: 'emailed',
 });
 
 class SecondaryError extends Error {
@@ -28,7 +28,6 @@ const toSettings = (r) => ({
   enabled: r.enabled,
   topGrade: r.enabled ? r.top_grade : null,
   ministrySchoolNumber: r.ministry_school_number,
-  boardName: r.board_name,
   boardNumber: r.board_number,
   familiesSee: r.families_see,
 });
@@ -36,7 +35,7 @@ const toSettings = (r) => ({
 async function settingsOf(school, client = db) {
   try {
     const { rows } = await client.query(
-      `SELECT enabled, top_grade, ministry_school_number, board_name, board_number, families_see
+      `SELECT enabled, top_grade, ministry_school_number, board_number, families_see
          FROM school_secondary_settings WHERE school = $1`, [school]);
     return rows[0] ? toSettings(rows[0]) : OFF;
   } catch (err) {
@@ -88,7 +87,7 @@ function readSettings(body = {}) {
   if (boardNumber && !/^B?\d{5,6}$/i.test(boardNumber)) throw new SecondaryError(400, 'BAD_BOARD_NUMBER', 'A school board number has 5 or 6 digits, sometimes starting with B.');
   const { familiesSee } = body;
   if (familiesSee !== undefined && !FAMILIES_SEE.includes(familiesSee)) throw new SecondaryError(400, 'BAD_FAMILIES_SEE', 'Choose when families see credits and final marks.');
-  return { enabled, topGrade, ministrySchoolNumber: number, boardName: text(body.boardName, 120), boardNumber: boardNumber?.toUpperCase() ?? null, familiesSee };
+  return { enabled, topGrade, ministrySchoolNumber: number, boardNumber: boardNumber?.toUpperCase() ?? null, familiesSee };
 }
 
 /** This year's students and classes above `topGrade` (null: any high school grade). */
@@ -127,17 +126,17 @@ async function saveSettings(school, body, userId) {
     }
     const { rows: [row] } = await client.query(
       `INSERT INTO school_secondary_settings
-              (school, enabled, top_grade, ministry_school_number, board_name, board_number, families_see, enabled_at, enabled_by, updated_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $8, CASE WHEN $2 THEN NOW() END, CASE WHEN $2 THEN $7::uuid END, $7)
+              (school, enabled, top_grade, ministry_school_number, board_number, families_see, enabled_at, enabled_by, updated_by)
+       VALUES ($1, $2, $3, $4, $5, $7, CASE WHEN $2 THEN NOW() END, CASE WHEN $2 THEN $6::uuid END, $6)
        ON CONFLICT (school) DO UPDATE
           SET enabled = EXCLUDED.enabled, top_grade = EXCLUDED.top_grade,
               ministry_school_number = EXCLUDED.ministry_school_number,
-              board_name = EXCLUDED.board_name, board_number = EXCLUDED.board_number, families_see = EXCLUDED.families_see,
+              board_number = EXCLUDED.board_number, families_see = EXCLUDED.families_see,
               enabled_at = COALESCE(school_secondary_settings.enabled_at, EXCLUDED.enabled_at),
               enabled_by = COALESCE(school_secondary_settings.enabled_by, EXCLUDED.enabled_by),
               updated_at = NOW(), updated_by = EXCLUDED.updated_by
        RETURNING *`,
-      [school, next.enabled, next.topGrade, next.ministrySchoolNumber, next.boardName, next.boardNumber, userId, next.familiesSee ?? before.familiesSee]);
+      [school, next.enabled, next.topGrade, next.ministrySchoolNumber, next.boardNumber, userId, next.familiesSee ?? before.familiesSee]);
     await client.query('COMMIT');
     return { before, after: toSettings(row) };
   } catch (err) {

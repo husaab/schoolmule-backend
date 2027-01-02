@@ -94,8 +94,8 @@ describe('Integration: high school grades', () => {
     for (const bad of [{ enabled: true, topGrade: '13' }, { enabled: true, ministrySchoolNumber: '12' }, { enabled: true, boardNumber: 'nope' }]) {
       expect((await admin('put', '/api/high-school/settings', bad)).status).toBe(400);
     }
-    const { body } = await turnOn('12', { ministrySchoolNumber: '123456', boardName: '  Test   Board ', boardNumber: 'b12345' });
-    expect(body.data).toMatchObject({ enabled: true, topGrade: '12', ministrySchoolNumber: '123456', boardName: 'Test Board', boardNumber: 'B12345' });
+    const { body } = await turnOn('12', { ministrySchoolNumber: '123456', boardNumber: 'b12345' });
+    expect(body.data).toMatchObject({ enabled: true, topGrade: '12', ministrySchoolNumber: '123456', boardNumber: 'B12345' });
     const { rows } = await pool.query("SELECT summary FROM audit_log WHERE action = 'high_school.settings'");
     expect(rows).toEqual([{ summary: 'High school grades turned on' }]);
     const teacher = { userId: TEACHER, email: 'teacher@example.test', role: 'TEACHER' };
@@ -127,8 +127,9 @@ describe('Integration: high school grades', () => {
       expect((await admin('post', path, { grantedOn: '2026-09-01' })).status).toBe(403);
       await owner('post', path, { grantedOn: '2026-09-01' }).expect(201);
       expect(await view()).toEqual({ granted: true, requestedAt: null, periods: [{ grantedOn: '2026-09-01', endedOn: null }] });
+      await pool.query("UPDATE schools SET board_name = 'Example Board' WHERE school_code = $1", [SCHOOL]);
       const { body } = await owner('get', '/api/observe/schools').expect(200);
-      expect(body.data.find((s) => s.code === SCHOOL).highSchool).toMatchObject({ enabled: true, topGrade: '12', ministrySchoolNumber: '123456' });
+      expect(body.data.find((s) => s.code === SCHOOL).highSchool).toMatchObject({ enabled: true, topGrade: '12', ministrySchoolNumber: '123456', boardName: 'Example Board' });
     });
 
     it('can end, is kept, and never overlaps', async () => {
